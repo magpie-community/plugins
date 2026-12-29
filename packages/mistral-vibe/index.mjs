@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs"
 import { Bridge } from "./relay.mjs"
 import { estimateTokens, jsonError } from "./anthropic.mjs"
 import { dataDir, oldVibeError } from "./platform.mjs"
-import { ensureVibeAcp, installVibeAcp, noteVibeVersion, resolveVibeAcp, VIBE_MANUAL } from "./install.mjs"
+import { ensureVibeAcp, installVibeAcp, noteVibeVersion, resolveVibeAcp, upgradeOwnCopy, VIBE_MANUAL } from "./install.mjs"
 import { startSignIn } from "./signin.mjs"
 import { readUsage } from "./usage.mjs"
 
@@ -468,17 +468,21 @@ export const MistralVibePlugin = async () => ({
         placeholder: "Vibe key from console.mistral.ai",
       },
     ],
-    loader: async (getAuth) => ({
-      baseURL: BASE_URL,
-      apiKey: "mistral-vibe",
-      fetch: async (input, init = {}) => {
-        try {
-          return await handle(input, init, await keyOf(getAuth))
-        } catch (error) {
-          return jsonError(502, `Mistral Vibe: ${error?.message || error}`)
-        }
-      },
-    }),
+    loader: async (getAuth) => {
+      // A plugin update that moves VIBE_VERSION: fetch the new copy now.
+      upgradeOwnCopy()
+      return {
+        baseURL: BASE_URL,
+        apiKey: "mistral-vibe",
+        fetch: async (input, init = {}) => {
+          try {
+            return await handle(input, init, await keyOf(getAuth))
+          } catch (error) {
+            return jsonError(502, `Mistral Vibe: ${error?.message || error}`)
+          }
+        },
+      }
+    },
   },
   // The provider's name and package, as the plugin's registry row names
   // it; what the user set in their own config is kept.

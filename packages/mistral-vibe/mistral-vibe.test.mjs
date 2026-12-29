@@ -26,8 +26,8 @@ const plugin = await import("./index.mjs")
 const { Bridge, hooksToml } = await import("./relay.mjs")
 const { readUsage, budgetWindow } = await import("./usage.mjs")
 const { startSignIn, under } = await import("./signin.mjs")
-const { ensureVibeAcp, installVibeAcp, assetFor, noteVibeVersion, resolveVibeAcp } = await import("./install.mjs")
-const { findVibeAcp, dataDir, ownVibeAcpPath, vibeTooOld } = await import("./platform.mjs")
+const { ensureVibeAcp, installVibeAcp, assetFor, noteVibeVersion, resolveVibeAcp, olderOwnCopies, upgradeOwnCopy } = await import("./install.mjs")
+const { findVibeAcp, dataDir, ownVibeAcpPath, vibeTooOld, VIBE_VERSION } = await import("./platform.mjs")
 const { Writer, toolsOf, freshPrompt, hashMessages } = await import("./anthropic.mjs")
 
 const servers = []
@@ -1685,6 +1685,56 @@ test("an outdated vibe-acp on PATH is skipped for the plugin's own copy, and ins
   const fresh = await resolveVibeAcp({ env: freshEnv, home })
   expect(fresh.file).toBe(newExe)
   expect(fresh.version).toBe("3.2.3")
+})
+
+test("a plugin update that pins a newer vibe-acp installs it in the background and drops the older copies", async () => {
+  const root = fs.mkdtempSync(path.join(tmp, "upgrade-"))
+  const env = { PATH: "", VIBE_ACP_PATH: "", XDG_DATA_HOME: path.join(root, "xdg") }
+  const data = dataDir(env, root)
+  const own = ownVibeAcpPath(env, root)
+  const install = async ({ env: e, home: h }) => {
+    installs++
+    const dest = ownVibeAcpPath(e, h)
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, `#!/bin/sh\necho 'vibe-acp ${VIBE_VERSION}'\n`, { mode: 0o755 })
+    return dest
+  }
+  let installs = 0
+
+  // Nothing installed before: no background download for someone who never used it
+  expect(await upgradeOwnCopy({ env, home: root, install })).toBe(false)
+  expect(installs).toBe(0)
+
+  // An earlier version's copy, and things in the folder that aren't copies
+  for (const name of ["vibe-3.1.2", "vibe-3.2.0"]) {
+    fs.mkdirSync(path.join(data, name, "_internal"), { recursive: true })
+    fs.writeFileSync(path.join(data, name, "vibe-acp"), "#!/bin/sh\necho 'vibe-acp 3.2.0'\n", { mode: 0o755 })
+  }
+  fs.mkdirSync(path.join(data, "vibe-home"), { recursive: true })
+  fs.mkdirSync(path.join(data, "vibe-99.0.0"), { recursive: true })
+  expect(olderOwnCopies(env, root).map((d) => path.basename(d)).sort()).toEqual(["vibe-3.1.2", "vibe-3.2.0"])
+
+  // VIBE_ACP_PATH set: never swapped, nothing downloaded
+  expect(await upgradeOwnCopy({ env: { ...env, VIBE_ACP_PATH: path.join(data, "vibe-3.2.0", "vibe-acp") }, home: root, install })).toBe(false)
+  // A usable vibe-acp on PATH: it is used, nothing downloaded
+  const bin = path.join(root, "bin")
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, "vibe-acp"), "#!/bin/sh\necho 'vibe-acp 3.2.5'\n", { mode: 0o755 })
+  if (process.platform !== "win32") {
+    expect(await upgradeOwnCopy({ env: { ...env, PATH: bin }, home: root, install })).toBe(false)
+  }
+  expect(installs).toBe(0)
+
+  // Only the old own copy: installed once, however many loads ask at the same time
+  const done = await Promise.all([upgradeOwnCopy({ env, home: root, install }), upgradeOwnCopy({ env, home: root, install })])
+  expect(done).toEqual([true, true])
+  expect(installs).toBe(1)
+  expect(fs.existsSync(own)).toBe(true)
+  expect(fs.readdirSync(data).sort()).toEqual([`vibe-${VIBE_VERSION}`, "vibe-99.0.0", "vibe-home"].sort())
+
+  // Afterwards nothing older is left, so a load starts nothing
+  expect(await upgradeOwnCopy({ env, home: root, install })).toBe(false)
+  expect(installs).toBe(1)
 })
 
 test("an explicit VIBE_ACP_PATH that is too old is refused rather than silently swapped", async () => {
