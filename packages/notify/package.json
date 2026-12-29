@@ -1,10 +1,10 @@
 {
   "name": "@magpie-community/gateway-notify",
-  "version": "0.1.7",
-  "description": "A push to your phone or team chat when an agent's turn is done or an account is signed out: ntfy, Bark, Gotify, Server酱, Feishu, DingTalk, WeCom, Telegram or a webhook",
+  "version": "0.1.8",
+  "description": "A push to your phone or team chat when an agent's turn is done or an account is signed out: 21 channels including ntfy, Bark, Gotify, Server酱, Feishu, DingTalk, WeCom, Telegram, Slack, Discord, Pushover and SMTP",
   "type": "module",
   "files": ["notify.hooks.mjs", "turn.mjs", "channels.mjs", "page/*.html", "page/*.js", "page/*.css", "README.md"],
-  "keywords": ["magpie", "magpie-gateway", "magpie-hooks", "notification", "ntfy", "bark", "gotify", "feishu", "dingtalk", "telegram"],
+  "keywords": ["magpie", "magpie-gateway", "magpie-hooks", "notification", "ntfy", "bark", "gotify", "feishu", "dingtalk", "telegram", "slack", "discord", "pushover", "smtp"],
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/notify" },
   "magpie": {
