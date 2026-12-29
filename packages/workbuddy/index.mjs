@@ -121,7 +121,7 @@ const SITES = {
       dates: { "darwin-arm64": "2026-12-16T12:58:57.652Z", "darwin-x64": "2026-12-16T12:58:51.010Z", "win32-x64": "2026-12-16T13:08:03.995Z" },
     },
     // its Electron (Chrome 138.0.7204.251, Electron 37.10.3, as in 5.5.6
-    // and WorkBuddy AI 5.12.5) and the name Electron puts in its user
+    // and WorkBuddy AI 5.13.4) and the name Electron puts in its user
     // agent: productName WorkBuddy, which is its applicationName too, so
     // the token appears once (see checkinAgent)
     electron: { name: "WorkBuddy", chrome: "138.0.7204.251", version: "37.10.3" },
@@ -146,29 +146,29 @@ const SITES = {
     authID: "workbuddy-desktop-ai",
     platform: "workbuddy-ai",
     ai: true,
-    // WorkBuddy AI 5.12.5.46571376, its update feed's current build on
-    // 2026-12-19 for darwin-arm64, darwin-x64 and win32-x64-user alike
-    // (plugins#2732; 5.12.4.46031840 before, plugins#2312): the same CLI
-    // as 5.12.4's (@genie/agent-cli 2.181.0), its product.json
+    // WorkBuddy AI 5.13.4.47406245, its update feed's current build on
+    // 2026-12-29 for darwin-arm64, darwin-x64 and win32-x64-user alike
+    // (5.12.5.46571376 before, plugins#2732): the China build's CLI
+    // (@genie/agent-cli 2.185.0, 2.181.0 in 5.12.5), its product.json
     // applicationName workbuddy-ai, and the same Electron (37.10.3); its
     // desktop puts agentRuntime local-agent in the prompt meta as the
     // China build's does. Its version isn't read off this Mac's app, and
     // WORKBUDDY_AI_APP_VERSION / WORKBUDDY_AI_CLI_VERSION override it.
-    app: "5.12.5",
-    cli: "2.181.0",
+    app: "5.13.4",
+    cli: "2.185.0",
     appName: "workbuddy-ai",
     // the build the app version above is: cli/product.json's commit and
     // date in each installer the feed names (the date differs by
     // platform), which its CLI reports as commit and releaseDate (see
-    // buildOf). Read from the three 5.12.5 installers on 2026-12-19, each
+    // buildOf). Read from the three 5.13.4 installers on 2026-12-29, each
     // matching the feed's sha256.
     build: {
-      app: "5.12.5",
-      commit: "fa32a818e8923b79bf4e17240ef9391f9ed128cb",
-      dates: { "darwin-arm64": "2026-12-14T16:38:33.020Z", "darwin-x64": "2026-12-14T16:38:57.550Z", "win32-x64": "2026-12-14T16:40:20.316Z" },
+      app: "5.13.4",
+      commit: "82cc282b2b5e822760b39059de5cc49f834915c5",
+      dates: { "darwin-arm64": "2026-12-24T08:50:03.497Z", "darwin-x64": "2026-12-24T08:48:00.776Z", "win32-x64": "2026-12-24T08:45:50.150Z" },
     },
     // the Electron its desktop is (Chrome 138.0.7204.251, Electron
-    // 37.10.3 in both 5.12.5 binaries) and the name Electron puts in its
+    // 37.10.3 in both 5.13.4 binaries) and the name Electron puts in its
     // user agent: productName "WorkBuddy AI" with the space taken out
     // (see checkinAgent)
     electron: { name: "WorkBuddyAI", chrome: "138.0.7204.251", version: "37.10.3" },
@@ -187,8 +187,8 @@ const SITES = {
 // CLIENT_VERSIONS is the app and CLI version each build asks as, read
 // before anything is sent. WorkBuddy 5.13.2 (CLI 2.185.0) is the last one
 // the China build's update feed named (2026-12-20, plugins#2735);
-// WorkBuddy AI 5.12.5 (CLI 2.181.0) is the last one its update feed named
-// (2026-12-19). Each build's app is read off this Mac where one is
+// WorkBuddy AI 5.13.4 (CLI 2.185.0) is the last one its update feed named
+// (2026-12-29). Each build's app is read off this Mac where one is
 // installed (APP_BUNDLE, APP_BUNDLE_AI), so a newer WorkBuddy than this
 // plugin knows asks as the one installed (the AI build's too since
 // plugins#2776).
