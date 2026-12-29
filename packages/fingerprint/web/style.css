@@ -35,19 +35,22 @@ body,
 #root {
   min-height: 100%;
 }
+/* Put the theme on the viewport canvas. A zoomed WKWebView can paint the
+   body's background over only part of an embedded document. */
+html {
+  background-color: var(--bg);
+}
 body {
   display: block;
   height: auto;
   padding: 0;
   overflow: auto;
-  background: var(--bg);
   color: var(--fg);
   font: 13px/1.4 var(--font);
   -webkit-font-smoothing: antialiased;
 }
-html[data-magpie-wall],
-html[data-magpie-wall] > body {
-  background: transparent;
+html[data-magpie-wall] {
+  background-color: transparent;
 }
 button,
 input,

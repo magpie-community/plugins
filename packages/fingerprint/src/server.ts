@@ -70,9 +70,6 @@ export async function startServer(input: Options = {}) {
   let nextBankCheckAt = 0;
   let bankUpdate: BankUpdate = { state: 'idle' };
   let loadedVersion: string | undefined;
-  let models: Model[] = [],
-    accounts: Account[] = [],
-    catalogError = '';
   let closed = false,
     creatingJob = false;
   let modelCount: number | undefined;
@@ -185,21 +182,12 @@ export async function startServer(input: Options = {}) {
     );
     return { state: cached ? ('cached' as const) : ('missing' as const) };
   }
-  async function catalog() {
-    if (opt.demo) {
-      models = demoModels;
-      accounts = [];
-      return { models, accounts };
-    }
+  async function catalog(): Promise<{ models: Model[]; accounts: Account[]; error?: string }> {
+    if (opt.demo) return { models: demoModels, accounts: [] };
     try {
-      const result = await gateway.catalog();
-      models = result.models;
-      accounts = result.accounts;
-      catalogError = '';
-      return result;
+      return await gateway.catalog();
     } catch (e) {
-      catalogError = gateway.redact(e);
-      return { models: [], accounts: [] };
+      return { models: [], accounts: [], error: gateway.redact(e) };
     }
   }
   // The SDK talks only to this private, one-shot, job-bound transport. It is
@@ -544,11 +532,12 @@ export async function startServer(input: Options = {}) {
           if (api) {
             const path = url.pathname;
             if (path === '/api/bootstrap' && req.method === 'GET') {
-              const cat = await catalog();
+              const { models, accounts, error } = await catalog();
               response = json({
                 version: VERSION,
                 demo: opt.demo,
-                ...cat,
+                models,
+                accounts,
                 jobs: store.list(),
                 bank: bankInfo(),
                 bankStatus: await bankStatus(),
@@ -557,13 +546,14 @@ export async function startServer(input: Options = {}) {
                 autoCheckBank: opt.autoCheckBank,
                 gateway: {
                   url: opt.gateway,
-                  reachable: opt.demo || !catalogError,
-                  ...(catalogError ? { error: catalogError } : {}),
+                  reachable: error === undefined,
+                  ...(error === undefined ? {} : { error }),
                 },
               });
-            } else if (path === '/api/models' && req.method === 'GET')
-              response = json(await catalog());
-            else if (path === '/api/jobs' && req.method === 'GET') response = json(store.list());
+            } else if (path === '/api/models' && req.method === 'GET') {
+              const { models, accounts } = await catalog();
+              response = json({ models, accounts });
+            } else if (path === '/api/jobs' && req.method === 'GET') response = json(store.list());
             else if (path === '/api/jobs' && req.method === 'POST') {
               if (active.size || creatingJob)
                 return json({ error: 'A detection batch is already running.' }, 409, cors);
@@ -583,8 +573,9 @@ export async function startServer(input: Options = {}) {
                 const text = await boundedText(req, 16384);
                 const config = JSON.parse(text) as RunRequest;
                 const headers = requestHeaders(config.headers);
-                await catalog();
-                // Reject malformed targets before allowing any reference download.
+                const { models, accounts, error } = await catalog();
+                if (error !== undefined) return json({ error }, 503, cors);
+                // Validate targets against the fresh catalog before any reference download or sampling.
                 const job = createJob(config, models, '', accounts);
                 if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
                 await checkBankUpdate('run');
