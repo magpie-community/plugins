@@ -52,6 +52,7 @@ agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 
 - 提示词、工具插入消息与问答手写输入中前后为空白的内置斜杠命令名（`/goal`、`/plan`、`/learn` 等默认列表，不含 TUI 本地命令或自定义技能；0.1.86 起）会在 `/` 后插入词连接符（`U+2060`），防止底层 `agy` 将正文当成斜杠命令展开（同 `agy-cli` 的 `plugins#1294`），并在工具调用参数返回客户端时还原。
 - 发给 `agy` 的系统提示词与用户输入/工具结果/回放历史会经过与 `agy-cli` 一致的改写（`cloak.mjs`，0.1.89 起；plugins#1874），避免 Antigravity 对特定客户端开场白返回裸 429。
 - agy 的额度提示会让这一轮以 429 结束，agy 给出的恢复时间放在 `Retry-After` 里，流式或非流式的错误里也都带 `resets_in_seconds`（非流式自 0.1.94 起），magpie 会让这个账号的这个模型一直歇到恢复时间，不再是一小时。
+- agy 把提示原样拒收、画出 `Invalid prompt: … (editor contents)` 时，这一轮以 400 `invalid_request_error` 结束，不再重试（plugins#2250，类似 agy-cli 的 #2249），不会再等到超时或变成一个会去问别的账号的 502。如果它点名一张 agy 解不开的图片（如 `image: invalid image/jpeg payload`），这一轮里该类型唯一的那张图之后每次提示都会在原位置换成一行说明省略：再发一次请求就能不带它继续，或者把图片另存为 PNG 再发。
 - 需要 magpie 0.1.5538 或更新（`tui-helper` 及其工具服务器从 0.1.5217 起有；0.1.5537 让按档位区分的旧模型 id 继续可用，0.1.5538 在你刷新时读额度）；magpie 太旧时，带工具的请求会说明运行这个插件的 magpie 需要哪个版本（作为远程 magpie 使用时是服务器上的那个；Docker 镜像不会自己更新，插件却每小时更新）。Windows 尚未测试。
 - 在 macOS 和 Linux 上，magpie v0.1.6989 起给插件一个只含两个 helper 的小程序（`MAGPIE_HELPER_EXE`），agy-tui 0.1.102 起用它启动 `tui-helper`（它的工具服务器也随之用它）：每个 helper 比完整的 magpie 少约 3 MB 内存占用（footprint）、约 24 MB 常驻内存，启动指令数减半。magpie 较旧或在 Windows 上，仍用 `MAGPIE_EXE`，和以前一样。
 

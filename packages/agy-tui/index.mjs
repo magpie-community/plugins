@@ -1139,6 +1139,24 @@ export const RECENT_MEDIA = 3
 export const RECENT_MEDIA_BYTES = 4 * MB
 const EARLIER_MEDIA = (kind) => `[an earlier ${kind}, not attached again]`
 
+// The images agy said it can't decode (invalidPromptFailure), by the digest
+// of their bytes: each later prompt has a note in the place of one, as
+// agy-cli leaves them out (plugins#2249/#2250), so one bad image doesn't end
+// a conversation that goes on carrying it. 256 kept, the newest last.
+const undecodableImages = new Map()
+const UNDECODABLE_KEPT = 256
+const imageDigest = (data) => createHash("sha256").update(data).digest("hex")
+const UNDECODABLE_NOTE = (type) => `[An image (${type}) was here; agy could not decode it, so it was left out]`
+
+function rememberUndecodable(image) {
+  const key = imageDigest(image.data)
+  undecodableImages.delete(key)
+  undecodableImages.set(key, true)
+  while (undecodableImages.size > UNDECODABLE_KEPT) undecodableImages.delete(undecodableImages.keys().next().value)
+}
+
+const undecodable = (m) => kindOf(m.type) === "image" && undecodableImages.size > 0 && undecodableImages.has(imageDigest(m.data))
+
 // A Codex compaction's summary starts with this, Codex's own words
 // (codex-rs SUMMARY_PREFIX, and magpie's codexsummary.Prefix for the
 // compactions it answers)
@@ -1199,6 +1217,8 @@ export function earlierMedia(messages) {
         continue
       }
       if (!m) continue
+      // an image agy can't decode never takes a recent slot; partsOf leaves a note
+      if (undecodable(m)) continue
       if (kindOf(m.type) === "pdf") {
         skip.set(parts[j], "PDF")
         continue
@@ -1233,6 +1253,10 @@ function partsOf(content, media, { allowPdf = true } = {}) {
       const placeholder = `__MAGPIE_PDF_${media.pdfNonce}_${media.pdfs.length}__`
       media.pdfs.push({ ...m, placeholder })
       out.push(placeholder)
+      return
+    }
+    if (undecodable(m)) {
+      out.push(UNDECODABLE_NOTE(m.type))
       return
     }
     media.push(m)
@@ -2333,7 +2357,7 @@ const SURVEY_LINE = /^(?:How.s the CLI experience so far\?.*|(?:\[\d\]\s*[A-Za-z
 // survey left out.
 export function screenTail(screen, n = 8) {
   const lines = String(screen ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !l.includes(READY) && !SURVEY_LINE.test(l.trim()))
-  const warn = lines.findLastIndex((l) => l.trimStart().startsWith("⚠"))
+  const warn = lines.findLastIndex((l) => l.trimStart().startsWith("⚠") || INVALID_PROMPT_START.test(l.trim()))
   if (warn >= 0) {
     const out = []
     for (const l of lines.slice(warn)) {
@@ -2622,10 +2646,69 @@ export function eligibilityFailure(tail) {
     .replace('(agy: "Verification Required"', '(agy: "Eligibility Check"'))
 }
 
+// agy's TUI turns away a prompt it can't take as sent before any model
+// call, drawing "Invalid prompt: <what> (editor contents)" (the agy
+// binary's string; the same refusal agy-cli reads from ACP, plugins#2249).
+// #2250 is its sibling: the prompt's fault, the same on every account and
+// every model, so a 400 invalid_request_error no retry gets past, not a
+// wait that times out or a 502 magpie asks another account after.
+const INVALID_PROMPT_START = /^Invalid prompt: /
+const INVALID_PROMPT = /^Invalid prompt: (.+) \(editor contents\)$/
+const UNDECODABLE_IMAGE = /\b(?:prompt\[\d+\]: )?image: invalid (image\/[\w.+-]+) payload\b/
+
+// invalidPromptIn is what agy's "Invalid prompt: … (editor contents)" line
+// says, its wrapped lines joined, when only its prompt frame follows it
+// (never an answer after), else ""
+function invalidPromptIn(tail) {
+  const lines = String(tail ?? "").split("\n").map((l) => l.trim())
+  const at = lines.findLastIndex((l) => INVALID_PROMPT_START.test(l))
+  if (at < 0) return ""
+  let said = ""
+  let end = -1
+  for (let i = at; i < lines.length; i++) {
+    const l = lines[i]
+    if (i > at && (!l || /^─{3,}$/.test(l) || l === ">")) break
+    said = said ? `${said} ${l}` : l
+    const m = INVALID_PROMPT.exec(said)
+    if (m) {
+      end = i
+      said = m[1].trim()
+      break
+    }
+  }
+  if (end < 0) return ""
+  for (const l of lines.slice(end + 1)) {
+    if (l && !/^─{3,}$/.test(l) && l !== ">" && !l.includes(READY)) return ""
+  }
+  return said
+}
+
+// invalidPromptFailure is how the turn fails on that refusal. When it names
+// an image agy can't decode, the turn's one image of that type is
+// remembered by its digest so later prompts leave it out with a note in its
+// place, and the message says so. Its wording avoids magpie's gateway
+// retry words (no quota, limit, credit, model…), so no other account is
+// asked and the request is not tried again.
+function invalidPromptFailure(said, media) {
+  const named = UNDECODABLE_IMAGE.exec(said)
+  let image = null
+  if (named && Array.isArray(media)) {
+    const ofType = media.filter((m) => m?.type === named[1] && m.data)
+    if (ofType.length === 1) image = ofType[0]
+  }
+  if (image) rememberUndecodable(image)
+  const why = `agy turned this request away as sent (Invalid prompt: ${said}): ` + (image
+    ? `agy can't decode that ${named[1]} image, so sent again unchanged the request is turned away again: from the next request on, the image is left out, with a note in its place. Send the request again to go on without it, or send the image again saved another way (as a PNG, say)`
+    : "sent again unchanged it is turned away again: change what it names, or start a new conversation")
+  return Object.assign(failed(400, "invalid_request_error", why), { headers: { "x-should-retry": "false" }, noRetry: true })
+}
+
 // noticeFailure is how the turn fails when what agy drew last (screenTail)
 // is one of its ending notices alone, with agy's survey left out, or null.
-export function noticeFailure(tail) {
+export function noticeFailure(tail, media = null) {
   if (ELIGIBILITY_NOTICE.test(String(tail ?? "").trimStart().split("\n")[0].trim())) return eligibilityFailure(tail)
+  const invalid = invalidPromptIn(tail)
+  if (invalid) return invalidPromptFailure(invalid, media)
   const notice = noticeIn(tail)
   if (!notice.startsWith("⚠")) return null
   const said = notice.replace(/^⚠\s*/, "")
@@ -3931,7 +4014,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       try { for (const name of fs.readdirSync(brain)) before.add(name) } catch {}
       try { for (const name of fs.readdirSync(convsDir)) if (name.endsWith(".db")) convsBefore.add(name.slice(0, -3)) } catch {}
     }
-    const noticeKey = (tail) => noticeIn(tail) || (ELIGIBILITY_NOTICE.test(tail.trimStart().split("\n")[0].trim()) ? eligibilityText(tail) : "")
+    const noticeKey = (tail) => noticeIn(tail) || invalidPromptIn(tail) || (ELIGIBILITY_NOTICE.test(tail.trimStart().split("\n")[0].trim()) ? eligibilityText(tail) : "")
     let warnBefore = noticeKey(screenTail(screen))
     // how far agy's log reached before the message (and re-marked on replyAll):
     // what it logs past that is this step's (retryQuotaFailure / retryAbortFailure / logQuotaFailure)
@@ -4050,7 +4133,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       const tail = screenTail(screen)
       const key = noticeKey(tail)
       if (!key || key === warnBefore) return null
-      return noticeFailure(tail)
+      return noticeFailure(tail, media)
     }
     let batchStep = stepBase
     let previousCalls = []
@@ -4385,8 +4468,8 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
               return false
             }
             // agy's own ending notice (the account disabled, a quota, a
-            // content filter…): nothing more comes
-            if (newNotice() || noticeFailure(screenTail(screen))) return true
+            // content filter, an Invalid prompt…): nothing more comes
+            if (newNotice() || noticeFailure(screenTail(screen), media)) return true
             idleSince ||= Date.now()
             // agy declined at its prompt calls the model no more
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
@@ -4448,7 +4531,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         const needEnding = !found?.answer && !declined.length && !asked
         const stepLog = needEnding ? turnLog(home, ws, logsBefore, 256 * 1024, logMark) : ""
         const logText = needEnding ? turnLog(home, ws, logsBefore) : ""
-        const ending = needEnding && (ineligible() || newNotice() || noticeFailure(tail) || logQuotaFailure(tail, stepLog))
+        const ending = needEnding && (ineligible() || newNotice() || noticeFailure(tail, media) || logQuotaFailure(tail, stepLog))
         if (ending) throw signInKept(ending, `${logText}\n${tail}`, home)
         if (needEnding) throw new Failure(502, `agy answered nothing${tail ? `:\n${tail}` : ""}`)
         // the whole of it, read before the conversation goes
@@ -4932,6 +5015,10 @@ export function steerOf(replies, calls = [], offset = 0, budget = MCP_OUTPUT_BUD
       const type = SAME_TYPE[said] ?? said
       const data = Buffer.from(String(block.data ?? ""), "base64")
       if (!MEDIA_TYPES[type] || kindOf(type) !== "image" || !data.length || data.length > maxBytes(type)) return null
+      if (undecodable({ type, data })) {
+        content.push({ type: "text", text: UNDECODABLE_NOTE(type) })
+        continue
+      }
       media.push({ type, data })
       marks.push(mediaMark("image", offset + media.length))
       content.push({ type: "text", text: IMAGE_FOLLOWS })

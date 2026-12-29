@@ -2612,6 +2612,67 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(of("the model said: Individual quota reached")).toBeNull()
 })
 
+test("plugins#2250: agy's TUI Invalid prompt fails as a 400 invalid_request_error no retry gets past, without magpie's retry words", () => {
+  const line = "Invalid prompt: image: invalid image/jpeg payload: invalid or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence (editor contents)"
+  const retryWords = /quota|insufficient|balance|credit|billing|exceeded|rate.?limit|usage.?limit|limit.?reached|too many requests|overloaded|\bmodel\b/i
+  const error = noticeFailure(screenTail(onScreen(line)))
+  expect(error).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true, headers: { "x-should-retry": "false" } })
+  expect(error.message).toContain("Invalid prompt: image: invalid image/jpeg payload")
+  expect(error.message).toMatch(/turned this request away as sent[\s\S]*turned away again/)
+  expect(error.message).not.toMatch(retryWords)
+  // wrapped where a narrow terminal wraps it
+  const wrapped = line.replace(" invalid image/jpeg", "\ninvalid image/jpeg")
+  expect(noticeFailure(screenTail(onScreen(wrapped)))).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true })
+  // one that names no image is a 400 too, and says to change or start over
+  const other = noticeFailure(screenTail(onScreen("Invalid prompt: prompt[0]: resource file:///missing.txt: not found (editor contents)")))
+  expect(other).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true })
+  expect(other.message).toMatch(/change what it names, or start a new conversation/)
+  // not agy's ending: an answer after it, or words that aren't its line
+  expect(noticeFailure(screenTail(`> hi\n\n${line}\nand then the model went on`))).toBeNull()
+  expect(noticeFailure(screenTail("the model said: Invalid prompt: not agy's line (editor contents)"))).toBeNull()
+})
+
+test("plugins#2250: an image agy can't decode is left out of later turns with a note in its place", () => {
+  const line = "Invalid prompt: image: invalid image/jpeg payload: invalid or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence (editor contents)"
+  const note = "[An image (image/jpeg) was here; agy could not decode it, so it was left out]"
+  const jpeg = (tail) => Buffer.concat([Buffer.from("ffd8ffe1", "hex"), Buffer.from(tail)])
+  const bad = jpeg("a progressive JPEG agy can't decode (#2250)")
+  const good = jpeg("a sticker agy reads (#2250)")
+  const part = (data) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${data.toString("base64")}` } })
+  const turn = (data) => ({ role: "user", content: [{ type: "text", text: "what is this sticker" }, part(data)] })
+  const first = turnOf([turn(bad)])
+  expect(first.media).toHaveLength(1)
+  const refused = noticeFailure(screenTail(onScreen(line)), first.media)
+  expect(refused).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true })
+  expect(refused.message).toMatch(/agy can't decode that image\/jpeg image[\s\S]*left out, with a note in its place/)
+  // sent again, the image is a note where it was and nothing is attached
+  const again = turnOf([turn(bad)])
+  expect(again.media).toHaveLength(0)
+  expect(again.prompt).toBe(`what is this sticker\n${note}`)
+  // another image still goes, and the bad one in an earlier turn is a note too
+  const other = turnOf([turn(good)])
+  expect(other.media).toHaveLength(1)
+  expect(other.prompt).toBe("what is this sticker\n[Image 1]")
+  const chat = turnOf([turn(bad), { role: "assistant", content: "ok" }, turn(good)])
+  expect(chat.media.map((m) => m.type)).toEqual(["image/jpeg"])
+  expect(Buffer.compare(chat.media[0].data, good)).toBe(0)
+  expect(chat.prompt).toContain(note)
+  // with two images of the named type it doesn't guess which one
+  const bad2 = jpeg("another bad JPEG (#2250)")
+  const bad3 = jpeg("a third bad JPEG (#2250)")
+  const two = turnOf([{ role: "user", content: [part(bad2), part(bad3)] }])
+  expect(two.media).toHaveLength(2)
+  noticeFailure(screenTail(onScreen(line)), two.media)
+  expect(turnOf([{ role: "user", content: [part(bad2)] }]).media).toHaveLength(1)
+  expect(turnOf([{ role: "user", content: [part(bad3)] }]).media).toHaveLength(1)
+  // an image agy named no type for is not remembered either
+  const otherType = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("a PNG (#2250)")])
+  const pngTurn = { role: "user", content: [{ type: "text", text: "what is this sticker" }, { type: "image_url", image_url: { url: `data:image/png;base64,${otherType.toString("base64")}` } }] }
+  const one = turnOf([pngTurn])
+  noticeFailure(screenTail(onScreen(line)), one.media)
+  expect(turnOf([pngTurn]).media).toHaveLength(1)
+})
+
 test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn as a 429 with its reset; the model's words about a limit don't", () => {
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
   const error = of(LIMIT_SEEN)
@@ -3404,6 +3465,51 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }
+    }
+  }, 60_000)
+
+  // plugins#2250: agy's TUI refuses a prompt it can't take as sent before
+  // any model call, drawing "Invalid prompt: <what> (editor contents)".
+  // It was agy's unknown ending (a wait or 502), and magpie asked again.
+  test("plugins#2250: agy's Invalid prompt fails the turn as a 400 invalid_request_error no retry gets past, and an image agy can't decode is left out after", async () => {
+    const line = "Invalid prompt: image: invalid image/jpeg payload: invalid or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence (editor contents)"
+    const data = Buffer.concat([Buffer.from("ffd8ffe1", "hex"), Buffer.from("a progressive JPEG agy can't decode (#2250)")])
+    const jpeg = `data:image/jpeg;base64,${data.toString("base64")}`
+    const messages = [{ role: "user", content: [{ type: "text", text: "what is this sticker" }, { type: "image_url", image_url: { url: jpeg } }] }]
+    const retryWords = /quota|insufficient|balance|credit|billing|exceeded|rate.?limit|usage.?limit|limit.?reached|too many requests|overloaded|\bmodel\b/i
+    set("FAKE_TUI_NOTICE", line)
+    try {
+      clearRecords()
+      const res = await chatOn(resumes, messages)
+      expect(res.status).toBe(400)
+      expect(res.headers.get("x-should-retry")).toBe("false")
+      const { error } = await res.json()
+      expect(error.type).toBe("invalid_request_error")
+      expect(error.message).toContain("Invalid prompt: image: invalid image/jpeg payload")
+      expect(error.message).toMatch(/left out, with a note in its place/)
+      expect(error.message).not.toMatch(retryWords)
+      // one agy and one message typed: no retry
+      expect(fs.readFileSync(record + ".starts", "utf8").trim().split("\n").length).toBe(1)
+      // streamed, the same error as its last event, nothing of it sent as content
+      clearRecords()
+      const text = await (await chatOn(resumes, messages, true)).text()
+      const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+      expect(events.at(-1).error).toMatchObject({ type: "invalid_request_error", status: 400, noRetry: true })
+      expect(events.at(-1).error.message).not.toMatch(retryWords)
+      expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
+      expect(fs.readFileSync(record + ".starts", "utf8").trim().split("\n").length).toBe(1)
+      // sent again, now answering: the image is not attached, a note takes its place
+      delete process.env.FAKE_TUI_NOTICE
+      clearRecords()
+      const again = await chatOn(resumes, messages)
+      expect(again.status).toBe(200)
+      expect((await again.json()).choices[0].message.content).toBe("the fake's answer")
+      const sent = recorded(".turn")
+      expect(sent.media).toEqual([])
+      expect(sent.prompt).toContain("[An image (image/jpeg) was here; agy could not decode it, so it was left out]")
+      expect(sent.prompt).not.toContain("[Image 1]")
+    } finally {
+      delete process.env.FAKE_TUI_NOTICE
     }
   }, 60_000)
 
