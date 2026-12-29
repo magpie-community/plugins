@@ -16,6 +16,14 @@
 // Vibe pauses a program's time budget while it waits for an approval,
 // so a slow tool doesn't end it.
 //
+// What a request puts beside its tool results (text the user typed while
+// the tools ran, a system reminder, a hook's context, an image) is the
+// user's next message. ACP can't add a message to a running turn, and in
+// a tool result it would be part of the program's value (a JSON result
+// would read as a string), so it is prompted once the turn is over, in
+// the same session and response (Turn.finish). Lines that say nothing to
+// the model (a hook's bare success line, token counts) are left out.
+//
 // A request whose history Vibe has (the turn it answered, then the user's
 // new message) is prompted with the new message alone; any other starts
 // the conversation's session over, prompted with the whole conversation
@@ -50,7 +58,7 @@ import { fileURLToPath } from "node:url"
 import { randomBytes } from "node:crypto"
 import { AcpConnection, AcpError, spawnAcp } from "./acp.mjs"
 import {
-  Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, toolsOf, blocksOf,
+  Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, toolsOf, blocksOf, sideOf,
 } from "./anthropic.mjs"
 import { command, oldVibeError, vibeTooOld } from "./platform.mjs"
 import { processExists } from "./proc.mjs"
@@ -221,6 +229,20 @@ class Turn {
     // the session's totals when the turn began, what Vibe's own usage for
     // the turn (session/prompt's) is counted from
     this.base = { ...conv.billed }
+    // what the client sent beside its tool results (resume), not given to
+    // Vibe yet; the cache writes Vibe reported for the turn's prompts; and
+    // how the prompt before a follow-up ended, while nothing of the
+    // follow-up has gone to the client as a call (Turn.fail)
+    this.aside = []
+    this.written = 0
+    this.answered = null
+  }
+
+  // send prompts the turn's session; what Vibe answers ends the turn
+  send(prompt) {
+    const conn = this.conv.proc?.conn
+    if (!conn) return this.fail(new Error("vibe-acp went away"))
+    conn.request("session/prompt", { sessionId: this.sessionId, prompt }).then((r) => this.finish(r), (e) => this.fail(e))
   }
 
   emit(kind, ...args) {
@@ -333,6 +355,7 @@ class Turn {
     if (this.done) return
     const out = [...this.calls.entries()].filter(([, c]) => c.state === "seen")
     if (!out.length) return
+    this.answered = null
     for (const [id, call] of out) {
       call.state = "yielded"
       call.toolUseId = "toolu_" + hash(this.nonce + id).slice(0, 24)
@@ -365,6 +388,8 @@ class Turn {
   // for the next request's, not "wasn't run".
   resume(writer, messages, results) {
     this.messages = messages
+    const side = sideOf(messages.at(-1))
+    if (side) this.aside.push(side)
     const unsent = new Set(this.buffer.filter(([kind]) => kind === "toolUse").map(([, args]) => args[0]))
     this.attach(writer)
     for (const [id, call] of this.calls) {
@@ -386,22 +411,40 @@ class Turn {
   finish(result) {
     if (this.done) return
     const u = result?.usage
-    this.#end()
-    const reason = result?.stopReason === "max_tokens" ? "max_tokens" : result?.stopReason === "refusal" ? "refusal" : "end_turn"
-    // Vibe's usage is the whole turn's: what this turn's responses that
-    // ended with tool calls reported of it is taken off
+    // Vibe's usage is the prompt's: what this turn's responses that ended
+    // with tool calls reported of it is taken off
     const upTo = u && typeof u === "object"
       ? { input: this.base.input + count(u.inputTokens), output: this.base.output + count(u.outputTokens), cachedRead: this.base.cachedRead + count(u.cachedReadTokens) }
-      : this.conv.meter
-    this.emit("end", reason, { ...this.conv.bill(upTo), cachedWrite: count(u?.cachedWriteTokens) })
+      : { ...this.conv.meter }
+    this.written += count(u?.cachedWriteTokens)
+    const reason = result?.stopReason === "max_tokens" ? "max_tokens" : result?.stopReason === "refusal" ? "refusal" : "end_turn"
+    // what came beside the results is the user's next message: ACP can't
+    // add it to a running turn, so it is prompted once the turn is over,
+    // in the same session and response
+    if (this.aside.length) {
+      this.base = upTo
+      this.answered = reason
+      this.emit("split")
+      return this.send(nextPrompt(this.aside.splice(0)))
+    }
+    this.#end()
+    this.emit("end", reason, { ...this.conv.bill(upTo), cachedWrite: this.written })
     this.conv.turnEnded(this, true)
   }
 
   fail(error) {
     if (this.done) return
     this.#end()
-    const f = acpFailure(error)
-    this.emit("fail", f.status, f.message, { headers: f.headers, noRetry: f.noRetry })
+    if (this.answered) {
+      // a follow-up that failed before it called a tool: the turn it
+      // followed was answered, and ends as it did. The session isn't
+      // taken to hold the follow-up, so the next request's history, with
+      // what came beside the results, is given to Vibe again.
+      this.emit("end", this.answered, { ...this.conv.bill(this.base), cachedWrite: this.written })
+    } else {
+      const f = acpFailure(error)
+      this.emit("fail", f.status, f.message, { headers: f.headers, noRetry: f.noRetry })
+    }
     this.conv.turnEnded(this, false, error)
   }
 
@@ -1183,10 +1226,7 @@ export class Bridge {
       conv.turn = turn
       conv.marked(went)
       watch(turn, writer, signal)
-      conv.proc.conn.request("session/prompt", { sessionId: conv.sessionId, prompt }).then(
-        (r) => turn.finish(r),
-        (e) => turn.fail(e),
-      )
+      turn.send(prompt)
     } catch (error) {
       if (conv.turn === placeholder) conv.turn = null
       if (!(error instanceof AcpError) || !conv.sessionId) conv.kill()

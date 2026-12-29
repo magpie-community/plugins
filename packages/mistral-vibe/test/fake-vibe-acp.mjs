@@ -55,6 +55,14 @@
 // did (one set by VIBE_ACP_PATH that is older, or one whose catalog Mistral
 // filters for the account).
 //
+// As vibe-acp 3.2.0 does, a session/prompt for a session whose last
+// prompt has no answer yet is refused: _run_turn's "A turn is already
+// running" (vibe/app_server/session.py), which prompt() answers as an
+// internal error, -32603 (vibe/acp/agent.py).
+//
+// With VIBE_BRIDGE_STUB_TOOL_WRITE set, TOOL's answer reports that many
+// tokens written to the prompt cache.
+//
 // A model it doesn't have is refused as Vibe refuses it
 // (vibe/app_server/_config_write.py, raised to ACP as InvalidRequestError).
 import fs from "node:fs"
@@ -74,7 +82,11 @@ const log = (entry) => {
 }
 log({ kind: "start", env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(VIBE_|MISTRAL_)/.test(k) || /^(TMPDIR|TEMP|TMP)$/.test(k))), cwd: process.cwd() })
 
-const send = (m) => process.stdout.write(JSON.stringify(m) + "\n")
+const busy = new Map() // a prompt's request id → its session, until it is answered
+const send = (m) => {
+  if (m.id !== undefined && (m.result || m.error)) busy.delete(m.id)
+  process.stdout.write(JSON.stringify(m) + "\n")
+}
 let nextId = 1000
 const waiting = new Map()
 const ask = (method, params) => new Promise((resolve) => {
@@ -202,13 +214,13 @@ async function prompt(id, p) {
     _meta: { steps: 1, promptTokens: s.used.prompt, completionTokens: s.used.completion, cachedTokens: s.used.cached, totalTokens: s.used.prompt + s.used.completion } })
   // the turn's end, its usage what the totals grew by since it began
   // (vibe/acp/agent.py _usage)
-  const done = (call = [10, 3, 0]) => {
+  const done = (call = [10, 3, 0], write = 0) => {
     step(...call)
     meter()
     const inputTokens = s.used.prompt - start.prompt
     const outputTokens = s.used.completion - start.completion
     const cached = s.used.cached - start.cached
-    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}) } } })
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}), ...(write ? { cachedWriteTokens: write } : {}) } } })
   }
   s.cancel = null
   if (last.startsWith("SAY ")) {
@@ -308,7 +320,7 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: runId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULT: ${out}${r.result?.isError ? " (error)" : ""}` } })
-    return done([1100, 4, 1000])
+    return done([1100, 4, 1000], Number(process.env.VIBE_BRIDGE_STUB_TOOL_WRITE) || 0)
   }
   update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } })
   done()
@@ -398,6 +410,8 @@ async function handle(m) {
       return send({ jsonrpc: "2.0", id: m.id, result: {} })
     }
     case "session/prompt":
+      if ([...busy.values()].includes(p.sessionId)) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "A turn is already running" } })
+      busy.set(m.id, p.sessionId)
       return prompt(m.id, p)
     case "_rewind/to": {
       // a vibe-acp without the extension
