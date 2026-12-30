@@ -116,9 +116,21 @@
     return row
   }
 
+  function wxTopicIds(c) {
+    return String(c.topicIds ?? "").split(",").map(function (s) { return s.trim() }).filter(Boolean)
+      .map(function (s) { return /^\d+$/.test(s) ? Number(s) : NaN })
+      .filter(function (n) { return Number.isSafeInteger(n) && n > 0 })
+  }
   function missing(c) {
     var k = KINDS[c.type]
-    return !k || k.fields.some(function (f) { return f[3] && (c[f[0]] == null || String(c[f[0]]).trim() === "") })
+    if (!k) return true
+    if (k.fields.some(function (f) { return f[3] && (c[f[0]] == null || String(c[f[0]]).trim() === "") })) return true
+    if (c.type === "wxpusher") {
+      var raw = String(c.topicIds ?? "").split(",").map(function (s) { return s.trim() }).filter(Boolean)
+      var ids = wxTopicIds(c)
+      return String(c.uid ?? "").trim() === "" && !ids.length || raw.length > 5 || ids.length !== raw.length
+    }
+    return false
   }
 
   function channel(c, i) {

@@ -103,3 +103,14 @@ test("page: select fields (onebot messageType, smtp secure) save and restore the
   expect(mt.children.map((c) => c.value)).toEqual(["private", "group"])
   expect(mt.children.map((c) => c.selected)).toEqual([false, true])
 })
+
+test("page: WxPusher shows Incomplete when neither UID nor valid Topic IDs are set", async () => {
+  const warn = (p) => p.nodes(p.root).some((n) => n.textContent === "Incomplete, skipped")
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x" }] }))).toBe(true)
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x", topicIds: "abc" }] }))).toBe(true)
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x", topicIds: "0" }] }))).toBe(true)
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x", topicIds: "1,2,3,4,5,6" }] }))).toBe(true)
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x", uid: "U1" }] }))).toBe(false)
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x", topicIds: "1, 2" }] }))).toBe(false)
+  expect(warn(await page({ channels: [{ type: "wxpusher", appToken: "AT_x", off: true }] }))).toBe(false)
+})
