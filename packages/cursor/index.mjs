@@ -4286,12 +4286,13 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
           case 2: {
             // exec_server_message: the server asks the client to run something
             const sw = search ? step.searchWrite(m.data) : null
-            if (!sw) step.exec(m.data)
+            const ms = !sw && step.mcpState(m.data)
+            if (!sw && !ms) step.exec(m.data)
             const call = exec(m.data, tools, send, closeExec, seen.refused, false, sw)
             if (call) {
               said += call.args.length
               yield { tool: { index: calls++, ...call } }
-            } else if (!sw && !fields(m.data).some((e) => e.num === 10)) answered++
+            } else if (!sw && !ms && !fields(m.data).some((e) => e.num === 10)) answered++
             // every call made: the caller runs them
             if (stepDone()) handing = true
             break

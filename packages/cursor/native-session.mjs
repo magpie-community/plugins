@@ -831,6 +831,7 @@ export class StepCalls {
     this.partial = new Set() // calls the model is writing in this step
     this.mcp = new Set() // MCP calls announced by a partial or started update
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
+    this.sawMcpList = false // whether this Run announced get_mcp_tools_tool_call (44) updates
     this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
     this.webSearches = new Set() // web_search_tool_call (18) call_ids seen in this Run
     this.searchTerms = new Map() // web_search_tool_call (18) search_term by call_id seen in this Run
@@ -866,12 +867,15 @@ export class StepCalls {
       if (ws?.query) this.searchTerms.set(id, ws.query)
     }
     if (ws18 || kinds?.some((f) => f.num === 37)) this.searches.add(id)
-    if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
+    if (kinds?.some((f) => f.num === 44)) {
+      this.mcpList.add(id)
+      this.sawMcpList = true
+    }
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
     if (n !== 3) return false
     if (this.mcpList.has(id)) {
-      if (!this.partial.has(id) || this.completed44.has(id)) return false
+      if (this.completed44.has(id)) return false
       const before = this.completed
       this.completed44.add(id)
       return this.completed > before
@@ -954,6 +958,22 @@ export class StepCalls {
       return null
     }
   }
+  // mcpState reads an ExecServerMessage (2) carrying mcp_state_exec_args (36)
+  // in a Run that announces get_mcp_tools_tool_call (44) updates: one 44 call
+  // can trigger 0, 1 or multiple 36 queries, so 36 stays out of answered/execs
+  // and tool_call_completed (3) counts the 44 call once.
+  mcpState(data) {
+    if (!this.sawMcpList) return false
+    try {
+      const es = this.parse(data)
+      if (es.some((e) => e.num === 11 || e.num === 10)) return false
+      if (!es.some((e) => e.wire === 2 && e.num === 36)) return false
+      this.listedAfter = false
+      return true
+    } catch {
+      return false
+    }
+  }
   // exec notes an exec's args, whatever its kind: each kind keeps its
   // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3),
   // except mcp_state_exec_args (36), which is empty and paired by count with
@@ -998,7 +1018,7 @@ export class StepCalls {
   // Cursor's own still running, or one still to be sent
   get writing() {
     let n = 0
-    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
+    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id) || this.mcpList.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
     return n
   }
   // takeSearches returns how many web_search_tool_call (18) calls Cursor
@@ -2489,10 +2509,11 @@ class NativeSession {
               break
             case 2: {
               const sw = this.search ? this.stepCalls.searchWrite(m.data) : null
-              if (!sw) this.stepCalls.exec(m.data)
+              const ms = !sw && this.stepCalls.mcpState(m.data)
+              if (!sw && !ms) this.stepCalls.exec(m.data)
               const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true, sw)
               if (c) this.acceptCall(c)
-              else if (sw) { if (this.batchTimer) this.waitForBatch() }
+              else if (sw || ms) { if (this.batchTimer) this.waitForBatch() }
               // request_context is Cursor asking for the environment, not a call
               else if (!nativeFields(m.data).some((e) => e.num === 10)) this.answeredCall()
               break
