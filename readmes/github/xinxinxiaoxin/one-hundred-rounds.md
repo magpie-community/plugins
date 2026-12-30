@@ -97,7 +97,7 @@ The plugin builds the index and per-provider model lists under `ui/.round-guard-
 
 ## Validation
 
-Version 0.1.18 starts a new Pirten conversation with a single local handoff at either threshold. [Validation record](VALIDATION.md)
+Version 0.1.19 loads a compact, offline o200k_base vocabulary only when needed. The full gpt-tokenizer package is a development dependency for reference tests and rebuilding the vocabulary with `npm run build:tokens`. [Validation record](VALIDATION.md)
 
 ```sh
 npm install

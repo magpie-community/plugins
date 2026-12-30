@@ -79,7 +79,7 @@ magpie provider refresh trae-cn
 magpie plugin off github:Johorion/magpie-trae-auth && magpie plugin on github:Johorion/magpie-trae-auth
 ```
 
-> **关于图标**：本插件不设置 `magpie.icon`，运行时的插件行沿用 magpie 默认图标；`assets/icon.svg` 仅作为本 README 顶部的 LOGO。`assets/trae-icon.png` 是官方 Trae 应用图标，只写在 `registry-entry.json` 的 `icon` 字段里供插件目录（如 magpie-eggs）展示，不会改变 magpie 运行时的默认图标。
+> **关于图标**：`package.json` 的 `magpie.icon` 是官方 Trae 应用图标 `assets/trae-icon.png`（512×512）的 `data:image/png;base64` 形式，安装后 magpie 的插件行 / 供应商显示 Trae 图标；`registry-entry.json` 的 `icon` 指向同一个文件，供插件目录（如 magpie-eggs）展示，两处图标一致。`assets/icon.svg` 仅作为本 README 顶部的 LOGO。
 
 ## 登录
 
@@ -195,7 +195,9 @@ npm run probe    # 默认 dry-run；加 --live 才访问本机 magpie 的只读�
 
 ## 版本说明
 
-- **`0.2.93-nas.20261226-r2`（本版）**：从清单移除 `magpie.icon` 恢复 magpie 默认插件图标；运行时代码与 r1 相同。本版同时整理公开文档与元数据，补充第三方许可声明。
+- **`0.2.93-nas.20261230-r2`（本版）**：恢复 `magpie.icon`（`assets/trae-icon.png` 的 `data:image/png;base64`），安装后 magpie 插件行与供应商显示 Trae 图标，与 magpie-eggs 目录图标一致；运行时代码与 r1 相同（create_agent_task 通道与客户端工具回路）。
+- **`0.2.93-nas.20261230-r1`**：Trae CN 对话改走 `create_agent_task`（旧 v5 被 4011 `access_rejected [U002]` 拒绝后的主路径），客户端工具经 `ToolSearch` → `DeferExecuteTool` 回传为 OpenAI `tool_calls`，`Read` / `Glob` 归属与名字、参数别名对齐客户端声明。
+- **`0.2.93-nas.20261226-r2`**：从清单移除 `magpie.icon` 恢复 magpie 默认插件图标；运行时代码与 r1 相同。本版同时整理公开文档与元数据，补充第三方许可声明。
 - **`0.2.93-nas.20261226-r1`**：带 Trae CN 22 条公开模型表、回显归一、agent-v3 任务通道（含图片上传、按 `task.session_id` 计费）、v5 generate 第三通道（含 `ToolSearch`/`DeferExecuteTool` 内部加载器续跑）、4011 长拒绝识别、有限重试与流超时、`outlasts` 等额度修正；保留 0.2.71 的浏览器登录与抗风控请求头。
 - **明确不提供**：`auth.import` / `auth.same` 登录入口；企业 `auth_from=trae`；新登录 15/64 设备。`chatDevice()` 派生的 15 位 + 64 位 hex 只用于对话侧。
 - 详细逐版本记录见 [CHANGELOG.md](CHANGELOG.md)，来源与许可见 [NOTICE.md](NOTICE.md) / [PROVENANCE.md](PROVENANCE.md)。
@@ -207,9 +209,10 @@ npm run probe    # 默认 dry-run；加 --live 才访问本机 magpie 的只读�
 | `index.mjs` | 插件主体：钩子、登录、模型列表、对话转发、credits/outlasts、checkin、公开模型表、回显归一、抗风控 `ideHeaders` |
 | `agentv3.mjs` | Trae CN agent-v3 任务：请求体 AES-256-GCM 加密、图片上传、SSE 事件转 parts |
 | `agentv5.mjs` | Trae CN v5 generate 通道：明文请求体、工具 capabilities、SSE 事件与内部加载器续跑 |
+| `v5bridge.mjs` / `agent_template.json` | Trae CN `create_agent_task` 通道（v5 4011 兜底成为主路径）：AES-256-GCM 密封体、客户端工具回传（`ToolSearch` → `DeferExecuteTool` → OpenAI `tool_calls`）、`Read`/`Glob` 归属与名字/参数别名 |
 | `opencode.mjs` / `opencode2.mjs` | OpenCode 1.x / 2.x 入口 |
-| `assets/icon.svg` | README 顶部 LOGO 图（仅文档展示；运行时沿用 magpie 默认图标） |
-| `assets/trae-icon.png` | 官方 Trae 应用图标（512×512），仅用于 `registry-entry.json` 的目录展示，不写入 `magpie.icon` |
+| `assets/icon.svg` | README 顶部 LOGO 图（仅文档展示） |
+| `assets/trae-icon.png` | 官方 Trae 应用图标（512×512）：`magpie.icon`（data URI，安装后 magpie 插件行显示）与 `registry-entry.json` 的 `icon`（插件目录展示） |
 | `docs/protocol.md` | 端点、模型列表、错误码与 credits 规则 |
 | `scripts/` | `check.mjs`、`doctor.mjs`、`probe-live.mjs` |
 | `tests/` | 离线测试（公开表、上下文、回显、credits/outlasts、v5 通道、登录与请求头兼容回归） |

@@ -75,7 +75,7 @@ The device-token hook also covers fresh OAuth sign-in and refresh at the domesti
     </td>
     <td width="42%">
       <h3>Verified on macOS arm64 &amp; Ubuntu 24.04 x86_64</h3>
-      <p>Zero proprietary binaries are stored in this repository: macOS symlinks your locally installed <code>WorkBuddy.app</code>; standalone Linux <code>x86_64</code> fetches and SHA-256-verifies the official SDK directly from Tencent on your own machine.</p>
+      <p>Zero proprietary binaries are stored in this repository: macOS copies the locally installed domestic SDK to the shim directory; standalone Linux <code>x86_64</code> fetches and SHA-256-verifies the official SDK directly from Tencent on your own machine.</p>
       <p><strong>19-hour continuous DSH run via Magpie (4 CN accounts):</strong> <strong>1.02B tokens</strong> (98.5% KV Cache hit), <strong>3,314 / 3,334 <code>HTTP 200</code></strong> (99.4%), <strong>0</strong> <code>401</code> / <code>12153</code> sign-in drops, automatic rollover from 500 base credits into Extra credits, and overnight auto check-in (+100 credits/account) confirmed.</p>
     </td>
   </tr>
@@ -194,18 +194,27 @@ You can also paste this prompt into your coding agent and add your preferred rep
 Install wscffaa/magpie-workbuddy-turing in Magpie. Check the platform, Node.js 20+, and which Magpie instance will be changed.
 1. macOS uses WorkBuddy CN in /Applications/WorkBuddy.app and clang. WSL2 uses WorkBuddy CN and node.exe on the Windows host, with the checkout under /mnt/c. Standalone Linux x86_64 uses wine64, 7z, curl, unzip, and python3. Run bash install.sh on these platforms.
 2. Native Windows x64 uses WorkBuddy CN and x64 Node.js. Run install.ps1 and report any SDK or junction errors. On Linux arm64 or in a container, point WORKBUDDY_DEVICE_TOKEN_FILE at a read-only mount with an authorized SDK-issued token file of at most 64 KiB, then run bash install.sh from the provider checkout.
-3. Disable the stock @magpie-community/opencode-workbuddy-auth plugin in the same Magpie instance.
+3. Disable @magpie-community/opencode-workbuddy-auth and magpie-workbuddy-plus in that Magpie instance. Sign out inside WorkBuddy.app for accounts used in Magpie. Preview with npm run configure-magpie -- --dry-run and apply with npm run configure-magpie after quitting Magpie.
 4. Run npm test and npm run test:live. Report the pass status and timings. Keep account and device tokens out of the output.
 ```
 
 ## Recommended Magpie Settings
 
-> [!WARNING]
-> Keep each domestic WorkBuddy account signed in at **Magpie only**. Signing into the same account simultaneously in official `WorkBuddy.app`, DeepSeek Harness, or `magpie-workbuddy-plus` CN tasks triggers single-use refresh-token collisions (`12153`).
+From the provider checkout, preview the changes, quit Magpie, then apply them.
 
-- **Lower billing poll frequency:** set Magpie's usage refresh interval to `30` minutes (`trayUsageEvery=30`).
-- **Ordered overflow & gentle RPM cap:** use `routing=order` (or `rotate`), `maxSessions=2`, `maxRPM=5` (`noQueue=false`), and keep routing group `stays=auto` to retain ~97% KV Cache credit savings.
-- **Pause throttled or expired accounts:** temporarily exclude `429`-throttled or signed-out accounts via `magpie provider pool workbuddy --accounts <active_accounts>` until reset.
+```sh
+npm run configure-magpie -- --dry-run
+npm run configure-magpie
+```
+
+The command keeps usage polls at least 30 minutes apart and enables domestic check-in. Domestic accounts use ordered routing with two concurrent sessions and four requests per minute for zero or one account, or five for two or more. Use `--profile single` or `--profile pool` to choose explicitly. The [configuration examples](examples/magpie/) show every field, optional international fallback, and how local backups work.
+
+> [!WARNING]
+> Installing through Magpie's Plugins UI still requires a working shim or a device-token file. Run `npm run setup-shim` from the checkout (or run the platform installer) and verify with `npm run test:live`. With no usable token, eligible domestic requests stop before sending. Chat and speech return `503 turing_token_unavailable` and keep the saved sign-in.
+
+- **Use one client per account.** Disable `@magpie-community/opencode-workbuddy-auth` and `magpie-workbuddy-plus` in Magpie. Sign out inside `WorkBuddy.app` for accounts you use in Magpie so the clients cannot spend the same single-use refresh token.
+- **macOS.** Setup copies the verified domestic SDK (about 2 MB) into the local shim directory. After sign-out, the app can stay closed. Removing it later leaves the shim usable.
+- **Long-running Linux pools.** Wine uses a virtualized fingerprint and can produce a roughly 1,070-character token. If an authorized Mac or Windows producer can keep tokens current, mount its native SDK output (often around 1,180 characters) read-only via `WORKBUDDY_DEVICE_TOKEN_FILE` to keep the producer environment stable across Linux restarts. Token lengths vary and do not predict acceptance.
 
 ## FAQ
 
@@ -214,18 +223,19 @@ Install wscffaa/magpie-workbuddy-turing in Magpie. Check the platform, Node.js 2
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | enabled | Set `0` / `false` / `off` to disable `X-Device-Token` attachment temporarily |
+| `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | enabled | Set `0` / `false` / `off` to disable device-token attachment temporarily |
+| `MAGPIE_WORKBUDDY_FAIL_OPEN` | unset | Set `1` / `true` / `yes` / `on` to send even when token acquisition fails |
 | `WORKBUDDY_APP_PATH` | `/Applications/WorkBuddy.app` on macOS, auto-detected on Windows | WorkBuddy CN installation root, e.g. `%LOCALAPPDATA%\Programs\WorkBuddy` |
 | `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` on macOS / Linux, `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` on Windows | Dedicated shim directory for setup, runtime and removal |
 | `WORKBUDDY_DEVICE_TOKEN_FILE` | unset | Takes precedence over all SDK settings at runtime. External token file path for Linux `arm64` or containers (accepts bare `v3:...` or `{"token":"v3:..."}` JSON, up to 64 KiB) |
 | `WORKBUDDY_WINE_BIN` | auto-detect | Custom `wine64` binary path on standalone Linux `x86_64` |
-| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | SDK or shim directory at runtime, taking precedence over `WORKBUDDY_SDK_PATH` |
+| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | SDK or shim directory at runtime, taking precedence over `WORKBUDDY_SDK_PATH`. On macOS, a shim requires `cfpump.node`. A raw SDK override requires a domestic variant marker. |
 | `WORKBUDDY_SDK_PATH` | unset | Unpacked Windows `turing-sdk` directory, taking precedence over the default shim |
 | `WORKBUDDY_NODE_BIN` | auto-detect | Explicit Node.js binary path on macOS / Windows |
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | Client version passed to `sdk.configure()` |
 
 - **Does this touch `workbuddy-ai` (international)?** No. `site.ai === true` and API-key sessions return before any device-token call, verified by unit tests.
-- **Which OAuth requests get the token?** The CN gateway handles `/v2/plugin/auth/state` and `/v2/plugin/auth/token` before the account is known. `/v2/plugin/login/account` and `/v2/plugin/auth/token/refresh` skip attachment for known enterprise and iOA accounts. `/v2/plugin/accounts` keeps its original headers. If the SDK is missing, the original request proceeds.
+- **Which OAuth requests get the token?** The CN gateway handles `/v2/plugin/auth/state` and `/v2/plugin/auth/token` before the account is known. Account lookup, refresh, usage, model discovery, speech and chat use the device token for personal CN accounts. Known enterprise accounts, enterprise endpoints and iOA accounts use their existing authentication. `/v2/plugin/accounts` keeps its original headers. If an eligible request has no usable device token, it stops locally by default.
 - **`token-file-invalid-size`?** Check that the mounted file is regular and contains 1 to 65,536 bytes. Count the JSON envelope and whitespace in the file size.
 - **Custom Windows shim directory?** Set `WORKBUDDY_TURING_SHIM_DIR` to an absolute local path and use the same setting during setup, Magpie startup and removal. Start with an empty directory. Setup refuses to overwrite unrecognized nonempty directories.
 - **Windows SDK variant check failed?** Check `turing-sdk-variant.json` at the SDK root and under `build\Release`. Each file present must be valid JSON and specify `"variant": "domestic"`.

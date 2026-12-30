@@ -72,10 +72,11 @@ magpie plugin add https://github.com/RunCodes/magpie-share \
 
 ### 3. 登录
 
-打开 magpie → 插件 → magpie-share → 点击 **登录** → 输入用户名和密码。
+打开 magpie → 插件 → magpie-share → 点击 **登录平台**
 
-- 首次登录：自动注册账号
-- 之后重启：自动用 token 连接，无需再次输入密码
+- 输入手机号，点击「获取验证码」，输入短信验证码完成登录
+- 没有账号：点「注册一个」，同样输入手机号和验证码，注册成功后自动登录并接入中继
+- 之后重启：自动用 token 连接，无需再次输入验证码
 
 ### 4. 配置消费者（云服务器上的 magpie）
 
@@ -110,19 +111,27 @@ magpie plugin add https://github.com/RunCodes/magpie-share \
 
 ## relay API
 
+账号是 11 位大陆手机号，登录/注册都要短信验证码（验证码由 newapi 平台的短信服务发送，中继通过内部接口申请和校验）。
+
 ```bash
-# 注册
+# 发送验证码（purpose: register 或 login）
+curl -X POST http://服务器:8444/api/sms/send-code \
+  -H "content-type: application/json" \
+  -d '{"phone":"13800138000","purpose":"register"}'
+# 返回 {"ok":true,"challengeId":123,"expiresAtMs":...,"resendAvailableAtMs":...}
+
+# 注册（返回 token 和端口）
 curl -X POST http://服务器:8444/api/register \
   -H "content-type: application/json" \
-  -d '{"username":"myuser","password":"mypass"}'
+  -d '{"phone":"13800138000","code":"123456","challengeId":123}'
 
-# 登录
+# 登录（每次登录会轮换 token）
 curl -X POST http://服务器:8444/api/login \
   -H "content-type: application/json" \
-  -d '{"username":"myuser","password":"mypass"}'
+  -d '{"phone":"13800138000","code":"123456","challengeId":124}'
 ```
 
-返回 `{"token":"xxx","port":9001}`。
+返回 `{"ok":true,"token":"xxx","port":9001}`。
 
 ## 自建 relay
 
@@ -133,8 +142,10 @@ relay 代码在 `relay.js`，配置通过环境变量：
 | RELAY_WS_PORT | 8443 | WebSocket 端口 |
 | RELAY_API_PORT | 8444 | 注册/登录 API 端口 |
 | RELAY_USERS_FILE | users.json | 用户数据文件 |
+| MAGPIE_PLATFORM_URL | http://127.0.0.1:3000 | newapi 平台地址（发送/校验短信验证码） |
+| MAGPIE_SHARE_INTERNAL_SECRET | config.json 的 internalSecret | 与 newapi 平台共享的内部接口密钥 |
 
-用户数据保存在 `users.json`，密码用 scrypt 哈希。
+用户数据保存在 `users.json`；手机号注册的账号没有密码字段，老账号保留密码哈希。
 
 ## 常见问题
 

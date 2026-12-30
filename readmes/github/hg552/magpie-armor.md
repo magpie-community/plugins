@@ -1,10 +1,14 @@
+<p align="center">
+  <a href="https://t.me/+S6yUJOk3lYNkODk0"><strong>Telegram 群组：https://t.me/+S6yUJOk3lYNkODk0</strong></a>
+</p>
+
 # Armor（装甲）
 
 Armor 是 Magpie 的模型插件：把已有模型暴露为 `armor/` 模型，提供 GPT 单轮破甲链路、Claude 路由、模型回退、请求监控和页面设置。**它不提供模型账号或额度。**
 
 默认本地网关的 API Key 可以随便填，例如 `123`；真实模型密钥填在 Magpie 的模型提供商里。
 
-[下载最新版](https://github.com/hg552/magpie-armor/releases/latest) · [反馈问题](https://github.com/hg552/magpie-armor/issues)
+[下载最新版](https://github.com/hg552/magpie-armor/releases/latest) · [TG 群](https://t.me/+S6yUJOk3lYNkODk0) · [反馈问题](https://github.com/hg552/magpie-armor/issues)
 
 ## 0.3.57 更新重点
 

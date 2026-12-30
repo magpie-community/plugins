@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-在 Trae CN 的本地任务中使用 Magpie 模型和路由组，查看请求用量。0.5.5 支持在指定的 Windows 3.4.38、3.4.42、3.4.44 和 3.4.45 构建上更新已有托管模型。默认手动管理，首次添加仍需在 Trae 中完成。
+在 Trae CN 的本地任务中使用 Magpie 模型和路由组，查看请求用量。0.5.6 支持在指定的 Windows 3.4.38、3.4.42、3.4.44 和 3.4.45 构建上更新已有托管模型。默认手动管理，首次添加仍需在 Trae 中完成。
 
 本项目基于 [`lmy414/magpie-agent-trae`](https://github.com/lmy414/magpie-agent-trae) v0.4.1（commit `52c9f5b`）修改。用量统计、会话归因、诊断命令、版本适配和文档改动由本项目维护；原项目作者、贡献者和第三方说明见 [`NOTICE.md`](NOTICE.md)。
 
@@ -44,7 +44,11 @@ macOS 标准安装为 `/Applications/Trae CN.app` 或 `~/Applications/Trae CN.ap
 magpie plugin add "github:zjz1/magpie-agent-trae"
 ```
 
-也可以从发布页面下载当前版本的 `magpie-agent-trae-<version>.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .`。[发布页](https://github.com/zjz1/magpie-agent-trae/releases)
+从 0.5.6 起，Git 导出包与 npm 运行包使用相同的文件清单。完整克隆仍包含开发文件。本地路径与 GitHub 是不同的安装来源；要让插件市场识别安装，请使用上面的 GitHub 地址，不要同时注册两份。
+
+如果 Magpie 校验时列出了 `.github/workflows/ci.yml`、`scripts/magpie-acceptance.mjs` 或 `test/`，说明被检查的目录包含开发文件。CI 会下载并校验 Magpie 测试程序，验收脚本和桥接测试会请求本地测试服务。它们不属于插件运行所需的文件。
+
+要只安装运行包，从[发布页](https://github.com/zjz1/magpie-agent-trae/releases)下载 `magpie-agent-trae-<version>.tgz` 和 `SHA256SUMS.txt`，核对 SHA-256 后解压到单独的长期目录，在其中的 `package` 目录运行 `magpie plugin add .`。请保留该目录；本地路径安装需要手动升级。若提示涉及其他文件，请先核对具体行为。
 
 上面的 GitHub 安装命令不带 `#tag`，会跟随仓库默认分支。`#vX.Y.Z` 这类固定 tag 适合需要精确复现的安装，但会一直停留在该 tag，即使仓库已有新提交也不会发现更新。GitHub 插件默认不会静默自动更新；如希望 Magpie 自行更新，可运行：
 

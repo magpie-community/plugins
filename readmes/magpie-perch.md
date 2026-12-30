@@ -19,6 +19,10 @@
     <img src="https://img.shields.io/badge/UI-MyGo%20(no%20WebView)-34e094?style=flat-square" alt="MyGo" />
     <img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License" />
   </p>
+
+  <p>
+    <a href="https://shirolin.github.io/magpie-perch/"><img src="docs/promo/og-image.jpg" width="960" alt="栖木 · Magpie Perch — 静栖枝头，毫厘尽揽" /></a>
+  </p>
 </div>
 
 ---

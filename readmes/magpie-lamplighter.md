@@ -98,6 +98,8 @@ Lamplighter 原先是 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI
 
 请求经 Magpie 网关发送，并锁定到这个账号，网关不会改用其他账号；Claude 的请求在 Magpie 中经过 Claude Code 转发，带有 Claude Code 的系统提示词，输入 token 比直接请求多。自动点火遇到临时错误时先重试，多次失败或遇到限流、模型不可用等错误时暂停到下一个点火时刻，一段连续失败只在第一次暂停时推送通知，成功后重新计；重试和暂停只按时间结束或在点火成功后结束，不因读到的额度提前结束；凭证失效或账号停用时暂停，在 Magpie 中重新登录或“立即点火”成功后恢复。“立即点火”失败只显示错误。规则见[点火](./docs/architecture.md#点火)。
 
+同时启用 Antigravity 的 Gemini 和 Claude / GPT 两个额度组时，请留空通用模型或[按组指定模型](./docs/configuration.md#服务)。模型不属于目标额度组时，插件不会发出点火请求。账号解封后，点“立即点火”并成功即可清除停用标记，仅刷新额度不会清除。
+
 ### 与 Magpie 预热的冲突
 
 Magpie 自带的预热（内置插件“预热与签到”）也会在窗口重置后或设定的时间点发送请求，开启 Codex 和 Claude 的 5 小时窗口。它与 Lamplighter 的自动点火同时开启会重复点火。Lamplighter 开启点火、Magpie 也为同一账号开启了 5 小时窗口的预热时，页面顶部列出这些账号；请在 Magpie 中关闭它们的预热。只在 7 天窗口重置时预热的设置不冲突。
@@ -189,6 +191,8 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 ## Webhook
 
 除了 Bark，还可以配置一个 webhook，把通知发到飞书、ntfy、钉钉、Telegram 等服务或者自己的程序。在“设置”视图的“通知渠道”中，把下表的 `url` 填入“Webhook 地址”，`body` 填入“请求体”，`success_json` 填入“成功条件（可选）”。配置项、不写请求体时发送的 JSON 和占位符的转义规则见[配置文档](./docs/configuration.md#webhook)。
+
+使用表单或纯文本请求体时，插件不显示响应正文，以免泄露服务端回显的密钥。仍可用 `success_json` 检查是否推送成功。
 
 地址、请求头和请求体中可以使用占位符：
 

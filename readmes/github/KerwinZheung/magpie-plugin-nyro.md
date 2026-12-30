@@ -8,7 +8,7 @@ magpie provider 插件，对接 [NyroAPI（sapi.nyro.lol）](https://sapi.nyro.l
 - **只用已有 key，绝不新建**：登录时拉取账号下所有 key，逐个真探 `/v1/models`，把能用的 key 全部复用。**不会创建任何 key**；账号下没有可用 key 时会提示你先去面板建一个。
 - **key 名称作别名**：模型名显示成 `Nyro-<key名称>-<实际模型>`，例如 `Nyro-主力-gpt-4o`、`Nyro-公益-gpt-5.6`。同名模型在不同 key 下各自独立展示，靠别名区分。
 - **按 key 路由**：模型 id 内部带 `-k<keyId>` 标记，请求时 `loader` 自动剥离标记成真实模型名，并切换到对应 key。
-- **每日签到**：签到页 `/custom/sub2api-ext-checkin`，实际接口 `GET/POST /checkin/api/checkin`，用面板 JWT。已接入 magpie `auth.checkin`，开启自动签到后每个北京时间日自动签到。
+- **每日签到**：签到页 `/custom/sub2api-ext-checkin`，实际接口 `GET/POST /checkin/api/checkin`，用面板 JWT。已接入 magpie `auth.checkin`，开启自动签到后每个北京时间日自动签到。遇到 Cloudflare 验证时会报告为需要人工处理，并指向官网验证页；不会伪装真人或自动重放验证请求。
 - **余额显示**：读 `/auth/me` 的余额与并发上限。
 
 ## 上下文窗口

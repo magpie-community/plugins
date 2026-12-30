@@ -19,6 +19,7 @@
 - **纯本机运行**：服务作为 Magpie 自带 Bun 插件宿主进程内的回环 HTTP 服务运行，只监听 `127.0.0.1`，不向外部网络发送任何价格或用量数据。
 - **GitHub 仓库直接安装**：无需安装 Node/Bun，也无需发布到 npm；仓库保留 `"private": true` 以防误发布。
 - **无额外权限申请**：`magpie.permissions` 为空；价格快照和用量日志由插件自己的本地服务只读汇总。
+- **缺失价补全与来源图标（v1.4.0）**：渠道无生效 `price` 时按「已核实 `list` → 官方标准 API 标价 → 精确匹配 OpenRouter 参考价 → 未知」离线补价，公开报价冲突保持未知；输入/输出金额右侧小 `i` 图标悬停显示一行实际取价来源（综合成本列无图标）。参考价不等于实际扣款，详见下文核验说明。
 
 > 仓库卡片与详情页由作者提供，Magpie 未对其进行官方审核（与所有 GitHub `magpie-plugin` topic 插件一致）。安装前请自行审阅源码。
 
@@ -27,6 +28,8 @@
 **Model Prices** adds a native page to Magpie's sidebar Plugins group. It displays effective cached-read / uncached-input and uncached-output rates from Magpie's local runtime snapshot, cross-checks live `/v1/models` visibility on the local loopback gateway, and estimates a composite cost per 1M total tokens weighted by your own rolling 7-day token distribution (cache read, uncached input, output).
 
 It never edits models, routes, accounts, prices, or Magpie settings; never contacts model vendors; and never sends data off the machine. It runs inside Magpie's own Bun plugin host on `127.0.0.1` only and uses Magpie's tokenized reverse proxy (`magpie.service`) automatically under `magpie web`.
+
+**v1.4.0 — Verified price fallback and one-line source icon:** When a channel has no effective `price`, missing rates can be filled offline from a verified `list` quote, the vendor's official standard API list price, or an exact-match OpenRouter reference price (in that order); conflicting or unverified quotes stay unknown and are never treated as free. Only the small circular `i` icon to the right of input/output amounts shows a one-line actual source on hover; amounts and cells have no tooltip, and the composite-cost column keeps its amount, sort, and right alignment without any icon. The bundled catalog was verified offline on **2026-12-30**; reference prices are **not** a guarantee of what your channel bills you.
 
 ---
 
@@ -69,7 +72,7 @@ magpie plugin rm magpie-model-prices       # 卸载
 
 ## 界面截图（全部为合成示例数据）
 
-以下截图由 `scripts/capture-screenshots.mjs` 在隔离的本地临时服务上生成，所有模型名、供应商名、价格、汇率、分组和用量比例均为**虚构演示数据**，不来自任何真实账号或使用记录。
+以下截图由 `scripts/capture-screenshots.mjs` 在隔离的本地临时服务与无头 Chrome 临时配置上生成（v1.4.0），所有模型名、供应商名、价格、汇率、分组和用量比例均为**虚构演示数据**，不来自任何真实账号或使用记录。右图同时展示了悬停输入价右侧 `i` 图标时出现的一行来源提示，以及无图标的综合成本列。
 
 | 默认视图：已启用模型 · 人民币 · 浅色主题 | 全部模型 · 综合成本降序 · 美元 · 深色主题 |
 | --- | --- |
@@ -83,13 +86,53 @@ magpie plugin rm magpie-model-prices       # 卸载
 | --- | --- |
 | **模型范围** | 默认选中「已启用模型」：`m.on === true` 且所属渠道未停用（`provider.off !== true`）。一键切换「全部模型价格」查看快照中的全部模型。 |
 | **固定 6 列** | 模型（名称、`渠道/模型` ID、上下文长度与路由组标签）/ 供应商 / 启用状态 / 输入价格 / 输出价格 / 综合成本。 |
-| **输入价格** | 显示 `缓存读取 / 普通输入`（如 `¥0.64 / ¥3.20`）。点击表头按**普通输入（未缓存）原始单价**排序；缺失侧显示不带符号的 `—`。 |
-| **输出价格** | 显示 `缓存输出 / 普通输出`（如 `— / ¥16.00`）。Magpie 的 `price` 结构目前**没有独立的缓存输出单价字段**，因此未显式提供 `cache_output` 时显示 `—`，**绝不拿缓存写入费 `cache_write` 冒充缓存输出价**。点击表头按普通输出单价排序。 |
+| **输入价格** | 显示 `缓存读取 / 普通输入`（如 `¥0.64 / ¥3.20`），右侧带小 `i` 来源图标。点击表头按**普通输入（未缓存）原始单价**排序；缺失侧显示不带符号的 `—`。金额、整格均无悬停提示。 |
+| **输出价格** | 显示 `缓存输出 / 普通输出`（如 `— / ¥16.00`），右侧带小 `i` 来源图标。Magpie 的 `price` 结构目前**没有独立的缓存输出单价字段**，因此未显式提供 `cache_output` 时显示 `—`，**绝不拿缓存写入费 `cache_write` 冒充缓存输出价**。点击表头按普通输出单价排序；金额、整格均无悬停提示。 |
 | **精度与排序** | 所有展示金额带当前币种符号并保留 **2 位小数**（`toFixed(2)`）；排序比较**未舍入原始数值**；免费模型按 `0` 参与排序；未知价 / 报价不足的模型在升序和降序中**永远排在最后**。 |
-| **综合成本列** | 按每 1M 总 token 估算并支持升/降序（`aria-sort` 同步），权重来自最近 7 天真实用量而非手填比例。 |
+| **综合成本列** | **无来源图标、无悬停提示**；保留金额、按每 1M 总 token 估算与升/降序（`aria-sort` 同步、未舍入原值排序、未知置后）以及右对齐，权重来自最近 7 天真实用量而非手填比例。 |
 | **搜索与筛选** | 按名称 / ID 不区分大小写搜索、按供应商下拉筛选、按启用状态筛选（全部 / 已启用 / 未启用 / 网关直接列出），以及一键「重置筛选」全部保留。 |
 | **币种与汇率** | 首次加载默认按 `settings.json` 的 `currency` 对齐：为 `cny` 时显示 `¥` 人民币，否则显示 `$` 美元；按钮可随时手动切换。`cny` 使用 `fxrate.json` 的 USD→CNY 汇率换算，若汇率缺失或无效则自动回退 USD 并在横幅说明。 |
 | **自动刷新** | 默认每 30 秒自动刷新一次（可取消勾选），手动点「刷新数据」绕过 1.5 秒服务端短缓存立即重读。 |
+| **主题同步与卡片边框** | `page/theme.js` 在样式表前同步首屏主题，并通过宿主桥 `theme` / `hello` RPC 与 `theme` 推送实时跟随 Magpie 深浅色切换；401 密钥自愈重载后也会重新查询宿主主题，不受陈旧 URL `?theme=` 影响。近 7 天比例卡片四边统一为 1px 细边框，无左侧色条。 |
+
+---
+
+## 缺失价格补全、来源图标与离线核验（v1.4.0）
+
+### 取价来源优先级
+
+只在模型没有生效渠道价且未被 Magpie 判为免费时进入补价流程，严格按以下顺序离线解析（运行时**不联网查询价格**）：
+
+1. **Magpie 有效渠道 `price` / 免费判定**：永远优先，外部参考价绝不覆盖本机渠道 `price`、`free=true` 或 `rate=0` 等既有免费语义。渠道未报价的 `cache_read` 仍如实为缺失，不猜 `0`。
+2. **已核实的本机目录参考价 `list`**：仅当模型在离线核验表中有已核实公开报价，且 `list` 的基准档输入/输出/缓存读取单价与阶梯数组（若存在）同官方标准 API 标价或精确匹配 OpenRouter 参考价一致时才采用。若 `list` 与已核实公开报价不一致，直接判为冲突并保持**未知**，不再向下借用其它报价。
+3. **官方标准 API 标价（USD / 1M tokens）**：无 `list` 时优先采用离线核验表中的厂商官方标准标价。
+4. **精确匹配的 OpenRouter 参考价（USD / 1M tokens）**：仅在条目无官方报价时作为参考价采用（有官方报价且一致时归入第 3 步官方标价）；若两者都有但数值冲突则保持**未知**。
+5. **未知**：仅有倍率 `rate`、未核实 `list`、官方/参考价冲突或渠道/币种/地域口径不一致时保持 `—`（未知价），**绝不猜测、绝不误报免费**。综合成本若因权重 `> 0` 的分项缺价而不可用，同样显示 `—` 并在升降序中都排在最后。
+
+### 一行来源图标交互
+
+- **位置与数量**：表格固定 6 列不变；只有「输入价格」「输出价格」两列的金额右侧各有一个低调的圆形 `i` 小按钮，「综合成本」列**没有任何图标或按钮**。
+- **触发条件**：**仅悬停 `i` 图标本身**（点击图标也可打开以便触屏/键盘使用）才显示一行来源；悬停或点击金额数字、单元格其它区域或综合成本列都不会弹出。数字、整格与图标均无浏览器原生 `title` 提示。
+- **一行文案**：只写实际采用的取价来源，不混入核验渠道名、链接、阶梯或长说明：
+  - `Magpie 渠道价（price）`（渠道生效 `price` 或免费判定）
+  - `Magpie 目录参考价（list）`（通过公开报价核验的 `list`）
+  - `<厂商> 官方定价`（如 `OpenAI 官方定价`、`Google Gemini 官方定价`）
+  - `OpenRouter 参考价`（精确匹配 OpenRouter 参考价）
+  - `暂无可靠报价`（未知价或冲突未采用报价）
+- **关闭与保持**：离开图标/弹层、点击外部、按 `Esc`、滚动或页面隐藏都会关闭；`Esc` 关闭后焦点回到原图标。30 秒静默刷新时若弹层原本打开会保持锚定。来源弹层挂在 `document.body` 上，不会被表格横向滚动容器裁剪。
+
+### 离线核验表范围与日期
+
+- **核验日期**：**2026-12-30**（Asia/Shanghai）。所有条目固化在仓库的 `src/price-catalog.js` 中，发版前对照公开官方定价文档与公开 OpenRouter `https://openrouter.ai/api/v1/models` 接口逐项核对；插件运行时只读本机 Magpie 快照，从不访问这些外部 URL。
+- **内置规模**：13 个官方/参考一致的已核实补价模型（含 OpenAI 272K 长上下文阶梯参考说明）、2 组 DeepSeek 官方峰谷价参考说明、5 个公开报价存在渠道/币种/型号口径差异而保持未知的冲突条目，以及 334 个公开 OpenRouter 目录模型 ID（仅用于内部核验元数据匹配，不采用其价格）。
+- **冲突保持未知**：人民币官方价与美元 OpenRouter 参考价分属不同渠道/币种口径，或官方价目表无对应档位、仅有倍率而缺少可换算关系时，宁可保持未知也不拿参考价冒充实价。
+- **参考价 ≠ 实际扣款**：本表所有价格（包括渠道 `price`、核实 `list`、官方标价和 OpenRouter 参考价）单位均为每 1M tokens 的名义 USD 标价，仅作横向比价和估算参考。订阅套餐、包月/包次额度、渠道倍率、汇率折算、缓存写入时长档位、峰谷时段、长上下文阶梯、批量/离线折扣、限时促销与实际账单规则都会改变真实扣费；**实际扣款一律以你所用渠道/厂商的账单与计费规则为准**。综合成本只按采用的基准档单价与近 7 天用量比例估算，不模拟阶梯触发和峰谷时段。
+
+### English: Fallback, Source Indicator & Verification Scope
+
+- **Fallback priority (offline, read-only):** Magpie effective channel `price` (or native free flags) always wins. When missing, the plugin tries (2) a local catalog `list` rate **only if** its base tier and tiers match the verified official/OpenRouter quote, then (3) the vendor's official standard USD API list price, then (4) an exact-match OpenRouter USD reference price (used when the entry has no official standard quote). Any mismatch between `list` and verified public rates, official-vs-OpenRouter disagreement, or currency/channel/region ambiguity is kept **unknown** — never guessed and never reported as free. Unquoted `cache_read` is never assumed to be zero, and `cache_write` is never shown as cache-output pricing.
+- **Icon-only one-line source:** The table stays at 6 columns. Small circular `i` buttons appear to the right of input and output amounts only. Hovering the icon shows one concise source line: `Magpie 渠道价（price）`, `Magpie 目录参考价（list）`, `<Vendor> 官方定价`, `OpenRouter 参考价`, or `暂无可靠报价`. Hovering amounts or cell bodies shows nothing and elements carry no `title` tooltip. The composite-cost column has **no icon and no tooltip**, and keeps its exact display amount, 7-day weighted calculation, raw-value numeric sorting (unknown last in both directions), and right alignment. Leaving the icon/popover, clicking outside, pressing `Esc`, or scrolling closes the popover.
+- **Offline verification date & limits:** The bundled offline catalog in `src/price-catalog.js` was verified on **2026-12-30** against official vendor pricing pages and the public OpenRouter models directory (13 verified model entries, 2 official peak/off-peak reference notes, 5 public quote-conflict entries kept unknown, and 334 public OpenRouter IDs used only for reference metadata). Prices are never fetched over the network at runtime. **Reference, list, and official list prices are nominal USD list rates and do not represent your actual charge.** Subscriptions, multipliers, channel markups, exchange rates, cache-write TTL tiers, peak/off-peak windows, long-context tiers, batch discounts, and promotions can all differ; your provider/channel invoice is the sole source of truth for billing.
 
 ### 综合成本公式
 
@@ -118,7 +161,7 @@ magpie plugin rm magpie-model-prices       # 卸载
 
 | 数据 | 来源 | 读取范围 |
 | --- | --- | --- |
-| 模型与价格快照 | `<cacheDir>/providers-state.json` | 读取供应商 `id/name/off/ready/models` 与模型的 `id/name/on/free/rate/price/list/context/output/efforts` 及 `gateway.groups`。该快照由 Magpie 的 Providers 页面维护（上游源码 `internal/gui/lastproviders.go`），本身已剔除请求头、代理和密钥。 |
+| 模型与价格快照 | `<cacheDir>/providers-state.json` | 读取供应商 `id/name/off/ready/models` 与模型的 `id/name/on/free/rate/price/list/context/output/efforts` 及 `gateway.groups`。其中 `list` 仅在通过内置离线公开报价核验后用于缺失补价。该快照由 Magpie 的 Providers 页面维护（上游源码 `internal/gui/lastproviders.go`），本身已剔除请求头、代理和密钥。 |
 | 币种与网关地址 | `<magpieDir>/settings.json`、`<magpieDir>/gateway.json` | 只提取 `settings.currency` 和 `gateway.addr`；不读取也不输出 `githubToken`、`barkKey`、`lanKey` 等字段。 |
 | 路由组收纳信息 | `<magpieDir>/providers.json` | **白名单投影** `groups[].{id,unlists,disabled}`，用于判断成员模型是否被生效路由组收纳；从不输出 `providers[].key` 等供应商凭据。 |
 | 汇率 | `<cacheDir>/fxrate.json` | 只读取 `rate` 与 `at`。 |
@@ -162,14 +205,14 @@ magpie plugin rm magpie-model-prices       # 卸载
 - 不修改模型勾选、渠道开关、自定义价格、路由组或 `plugins.json` / `settings.json`。
 - 不重启 Magpie 主程序、不重启模型网关、不登录或读取任何模型供应商账号。
 - **不读取** `plugin-auth.json`、`logins.json`、会话历史/调用明细缓存（如 `calls-v15` 等），也不读取任何供应商 API key 值用于输出。
-- **不调用任何外部网络接口**（唯一主动发出的请求是指向 `127.0.0.1` / `[::1]` 本机网关 `/v1/models` 的 `GET`）。
+- **不调用任何外部网络接口获取价格或上传数据**（唯一主动发出的网络请求是指向 `127.0.0.1` / `[::1]` 本机网关 `/v1/models` 的 `GET`；离线核验表中的 `https://` 来源 URL 仅作为核验元数据保存在内存结果中，页面不会请求它们）。
 - 不向任何第三方上传你的模型清单、启用状态、用量比例或价格快照。
 
 ### HTTP 服务防护与威胁模型边界
 
 1. **回环绑定 + Host / Origin 白名单**：只监听 `127.0.0.1`；请求 `Host` 必须是 `127.0.0.1` / `localhost` / `::1`（防 DNS rebinding 跨域打本机）；`Origin` 仅允许缺省、`null`（沙盒 iframe）或回环 `http(s)` 源，其余一律 `403`。
 2. **每次宿主启动随机页面密钥**：启动时生成 192-bit 随机 `pageKey`，注入服务端渲染的 HTML 中；前端以查询参数传递并使用 `crypto.timingSafeEqual` 常量时间比较。`/api/models` 无密钥或密钥错误返回 `401`。密钥只存在于当前进程内存与本地页面文档中，不落盘、不写入 `plugins.json`。
-3. **严格 CSP 与静态资源白名单**：仅白名单中的 6 个静态文件可访问，`package.json`、源码目录、任意路径穿越（如 `/../../package.json`）一律 `404`；`object-src 'none'`、`base-uri 'none'`、`form-action 'none'`、`frame-src 'none'`；HTML `Cache-Control: no-store`、静态资源 `no-cache`、API `no-store`；所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和关闭摄像头/麦克风/定位的 `Permissions-Policy`。HTML 响应不设置 CORS 头，外部网页无法跨域读取页面文档中的密钥。
+3. **严格 CSP 与静态资源白名单**：仅白名单中的静态页面资源（含 `theme.js`）可访问，`package.json`、源码目录、任意路径穿越（如 `/../../package.json`）一律 `404`；`object-src 'none'`、`base-uri 'none'`、`form-action 'none'`、`frame-src 'none'`；HTML `Cache-Control: no-store`、静态资源 `no-cache`、API `no-store`；所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和关闭摄像头/麦克风/定位的 `Permissions-Policy`。HTML 响应不设置 CORS 头，外部网页无法跨域读取页面文档中的密钥。
 4. **API 响应脱敏**：API 返回的数据不包含本机用户目录的绝对路径（错误消息只含状态码类别，路径字段以固定文件名标签表示），也不包含原始 `usage.jsonl` 行、账号名或任何凭据。
 5. **需要理解的边界**：
    - Magpie 插件页会对所有带 `main` 宿主模块的插件统一显示类似「runs a local service that can read local files…」的通用安全提示。这是因为 Bun 宿主插件天然拥有本机进程权限，**请务必只安装你信任并审阅过代码的插件**。本插件的具体读写范围以本 README 和源码为准。
@@ -181,9 +224,9 @@ magpie plugin rm magpie-model-prices       # 卸载
 ## 已知限制（Limitations）
 
 1. **依赖 GUI 维护的模型快照**：`providers-state.json` 由 Magpie 桌面窗口的供应商页状态生成。如果模型勾选或价格刚变动，快照可能有分钟级延迟（页面顶部显示读取时间，手动刷新可重读快照）。若从未用 Magpie 桌面 GUI 生成过快照（例如纯无头 `magpie serve` 环境且该文件不存在），接口会返回明确的提示错误并自动重试，而不会凭空编造模型列表。网关 `/v1/models` 暂时不可达不会阻断价格展示，只会影响「网关直接列出 / 路由组生效」状态核对。
-2. **综合成本是横向对比估算，不等于账单**：公式**不含缓存写入费**（`cache_write` / `cache_write_1h`），不模拟超上下文阶梯价（tiers）和峰时浮动价（peak）的触发分布，只使用快照基准 `price`；订阅套餐或倍率计费模型的真实扣费以厂商套餐规则为准。
+2. **综合成本与补全参考价都不等于账单**：公式**不含缓存写入费**（`cache_write` / `cache_write_1h`），不模拟超上下文阶梯价（tiers）和峰时浮动价（peak）的触发分布，只使用基准档单价（渠道 `price` 或核验通过的补价单价）；官方标价与 OpenRouter 参考价同样不代表渠道实际成交价，订阅套餐或倍率计费模型的真实扣费以厂商套餐与渠道账单为准。
 3. **权重窗口口径**：使用精确滚动 **168 小时**（`now - 7d <= t <= now`），与 `magpie usage 7d` 的「含今天共 7 个本地自然日」略有差异；直接读取 `usage.jsonl` 原始追加日志，未应用 Magpie 内部手动清除用量的逐条过滤标记。`usage.jsonl` 在每次重算时于服务端内存中一次性读取并解析（受 1.5 秒短缓存与 30 秒自动刷新间隔限制），超大日志文件会带来相应的本地内存与读取开销。如果 `cache_write` 占比大于 0，三类计价权重之和会小于 100%（写入部分未计入公式，顶部比例行仅列出三类计价权重）。
-4. **免费与 0 价语义**：免费判定来自快照的 `price` 输入输出均为 0、`free: true` 或 `rate: 0`。个别渠道未单列缓存读取价时快照中 `price.cache_read` 可能记为数值 `0`，本页如实按快照原值展示；实际是否收费请以渠道官方计费说明为准。无按量 `price` 的模型（仅 `rate` 倍率或仅有目录参考价 `list`）一律标为未知价，**不拿 `list` 或倍率冒充按量单价**。
+4. **免费、0 价与 `list` 补价边界**：免费判定来自快照的 `price` 输入输出均为 0、`free: true` 或 `rate: 0`。个别渠道未单列缓存读取价时快照中 `price.cache_read` 可能记为数值 `0`，本页如实按快照原值展示；实际是否收费请以渠道官方计费说明为准。无按量 `price` 的模型中，只有通过离线公开报价核验的 `list` 才补为按量价（来源标为 `list`），未通过核验的 `list`、倍率 `rate` 及冲突报价一律保持未知，**不把倍率或未核实 `list` 冒充成交价**。
 5. **界面语言**：表格标签与按钮目前为中文（与项目原有界面保持一致），侧边栏标签和插件卡片名称支持中文（简/繁）、英文。
 
 ---
@@ -206,17 +249,27 @@ npm test
 npm run serve
 # 或指定端口：node src/standalone.js --port 3489
 
+# 可选：用隔离的无头 Chromium 回归来源图标/综合成本交互（全部合成数据）
+# 若项目内可直接 import "playwright"，直接运行；否则通过环境变量指定已安装的 playwright 入口：
+npm run verify:headless
+# PLAYWRIGHT_MODULE=/path/to/node_modules/playwright/index.mjs npm run verify:headless
+
 # 可选：用合成示例数据重新生成 README 截图（需要本机装有 Chrome/Chromium 和 Node 22+）
 npm run screenshots
+
+# 可选（macOS）：在隔离的合成数据本地服务 + 离屏沙盒 WKWebView 中验证主题同步与无边条边框
+# 不连接 Magpie 主窗口、3479 端口或模型网关；结果写入已被 gitignore 忽略的 test-results/
+npm run verify:theme
 ```
 
 ### 目录结构
 
 - `index.js`：Magpie Bun 插件宿主入口，导出默认 `{ id, server }`（OpenCode v1 签名），负责进程内回环服务生命周期与端口占用退避重试。
 - `src/collector.js`：只读快照收集、跨机器目录与网关端口解析、字段白名单投影、价格分类与路由组归属计算。
+- `src/pricing.js`、`src/price-catalog.js`：取价优先级解析、来源证据元数据与 2026-12-30 离线公开报价核验表（运行时零外网请求）。
 - `src/usage.js`：只读完整行文本解析（忽略未写完末行）与滚动 168 小时互斥 token 权重汇总。
 - `src/service.js`：回环 HTTP 服务、Host/Origin/密钥校验、CSP/CORS/安全响应头与静态白名单文件服务。
 - `src/standalone.js`：可选的独立 Node 启动器（仅供本机浏览器预览，非 Magpie 托管模式）。
-- `page/`：沙盒引导页（`index.html`、`boot.js`）和本地交互页面（`app.html`、`style.css`、`app.js`、`view.js`、`icon.svg`）。
-- `test/*.test.js`：全部基于临时目录合成夹具的单元与集成测试，覆盖筛选排序、价格语义、密钥脱敏、路径解析、端口与鉴权、CSP 与清单约束。
+- `page/`：沙盒引导页（`index.html`、`boot.js`）和本地交互页面（`app.html`、`style.css`、`theme.js`、`app.js`、`view.js`、`icon.svg`），其中 `theme.js` 独立负责宿主主题查询/推送同步与独立浏览器的系统外观跟随。
+- `test/*.test.js`：全部基于临时目录合成夹具或纯合成内存数据的单元与集成测试，覆盖筛选排序、补价优先级与冲突未知、单行来源文案、无图标/无提示契约、密钥脱敏、路径解析、端口与鉴权、CSP 与清单约束；`composite-no-info.test.js` 另提供独立随机端口服务 + 无头 Chromium 的合成数据交互回归。
 - `scripts/capture-screenshots.mjs`：仅使用硬编码合成演示数据启动临时服务并驱动无头 Chrome 截图，不接触真实 Magpie 目录。

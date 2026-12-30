@@ -64,7 +64,7 @@
 - **高级选项**：已有自己的程序时，可选「指定 AIStudio2API 程序路径（高级）」或运行 `npm run studio:use -- "/完整路径/aistudio2api"`。使用 [官方安装包](https://github.com/Mag1cFall/AIStudio2API/releases) 解压后的程序，放在插件和 AI Studio 数据目录之外；切换前停止原服务。缺失的自备程序会明确报错，不会被重新下载覆盖。`studio:use-default` 可切回默认安装目录，已有程序继续复用，尚无程序时自动下载官方版。
 - 已有 `config.json` 的安装首次迁移时，仅补齐缺失的旧设置：`SEARCH_MODEL_ALIASES=false`、每账号并发／预热 Worker／最大 Worker／启动预热并发均为 `1`、`ROUTING_STRATEGY=fill-first`、`REQUEST_TIMEOUT=30m`，并保留原有关闭备用请求等默认行为；显式值和未知配置键原样保留。迁移只执行一次，之后管理页保存的选择（包括由上游省略的默认值）不会被重新补写。
 - 新安装沿用官方默认值。v0.3.7+ 默认开启搜索模型别名、每账号并发为 2、预热 10／最大 20 个 Worker、使用 round-robin；生成后端当前默认为 SpiderMonkey。以后选用的版本若改变 `WAA_BACKEND` 默认值，生成也可能需要 Camoufox 等浏览器组件；可在管理页明确指定设置。
-- 插件维护本地连接和账号访问，其余设置由后端管理页控制，包括新版新增的配置项。卸载或 `studio:clean` 会清理默认目录中下载的程序、保留账号与配置；选择自备路径时会保留该进程、程序和整个数据目录，停止请使用 `studio:stop`。
+- 插件维护本地连接和账号访问，其余设置由后端管理页控制，包括新版新增的配置项。在 Magpie 中删除插件会停止托管的 AI Studio 服务并删除其下载的程序。共享的默认数据目录会保留账号和后端配置，只要还有另一个已记录的 Magpie 配置目录（已加载本版本，或默认 Magpie 配置目录）仍安装本插件。只有这些目录都不再安装本插件、托管配置可读且清理成功后，才会删除账号和后端配置（含已保存的代理）。隔离多个 Magpie 配置目录时，请设置 `AI_STUDIO_DATA_DIR`。`studio:clean` 仍只清理下载的程序，保留账号与配置。选择自备路径时会保留该进程、程序和整个数据目录，停止请使用 `studio:stop`。
 
 如果希望独立运行服务，也可选 **「连接已有 AIStudio2API（地址 + API key）」**。连接官方 v0.3.7+ 时，Hydrogen Extra High 会映射为 Magpie 的 `xhigh` 档位。
 
@@ -168,11 +168,11 @@ magpie plugin options magpie-gemini-web '{"studio":{"proxy":"http://127.0.0.1:78
 | `studio.imageModels` | `true` | 仅 `ai-studio` | 列出 Nano Banana 等图像模型，供 Magpie 的图片生成使用；设为 `false` 时只列文本模型 |
 
 **配置代理访问 Google：**
-- **AI Studio**：推荐在本地管理页设置。在 Magpie 中选「添加账号并连接（推荐）」并选择添加新账号，从连接页打开已认证的账号管理页；保存代理后在管理页重启服务即可生效，之后插件重启后端也不会覆盖它。额度卡片显示管理页地址，不再展示管理员信息、凭据文件位置或本地程序路径。
-  - 也可以用上表的 `studio.proxy` 或环境变量 `AI_STUDIO_PROXY`，它们优先于管理页里保存的代理。改了要重启本地服务才生效（`npm run studio:stop`，下一次请求会自动启动）。
+- **AI Studio**：Magpie 的全局或供应商代理会同步到托管后端的服务级 `PROXY`，直连也会同步。某个账号在 Magpie 里单独设置的直连或代理只写入该账号，不会改写其他账号或服务级 `PROXY`。只有供应商或全局层明确选择直连时，才会清空服务级 `PROXY` 以及未单独配置的账号代理。设置了 `studio.proxy` 或 `AI_STUDIO_PROXY` 时仍以它们为准。Magpie 各层都保持跟随（inherit）时，继续使用管理页里保存的代理。自备 AIStudio2API（`backend.mode` 为 `user`）不会被 Magpie 代理同步改写。运行中的 `PROXY` 与目标不一致时，插件会重启托管服务，WAA 下载和模型请求才会改走新出口。
+  - 也可以在本地管理页设置。在 Magpie 中选「添加账号并连接（推荐）」并选择添加新账号，从连接页打开已认证的账号管理页；保存代理后在管理页重启服务即可生效，除非当前已由 Magpie 的代理选项接管。
   - 都没设置时，后端直连；macOS 和 Windows 上会使用已配置的系统代理。
-  - **后端不使用 Magpie 的代理（包括给 `ai-studio` 设置的供应商代理），也不读取 `HTTPS_PROXY` 等环境变量**：它在 Magpie 退出后仍会运行，借用 Magpie 的代理到时可能已经失效。请用上面两种方式之一设置。加入这项修复之前的插件版本启动的后端，可能还在用启动时环境变量里的代理（比如 Magpie 的）；「代理出口」一行会标出来，并说明重启后会怎样。
-  - 额度卡片的「代理出口」一行会显示后端当前实际使用的代理、它来自哪里，以及新设置是否还要重启才生效；登录 Google 时的说明、登录失败的提示和 `npm run studio:status` 也会显示。
+  - **后端不读取 `HTTPS_PROXY` 等环境变量**：它在 Magpie 退出后仍会运行，借用的环境代理到时可能已经失效。Magpie 里明确选择的直连或代理地址会写入后端配置。加入这项修复之前的插件版本启动的后端，可能还在用启动时环境变量里的代理；「代理出口」一行会标出来，并说明重启后会怎样。
+  - 额度卡片的「代理出口」一行会显示服务级 `PROXY`（含 WAA 下载）当前实际使用的代理、它来自哪里（插件选项、环境变量、Magpie 供应商/全局、管理页、系统或直连），以及新设置是否还要重启才生效。Magpie 的账号级代理只作用于对应账号，不会作为服务级出口来源。登录 Google 时的说明、登录失败的提示和 `npm run studio:status` 也会显示服务级出口。
   - 监听地址、API Key、管理员账号等由插件管理，在管理页修改不会生效。
 - **Gemini Web**：后端不读取系统代理或 `HTTP_PROXY`。可在「一键配置本地 Gemini Web」登录第一步直接填写代理地址，或设置插件选项 `proxy` / 环境变量 `GEMINI_WEB_PROXY`，也可以打开本地管理面板 `http://127.0.0.1:8083/admin` 在代理池中添加（登录口令为数据目录 `secrets.json` 中的 `adminToken`）。
   - *注意*：配置代理池后，新添加的账号需先发送一次请求以绑定代理，再通过「添加本地后端里已有的 Google 账号」重新添加，才能正常读取邮箱和用量（不支持通过 SOCKS 代理读取用量）。
@@ -230,8 +230,8 @@ magpie plugin options magpie-gemini-web '{"studio":{"proxy":"http://127.0.0.1:78
 - **Gemini Web 数据目录**：`~/.local/share/magpie-gemini-web`（可通过 `GEMINI_WEB_DATA_DIR` 修改），日志位于 `backend.log`。支持 macOS、Linux、Windows（x64 / arm64）。
 - **AI Studio 数据目录**：`~/.local/share/magpie-ai-studio`（可通过 `AI_STUDIO_DATA_DIR` 修改），日志位于 `backend.log`（超 10 MB 下次启动自动轮转）。默认使用 2048 端口，被占用时自动顺延并记录在 `config.json`。支持 macOS、Linux（x64 / arm64）与 Windows x64。
 - **卸载与清理下载资产**：在 Magpie 中删除插件（或运行 `npm run studio:clean`、`npm run backend:clean`）会停止插件托管的本地服务并删除其已下载二进制及安装包。**自备 AIStudio2API 模式会保留该后端进程、程序及整个数据目录**，由用户自行停止和清理。
-  - 清理会保留 `auth/`、`gemini.db`、`config.json`、`.env` 与 `secrets.json`，以便重装插件或下次发起请求时自动按需重装后端、免去重新登录或导 Cookie；若要彻底停用自动重装，请在 Magpie 中删除对应登录卡片或一并删除数据目录中的配置文件。
-  - 默认数据目录按当前系统用户共享；若在同一账号下隔离运行多个 Magpie 配置目录，请分别设置 `AI_STUDIO_DATA_DIR` 与 `GEMINI_WEB_DATA_DIR`，避免卸载其一时清理共享资产。
+  - 在 Magpie 中删除插件时，只有确认没有其他已记录的 Magpie 配置目录（已加载本版本，或默认 Magpie 配置目录）仍安装本插件，并且托管配置可读且 `cleanStudio()` 成功后，才会去掉托管 AI Studio 的 `auth/`、`config.json` 和 `.env`，避免重装后继续沿用旧账号或旧代理。若同一数据目录还被上述目录使用，卸载其中一个不会删除这些文件。`config.json` 损坏或无法读取时也不会删除账号和代理。`studio:clean` 仍保留这些 AI Studio 文件。Gemini Web 仍保留 `gemini.db` 与 `secrets.json`。若要彻底停用自动重装，请在 Magpie 中删除对应登录卡片或一并删除数据目录中剩下的配置文件。
+  - 默认数据目录按当前系统用户共享。已加载本版本的 Magpie 配置目录会登记在托管元数据里；默认 Magpie 配置目录即使尚未加载本版本，只要仍安装本插件，也会被视为仍在使用该共享目录。只有这些目录都不再安装本插件后，才会清理共享的账号、配置和下载资产。隔离多个 Magpie 配置目录时，请设置 `AI_STUDIO_DATA_DIR`；Gemini Web 对应 `GEMINI_WEB_DATA_DIR`。
 - Gemini Web 每个登录同时最多 2 个请求（AI Studio 为 1），可在 Magpie 的 provider 设置里调整。这是 Magpie 每张卡片的并发限制，后端 Worker 数由上述迁移规则或管理页设置决定；仍无法完全排除 Google 账号风控风险，请自行评估使用。
 
 **AI Studio 升级与模型范围：**

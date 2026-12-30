@@ -81,18 +81,21 @@ Accept: text/event-stream        # 流式时
 
 **这很可能是计量归属的真正开关**：Mistral 的 Vibe 表面按模型名路由（目录里还有 `zai-glm-5-3-flash-vibe-free` 这种 Vibe 专属变体），所以代理默认优先使用 Vibe 表面的模型名（`mistral-vibe-cli-*` 与 CLI 的新默认 `mistral-large-4-0`），其次才是通用模型名。
 
-### Vibe 表面目录全貌（实测 6 条）
+### Vibe 表面目录全貌（2026-12-30 实测，付费 key 可见 7 条）
 
-`GET /v1/model-catalog?surface=vibe-code` 只返回 Vibe 表面可用的模型（对比 `/v1/models` 的 63 个通用模型）：
+`GET /v1/model-catalog?surface=vibe-code` 只返回 Vibe 表面可用的模型（对比 `/v1/models` 的通用模型列表）：
 
 | id | 名称 | 上下文 | 备注 |
 | --- | --- | --- | --- |
 | `mistral-large-4-0` | Mistral Large 4 | 1M | 目录标记 recommended；v3.2.0 起是 CLI 的内置默认 |
+| `mistral-5-0-flash` | Mistral 5 Flash (Preview) | 1M | 2026-12 新上；reasoning `low`/`high`/`max`；图片上限与价格未实测 |
+| `mistral-5-0-nano` | Mistral 5 Nano (Preview) | 1M | 2026-12 新上；同上 |
 | `mistral-medium-latest` | Mistral Medium 3.5 | 256K | 别名含 `mistral-vibe-cli-latest`；t3 及以下被拒 |
 | `zai-glm-5-3` | GLM 5.3 | 1M | 无视觉 |
 | `zai-glm-5-3-flash` | GLM 5.3 Flash | 1M | |
-| `zai-glm-5-3-flash-vibe-free` | GLM 5.3 Flash（免套餐变体） | 256K | **不是"免费不计费"**，见下 |
 | `deepseek-v4-1-flash-1017` | DeepSeek V4.1 Flash | 1M | |
+
+`zai-glm-5-3-flash-vibe-free` 在付费 key 的目录里已不再出现（免费套餐 key 的降配变体，见下文），静态目录里仍保留，登录后按账号实际可见的目录合并。
 
 **关于 `-vibe-free` 的实测结论**：它与普通版 `zai-glm-5-3-flash` 的响应头、usage、限流逐字段一致，目录条里也没有任何 pricing/free 字段，而 GLM 5.3 Flash 在 API 定价页明码标价（$0.15/M in、$0.5/M out）。它的上下文被砍到 256K、aliases 挂着普通版 id——形态上是"免费套餐用户的降配路由"，**不是不消耗额度的白嫖通道**。
 
@@ -145,7 +148,7 @@ Accept: text/event-stream        # 流式时
 - 调用方显式提供的同名字段优先（逐字段保留）
 - **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.4，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。旧版本号会让请求看起来像被重放的老客户端，所以用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）覆盖，而不是手改。
 - `os` 和 `arch` 取自代理运行时（Windows 使用 `windows` 作为系统名），`os_version` 取自 `node:os` 的 `release()`。空字段会省略
-- 同时按 Mistral schema 清理 assistant 消息里的 `reasoning_content` / `reasoning`（否则 422，这是 PR 修的另一半问题）
+- 同时按 Mistral 的封闭 schema 丢弃它不接受的字段（`reasoning_content` / `reasoning` 只是其中之一，否则 422），规则见下一节
 - **没有伪造的部分**：`user_plan`、`message_id`、`parent_session_id`、`experiment_attributes` 依赖账号或会话内部状态，代理不发；CLI 的 `metadata` 里它们本身也常是缺省的（`exclude_none`）
 
 #### 仍然存在的限制
@@ -153,6 +156,27 @@ Accept: text/event-stream        # 流式时
 1. **Mistral 随时可能收紧**：这依赖官方字段被接受，属于"让请求看起来像官方客户端"，不是官方授权的第三方通道。若哪天失效，第一件事是重新核对官方 `build_metadata.py` 有没有新增必填字段。
 2. **需要 Vibe 类型 key**（`plan_type: CHAT`）：API key 无论带什么 metadata 都记 API 池（见下一节实测）。
 3. **OAuth 路径不可行**：CLI 有 OAuth 登录（`auth.mistral.ai`，`client_id` 为内部注册，`VIBE_CLI_OIDC_ENABLED` 控制），但那是私有的客户端身份，第三方实现属于冒用，且 token 校验（issuer/audience/client_id）随时可收紧。
+
+### 自动丢弃不兼容字段（默认开启，Issue [#3](https://github.com/handsomezhuzhu/MistralVibe2API/issues/3)）
+
+Mistral 的 `chat/completions` 请求 schema 是封闭的（`additionalProperties: false`）：请求里任何一个它不认识的字段都会让**整条请求**被拒——422、`code 3051`、`store: Extra inputs are not permitted`。而很多 harness（Claude Code、OpenCode、各家 agent 框架）没法配置"不发哪些字段"，它们总是带着 OpenAI 的字段来。
+
+所以代理在转发前按 Mistral 的 schema 把不接受的字段丢掉，三条路径（独立反代的 `/v1/chat/completions`、`/v1/messages`，插件的 loader `fetch`）都生效，无需配置、没有开关。2026-12-30 在真实上游逐项实测：
+
+| 层级 | 丢弃的字段（实测 422） | 保留的字段 |
+| --- | --- | --- |
+| 顶层 | `store`、`user`、`logit_bias`、`prompt_cache_retention`、`safety_identifier`、`max_completion_tokens`、`seed`、`verbosity`、`thinking`、`web_search_options`、`enable_thinking` 等 OpenAI / 其他厂商字段 | Mistral schema 列出的全部字段：`temperature`、`top_p`、`max_tokens`、`stop`、`random_seed`、`response_format`、`tools`、`tool_choice`、`reasoning_effort`、`prompt_cache_key`、`service_tier`、`parallel_tool_calls`、`metadata`（保持开放）…… |
+| 消息 | 所有 role 的 `name`（`tool` 消息除外）、assistant 的 `refusal` / `reasoning_content` / `reasoning` / `cache_control` | `role`、`content`、assistant 的 `tool_calls`、tool 消息的 `tool_call_id` 和 `name` |
+| 内容块 | 块上的 `cache_control`、`citations` 等 | `text`、`image_url`（含 `detail`）、`document_url` 等 Mistral 块类型 |
+| 工具调用 / 工具定义 | `cache_control`、Gemini 签名等 | `id`、`type`、`function.name` / `arguments` / `description` / `parameters` / `strict` |
+
+几点说明：
+
+- **只丢不改名**：`max_completion_tokens` 不会被映射成 `max_tokens`，`seed` 不会变成 `random_seed`。改名是在猜调用方的意图，丢弃只是忘掉一个可选的开关。
+- **Mistral 自己的字段原样透传**，哪怕是模型不支持的值：比如 Large 4 对 `top_k` 回 400 `top_k sampling is not enabled for this model`、对 `reasoning_effort: "none"` 回 400。这是模型给的答案，代理不替它回答。
+- **未知 role / 未知内容块类型也原样透传**（比如 `developer`），由 Mistral 决定接不接受。
+- `stream_options` 现在上游已接受（实测 200），不需要丢弃。
+- 想核对 Mistral 当前的字段列表，看 `src/core.mjs` 里的 `MISTRAL_*_FIELDS` 常量；来源是 `docs.mistral.ai/openapi.yaml` 的 `ChatCompletionRequest` 及其子 schema。
 
 ### 历史记录：早先以为计量归属由 key 类型决定（已被上一节推翻）
 
@@ -270,12 +294,12 @@ magpie provider test mistral-vibe
 | 要什么 | 怎么做 |
 | --- | --- |
 | 看有哪些版本 | `git tag -l 'v*'`，或 GitHub 的 Tags 页面 |
-| 装某个固定版本 | `magpie plugin add github:handsomezhuzhu/MistralVibe2API#v0.1.1` |
+| 装某个固定版本 | `magpie plugin add github:handsomezhuzhu/MistralVibe2API#v0.2.0` |
 | 装最新的 master | `magpie plugin add github:handsomezhuzhu/MistralVibe2API` |
 | 更新已装的插件 | `magpie plugin update mistral-vibe`（拉最新提交），或先改成指向某个 tag |
-| 本地验证某个 tag | `git checkout v0.1.1 && npm test` |
+| 本地验证某个 tag | `git checkout v0.2.0 && npm test` |
 
-当前版本对应 `package.json` 的 `version`，和 Git tag 一一对应（tag `v0.1.1` = 0.1.1）。
+当前版本对应 `package.json` 的 `version`，和 Git tag 一一对应（tag `v0.2.0` = 0.2.0）。
 
 
 插件选项（`magpie plugin options mistral-vibe '<json>'`）：

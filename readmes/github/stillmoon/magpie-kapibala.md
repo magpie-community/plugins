@@ -1,8 +1,8 @@
 # Kapibala （卡皮巴拉API) Magpie 插件
 
-把 [kapibala.asia](https://kapibala.asia) 接进 [Magpie](https://usemagpie.ai) 做供应商：登录、按分组走模型、看钱包和订阅余额、每日签到。
+把 [www.kapibala.io](https://www.kapibala.io) 接进 [Magpie](https://usemagpie.ai) 做供应商：登录、按分组走模型、看钱包和订阅余额、每日签到。
 
-kapibala.asia 是一个基于 [New API](https://github.com/QuantumNous/new-api) 的中转站。它的 newApi 接口只能查到钱包余额，读不到订阅余额（订阅余额只能在网页上看到）。这个插件直接读面板接口，让你在 Magpie 里登录、签到，并同时看到钱包余额和订阅余额。
+www.kapibala.io 是一个基于 [New API](https://github.com/QuantumNous/new-api) 的中转站。它的 newApi 接口只能查到钱包余额，读不到订阅余额（订阅余额只能在网页上看到）。这个插件直接读面板接口，让你在 Magpie 里登录、签到，并同时看到钱包余额和订阅余额。
 
 ## 功能
 
@@ -38,8 +38,8 @@ github:stillmoon/magpie-kapibala
 
 | 要填的 | 在哪拿 |
 | --- | --- |
-| API key（`sk-...`） | kapibala.asia → **API 密钥**（`/keys`）里你要用的那把 key。 |
-| 面板访问令牌（`nap_...`，可空） | kapibala.asia → **安全与访问**（`/security`）→ **访问令牌**。新建一个，权限勾上钱包查看和钱包编辑。**第一个账号必须填**——额度（钱包和订阅余额）和签到都是靠它查的，不填就不显示；**分组也是靠它查的**，不填就查不到分组，模型会不带分组前缀显示。**同一个 kapibala 账号的第二把 key 可以留空**——用量和签到会走已经登好的那个账号，不用重复填；只有换了另一个 kapibala 账号时才需要填它自己的令牌。 |
+| API key（`sk-...`） | www.kapibala.io → **API 密钥**（`/keys`）里你要用的那把 key。 |
+| 面板访问令牌（`nap_...`，可空） | www.kapibala.io → **安全与访问**（`/security`）→ **访问令牌**。新建一个，权限勾上钱包查看和钱包编辑。**第一个账号必须填**——额度（钱包和订阅余额）和签到都是靠它查的，不填就不显示；**分组也是靠它查的**，不填就查不到分组，模型会不带分组前缀显示。**同一个 kapibala 账号的第二把 key 可以留空**——用量和签到会走已经登好的那个账号，不用重复填；只有换了另一个 kapibala 账号时才需要填它自己的令牌。 |
 
 **多个分组要登录多次**：有几把 key 就登录几次，分组是登录时自动查的，不用手动填。同一 kapibala 账号的几把 key 用同一个 `nap_` 令牌就行，第二把登录时令牌那一栏可以直接留空（留空的话这把 key 查不到分组，模型会不带前缀显示，但走的还是它自己的那把 key）。
 
@@ -53,7 +53,7 @@ github:stillmoon/magpie-kapibala
 
 插件的模型列表就是拿你那把 key 去问 `GET /v1/models` 拿到的，有多少列多少，插件自己不过滤。所以先查 key 本身：
 
-1. 到 kapibala.asia 的 **API 密钥**（`/keys`）点进这把 key，看它允许用的模型有没有勾上你要的那个。newApi 的 key 可以限制可用模型，没勾上的模型不会出现在接口返回里，插件也就列不出来。勾上之后，在 Magpie 里重新登录一次（或重启 Magpie）刷新列表。
+1. 到 www.kapibala.io 的 **API 密钥**（`/keys`）点进这把 key，看它允许用的模型有没有勾上你要的那个。newApi 的 key 可以限制可用模型，没勾上的模型不会出现在接口返回里，插件也就列不出来。勾上之后，在 Magpie 里重新登录一次（或重启 Magpie）刷新列表。
 2. 如果某个模型你已经在 Magpie 里手动加过，插件再刷新列表时不会把它覆盖掉；接口那次没返回或报错时，也会保留本分组已有的模型，而不是清空。
 
 ## 签到有个限制
@@ -61,7 +61,7 @@ github:stillmoon/magpie-kapibala
 签到接口挂了 Cloudflare Turnstile（人机验证），插件发不出那个票据。所以：
 
 - 如果今天还没签、且网站那次没要验证，插件能帮你签下来，Magpie 会显示领到了多少。
-- 如果网站那次要人机验证，插件会返回“需要验证”，Magpie 会提示你去 kapibala.asia 的个人资料页（`/profile`）点一下签到——点一下就行，当天就不会再重复签。
+- 如果网站那次要人机验证，插件会返回“需要验证”，Magpie 会提示你去 www.kapibala.io 的个人资料页（`/profile`）点一下签到——点一下就行，当天就不会再重复签。
 
 ## 余额怎么算
 
@@ -73,8 +73,8 @@ newApi 的配额单位是 500000 配额 = $1，插件按这个换算：
 
 ## 模型接口
 
-- 模型接口基址：`https://api.kapibala.asia/v1`（chat completions，OpenAI 兼容）
-- 面板接口基址：`https://kapibala.asia/api`（钱包 `/api/user/self`、订阅 `/api/subscription/self`、套餐 `/api/subscription/plans`、签到 `/api/user/checkin`、令牌列表 `/api/token/`）
+- 模型接口基址：`https://api.kapibala.io/v1`（chat completions，OpenAI 兼容）
+- 面板接口基址：`https://www.kapibala.io/api`（钱包 `/api/user/self`、订阅 `/api/subscription/self`、套餐 `/api/subscription/plans`、签到 `/api/user/checkin`、令牌列表 `/api/token/`）
 
 ## 文件
 
