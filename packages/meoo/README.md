@@ -88,7 +88,11 @@ With a web cookie, every points grant is its own window, named after its source 
 - `订阅赠送（本周期）` — subscription grant, expires at the end of the cycle;
 - other sources keep the vendor's own name.
 
-Each window carries `runsOutAt`, so magpie's routing prefers accounts whose points expire first. Without a cookie the plugin falls back to a single wallet balance without source or expiry.
+Each window carries `runsOutAt`, so magpie's routing prefers accounts whose points expire first. Without a cookie (or when no grant is readable), the plugin falls back to one `积分` window:
+
+- when `/account/points` reports the account ledger (`totalGranted` and `totalConsumed`), the window uses those totals for `used` / `amount` / `limit` (usage can exceed 100% when the balance is negative);
+- without ledger totals, a positive `availableBalance` is a wallet window, and a balance of 0 or below reports `used: 100` (0% remaining) instead of a fake 100% remaining;
+- when no numeric balance is readable, the window is explicitly `textOnly` with `余额未知`, never `used: 0`.
 
 ## Gateway behaviour
 

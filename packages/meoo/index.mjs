@@ -573,8 +573,9 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
         user: u.user,       // 厂商那边这个账号的名字
         balance: u.balance, // "5,300 积分"
 
-        // Meoo 的积分是钱包型余额（没有窗口上限）—— fetchUsage 已按
-        // 钱包形状造好窗口，这里直接透传。
+        // fetchUsage 已按数据形状造好窗口：官方账本总量 → 占比窗口，
+        // 正余额 → 钱包窗口，0/负余额 → used: 100，读不到数值 → textOnly；
+        // 这里直接透传。
         windows: u.windows,
       })
     },
@@ -808,11 +809,12 @@ async function exchangeRefresh() {
 async function fetchUsage(auth, http = fetch) {
   const snap = snapshotOf(auth);
   if (!snap) throw expired();
-  const [available, who] = await Promise.all([
+  const [account, who] = await Promise.all([
     points(snap.apiKey, http),
     identity(snap.apiKey, { cookie: snap.cookie }, http).catch(() => ({})),
   ]);
   const name = String(who?.username || who?.nickname || snap.username || snap.userId || "Meoo");
+  const available = account?.available ?? null;
 
   // 有 Cookie 时按来源批次拆分（含过期点）——每日积分有效期 7 天，
   // 订阅奖励跟随周期，这些差别只有批次接口给。
@@ -837,11 +839,32 @@ async function fetchUsage(auth, http = fetch) {
     }
   }
   if (!windows) {
-    windows = [
-      available != null
-        ? usageWindow({ name: "积分", balance: available, unit: "积分" })
-        : usageWindow({ name: "积分", used: 0, display: "余额未知" }),
-    ];
+    const granted = Number(account?.totalGranted)
+    const consumed = Number(account?.totalConsumed)
+    if (Number.isFinite(granted) && granted > 0 && Number.isFinite(consumed)) {
+      // 官方账本有总量：上报 used/amount/limit，卡片和路由组都能画进度条。
+      // 已用可超 100%（欠费），显示为超额进度条是真实读数。
+      windows = [
+        usageWindow({
+          name: "积分",
+          used: (consumed / granted) * 100,
+          amount: Math.max(0, consumed),
+          limit: granted,
+          unit: "积分",
+          display: `${available ?? 0} 积分 / 共 ${granted} 积分`,
+        }),
+      ]
+    } else if (available != null) {
+      windows = [
+        available <= 0
+          ? // 没有总量但余额已归零：明确报已用 100%，路由组显示 0% 剩余
+            usageWindow({ name: "积分", used: 100, display: `${available} 积分`, unit: "积分" })
+          : usageWindow({ name: "积分", balance: available, unit: "积分" }),
+      ]
+    } else {
+      // 读不到余额就不能装作「已用 0%」——magpie 会把它画成 100% 剩余。
+      windows = [usageWindow({ name: "积分", textOnly: true, display: "余额未知" })]
+    }
   }
 
   return {
