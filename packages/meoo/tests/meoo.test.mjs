@@ -217,7 +217,7 @@ test("插件 checkin：无 Cookie → inactive（不是假装成功）；已领 
   assert.ok(!JSON.stringify(out2).includes("sessionid=abc"), "Cookie 不出现在返回里")
 })
 
-test("usage：积分是钱包型余额（无上限窗口）", async () => {
+test("usage：正余额是钱包型窗口（无上限窗口）", async () => {
   const net = serve([
     ["/open/v1/cli-compat/account/points", () =>
       Response.json({ success: true, data: { account: { availableBalance: 5300 } } })],
@@ -234,7 +234,128 @@ test("usage：积分是钱包型余额（无上限窗口）", async () => {
   assert.equal(u.windows.length, 1)
   assert.equal(u.windows[0].name, "积分")
   assert.equal(u.windows[0].balance, 5300)
+  assert.equal(u.windows[0].unit, "积分")
+  assert.equal(u.windows[0].used, undefined)
   assert.ok(!JSON.stringify(u).includes("meoo_ak_test"), "AK 不出现在 usage 返回里")
+})
+
+test("usage：欠费时按账本总量报已用（可超 100%）", async () => {
+  const net = serve([
+    ["/open/v1/cli-compat/account/points", () =>
+      Response.json({ success: true, data: { account: {
+        availableBalance: -95,
+        totalGranted: 7500,
+        totalConsumed: 7595,
+        frozenBalance: 0,
+      } } })],
+    ["/open/v1/cli-compat/account/identity", () =>
+      Response.json({ success: true, data: { userId: "u-1", username: "tester" } })],
+  ])
+  const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+  const u = await plugin.auth.usage(
+    async () => ({ type: "oauth", access: snapshot() }),
+    { id: "meoo" },
+  )
+  assert.equal(u.balance, "-95 积分")
+  assert.equal(u.windows.length, 1)
+  const w = u.windows[0]
+  assert.equal(w.name, "积分")
+  assert.equal(w.used, (7595 / 7500) * 100)
+  assert.equal(w.amount, 7595)
+  assert.equal(w.limit, 7500)
+  assert.equal(w.unit, "积分")
+  assert.equal(w.display, "-95 积分 / 共 7500 积分")
+  assert.equal(w.balance, undefined)
+})
+
+// 总量是累计值：过期的 4500 算发放、不算消耗，两个数都不说明现在还剩多少
+test("usage：有账本总量时，余额为 0 是 100%，正余额仍是钱包", async () => {
+  const read = async (availableBalance, totalConsumed) => {
+    const net = serve([
+      ["/open/v1/cli-compat/account/points", () =>
+        Response.json({ success: true, data: { account: { availableBalance, totalGranted: 7500, totalConsumed } } })],
+      ["/open/v1/cli-compat/account/identity", () => Response.json({ success: true, data: { userId: "u-1" } })],
+    ])
+    const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+    return (await plugin.auth.usage(async () => ({ type: "oauth", access: snapshot() }), { id: "meoo" })).windows
+  }
+  const [empty] = await read(0, 3000)
+  assert.equal(empty.used, 100)
+  assert.equal(empty.amount, 7500)
+  assert.equal(empty.limit, 7500)
+  const [left] = await read(300, 7200)
+  assert.equal(left.balance, 300)
+  assert.equal(left.used, undefined)
+  assert.equal(left.limit, undefined)
+})
+
+test("usage：无账本总量时，0 或负余额报 used: 100", async () => {
+  for (const available of [0, -34]) {
+    const net = serve([
+      ["/open/v1/cli-compat/account/points", () =>
+        Response.json({ success: true, data: { account: { availableBalance: available } } })],
+      ["/open/v1/cli-compat/account/identity", () => Response.json({ success: true, data: { userId: "u-1" } })],
+    ])
+    const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+    const u = await plugin.auth.usage(
+      async () => ({ type: "oauth", access: snapshot() }),
+      { id: "meoo" },
+    )
+    assert.equal(u.windows.length, 1)
+    const w = u.windows[0]
+    assert.equal(w.name, "积分")
+    assert.equal(w.used, 100)
+    assert.equal(w.display, `${available} 积分`)
+    assert.equal(w.unit, "积分")
+    assert.equal(w.balance, undefined)
+    assert.equal(w.amount, undefined)
+    assert.equal(w.limit, undefined)
+  }
+})
+
+test("usage：读不到余额时是显式 textOnly，绝不报 used: 0", async () => {
+  const net = serve([
+    ["/open/v1/cli-compat/account/points", () =>
+      Response.json({ success: true, data: { account: { availableBalance: "n/a" } } })],
+    ["/open/v1/cli-compat/account/identity", () =>
+      Response.json({ success: true, data: { userId: "u-1", username: "tester" } })],
+  ])
+  const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+  const u = await plugin.auth.usage(
+    async () => ({ type: "oauth", access: snapshot() }),
+    { id: "meoo" },
+  )
+  assert.equal(u.balance, undefined)
+  assert.equal(u.windows.length, 1)
+  assert.equal(u.windows[0].name, "积分")
+  assert.equal(u.windows[0].display, "余额未知")
+  assert.equal(u.windows[0].textOnly, true)
+  assert.equal(u.windows[0].used, undefined)
+  assert.equal(u.windows[0].balance, undefined)
+})
+
+test("points：返回余额与官方账本总量；余额不可读时为 null", async () => {
+  const net = serve([
+    ["/open/v1/cli-compat/account/points", () =>
+      Response.json({ success: true, data: { account: {
+        availableBalance: "5300",
+        totalGranted: "7500",
+        totalConsumed: "2200",
+        frozenBalance: "10",
+      } } })],
+  ])
+  assert.deepEqual(await meoo.points("meoo_ak_test", net.fetch), {
+    available: 5300,
+    totalGranted: 7500,
+    totalConsumed: 2200,
+    frozen: 10,
+  })
+
+  const missing = serve([
+    ["/open/v1/cli-compat/account/points", () =>
+      Response.json({ success: true, data: { account: { totalGranted: 7500, totalConsumed: 100 } } })],
+  ])
+  assert.equal(await meoo.points("meoo_ak_test", missing.fetch), null)
 })
 
 test("usage() 过期余额要等刷新落地再返回，宿主拆掉调用后看到的已是新值", async () => {
@@ -282,7 +403,9 @@ test("usage() 过期余额要等刷新落地再返回，宿主拆掉调用后看
     // 宿主会在钩子返回之后才拆掉这次调用的 http。
     closed = true
     assert.equal(fresh.balance, "-34 积分")
-    assert.equal(fresh.windows[0].balance, -34)
+    assert.equal(fresh.windows[0].used, 100)
+    assert.equal(fresh.windows[0].display, "-34 积分")
+    assert.equal(fresh.windows[0].balance, undefined)
     assert.equal(pointsCalls, 2)
   } finally {
     Date.now = realNow

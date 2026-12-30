@@ -138,11 +138,15 @@ itself.
     as text in the user's turn.
   - Your tools become Qoder's native function tools. A model that
     refuses a tool's schema for a `$ref` in it (Qoder CN's
-    `oa_qwen-plus-main`: "Execution failed: illegal ref") is asked again
-    once with what each `$ref` names put in its place, and is sent later
-    requests that way from the start (since 0.2.113, #2887). A `$ref` to
-    nothing in the schema, or to a definition it is itself inside of, is
-    left out. Every other model gets the schema as your client wrote it.
+    `oa_qwen-plus-main`: "Execution failed: illegal ref") is asked again,
+    and is sent later requests that way from the start (#2887). A property
+    that is itself named `$ref`, as in SigNoz's dashboard tools, is what
+    that model refuses: the key is said in its object's description
+    instead, so the model can still write it (since 0.2.114). If it refuses
+    again, what each `$ref` names is put in its place (since 0.2.113); one
+    that names nothing in the schema, or a definition it is itself inside
+    of, is left out. Every other model gets the schema as your client
+    wrote it.
   - A structured output (`response_format`, which magpie also makes of
     Responses' `text.format` and Anthropic's `output_config.format`)
     reaches the model (since 0.2.86, #1854). Qoder's request has no field
@@ -248,6 +252,7 @@ itself.
 | Qoder's content safety check refusing the conversation (an HTTP 406 such as "Session blocked, Please clear context try again", or code 406) | Since 0.2.82, 400 with error type `content_filter` and code 406, Qoder's words first: magpie reads it as a refusal of the content, asks the next candidate as its refusal setting allows, and rests no account. The plugin asks Qoder once, and the sign-in is untouched |
 | A refusal of the request itself (codes 416, 430, 80411, 80412, 100400–100403) | 400, with Qoder's words |
 | "Error in upstream response", the model's own vendor behind Qoder failing, which Qoder sends as a 400 (since 0.2.24) | 502, so magpie asks again or another account; the sign-in is untouched |
+| The model's "maximum context length is N tokens" refusal, on its own or behind "Error in upstream response" (since 0.2.115, #3034) | 400 with the vendor's counts kept, so the client can compact instead of asking the same request again; any other "Error in upstream response" stays the 502 above |
 | "Range of max_tokens should be [1, N]" behind "Error in upstream response" (since 0.2.63) | Asked again once with max_tokens N, which later requests for that model are sent from the start; refused again, 400 with Qoder's words, the sign-in untouched. QoDuck (`lmodel`) is never sent more than 131072, and a model whose listing entry names `max_output_tokens` never more than that; a smaller max_tokens goes as asked |
 | A failure before the answer starts | Qoder's status |
 | A failure after the answer has started | The stream ends with an error |

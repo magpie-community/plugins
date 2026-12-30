@@ -45,7 +45,11 @@ The package exports `WorkBuddyAuthPlugin` (`workbuddy`) and
   renewed with WorkBuddy before it is added, as a browser sign-in is, so
   the app or tool the file came from is signed out of that account. An
   encrypted file (WorkBuddy 5.6 and later) and the other build's sign-in
-  are refused with why.
+  are refused with why. When a file contains a provider map keyed by
+  `workbuddy` and `workbuddy-ai`, import reads only the selected build's
+  entries, including numbered copies such as `workbuddy-1`. A sign-in that
+  names its own domain goes by that instead, and one of the other build is
+  refused before renewal.
 
 A browser sign-in is kept as an OpenCode `oauth` auth: the access and
 refresh tokens, their expiry, the user id and the domain; desktop's as a
@@ -67,6 +71,18 @@ that fails is tried again after a minute, and after twice as long for each
 failure in a row. Since 0.2.64 each such failure is a warning in magpie's
 app.log (`renewing the WorkBuddy sign-in … failed`), with WorkBuddy's words
 and code or the network's error (ECONNRESET), never a token (plugins#2156).
+Since 0.2.86 a renewal that went well has a line there too, and so has one
+that a refused request led to. Each says what asked for it (`a chat was
+refused (401)`, `a usage read was refused (401)`, `a day old`, `near its
+end`, `magpie's own renewal`), how old the access token was, and `sign-in
+1a2b3c4d`: a hash of the account, the same on every line of that account,
+which names nobody. Since 0.2.100 a 401 that didn't refuse the access token
+has a line as well (`a chat was answered 401 without invalid_token`), with
+nothing spent. Since 0.2.88 the line of a refused sign-in also says when
+the account last had a good answer and to what, and how many other accounts
+were refused in the ten minutes before it: a time and a count, kept in memory
+and naming no account. Sign-ins renewed for being a day old go one at a time,
+five minutes apart, instead of all at magpie's start.
 
 In magpie (0.1.684 or later) the plugin also gives `auth.refresh` with
 `refreshLead` of 5 minutes: magpie renews a browser sign-in 5 minutes
@@ -123,6 +139,15 @@ WorkBuddy's `product.ioa.json`. Before 0.2.32 every account was sent to
 the build's own endpoint. A self-hosted enterprise's host isn't known to
 the plugin and isn't routed.
 
+Such an enterprise's account signs in with **WorkBuddy enterprise account
+(browser)**, which asks for the enterprise's address
+(`acme.sso.copilot.tencent.com`) and then signs in there; the usual browser
+sign-in goes to WorkBuddy's public site, which has no place to name it. The
+account is named by its `displayName`, as WorkBuddy's client names one,
+since the nickname may be a login name such as `admin`. Its credits are
+read from `/billing/meter/get-enterprise-user-usage` where the enterprise
+answers 404 to the personal summary.
+
 An enterprise's own models (`custom:<name>|<name>`) are listed after the
 plan's, as WorkBuddy's own client lists them, with their context, output,
 images and efforts; the id goes to WorkBuddy as it is. The client reads
@@ -160,24 +185,49 @@ token, ends in a 401 that says to sign in again (Providers → WorkBuddy →
 this account's Sign in again in magpie; WorkBuddy desktop for a desktop
 sign-in). The plugin marks the account expired in magpie
 (`X-Magpie-Sign-In: expired`, usage's `signIn`) only on WorkBuddy's word
-that the sign-in is gone: the refresh token refused (401, `invalid_grant`),
+that the sign-in is gone: the refresh token refused as `invalid_grant`,
 or the access token refused (`WWW-Authenticate: … error="invalid_token"`)
 with no refresh token left to renew it with or just after renewing. A
 failed renewal for another reason, or a bare 401 without `invalid_token`,
-leaves the account as it is; a desktop sign-in is never marked. A 401
-after a renewal takes a mark off (`renewed`).
+leaves the account as it is (and a bare HTML 401, or a card read's 401
+without `invalid_token` or a WorkBuddy code, never spends a refresh token
+on it: only an already-saved token of another process is tried once);
+a desktop sign-in is never marked. A 401 after a renewal takes a mark
+off (`renewed`).
 
-Since 0.2.72 a refresh WorkBuddy says is gone — 12153, `refresh token
-revoked` on a 401, or `invalid_grant` — marks the account and keeps the mark
-in `state.json`: its requests are answered 401 unsent, its usage card and
-check-in say so, and a restart doesn't try it again. The mark is dropped
-when the account is signed in again (other tokens); a network error, a
-timeout, a 429 or a 5xx marks nothing.
+Since 0.2.72 a refresh WorkBuddy says is gone (its words: 0.2.89 below) marks
+the account and keeps the mark in `state.json`: its requests are answered 401
+unsent, its usage card and check-in say so, and a restart doesn't try it
+again. The mark is dropped when the account is signed in again (other tokens);
+a network error, a timeout, a 429 or a 5xx marks nothing.
 
 Since 0.2.74 an unsent answer says so: it keeps WorkBuddy's words from the
 first refusal and adds `first at <time>; not sent to WorkBuddy`, so in
 magpie's routing records a repeat reads apart from a new refusal. The first
 refusal's answer has no such words.
+
+Since 0.2.89 it is WorkBuddy's words that say a sign-in is gone, not its code:
+`invalid_grant`, or `revoked` with code 12153 or on a 401. 12153 says only
+that a refresh failed and its text says why, so a passing fault under it
+signed the account out until the user signed in again. A refresh refused in
+other words leaves the account as it is: its access token goes on, and the
+refresh is asked again after 1, 2, 4, 8 and 16 minutes. The same words six
+times in a row (or any twelve) end the asking: the refresh token is kept, but
+not asked for again until the account is signed in again or magpie restarts,
+and the account is shown as needing a sign-in once WorkBuddy refuses its
+access token as well. A mark an older version kept in `state.json` for such
+words is dropped, and its sign-in tried again. Requests that waited for a
+renewal which was refused take that refusal rather than spending the token
+again.
+
+Since 0.2.90 an access token refused right after it was renewed leaves the
+account as it is too: WorkBuddy had just taken its refresh token. It is renewed
+again after the same waits, and the account is shown as needing a sign-in after
+six such refusals in a row, its tokens kept; it isn't renewed for a refusal
+after that until it is signed in again, its access token is taken, or magpie
+restarts. And a chat or a usage read that goes through takes magpie's "sign in
+again" off the account. Before, one such refusal marked the account, and only
+signing in again took the mark off.
 
 Since 0.2.81 a renewal in a request is made only under magpie's renewal
 lock of the account. When magpie can't take the lock, or can't read the
@@ -270,9 +320,9 @@ Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
   `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0` on the China build and
-  `WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0` on WorkBuddy AI, each
+  `WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0` on WorkBuddy AI, each
   build's current app (the China build's 5.13.2 from its update feed on
-  2026-12-20, the AI build's from its 5.12.5 installers on 2026-12-19);
+  2026-12-20, the AI build's from its 5.13.4 installers on 2026-12-29);
   `X-IDE-Version` is the app's version. A User-Agent not starting
   `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
   requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
@@ -337,7 +387,7 @@ for a step that ends it. They carry the chat's ids, model, token counts and
 finish reason, and the client's common fields: the account's id and name,
 WorkBuddy's version, the desktop the CLI runs in (`extName:
 "workbuddy-desktop"`, `extVersion` the app's version), its build's
-`commit` and `releaseDate` (5.12.5's product.json, for this computer's
+`commit` and `releaseDate` (5.13.4's product.json, for this computer's
 platform), this computer's OS, CPU and memory, and a machine id that is a
 hash of the host's and user's names. Only the user's own chats
 are reported, never a message of the plugin's own; a reply cut off, a
@@ -625,6 +675,19 @@ client reads. The daily Free Plan slice isn't counted: it ends at the same
 midnight on every account. magpie's smart routing spends the account whose
 credits run out first.
 
+A read of the card takes up to four requests: the summary, the two package
+lists and `/v3/config` (which models are free). Since 0.2.88 a read magpie
+makes by itself (the menu bar, an alert, routing, the open Usage page) asks
+for the summary alone while the other three are under 30 minutes old. They
+are read at once when you refresh, when the account has just signed in or
+its last read failed, after a check-in or a refused chat, when the summary
+shows new credits, when a package begins, renews or ends, at midnight
+(UTC+8), and when a model's free time starts or ends. Extra credits that
+only the lists carry are read again while chats spend them. Updating the
+plugin alone saves no request: it takes a newer magpie too, one that tells
+the plugin which reads are its own (`timed`). With an older magpie every
+read asks for everything, as before.
+
 The plan's own credits and the rest are two windows. "Credits" is the
 plan's base credits: what the subscription grants each cycle (Pro monthly
 or yearly, youth, advanced, flagship, the Pro trials, the free plan's
@@ -664,7 +727,7 @@ credits are read from the enterprise meter
 page reads: the cycle's credits used of its limit, and when the cycle
 resets (magpie #1904).
 
-## The free model's daily window (both builds)
+## The free models' token windows (both builds)
 
 The credits above are not the only limit. `deepseek-v4.1-flash` is served at
 `x0.00` and costs the plan nothing, yet WorkBuddy AI refuses it long before
@@ -683,16 +746,23 @@ magpie's `usage.jsonl` and gives it to the card as
 **deepseek-v4.1-flash tokens (est.)** (~50M) beside **Credits**, while the
 account's model list has deepseek-v4.1-flash at x0.00. Once the list prices
 it or drops it, the card goes, and no other free model takes its count or
-cap: nothing has measured another model's window (plugins#1567). `quota alert` and `magpie quota` show it too; before,
+cap: each measured model has a window of its own (plugins#1567; the
+kimi-k3.2-flash window is below). `quota alert` and `magpie quota` show it too; before,
 the card read 0% on an account that was already refused.
 
 What is measured, and what is easy to read wrongly:
 
 - **`cache_read` counts.** Prompt and completion alone are 20× smaller and
   never approach the cap, so a window read that way looks empty while full.
-- **The window is fixed, not sliding.** It runs 24 hours from the first
+- **The window is fixed, not sliding.** It runs 24 hours (kimi's 5, below) from the first
   request answered after the previous window ended, not from the reset
   instant; a gap between the two means the new window starts later.
+- **An ended window reads 0.** Until the next request opens a new one, the
+  card stays with nothing spent and no reset, for an account that asked the
+  model in the last day. magpie's *Free quota by expiry* then still knows of
+  the free tokens and spends them before the credits. Before 0.2.93 the card
+  went away until a request opened a window. After a day without a request it
+  still does.
 - **`deepseek-v4.1-flash-sg` shares the window.** It is the paid id of the
   same model (`ModelRateLimitCap` in the product config), not a second
   allowance — switching to it continues the same window, at `x0.03`.
@@ -757,6 +827,23 @@ What is measured, and what is easy to read wrongly:
 
 A window that has lapsed reports nothing rather than 0%: nothing is
 exhausted, and the next request opens a fresh one.
+
+### kimi-k3.2-flash's 5-hour window
+
+`kimi-k3.2-flash` is served at `x0.00` too and has a token window of its
+own, measured 2026-12-24: eleven Free-plan accounts on WorkBuddy AI were
+refused at 24,915,440 to 25,622,150 tokens, counted the same way (in +
+cache_read + out; 93% of it cache_read). The window is **5 hours**, not 24:
+all eleven refusals named a reset exactly 5h after the account's first
+request in the window, and one account answered again 16 minutes after the
+reset it named, opening the next window. Its card is
+**kimi-k3.2-flash tokens (est.)** (~25M) beside **Credits** and the deepseek
+card: the sum is shown and set aside, and a refusal still wins, as above.
+25e6 is an estimate within 3% — the eleven accounts were refused at
+24.92M–25.62M — and WorkBuddy can move it without saying so.
+
+Only `kimi-k3.2-flash` was measured; `kimi-k3.2-flash-paid` (`x0.10`) was
+not, and nothing says it shares this window.
 
 ### The China build's windows (measured, shown only when refused)
 
@@ -875,8 +962,8 @@ Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
 (2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
 and the plugin does too (#2538). From 5.12.0 its desktop sends both
 check-in calls with its Electron app's own user agent (`Mozilla/5.0 (…)
-AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5
-workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3
+AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.13.4
+workbuddy-ai/5.13.4 Chrome/138.0.7204.251 Electron/37.10.3
 Safari/537.36`, the Mac's or Windows' platform text), and its credit reads
 (the summary and the paid and free package lists) with `Accept-Language:
 en`; the plugin does the same on WorkBuddy AI (#2732). Its desktop's

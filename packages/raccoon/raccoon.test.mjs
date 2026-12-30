@@ -1315,6 +1315,46 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(await res.text()).toBe(body)
 })
 
+// plugins#2792: the reporter's words, as Raccoon answers a chat on an account
+// whose credits do not cover the request. The catalog may mark the model free
+// (billing_effective_multiplier 0) and the vendor still refuses it.
+const CREDITS_SAID = "积分余额不足，请充值后重试"
+
+test("a 1000007 refusal says the credits are short, on a free model too (#2792)", async () => {
+  for (const [name, answer] of [
+    ["its {code, message}", () => Response.json({ code: 1000007, message: CREDITS_SAID }, { status: 400 })],
+    ["under error, the code a string", () => Response.json({ error: { code: "1000007", message: CREDITS_SAID } }, { status: 400 })],
+    ["the code in its words", () => Response.json({ message: `${CREDITS_SAID} [1000007]` }, { status: 400 })],
+  ]) {
+    const res = await chatAnswered(answer)
+    expect(res.status, name).toBe(400)
+    // the sign-in is not what failed: this account is neither signed out nor
+    // banned, so the sign-in is kept
+    expect(res.headers.get("x-magpie-sign-in"), name).toBe("kept")
+    const body = await res.json()
+    expect(body.error?.code, name).toBe(1000007)
+    const message = String(body.error?.message ?? "")
+    // the vendor's own words are still there
+    expect(message, name).toContain(CREDITS_SAID)
+    // and the plugin's: what it means, for a free model as well
+    expect(message, name).toMatch(/积分|credits/i)
+    expect(message, name).toMatch(/免费|限免|free/i)
+    expect(message.length, name).toBeGreaterThan(CREDITS_SAID.length)
+    // never a bare vendor string, and never a lapsed or banned sign-in
+    expect(message, name).not.toBe(CREDITS_SAID)
+    expect(message, name).not.toMatch(/封禁|封号|已失效|已过期|退出登录|登录已过期|banned|lapsed|sign[- ]?in/i)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("another 400 goes on as Raccoon said it (#2792)", async () => {
+  const body = JSON.stringify({ code: 200111, message: "参数不合法" })
+  const res = await chatAnswered(() => new Response(body, { status: 400, headers: { "content-type": "application/json" } }))
+  expect(res.status).toBe(400)
+  expect(await res.text()).toBe(body)
+})
+
 test("a 200109 restriction with a non-JSON or credential-echoing body strips HTML tags, masks tokens and caps length (#2400)", async () => {
   const opaqueAccess = "rac_opaque_access_token_987654"
   const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")

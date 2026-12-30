@@ -138,6 +138,17 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 | `media_fetch_failed` (502) | URL 引用的图片平台拉取失败 | 翻译成形状错误（换一个能拉到的图床，或改用 base64） |
 | `quota_exceeded` (429) | 5h/7d 窗口用尽（Anthropic 式响应，看 `Retry-After: 1` 头） | 原样透传，magpie 本来就认 429 |
 
+### 工具 schema 的 `pattern`
+
+端砚上游用 vLLM 的结构化输出编译工具 JSON Schema；vLLM 的 xgrammar 后端
+只接受正则语言子集，`(?=…)`/`(?!…)` 等环视、反向引用、`\b`、`\p{…}`、
+`(?i)` 这类写法会让整条带工具的请求 400（vllm-project/vllm#72663 /
+#55153）。发请求前插件会删掉 xgrammar 编译不了的 `pattern`（只删这个
+字段，工具和 schema 的其余部分不动；`^[a-z]+$`、`^(?:a|b)$` 这类普通
+pattern 保留）。2026-12-28 在 `deepseek-v4.1-flash` 上实测：MiniMax Code 的
+`miniapp` 工具 path pattern 带 `(?!/)`，整条请求 400；删掉这个 pattern 后
+同样的 20 个工具请求 200。
+
 ## 额度卡片
 
 有控制台登录态时，magpie 的账户卡显示：
@@ -274,6 +285,16 @@ get `detail: "auto"`, and the reasoning fields the plan silently ignores are
 stripped from the body (one live check on the free models: each of
 `reasoning_effort`, `reasoning.effort` and `thinking.type` was answered 200 and
 left the output unchanged — an observation, not a promise for every model).
+
+Tool schemas are cleaned the same way: upstream vLLM compiles a tool's JSON
+Schema with xgrammar, which accepts only a regular subset — lookarounds
+(`(?=…)`/`(?!…)`), backreferences, `\b`, `\p{…}` or `(?i)` make the whole
+tool-carrying request a 400 (vllm-project/vllm#72663 / #55153). Before sending,
+the plugin deletes any `pattern` xgrammar cannot compile, leaving the rest of
+the tool and schema untouched (plain patterns like `^[a-z]+$` or `^(?:a|b)$`
+stay). MiniMax Code's `miniapp` tool carries `(?!/)` in its path pattern; on
+`deepseek-v4.1-flash` the same 20-tool request went from 400 to 200 once it was
+removed (2026-12-28).
 
 `intern-decision-4b` is a SystemOne decision model, not a chat candidate. It is
 listed as a decision model (`decides`); magpie uses it as a routing group's

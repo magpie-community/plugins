@@ -82,6 +82,12 @@ model is refused with why the list wasn't read. A visitor gets
 Google decides what is served: on a free account Auto was served as
 "4 Hydrogen" whichever model was asked for.
 
+A model the picker gives more than one thinking level has them as its
+efforts: `low`, `medium` and `high`. `none` and `minimal` are asked as `low`,
+`xhigh` and `max` as `high`. A request that names no level, or one the model
+doesn't list, goes out as `low`, as every request did before 0.2.24. Neon asked
+through `GEMINI_WEB_NEON_CDP` isn't given a level: the page sends the request.
+
 ## Workspace accounts (enterprise.gemini.google.com)
 
 A Google Workspace account is not served by `gemini.google.com/app`: after
@@ -166,7 +172,10 @@ time to start answering.
   storage full, 1033 verification, 1037 usage limit, 1052 model
   unavailable, 1060 network blocked, 1061 model not on the account).
   Either goes back as an HTTP error that says which, never as the model's
-  text. Only 1037 says a usage limit.
+  text. Only 1037 says a usage limit. Auto is the exception for 1061: if
+  Google refuses a signed-in account's Auto request before any output, the
+  plugin sends it once more without the field that asks for Gemini 4, and
+  Google may answer with an older model.
 - Two requests at a time per account.
 - Text only on a consumer account: images and files in a request are left
   out. A Workspace account reads them (see Gemini Enterprise above).
@@ -180,9 +189,9 @@ time to start answering.
   [Google sign-in guidance](https://support.google.com/accounts/answer/7675428)
 - Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
-- Thinking output and paid-plan models (4 Carbon, 4 Neon).
-- The delete after each reply against a real account: its request is the
-  one the app and gemini-webapi send, and was not sent from here.
+- Thinking output.
+- How Google answers a free signed-in account's request with the field that
+  asks for Gemini 4. The second try for Auto (see Limits) is there for that.
 
 ## Monthly Gemini API credits
 
@@ -234,11 +243,15 @@ the container. Never expose the CDP port to a public interface.
   ```sh
   docker compose -f packages/gemini-web/docker/compose.yaml up -d
   ```
+- If Chromium starts on demand, set `GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS=18000`
+  in Magpie's environment to allow 18 seconds for connection retries during
+  sign-in and renewal. This leaves the individual CDP timeouts and the time
+  Magpie waits for a model list unchanged.
 - Each CDP sign-in creates an isolated `BrowserContext`
   (`Target.createBrowserContext`), never reads cookies from the browser's
   default context, and tracks only the login tab it opened (`Target.getTargets`).
-  Closing that tab cancels sign-in immediately. Default remote timeout is 20
-  minutes (`GEMINI_WEB_LOGIN_TIMEOUT_MIN`, 1–60).
+  Closing that tab cancels sign-in immediately. The sign-in window defaults
+  to 8 minutes (`GEMINI_WEB_LOGIN_TIMEOUT_MIN`, 1–60).
 - If the external Chromium process restarts, its in-memory `BrowserContext` IDs
   are lost; silent renewal brings the account's saved cookies into a fresh
   isolated one and recovers on its own, never falling back to the default
@@ -277,7 +290,8 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
 - `GEMINI_WEB_BROWSER`: explicit browser binary path for local sign-in (an invalid path is reported in the error).
 - `GEMINI_WEB_PROFILE`: directory where the plugin keeps local browser profiles.
 - `GEMINI_WEB_BROWSER_CDP`: loopback/external CDP endpoint (`http(s)://` or `ws(s)://`, without embedded credentials) of a user-managed Chromium instance.
-- `GEMINI_WEB_LOGIN_TIMEOUT_MIN`: minutes the sign-in waits for the account (1 to 60; 20 with CDP, 8 locally).
+- `GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS` sets the retry window for connecting to `GEMINI_WEB_BROWSER_CDP`. Use an integer from 500 to 60000 ms. Missing or invalid values use 5000 ms.
+- `GEMINI_WEB_LOGIN_TIMEOUT_MIN` sets the time to finish signing in, in minutes (1 to 60, default 8).
 
 ---
 
@@ -323,6 +337,7 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
   ```sh
   docker compose -f packages/gemini-web/docker/compose.yaml up -d
   ```
+- 如果 Chromium 按需启动，可在 Magpie 环境中设置 `GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS=18000`，让登录和续期时连接 `GEMINI_WEB_BROWSER_CDP` 的重试窗口延长到 18 秒。取值为 500 到 60000 的整数，单位为毫秒，未设置或无效时使用 5000。单次 CDP 超时和 Magpie 获取模型列表的等待时间保持不变。
 - 每次 CDP 登录都会创建独立的 `BrowserContext`（`Target.createBrowserContext`），绝不读取默认上下文的登录态，且仅跟踪本次创建的登录标签页（关闭即取消，默认等待 8 分钟，留在 magpie 的 10 分钟登录等待之内，可通过 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 设为 1–60 分钟）。外部 Chromium 重启后原上下文会消失，静默续期会把账号已保存的 Cookie 注入一个新的独立上下文中自动恢复登录，绝不回退读取默认上下文；仅当已保存的会话不再被 Google 接受（已过期，或新上下文无法复用的设备绑定会话）时恢复失败，才需在 Magpie 中重新登录。取消 `GEMINI_WEB_BROWSER_CDP` 后也不会对 CDP 账号误开本地浏览器。
 
 - **本机登录**：在插件打开的专用浏览器窗口中登录 Google 账号，按提示继续，确认 Gemini 已显示登录状态，然后在默认 8 分钟的登录时限内完全退出这个浏览器实例。macOS 请按 **Cmd+Q**，仅关闭最后一个窗口可能不会结束进程。手动登录阶段不启用 DevTools，插件不接触密码。浏览器正常退出后，插件才使用同一浏览器和同一独立配置无头启动，禁止恢复标签页，通过 `127.0.0.1` 上的 DevTools 读取已保存的 Google 会话 Cookie，并在 Gemini 验证成功后保存账号。超时、取消、浏览器崩溃、找不到会话或验证失败均不会保存账号。装了两个及以上浏览器时可选“自动选择”或指定 Chrome、Edge、Chromium、Brave。指定的浏览器会随账号保存，用于续期。也可使用访客模式（目前是 3.5 Flash-Lite）。
@@ -331,8 +346,8 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - **工具**：4 Neon 在工具循环里会回"本轮可用工具调用次数已耗尽"而不发下一个调用，把客户端的工具当成了网页版自带、有次数限制的工具。提示词里写明这些工具没有次数限制；仍这样回、又没有调用的短回复，会带上纠正再请求一次，不会显示出来。为此带工具的回复前 240 个字符会先留住，确认不是这句再发出。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符（Workspace 账号是 150 万）的请求直接返回 413；每个账号同时两个请求；消费版账号的图片和文件不会发出，Workspace 账号可以。
-- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
-- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出和付费模型。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
+- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。1061 对 Auto 有一处例外：已登录账号的 Auto 请求在输出前收到 1061 时，插件会去掉请求里要求 Gemini 4 的字段再发一次，这时 Google 可能用较旧的模型回答。
+- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出，以及免费账号登录后 Google 如何回应带有 Gemini 4 字段的请求（Auto 的再发一次就是为此准备的）。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
 
 ### 每月 Gemini API 抵扣金
 

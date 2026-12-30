@@ -10,19 +10,21 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { command, dataDir, exeName, oldVibeError, ownVibeAcpPath, VIBE_VERSION, vibeAcpCandidates, vibeSpawnSpec, vibeTooOld } from "./platform.mjs"
+import { processExists } from "./proc.mjs"
+import { command, dataDir, exeName, oldVibeError, ownVibeAcpPath, parseVersion, VIBE_VERSION, vibeAcpCandidates, vibeSpawnSpec, vibeTooOld } from "./platform.mjs"
 
 export const VIBE_MANUAL = "uv tool install mistral-vibe"
 const RELEASES = `https://github.com/mistralai/mistral-vibe/releases/download/v${VIBE_VERSION}/`
 
 // The release's archives and their SHA-256, as GitHub lists them for
-// v3.2.0 (checked against a download of the darwin-aarch64 one).
+// v3.2.9 (checked against downloads of the darwin-aarch64 and linux-aarch64
+// ones).
 export const ASSETS = {
-  "darwin-arm64": { name: `vibe-acp-darwin-aarch64-${VIBE_VERSION}.tar.gz`, sha256: "3427003aa8d6a06c9a65b0d4e438187f0ac7aabe0d0eb5441fe78005d928eaf2" },
-  "darwin-x64": { name: `vibe-acp-darwin-x86_64-${VIBE_VERSION}.tar.gz`, sha256: "0723dcde2562131381fcc9229b47f7e51948c0b275aa348d5928dea35b5e411b" },
-  "linux-arm64": { name: `vibe-acp-linux-aarch64-${VIBE_VERSION}.tar.gz`, sha256: "e3293694474efe4a69226f29c3237cd6646a50f1ee9b87a5a5989dce694d08a0" },
-  "linux-x64": { name: `vibe-acp-linux-x86_64-${VIBE_VERSION}.tar.gz`, sha256: "ce794df91ba1ec189369e85405500424965c356104e0ba20e6ac865196565777" },
-  "win32-x64": { name: `vibe-acp-windows-x86_64-${VIBE_VERSION}.zip`, sha256: "3debbd8bb287560f60cadef656aeab93d2b8bbfe60e1cf2f7a1569aaa04f0f00" },
+  "darwin-arm64": { name: `vibe-acp-darwin-aarch64-${VIBE_VERSION}.tar.gz`, sha256: "320c50fbe4125096c4ae93344ade941997eddc25444cc6e7ebacb407c2ce76cc" },
+  "darwin-x64": { name: `vibe-acp-darwin-x86_64-${VIBE_VERSION}.tar.gz`, sha256: "36c3d4155ed339ab6ca89a9865e054cadbf563d172f2fa9720925610f314c96a" },
+  "linux-arm64": { name: `vibe-acp-linux-aarch64-${VIBE_VERSION}.tar.gz`, sha256: "1456683bccaed40f3a235fdd20e7ac5dee691ee2bd723902077f57184afe102f" },
+  "linux-x64": { name: `vibe-acp-linux-x86_64-${VIBE_VERSION}.tar.gz`, sha256: "4374be51610b91e7d28aeb38df788fee382f32d4081da32c50e0db4a8013fad2" },
+  "win32-x64": { name: `vibe-acp-windows-x86_64-${VIBE_VERSION}.zip`, sha256: "8ff71c1d1ba7a7eb688c1af46d179a942d75c54c30400b2e55933de0f28058d3" },
 }
 
 export function assetFor(platform = process.platform, arch = process.arch) {
@@ -84,8 +86,9 @@ export async function installVibeAcp({ signal, env = process.env, home = os.home
   if (sum !== asset.sha256) throw new Error("the vibe-acp download isn't the release Mistral published (its SHA-256 differs): nothing was installed")
   const root = dataDir(env, home)
   fs.mkdirSync(root, { recursive: true })
+  dropLeftovers(env, home)
   const final = path.dirname(ownVibeAcpPath(env, home))
-  const tag = randomBytes(6).toString("hex")
+  const tag = `${process.pid}-${randomBytes(6).toString("hex")}`
   const archive = path.join(root, `.download-${tag}-${asset.name}`)
   const staging = path.join(root, `.unpack-${tag}`)
   try {
@@ -103,6 +106,72 @@ export async function installVibeAcp({ signal, env = process.env, home = os.home
     fs.rmSync(staging, { recursive: true, force: true })
   }
   return ownVibeAcpPath(env, home)
+}
+
+// An install whose process was stopped part way (magpie quit, or a test
+// command gave up waiting) never reaches its finally, so its archive and
+// half-unpacked folder (about 150 MB and up to 450 MB) stayed in the plugin's
+// folder for good. Each now carries the pid of the process installing it, and
+// one whose process is gone is dropped when the plugin loads or installs.
+// One named before 0.1.30, with no pid, goes once it is an hour old, as does
+// any that old: no install runs that long.
+const LEFTOVER = /^\.(?:download|unpack)-(?:(\d+)-)?[0-9a-f]{12}(?:-|$)/
+const LEFTOVER_AGE_MS = 60 * 60_000
+
+// A pid counts as gone only when the system says so (no such process, or a
+// zombie); one it can't tell about is kept.
+const running = (pid) => pid === process.pid || processExists(pid)
+
+export function dropLeftovers(env = process.env, home = os.homedir(), { now = Date.now(), alive = running } = {}) {
+  const root = dataDir(env, home)
+  let names
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    const m = LEFTOVER.exec(name)
+    if (!m) continue
+    const file = path.join(root, name)
+    try {
+      const old = now - fs.statSync(file).mtimeMs >= LEFTOVER_AGE_MS
+      if (!old && (!m[1] || alive(Number(m[1])))) continue
+      fs.rmSync(file, { recursive: true, force: true })
+    } catch {}
+  }
+}
+
+// olderOwnCopies lists the folders the plugin installed for an earlier
+// VIBE_VERSION (vibe-<x.y.z> in its own folder), which nothing runs once this
+// version's copy is in place.
+export function olderOwnCopies(env = process.env, home = os.homedir()) {
+  const root = dataDir(env, home)
+  const now = parseVersion(VIBE_VERSION)
+  let names
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return []
+  }
+  const older = (v) => {
+    for (let i = 0; i < 3; i++) if (v[i] !== now[i]) return v[i] < now[i]
+    return false
+  }
+  return names
+    .map((name) => ({ name, v: /^vibe-(\d+\.\d+\.\d+)$/.exec(name) ? parseVersion(name) : null }))
+    .filter((e) => e.v && older(e.v))
+    .map((e) => path.join(root, e.name))
+}
+
+// dropOlderOwnCopies removes them (each about 400 MB). One that can't go, a
+// copy still running on Windows, stays for the next install to try again.
+export function dropOlderOwnCopies(env = process.env, home = os.homedir()) {
+  for (const dir of olderOwnCopies(env, home)) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {}
+  }
 }
 
 // ---- checking a machine's vibe-acp version ---------------------------------
@@ -245,6 +314,10 @@ function installOnce({ signal, env = process.env, home = os.homedir(), install =
   if (!installing || installing.dest !== dest || installing.fn !== install) {
     const promise = Promise.resolve()
       .then(() => install({ env, home, signal: AbortSignal.timeout(INSTALL_TIMEOUT_MS) }))
+      .then((file) => {
+        dropOlderOwnCopies(env, home)
+        return file
+      })
       .finally(() => {
         if (installing?.promise === promise) installing = null
       })
@@ -252,6 +325,24 @@ function installOnce({ signal, env = process.env, home = os.homedir(), install =
     installing = { dest, fn: install, promise }
   }
   return raceAbort(installing.promise, signal)
+}
+
+// upgradeOwnCopy installs this version's own copy in the background when the
+// plugin's copy of an earlier version is all this computer has, so the first
+// request after the plugin updates doesn't wait for the download. A request
+// that comes sooner waits on the same install (installOnce). Nothing is
+// installed when VIBE_ACP_PATH is set or a usable vibe-acp is on PATH.
+export async function upgradeOwnCopy({ env = process.env, home = os.homedir(), install = installVibeAcp } = {}) {
+  try {
+    dropLeftovers(env, home)
+    if (!olderOwnCopies(env, home).length) return false
+    const found = await resolveVibeAcp({ env, home })
+    if (found.file || found.explicit) return false
+    await installOnce({ env, home, install })
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ensureVibeAcp returns a usable vibe-acp, installing the plugin's own copy

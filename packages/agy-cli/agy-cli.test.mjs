@@ -18,6 +18,7 @@ function run(args, timeout, env = {}) {
 
 for (const [name, mocks] of [
   ["platform.mjs", true],
+  ["away-folder.mjs", false],
   ["mei-temp.mjs", false],
   ["compat.mjs", true],
   ["prefill.mjs", false],
@@ -25,6 +26,7 @@ for (const [name, mocks] of [
   ["usage.mjs", true],
   ["signin.mjs", false],
   ["catalog.mjs", false],
+  ["levels.mjs", false],
   ["local-models.mjs", false],
   ["degraded-session.mjs", false],
   ["step-usage.mjs", false],
@@ -36,6 +38,8 @@ for (const [name, mocks] of [
   ["dropped-call.mjs", false],
   ["dropped-step.mjs", false],
   ["rebase-resume.mjs", false],
+  ["failed-step-kept.mjs", false],
+  ["superseded-result.mjs", false],
   ["repeat-batch.mjs", false],
   ["bare-empty-ending.mjs", false],
   ["compaction-loop.mjs", false],

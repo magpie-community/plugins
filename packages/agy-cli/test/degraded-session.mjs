@@ -150,6 +150,41 @@ test("plugins#1360 a healthy catalog that lacks the requested model still answer
   })
 })
 
+test("plugins#3137 a session that lists the model but not its levels answers a retryable 502, and the next one works", async () => {
+  await withKit({
+    sessionConfig: catalog(["gemini-4-neon", "gemini-4-hydrogen"], { current: "gemini-4-hydrogen", levels: [] }),
+  }, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("ok")
+      return { stopReason: "end_turn", usage: { inputTokens: 3, outputTokens: 2 } }
+    }
+    const { response, body } = await send(kit, "gemini-4-neon", "high")
+    assert.equal(response.status, 502, `${response.status} ${body.error?.message}`)
+    assert.equal(body.error.code, "degraded_session")
+    assert.match(body.error.message, /lists gemini-4-neon in this session but did not take gemini-4-neon-high/)
+    assert.doesNotMatch(body.error.message, /unavailable|unknown model/i)
+    assert.notEqual(response.headers.get("x-should-retry"), "false")
+    assert.deepEqual(kit.setModels, ["gemini-4-neon-high"])
+    assert.equal(bridgeSpawns(kit)[0].spawn.child.closed, true, "the session is still running")
+    assert.equal(kit.module.__agyTestAllProcs.size, 0)
+
+    kit.sessionConfig = catalog(["gemini-4-neon", "gemini-4-hydrogen"], { current: "gemini-4-hydrogen", thought: "low" })
+    const again = await kit.request(turn("gemini-4-neon", "high"))
+    assert.equal(again.status, 200, await again.clone().text())
+    assert.equal(bridgeSpawns(kit).length, 2, "the closed session was reused")
+  })
+})
+
+test("plugins#3137 a session that lists only another level of the model still answers 400", async () => {
+  await withKit({
+    sessionConfig: catalog(["gemini-4-neon-medium"], { levels: [] }),
+  }, async (kit) => {
+    const { response, body } = await send(kit, "gemini-4-neon", "high")
+    assert.equal(response.status, 400, `${response.status} ${body.error?.message}`)
+    assert.match(body.error.message, /unavailable to this agy account/)
+  })
+})
+
 test("plugins#1360 a Google-refused account still answers 403, not 502", async () => {
   await withKit({
     modelsBehavior: REFUSED_LISTING,

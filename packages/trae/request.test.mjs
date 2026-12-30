@@ -514,6 +514,29 @@ test("Trae CN's 4011 for half an hour with nothing answered says it isn't a shor
   }
 })
 
+test("Trae CN's 4011 access_rejected says at once that it isn't a rate limit, and asks to be left (#2998)", async () => {
+  // the answer of 2026-12-26: a 403, and the same as an error in a stream
+  const said = "access_rejected [U002]"
+  for (const answer of [() => json({ code: 4011, message: said }, 403), () => sse([["error", { code: 4011, message: said }]])]) {
+    f?.close()
+    f = fakeTrae()
+    f.route("POST /api/agent/v3/llm_utils_chat", answer)
+    f.route("POST /api/agent/v3/create_agent_task", answer)
+    const res = await ask(HI)
+    expect(res.status).toBe(429)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    expect(res.headers.get("retry-after")).toBe("1800")
+    const e = (await res.json()).error
+    expect(e.type).toBe("rate_limit_error")
+    expect(e.message).toStartWith("Trae CN: access_rejected [U002] (code 4011): ")
+    expect(e.message).toContain("requests that don't come from its own app")
+    expect(e.message).toContain("isn't a rate limit")
+    expect(e.message).toContain("plugins#2998")
+    // never read as money or a plan used up, as with the long 4011
+    expect(e.message).not.toMatch(/quota|credit|balance|billing|usage.?limit|daily|额度/i)
+  }
+})
+
 test("Trae CN's 4011 on the first request after half an hour with none asked says so at once (#2409)", async () => {
   const t0 = Date.now()
   try {

@@ -208,3 +208,11 @@ test("cancelling a stream wakes an in-flight pull and releases the upstream", as
   expect(cancelled).toBeGreaterThan(0)
   expect(returned).toBe(1)
 })
+
+// A model names a call " read" now and then, which no agent has (#3002).
+test("a call's name comes in without the white space round it, and white space alone is no call", async () => {
+  const events = await collect([add(tool("c1", " read\n"), tool("c2", "  "), tool("c3", "run")), finish(2)])
+  expect(events.filter((e) => e.tool).map((e) => [e.tool.id, e.tool.index, e.tool.name])).toEqual([["c1", 0, "read"], ["c3", 1, "run"]])
+  const r = await ask([add(tool("c1", " read\n")), finish(2)])
+  expect(JSON.parse(r.response).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(["read"])
+})

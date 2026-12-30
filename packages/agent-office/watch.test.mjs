@@ -18,8 +18,9 @@ afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true
 // a file of times only: a read moves atime to now, as APFS and relatime do
 // when atime is not past mtime; keeps says whether the disk keeps atimes
 function fakeFile(keeps = true) {
-  const f = { exists: true, atimeMs: 1000, mtimeMs: 1000, now: 5000, reads: 0, armed: 0 }
+  const f = { exists: true, atimeMs: 1000, mtimeMs: 1000, now: 50_000, reads: 0, armed: 0 }
   const fs = {
+    now: () => f.now,
     stat() { if (!f.exists) throw new Error("ENOENT"); return { atimeMs: f.atimeMs, mtimeMs: f.mtimeMs } },
     utimes(_p, a, m) { f.armed++; f.atimeMs = a * 1000; f.mtimeMs = m * 1000 },
     read() { f.reads++; if (keeps && f.atimeMs <= f.mtimeMs) f.atimeMs = (f.now += 10) },
@@ -43,14 +44,76 @@ test("a read of live.js shows once, and nothing shows without one", () => {
   expect(w.seen()).toBe(true)
   // a new live.js (written and renamed in) has atime at mtime, and the host
   // arms it as it writes: unread
-  f.atimeMs = f.mtimeMs = 9000
+  f.atimeMs = f.mtimeMs = f.now
   w.wrote()
   expect(w.seen()).toBe(false)
-  // a read in the same coarse tick as the write leaves atime at mtime
-  f.now = 9000 - 10
+  // a read in the same coarse tick as the write
+  f.now -= 10
   read()
-  expect(f.atimeMs).toBe(f.mtimeMs)
   expect(w.seen()).toBe(true)
+  // a clock set back an hour: a read's time is behind the one set
+  f.now -= 3600e3
+  expect(w.seen()).toBe(true)
+  expect(w.seen()).toBe(false)
+  read()
+  expect(w.seen()).toBe(true)
+})
+
+// magpie's file server (Go's http.ServeContent) for one address: a file
+// whose modification time, in whole seconds, isn't past the one the page
+// got last is "not modified", and isn't read
+function fakePage(f, fs) {
+  let got = -Infinity
+  const page = { body: null, load() {
+    const m = Math.floor(f.mtimeMs / 1000)
+    if (m <= got) return 304
+    fs.read(); got = m; page.body = f.body
+    return 200
+  } }
+  return page
+}
+
+test("a page that asks for live.js at one address is seen on every look, and gets every write (plugins#3032)", () => {
+  const { f, fs } = fakeFile()
+  f.body = "a"
+  const w = createReadWatch("live.js", fs)
+  const page = fakePage(f, fs)
+  w.seen()
+  for (let i = 0; i < 20; i++) { // nothing changes: still looked at
+    f.now += 1500
+    page.load()
+    expect(w.seen()).toBe(true)
+  }
+  // two writes in one second, the page loading after each
+  for (const body of ["b", "c", "d", "e"]) {
+    f.now += 100
+    f.body = body
+    f.atimeMs = f.mtimeMs = f.now // written and renamed in
+    w.wrote()
+    page.load()
+    expect(page.body).toBe(body)
+    expect(w.seen()).toBe(true)
+  }
+  // the time set is ahead of the clock by now, and reads still show
+  expect(f.mtimeMs).toBeGreaterThan(f.now)
+  page.load()
+  expect(w.seen()).toBe(true)
+  // closed: no read, not seen
+  expect(w.seen()).toBe(false)
+})
+
+test("a new host's first write reaches a page the old one left open", () => {
+  const { f, fs } = fakeFile()
+  f.body = "a"
+  f.mtimeMs = f.now + 60e3 // the old host's time was ahead of the clock
+  const page = fakePage(f, fs)
+  page.load()
+  const w = createReadWatch("live.js", fs)
+  f.body = "b"
+  f.atimeMs = f.mtimeMs = f.now
+  w.wrote() // before any look
+  page.load()
+  expect(page.body).toBe("b")
 })
 
 test("on a disk with coarse times the try still sees its own read", () => {

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Job } from './types';
 export class Store {
@@ -45,7 +45,8 @@ export class Store {
   }
   async remove(id: string) {
     await this.writing;
-    await unlink(join(this.dir, `${id}.json`));
+    // The built-in demo batch exists only in memory.
+    await rm(join(this.dir, `${id}.json`), { force: true });
     this.jobs.delete(id);
   }
   async flush() {

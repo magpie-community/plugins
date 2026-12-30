@@ -1,5 +1,6 @@
-# Checks a pull request before it is merged: the tests publish.yml runs, and
-# names any package new to npm (scripts/new-to-npm.sh). A new package
+# Checks a pull request before it is merged: the tests publish.yml runs, that
+# each built file it changes is what its source builds (scripts/built.mjs),
+# and names any package new to npm (scripts/new-to-npm.sh). A new package
 # here doesn't hold the merge: magpie installs it from the dist branch.
 #
 # packages/ and registry.json hold our own plugins only: what they hold, this
@@ -18,6 +19,11 @@ permissions:
 
 jobs:
   test:
+    # the parts run at the same time: scripts/test-part.mjs says why
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [agy-tui, agy-cli, rest]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,8 +33,9 @@ jobs:
           node-version: 24
       - name: test
         # the tests refuse a real home: no real sign-in is ever read
-        run: HOME=$(mktemp -d) bun test
+        run: HOME=$(mktemp -d) bun scripts/test-part.mjs ${{ matrix.part }}
       - name: check
+        if: matrix.part == 'rest'
         run: bun scripts/check.mjs
 
   on-npm:
@@ -43,6 +50,29 @@ jobs:
           node-version: 24
       - name: packages new to npm
         run: scripts/new-to-npm.sh
+
+  built:
+    # a minified or generated file the pull request changes is what its
+    # recipe builds, byte for byte (scripts/built.mjs). It runs the base's
+    # copy of the script, so a pull request can't change the check that
+    # judges it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: built files are what their recipes build
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! git cat-file -e "$BASE:scripts/built.mjs" 2>/dev/null; then echo "the base has no scripts/built.mjs"; exit 0; fi
+          git show "$BASE:scripts/built.mjs" > "$RUNNER_TEMP/built.mjs"
+          node "$RUNNER_TEMP/built.mjs" "$BASE" "$HEAD"
 
   ours-only:
     runs-on: ubuntu-latest

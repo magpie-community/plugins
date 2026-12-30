@@ -173,3 +173,136 @@ test("only what agy logs after the session opened counts", async () => {
     assert.equal(rows(lines)[0]?.session_mcp, "loaded")
   })
 })
+
+// GoldenLoaf12h on X (agy-cli 0.1.295, agy 1.6.1 on Windows): the client's
+// tools were gone from a new or resumed session now and then, with
+// session_mcp "loaded" and no failure in agy's log. agy lists the tools
+// before the account is signed in, begins a new MCP session once it is, and
+// leaves ide-tools out of that one when it can't fetch the admin controls.
+const PROBE = { AGY_BRIDGE_TOOL_PROBE_MS: "300" }
+
+test("a new session whose agy dropped the tools without a word opens again in another agy", async () => {
+  await withKit({ env: PROBE, dropsTools: ({ spawn }) => spawn === 0 }, async (kit, lines) => {
+    await send(kit, opening("a"))
+    assert.deepEqual(opens(kit, "session/new").map((entry) => entry.spawn), [0, 1])
+    // old code: the prompt went to spawn 0, whose model had no tool
+    assert.deepEqual(kit.promptSessionMcp.map((prompt) => prompt.spawn), [1])
+    assert.ok(kit.acpSpawns[0].child.closed, "the agy without the tools was stopped")
+    const [row] = rows(lines)
+    assert.equal(row?.session_mcp_retries, 1)
+    assert.equal(row?.tools_lost, 1)
+  })
+})
+
+test("so does one whose server is still connected but no longer listed", async () => {
+  await withKit({ env: PROBE, dropsTools: ({ spawn }) => spawn === 0 && "deaf" }, async (kit, lines) => {
+    await send(kit, opening("a"))
+    assert.deepEqual(kit.promptSessionMcp.map((prompt) => prompt.spawn), [1])
+    assert.equal(rows(lines)[0]?.tools_lost, 1)
+  })
+})
+
+test("a resumed session whose agy dropped the tools is resumed again in another agy", async () => {
+  await withKit({ env: PROBE, dropsTools: ({ spawn, method }) => spawn === 1 && method === "session/resume" }, async (kit, lines) => {
+    await send(kit, opening("a"))
+    kit.clock.advance(QUIET)
+    await send(kit, opening("b"))
+    await send(kit, {
+      ...opening("a"),
+      messages: [
+        { role: "user", content: "task of a" },
+        { role: "assistant", content: [{ type: "text", text: "done" }] },
+        { role: "user", content: "go on" },
+      ],
+    })
+    assert.deepEqual(opens(kit, "session/resume").map((entry) => entry.spawn), [1, 2])
+    assert.deepEqual(kit.promptSessionMcp.map((prompt) => prompt.spawn), [0, 0, 2])
+    const resumed = rows(lines).find((row) => row.resumed)
+    assert.equal(resumed?.tools_lost, 1)
+  })
+})
+
+test("tools dropped in every agy fail the request with a 502 that says so, and run no turn", async () => {
+  await withKit({ env: PROBE, dropsTools: () => true }, async (kit) => {
+    const response = await kit.request(opening("a"))
+    const text = await response.text()
+    assert.equal(response.status, 502, text)
+    const { message } = JSON.parse(text).error
+    assert.match(message, /dropped the bridge's MCP server and didn't list its tools again within 0\.3s/)
+    assert.doesNotMatch(message, /Failed to preload/)
+    assert.equal(opens(kit, "session/new").length, 3, "the first agy and two more")
+    assert.equal(kit.promptSessionMcp.length, 0, "a turn ran without the client's tools")
+    assert.ok(kit.acpSpawns.every((spawn) => spawn.child.closed))
+  })
+})
+
+test("an agy that has the tools is asked once and keeps its session", async () => {
+  // a probe that ran out would show as tools_lost and a second agy
+  await withKit({ env: PROBE }, async (kit, lines) => {
+    await send(kit, opening("a"))
+    assert.equal(kit.acpSpawns.length, 1)
+    const [row] = rows(lines)
+    assert.equal(row?.session_mcp_retries, undefined)
+    assert.equal(row?.tools_lost, undefined)
+    assert.ok(row?.tools_probe_ms < 300, JSON.stringify(row))
+  })
+})
+
+test("a server that keeps no watch can't be asked, and its session goes on", async () => {
+  await withKit({ env: { AGY_BRIDGE_TOOL_PROBE_MS: "600000" }, watchTools: false }, async (kit, lines) => {
+    await send(kit, opening("a"))
+    assert.equal(kit.acpSpawns.length, 1)
+    assert.equal(rows(lines)[0]?.tools_lost, undefined)
+  })
+})
+
+test("a session with no tools isn't asked for them", async () => {
+  await withKit({ env: { AGY_BRIDGE_TOOL_PROBE_MS: "600000" }, dropsTools: () => true }, async (kit, lines) => {
+    await send(kit, opening("a", []))
+    assert.equal(kit.acpSpawns.length, 1)
+    assert.equal(rows(lines)[0]?.tools_probe_ms, undefined)
+  })
+})
+
+test("a live agy that lost the tools between two turns isn't sent the next one", async () => {
+  await withKit({ env: PROBE }, async (kit) => {
+    await send(kit, opening("a"))
+    kit.agents[0].dropTools()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await send(kit, {
+      ...opening("a"),
+      messages: [
+        { role: "user", content: "task of a" },
+        { role: "assistant", content: [{ type: "text", text: "done" }] },
+        { role: "user", content: "go on" },
+      ],
+    })
+    assert.deepEqual(kit.promptSessionMcp.map((prompt) => prompt.spawn), [0, 1])
+  })
+})
+
+test("a server started anew that listed just before it was asked is asked once its watch opens", async () => {
+  await withKit({ env: { AGY_BRIDGE_TOOL_PROBE_MS: "20000" }, dropsTools: ({ spawn }) => spawn === 0 && "restarts" }, async (kit, lines) => {
+    await send(kit, opening("a"))
+    assert.equal(kit.acpSpawns.length, 1, "the agy that has the tools was given up")
+    const [row] = rows(lines)
+    assert.equal(row?.tools_lost, undefined)
+    // the watch of the server started anew, opened a second later
+    assert.ok(kit.agents[0].watchSocket?.written.includes("tools_changed"), "the session went on without asking: " + JSON.stringify(row))
+  })
+})
+
+test("an agy that exits while it is asked isn't waited for", async () => {
+  await withKit({ env: { AGY_BRIDGE_TOOL_PROBE_MS: "20000" }, dropsTools: ({ spawn }) => spawn === 0 && "deaf" }, async (kit) => {
+    const began = Date.now()
+    const reply = send(kit, opening("a"))
+    reply.catch(() => {})
+    const asked = () => kit.agents[0]?.watchSocket?.written.includes("tools_changed")
+    while (!asked() && Date.now() - began < 15_000) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(asked(), "agy was never asked")
+    kit.agents[0].child.finish(1)
+    await assert.rejects(reply, /agy exited/)
+    assert.equal(kit.promptSessionMcp.length, 0)
+    assert.ok(Date.now() - began < 15_000, "the exit was waited out")
+  })
+})

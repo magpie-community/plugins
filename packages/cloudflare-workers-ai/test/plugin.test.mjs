@@ -59,6 +59,140 @@ test("registers provider with interpolated account id in models.dev-driven confi
   });
 });
 
+const GEMMA = "@cf/google/gemma-4-26b-a4b-it";
+const QWEN = "@cf/qwen/qwen3.8-27b";
+const INKLING = "@cf/thinkingmachines/inkling-2-small";
+
+function reasoningCatalog() {
+  const catalog = fakeCatalog();
+  const models = catalog["cloudflare-workers-ai"].models;
+  models[GEMMA] = { reasoning: true, reasoning_options: [{ type: "toggle" }] };
+  models[QWEN] = {
+    reasoning: true,
+    reasoning_options: [
+      { type: "toggle" },
+      { type: "effort", values: ["low", "medium"] },
+      { type: "effort", values: ["medium", "xhigh"] },
+    ],
+  };
+  models[INKLING] = { reasoning: true, reasoning_options: [{ type: "effort", values: ["none", "high"] }] };
+  models.noOptions = { reasoning: true };
+  return catalog;
+}
+
+test("config and provider.models expose only the advertised efforts and toggle choices", async () => {
+  const catalog = reasoningCatalog();
+  catalog["cloudflare-workers-ai"].models.explicit = {
+    reasoning: true,
+    reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "none", "high"] }],
+  };
+  const plugin = await CloudflareWorkersAIPlugin({}, opts(catalog));
+  const cfg = {};
+  await plugin.config(cfg);
+  const configured = cfg.provider["cloudflare-workers-ai"].models;
+  const discovered = await plugin.provider.models({}, { auth: { key: "tok" } });
+  for (const models of [configured, discovered]) {
+    for (const [id, efforts] of [
+      [GEMMA, ["none", "high"]],
+      [QWEN, ["none", "low", "medium", "xhigh"]],
+      ["explicit", ["low", "none", "high"]],
+      [INKLING, ["none", "high"]],
+      ["@cf/deepseek/deepseek-r1", ["low", "high"]],
+      ["noOptions", []],
+    ]) {
+      assert.deepEqual(Object.keys(models[id].variants), efforts, id);
+      for (const effort of efforts) assert.deepEqual(models[id].variants[effort], { reasoningEffort: effort });
+    }
+  }
+  assert.deepEqual(Object.keys(configured[GEMMA]).sort(), [
+    "attachment", "cost", "interleaved", "limit", "modalities", "name", "reasoning", "tool_call", "variants",
+  ]);
+  assert.deepEqual(Object.keys(discovered[GEMMA]).sort(), [
+    "api", "capabilities", "cost", "id", "limit", "name", "providerID", "release_date", "status", "variants",
+  ]);
+});
+
+async function thinkingLoader(catalog = reasoningCatalog()) {
+  const sent = [];
+  const plugin = await CloudflareWorkersAIPlugin({}, {
+    accountId: ACCOUNT_ID,
+    discoveryTTLMs: 0,
+    fetchImpl: async (url, init) => {
+      if (url.includes("models.dev")) return Response.json(catalog);
+      sent.push(init);
+      return new Response("{}");
+    },
+  });
+  const loader = await plugin.auth.loader(async () => ({ key: "tok" }));
+  return { plugin, loader, sent, chat: loader.baseURL + "/chat/completions" };
+}
+
+test("toggle chat requests translate each off signal and keep unrelated options", async () => {
+  const { plugin, loader, sent, chat } = await thinkingLoader();
+  await plugin.config({});
+  for (const signal of [
+    { reasoning_effort: "none" },
+    { reasoning: { effort: "none" } },
+    { thinking: { type: "disabled" } },
+    { enable_thinking: false },
+    { reasoning_effort: "none", thinking: { type: "enabled" }, enable_thinking: true, chat_template_kwargs: [1] },
+  ]) {
+    const body = JSON.stringify({ model: GEMMA, messages: [], ...signal });
+    await loader.fetch(chat, { method: "POST", body });
+    assert.deepEqual(JSON.parse(sent.at(-1).body), {
+      model: GEMMA, messages: [], chat_template_kwargs: { enable_thinking: false },
+    });
+    assert.equal(sent.at(-1).headers.get("content-type"), "application/json");
+  }
+  const body = JSON.stringify({
+    model: QWEN,
+    reasoning: { effort: "none", summary: "auto" },
+    chat_template_kwargs: { enable_thinking: true, other: 1 },
+  });
+  await loader.fetch(new Request(chat + "/", { method: "POST", body }));
+  assert.deepEqual(JSON.parse(sent.at(-1).body), {
+    model: QWEN,
+    reasoning: { summary: "auto" },
+    chat_template_kwargs: { enable_thinking: false, other: 1 },
+  });
+});
+
+test("positive efforts, native none, non-chat requests and non-JSON bodies pass through", async () => {
+  const { plugin, loader, sent, chat } = await thinkingLoader();
+  await plugin.config({});
+  for (const [model, effort] of [[GEMMA, "high"], [QWEN, "low"], [QWEN, "xhigh"], [INKLING, "none"]]) {
+    const body = JSON.stringify({ model, reasoning_effort: effort }, null, 2);
+    await loader.fetch(chat, { method: "POST", body });
+    assert.equal(sent.at(-1).body, body);
+  }
+  const body = JSON.stringify({ model: GEMMA, reasoning_effort: "none" });
+  await loader.fetch(loader.baseURL + "/embeddings", { method: "POST", body });
+  assert.equal(sent.at(-1).body, body);
+  const bytes = new Uint8Array([0xff, 0, 1]);
+  await loader.fetch(new Request(chat, { method: "POST", body: bytes }));
+  assert.deepEqual(new Uint8Array(sent.at(-1).body), bytes);
+});
+
+test("the loader uses only the last successful catalog for thinking toggles", async () => {
+  const catalog = reasoningCatalog();
+  const { plugin, loader, sent, chat } = await thinkingLoader(catalog);
+  const body = JSON.stringify({ model: GEMMA, reasoning_effort: "none" });
+  const send = () => loader.fetch(chat, { method: "POST", body });
+  await send();
+  assert.equal(sent.at(-1).body, body, "no guessing before discovery");
+  await plugin.config({});
+  const models = catalog["cloudflare-workers-ai"].models;
+  delete catalog["cloudflare-workers-ai"].models;
+  await plugin.provider.models({}, { auth: { key: "tok" } });
+  await send();
+  assert.equal(JSON.parse(sent.at(-1).body).chat_template_kwargs.enable_thinking, false);
+  models[GEMMA] = models[INKLING];
+  catalog["cloudflare-workers-ai"].models = models;
+  await plugin.provider.models({}, { auth: { key: "tok" } });
+  await send();
+  assert.equal(sent.at(-1).body, body, "refresh removed the toggle");
+});
+
 test("init succeeds without accountId option (no load-time throw)", async () => {
   const noOpts = await CloudflareWorkersAIPlugin({}, { fetchImpl: async () => new Response("{}") });
   const cfg = {};

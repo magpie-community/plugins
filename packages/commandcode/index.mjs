@@ -10,7 +10,7 @@
 // Responses at /provider/v1, Anthropic's Messages at /provider/v1/messages,
 // the key in Authorization and x-api-key. Go's key has no Provider API: it
 // is only taken where the CLI itself asks, POST /v1/generate, in the
-// CLI's own format (command-code 1.96.1), which the fetch here writes from
+// CLI's own format (command-code 1.100.3), which the fetch here writes from
 // the chat completion OpenCode sends and turns back into one.
 //
 // Zero Data Retention (commandcode.ai/docs/resources/zdr) is asked for as
@@ -19,7 +19,7 @@
 // on CMD_ZDR=1: 1.84.0's bundle, and 1.74.1 as captured). It is on when the user turns on the provider's "Zero Data
 // Retention" switch in magpie, or when CMD_ZDR is "1" in the environment,
 // as for the CLI.
-import { breakRefLoops } from "./ref-loops.mjs"
+import { breakRefLoops, refWork } from "./ref-loops.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -30,14 +30,14 @@ const ID = "commandcode-plan"
 const API = "https://api.commandcode.ai"
 const STUDIO = "https://commandcode.ai"
 const BASE = API + "/provider/v1"
-const CLI_VERSION = "1.96.1"
+const CLI_VERSION = "1.100.3"
 const MAX_TOKENS = 64000 // the CLI's max_tokens when none is asked
 // MAX_OUTPUT is the most max_tokens Command Code takes at /v1/generate,
 // for any model: more is refused, the whole request with it ("Too big:
 // expected number to be <=200000 at params.max_tokens") — magpie's
 // CommandCodeMaxOutput
 const MAX_OUTPUT = 200_000
-// TypeSafe's System One, as the CLI asks it (command-code 1.96.1:
+// TypeSafe's System One, as the CLI asks it (command-code 1.100.3:
 // SYSTEM_ONE_ROUTE "/provider/v1/systemone", SYSTEM_ONE_MODELS
 // ["typesafe/jev"]): a decision model, which answers typed questions
 // ({state, questions}) with probabilities and holds no conversation. Its
@@ -45,7 +45,7 @@ const MAX_OUTPUT = 200_000
 // whose request this is, sent as its x-command-code-version.
 const JEV = "typesafe/jev"
 const SYSTEM_ONE = BASE + "/systemone"
-const SYSTEM_ONE_CLI = "1.96.1"
+const SYSTEM_ONE_CLI = "1.100.3"
 // the CLI's resolveSystemOneModel table
 const JEV_NAMES = { jev: JEV, "jev-latest": JEV, [JEV]: JEV, "typesafe-ai/jev": JEV }
 const JEV_MODEL = { id: JEV, name: "Jev", context: 0, decides: true }
@@ -966,7 +966,7 @@ async function liveKey(auth) {
 // CommandCode-Session-Id (commandcode.ai/docs/provider#session-id); from
 // 2026-12-23 a GOAT, Pro or Max request with none is refused (400
 // session_id_required). The CLI sends its session's id as x-session-id
-// on /v1/generate (command-code 1.100.0's buildCommandAuthHeaders).
+// on /v1/generate (command-code 1.100.3's buildCommandAuthHeaders).
 const SESSION_ID = "commandcode-session-id"
 // CONVERSATION carries the conversation OpenCode or magpie names a request
 // by (chat.headers' sessionID: magpie's X-Magpie-Conversation) from the
@@ -1077,10 +1077,16 @@ function parseArgs(s) {
 const WORK_DIR = "x-magpie-work-dir"
 const WORK_GIT = "x-magpie-work-git"
 
-// workPlace takes WORK_DIR and WORK_GIT off h: {dir?, git?}, what magpie
-// said of where the agent works.
+// ELSEWHERE is "1" on a request from an agent on another computer
+// (magpie's provider.CallerElsewhereHeader), for the plugin alone too.
+const ELSEWHERE = "x-magpie-caller-elsewhere"
+
+// workPlace takes WORK_DIR, WORK_GIT and ELSEWHERE off h: {dir?, git?,
+// elsewhere?}, what magpie said of where the agent works.
 function workPlace(h) {
   const place = {}
+  if (h.get(ELSEWHERE) === "1") place.elsewhere = true
+  h.delete(ELSEWHERE)
   const dir = h.get(WORK_DIR)
   if (dir) {
     try {
@@ -1092,6 +1098,72 @@ function workPlace(h) {
   h.delete(WORK_DIR)
   h.delete(WORK_GIT)
   return place
+}
+
+// SYSTEM_SAID is the system an agent works on, as its own text says it:
+// "Platform: darwin" (Claude Code, OpenCode), "OS Version: Darwin 25.2.0",
+// "OS:" or "Operating System:".
+const SYSTEM_SAID = /^[ \t]*(?:[-*][ \t]*)?(Platform|OS|OS Version|Operating System): *(\S+)/gim
+const PLATFORMS = ["darwin", "linux", "win32", "freebsd", "openbsd", "sunos", "aix", "android"]
+
+// systemSaid is that system as Node names it, undefined when text says none
+// known: the last Platform that is one of Node's names, else the last of
+// the other forms.
+function systemSaid(text) {
+  let platform
+  let other
+  for (const [, name, said] of text.matchAll(SYSTEM_SAID)) {
+    const value = said.replace(/[.,;]+$/, "").toLowerCase()
+    if (name.toLowerCase() === "platform" && PLATFORMS.includes(value)) platform = value
+    else if (/^(?:darwin|mac|osx)/.test(value)) other = "darwin"
+    else if (value.startsWith("win")) other = "win32"
+    else if (/^(?:linux|ubuntu|debian)/.test(value)) other = "linux"
+  }
+  return platform ?? other
+}
+
+// DIR_SAID is a folder said in words, which magpie doesn't read: Kimi's
+// "The current working directory is `/x`.", a prompt's "Working directory:
+// /x". GIT_SAID says whether it is in a git repository, and BRANCH_SAID is a
+// git status or a branch in it, which only a folder in one has.
+const DIR_SAID = /\bworking directory(?: is)?:?[ \t]+(?:`([^`\n]+)`|((?:\/|[a-z]:[\\/]|\\\\)[^\s`'"<>]*))/i
+const GIT_SAID = /^[ \t]*(?:- )?Is (?:a git repository|directory a git repo): (?:(true|yes)|false|no)[ \t]*\r?$/im
+const BRANCH_SAID = /^[ \t]*(?:[-*][ \t]*)?(?:gitStatus:|(?:Current|Git) branch: *\S)/im
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/
+
+// placeSaid is place for the request chat: as it is for an agent on this
+// computer. A request from another computer is always told its own folder
+// and system, so nothing of it is looked up here: what magpie said, then
+// what the agent's own text says (its system prompt, and a user's message
+// that holds its environment), then what the CLI says where it knows no
+// more: the top of the disk for a folder, no git repository, and the system
+// the folder's path is of, Linux for any that isn't Windows' or a Mac's. A
+// folder said from ~, or from one not said, is none said: only the agent's
+// computer knows where it is.
+function placeSaid(place, chat) {
+  if (!place.elsewhere) return place
+  let { dir = "", git } = place
+  let platform
+  for (const m of Array.isArray(chat?.messages) ? chat.messages : []) {
+    const own = m?.role === "system" || m?.role === "developer"
+    if (!own && m?.role !== "user") continue
+    const text = textOf(m.content)
+    if (!own && !(text.includes("<cwd>") || (text.includes("<env>") && text.includes("Working directory: ")) || (text.includes("<system-reminder>") && text.includes("Primary working directory: ")))) continue
+    if (own && !dir) {
+      const [, quoted, plain] = DIR_SAID.exec(text) ?? []
+      dir = (quoted ?? plain ?? "").replace(/[.,;:)\]]+$/, "")
+    }
+    platform = systemSaid(text) ?? platform
+    const said = GIT_SAID.exec(text)
+    if (said) git ||= said[1] ? "yes" : "no"
+    else if (BRANCH_SAID.test(text)) git ||= "yes"
+  }
+  const windows = WINDOWS_PATH.test(dir)
+  platform ??= windows ? "win32" : /^\/(?:Users|Volumes|private)\//.test(dir) ? "darwin" : "linux"
+  if (!windows && !dir.startsWith("/")) dir = platform === "win32" ? "C:\\" : "/"
+  // the CLI's name for the top of any disk
+  const slug = /^[A-Za-z]:[\\/]$/.test(dir) ? "root" : projectSlug(dir)
+  return { ...place, dir, git, platform, slug }
 }
 
 // googleSchema is a tool's parameters as Command Code's gateway takes them
@@ -1133,18 +1205,62 @@ function pointerTarget(root, ref) {
   return cur
 }
 
-function googleSchema(schema) {
+// googleRoom is what the tools of one request may still have written out of
+// their $refs together, over what their schemas come to themselves, as weigh
+// counts (about 3 MB of JSON), and the work their loops are looked for with.
+const googleRoom = () => ({ left: 16 << 20, loops: refWork() })
+
+// weigh is about what v takes to walk, keep and write: a fixed cost for each
+// value and its strings.
+function weigh(v) {
+  if (typeof v === "string") return 16 + v.length
+  if (Array.isArray(v)) return v.reduce((n, e) => n + weigh(e), 16)
+  if (v !== null && typeof v === "object") return Object.entries(v).reduce((n, [k, e]) => n + k.length + weigh(e), 80)
+  return 16
+}
+
+// weighOwn is what the schema s itself keeps as it came; the schemas under it
+// weigh when they are walked.
+const weighOwn = (s) =>
+  Object.entries(s).reduce((n, [k, v]) => {
+    const under = v !== null && typeof v === "object"
+    if (under && !Array.isArray(v) && SCHEMA_MAPS.includes(k)) return n + Object.keys(v).reduce((m, name) => m + 16 + name.length, 16)
+    if (under && (SCHEMA_ONE.includes(k) || SCHEMA_LISTS.includes(k))) return n + 16 + (Array.isArray(v) ? 16 * v.length : 0)
+    return n + k.length + weigh(v)
+  }, 64)
+
+// What a $ref names is written out as far as room lets it: a few of them,
+// each naming the next from three places, came to 3^n of the last, and 2 KB
+// of schema filled the memory. As many are written out, one inside the next,
+// as there is room for: 32 deep; else two, or one; else none, each said by
+// its type alone.
+function googleSchema(schema, room = googleRoom()) {
   if (schema === null || typeof schema !== "object" || !JSON.stringify(schema).includes('"$ref"')) return schema
-  const root = schema
+  const own = weigh(schema)
+  for (const nest of [32, 2, 1]) {
+    const { out, took, fits } = writtenOut(schema, nest, 4 * own + Math.min(4 << 20, room.left))
+    room.left = Math.max(0, room.left - Math.max(0, took - own))
+    if (fits) return breakRefLoops(out, room.loops).schema
+  }
+  return breakRefLoops(writtenOut(schema, 0, Infinity).out, room.loops).schema
+}
+
+// writtenOut is root with its $refs written out nest deep, one inside the
+// next; took is what that took, as weigh counts, and fits whether it is within
+// most: out is no whole schema when it isn't.
+function writtenOut(root, nest, most) {
+  let took = 0
   const walk = (s, open, depth) => {
+    if (took > most) return null
     if (Array.isArray(s)) return s.map((v) => walk(v, open, depth))
     if (s === null || typeof s !== "object") return s
+    if ((took += weighOwn(s)) > most) return null
     let out = s
     if (typeof s.$ref === "string" && !(DEF_REF.test(s.$ref) && pointerTarget(root, s.$ref) !== undefined)) {
       const t = pointerTarget(root, s.$ref)
       if (t !== null && typeof t === "object" && !Array.isArray(t)) {
         const { $ref, ...notes } = s
-        if (open.includes($ref) || depth >= 32) return typeof t.type === "string" ? { ...notes, type: t.type } : notes
+        if (open.includes($ref) || depth >= nest) return typeof t.type === "string" ? { ...notes, type: t.type } : notes
         return walk({ ...t, ...notes }, [...open, $ref], depth + 1)
       }
     }
@@ -1156,7 +1272,8 @@ function googleSchema(schema) {
     for (const k of SCHEMA_LISTS) if (Array.isArray(out[k])) out[k] = out[k].map((v) => walk(v, open, depth))
     return out
   }
-  return breakRefLoops(walk(schema, [], 0)).schema
+  const out = walk(root, [], 0)
+  return { out, took, fits: took <= most }
 }
 
 // noSurrogatePatterns is a tool's parameters with each pattern that names
@@ -1219,7 +1336,8 @@ function noSurrogatePatterns(schema) {
 // /v1/generate, with no structure, branch or status behind it. The
 // working directory and whether it is a git repository are the agent's as
 // magpie tells them (place, yetone magpie-community/plugins#86); untold,
-// the CLI's config outside a git repository, in the user's home.
+// the CLI's config outside a git repository, in the user's home. The system
+// is this computer's, or the agent's own when it is on another (placeSaid).
 function generateBody(chat, place = {}) {
   const system = []
   const messages = []
@@ -1273,12 +1391,13 @@ function generateBody(chat, place = {}) {
   }
   flush()
   const google = isGoogle(chat.model)
+  const room = googleRoom()
   const tools = (chat.tools ?? [])
     .filter((t) => t?.type === "function" && t.function?.name)
     .map((t) => ({
       name: t.function.name,
       description: t.function.description ?? "",
-      input_schema: noSurrogatePatterns(google ? googleSchema(t.function.parameters ?? { type: "object", properties: {} }) : t.function.parameters ?? { type: "object", properties: {} }),
+      input_schema: noSurrogatePatterns(google ? googleSchema(t.function.parameters ?? { type: "object", properties: {} }, room) : t.function.parameters ?? { type: "object", properties: {} }),
     }))
   const params = {
     model: chat.model,
@@ -1301,7 +1420,7 @@ function generateBody(chat, place = {}) {
     config: {
       workingDir: place.dir || homedir(),
       date,
-      environment: process.platform,
+      environment: place.platform ?? process.platform,
       structure: [],
       isGitRepo: place.git === "yes",
       currentBranch: "",
@@ -1353,7 +1472,7 @@ const generateHeaders = (key, zdr = false, place = {}) => ({
   "x-command-code-version": CLI_VERSION,
   "x-cli-environment": "production",
   "x-cli-surface": "cli",
-  "x-project-slug": projectSlug(place.dir),
+  "x-project-slug": place.slug ?? projectSlug(place.dir),
   "x-taste-learning": "false",
   "x-session-id": place.session ?? sessionOf(new Headers(), key),
   Authorization: `Bearer ${key}`,
@@ -1466,8 +1585,16 @@ const FINISH = { "tool-calls": "tool_calls", length: "length", "content-filter":
 // CUT_SHORT_NOTE ends a streamed reply Command Code stopped sending
 // before its finish line (as zen-free does, #91): magpie's gateway can't go
 // on with a Chat Completions reply, and failing it would throw away what
-// the client was already shown.
+// the client was already shown. Only for a client that speaks Chat
+// (speaksChat): one that speaks another API is given the error, which its
+// agent asks again on, where the note and a stop end its turn (#2685).
 const CUT_SHORT_NOTE = "(The reply was cut short: Command Code closed the stream before it finished. Ask again to go on.)"
+
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
 
 // events turns the reply's lines into chat completion pieces: text,
 // reasoning, whole tool calls, then the finish with the usage. A reply
@@ -1503,7 +1630,9 @@ async function* events(body) {
         let input = l.input ?? l.args
         input = typeof input === "string" ? parseArgs(input) : input ?? {}
         said = true
-        yield { tool: { index: tools++, id: l.toolCallId || "call_" + randomBytes(12).toString("hex"), name: l.toolName, args: JSON.stringify(input) } }
+        // a model names one " read" now and then: no agent's tool (plugins#3002)
+        const name = l.toolName?.trim() || l.toolName
+        yield { tool: { index: tools++, id: l.toolCallId || "call_" + randomBytes(12).toString("hex"), name, args: JSON.stringify(input) } }
         break
       }
       case "cache-write-tokens":
@@ -1539,8 +1668,11 @@ async function* events(body) {
   yield said ? { cut: tools > 0 ? "tool_calls" : "stop", wrote, error } : { error }
 }
 
-// generate answers a chat completion through /v1/generate.
-async function generate(key, chat, signal, place, zdr = false) {
+// generate answers a chat completion through /v1/generate. noted says that
+// a streamed reply cut short after its text ends with CUT_SHORT_NOTE. One
+// cut short after a tool call does either way: its calls come whole, so the
+// agent runs them and goes on by itself.
+async function generate(key, chat, signal, place, zdr = false, noted = true) {
   const res = await fetch(API + "/v1/generate", {
     method: "POST",
     headers: generateHeaders(key, zdr, place),
@@ -1597,7 +1729,7 @@ async function generate(key, chat, signal, place, zdr = false) {
       else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
       else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
-      else if (e.cut) {
+      else if (e.cut && (noted || e.cut === "tool_calls")) {
         // the client has its start: a shorter turn that says so, not a lost one
         ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + CUT_SHORT_NOTE }))
         ctl.enqueue(chunk({}, e.cut))
@@ -1613,6 +1745,124 @@ async function generate(key, chat, signal, place, zdr = false) {
     },
   })
   return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+}
+
+// webpAsPng is a DeepSeek model's request with each WebP image sent inline
+// written as a PNG instead. Command Code's Provider API refuses a WebP
+// image to a DeepSeek model with 400 invalid_request_error, whatever type
+// the data URL declares, while the same image as PNG or JPEG passes
+// (plugins#3059, liu1cun, on deepseek/deepseek-v4.1-flash). DeepSeek
+// Harness sends pictures with transparency as WebP, so such a turn failed.
+// The image is known by its bytes (RIFF....WEBP), not by the declared
+// type. PNG keeps transparency. Other models, PNG and JPEG images, images
+// given by URL, and a host without Bun.Image or an image it can't read go
+// as they came. The same object when nothing changes.
+//
+// An image may come from a page or a tool the agent read, and every turn
+// sends it again: 34 bytes of WebP can say 16383x16383, which took 2 GB
+// and 17 s of the one process all plugins share. So one over WEBP.pixels
+// (~4 bytes each once decoded, a 200 MB ceiling) is refused by its header,
+// unread, and a request's images together get WEBP.ms and WEBP.chars of
+// PNG. What is past a limit, or left when the agent has gone, goes as it
+// came.
+const DEEPSEEK_MODEL = /(^|\/)deepseek[-/]/i
+const WEBP = { pixels: 50_000_000, ms: 60_000, chars: 128 * 1024 * 1024 }
+
+function webpBytes(url) {
+  if (typeof url !== "string") return null
+  const m = /^data:[^,]*;base64,(.*)$/is.exec(url)
+  if (!m) return null
+  // the first 12 bytes tell; the rest is decoded for a WebP only, as every
+  // turn sends the conversation's pictures again
+  const b = Buffer.from(m[1].slice(0, 16), "base64")
+  if (b.length < 12 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WEBP") return null
+  return Buffer.from(m[1], "base64")
+}
+
+// work is one request's: the images done, and what is left of its limits
+async function pngDataUrl(bytes, work) {
+  const key = bytes.toString("base64")
+  if (work.done.has(key)) return work.done.get(key)
+  let out = null
+  const I = globalThis.Bun?.Image
+  if (typeof I === "function" && !work.signal?.aborted && Date.now() < work.until) {
+    try {
+      const png = await new I(bytes, { maxPixels: WEBP.pixels }).png().bytes()
+      const chars = Math.ceil(png.length / 3) * 4
+      if (chars <= work.chars) {
+        work.chars -= chars
+        out = "data:image/png;base64," + Buffer.from(png).toString("base64")
+      }
+    } catch {
+      out = null
+    }
+  }
+  work.done.set(key, out)
+  return out
+}
+
+// imageUrlGone is an image part's URL as PNG when it is a WebP sent
+// inline, else the URL as it came. url is a string or {url}.
+async function imageUrlGone(url, work) {
+  const s = typeof url === "string" ? url : url?.url
+  const bytes = webpBytes(s)
+  if (!bytes) return url
+  const png = await pngDataUrl(bytes, work)
+  if (!png) return url
+  return typeof url === "string" ? png : { ...url, url: png }
+}
+
+async function partsGone(parts, work) {
+  if (!Array.isArray(parts)) return parts
+  let changed = false
+  const out = []
+  for (const p of parts) {
+    if ((p?.type === "image_url" || p?.type === "input_image") && p.image_url !== undefined) {
+      const u = await imageUrlGone(p.image_url, work)
+      if (u !== p.image_url) {
+        changed = true
+        out.push({ ...p, image_url: u })
+        continue
+      }
+    }
+    out.push(p)
+  }
+  return changed ? out : parts
+}
+
+async function webpAsPng(body, signal) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !DEEPSEEK_MODEL.test(String(body.model ?? ""))) return body
+  const work = { done: new Map(), until: Date.now() + WEBP.ms, chars: WEBP.chars, signal }
+  let out = body
+  if (Array.isArray(body.messages)) {
+    let changed = false
+    const messages = []
+    for (const m of body.messages) {
+      const c = await partsGone(m?.content, work)
+      if (c !== m?.content) {
+        changed = true
+        messages.push({ ...m, content: c })
+      } else messages.push(m)
+    }
+    if (changed) out = { ...out, messages }
+  }
+  if (Array.isArray(body.input)) {
+    let changed = false
+    const input = []
+    for (const item of body.input) {
+      let next = item
+      if (item && typeof item === "object") {
+        const c = await partsGone(item.content, work)
+        if (c !== item.content) next = { ...next, content: c }
+        const o = await partsGone(item.output, work)
+        if (o !== item.output) next = { ...next, output: o }
+      }
+      if (next !== item) changed = true
+      input.push(next)
+    }
+    if (changed) out = { ...out, input }
+  }
+  return out
 }
 
 // providerBody is the chat completion chat as the Provider API is sent it,
@@ -1637,10 +1887,11 @@ function providerBody(chat) {
   }
   if (Array.isArray(chat?.tools)) {
     const google = isGoogle(chat.model)
+    const room = googleRoom()
     let changed = false
     const tools = chat.tools.map((t) => {
       const p = t?.function?.parameters
-      const g = noSurrogatePatterns(google ? googleSchema(p) : p)
+      const g = noSurrogatePatterns(google ? googleSchema(p, room) : p)
       if (g === p) return t
       changed = true
       return { ...t, function: { ...t.function, parameters: g } }
@@ -1684,7 +1935,7 @@ async function systemOne(key, init, input, place, zdr) {
 // headers (buildCommandAuthHeaders, x-cmd-zdr: 1 under ZDR) and {query,
 // numResults, allowedDomains?, blockedDomains?}, numResults 1 to 10, 5
 // when none is asked (createWebSearchTool and clampNumResults, the same in
-// command-code 1.96.1). It answers {results: [{title, url,
+// command-code 1.100.3). It answers {results: [{title, url,
 // snippet}]}; the CLI lists those and nothing else, and so does this.
 const WEB_SEARCH = API + "/v1/web-search"
 const SEARCH_MIN_QUERY = 2
@@ -1822,7 +2073,8 @@ function withoutMuseNoneTools(body) {
 // (noSurrogatePatterns). Before 0.1.34 a model on chat completions and
 // Responses was listed on chat completions alone, so Codex's requests
 // reached providerBody translated; they come here as they were sent now.
-// The same object when nothing changes.
+// The custom calls of one without tools are a function's
+// (customCallsAsFunctions). The same object when nothing changes.
 function responsesBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return body
   let out = body
@@ -1836,18 +2088,52 @@ function responsesBody(body) {
   }
   if (Array.isArray(body.tools)) {
     const google = isGoogle(model)
+    const room = googleRoom()
     let changed = false
     const tools = body.tools.map((t) => {
       if (t?.type !== "function") return t
       const p = t.parameters
-      const g = noSurrogatePatterns(google ? googleSchema(p) : p)
+      const g = noSurrogatePatterns(google ? googleSchema(p, room) : p)
       if (g === p) return t
       changed = true
       return { ...t, parameters: g }
     })
     if (changed) out = { ...out, tools }
   }
-  return out
+  return customCallsAsFunctions(out)
+}
+
+// customCallsAsFunctions is a Responses request that offers no tool, with
+// the custom tool calls of its history (Codex's exec and apply_patch) and
+// their results written as a function's: the call's input as {"input": …},
+// as magpie writes one it translates. Codex's compaction sends the whole
+// history with tools [], and an open model there answers such an item 400
+// "invalid_request_error", param "input", or a response.failed, so a long
+// Codex task could never be compacted (plugins#2959, shiinakaze, on
+// deepseek/deepseek-v4.1-flash; a request that offers the tools passes).
+// A result of text parts alone is their text, and one with an image keeps
+// its parts. The items' own ids (ctc_…) name the kind they were and are
+// left out. OpenAI's models know the kind and keep it. The same object
+// when nothing changes.
+const OPENAI_MODEL = /^(openai\/)?gpt-/
+function customCallsAsFunctions(body) {
+  if (!Array.isArray(body.input) || (Array.isArray(body.tools) && body.tools.length) || OPENAI_MODEL.test(String(body.model ?? ""))) return body
+  let changed = false
+  const input = body.input.map((item) => {
+    if (item?.type === "custom_tool_call") {
+      changed = true
+      const { id: _id, input: said, ...rest } = item
+      return { ...rest, type: "function_call", arguments: JSON.stringify({ input: said ?? "" }) }
+    }
+    if (item?.type === "custom_tool_call_output") {
+      changed = true
+      const { id: _id, output, ...rest } = item
+      const text = Array.isArray(output) && output.every((p) => typeof p?.text === "string")
+      return { ...rest, type: "function_call_output", output: text ? output.map((p) => p.text).join("") : (output ?? "") }
+    }
+    return item
+  })
+  return changed ? { ...body, input } : body
 }
 
 async function billingLineGone(input, init = {}) {
@@ -1868,13 +2154,13 @@ async function billingLineGone(input, init = {}) {
     return undefined
   }
   let bare = withoutBillingLine(body)
-  if (responding) bare = responsesBody(withoutMuseNoneTools(bare))
+  if (responding) bare = await webpAsPng(responsesBody(withoutMuseNoneTools(bare)), init.signal ?? req?.signal)
   return bare === body ? undefined : JSON.stringify(bare)
 }
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { WEBP, sessionOf, uuidOf, fallbacks, googleSchema, googleRoom, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -1921,11 +2207,12 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             // a decision model's question (magpie's System One), as the
             // CLI sends it: with the CLI's headers, not the chat's
             if (/\/systemone\/?$/.test(path)) {
-              const { res, go } = await systemOne(key, init, input, place, zdr)
+              const { res, go } = await systemOne(key, init, input, placeSaid(place), zdr)
               if (go) await isGo(key, (await getAuth()) ?? auth)
               return res
             }
             const chatting = /\/chat\/completions$/.test(path)
+            const noted = speaksChat(headers)
             let chat
             let stripped = false
             if (chatting) {
@@ -1939,8 +2226,10 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               // Go's /v1/generate alike (withoutBillingLine)
               const sent = chat
               chat = withoutBillingLine(chat)
+              // a WebP image a DeepSeek model refuses goes as a PNG (webpAsPng)
+              chat = await webpAsPng(chat, init.signal ?? (input instanceof Request ? input.signal : undefined))
               stripped = chat !== sent
-              if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, place, zdr))
+              if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }
             // the Provider API's answer goes on as it came, the account
             // kept, unless it is a 401 for a key whoami refuses (told)
@@ -1972,7 +2261,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             // again where Go is served
             if (GO_NO_API.test(text)) {
               await isGo(key, (await getAuth()) ?? auth)
-              if (chatting) return told(key, await generate(key, chat, init.signal, place, zdr))
+              if (chatting) return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }
             return told(key, new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }))
           },

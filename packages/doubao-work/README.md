@@ -192,6 +192,11 @@ claims nothing twice, and magpie reports that answer as done rather than claimed
   with Doubao's own words.
 - Like usage, it runs only in a window already open: a check-in never starts
   the app. With the window closed it fails and magpie asks again later.
+- `系统错误` (code 710010702) is Doubao's own refusal. It can go on for days in
+  the plugin's window, pressing 签到 there by hand included, while your own
+  Doubao app checks the same account in (#2935). Check in from that app then:
+  the allowance is the account's, and the plugin shows the day as done. The
+  plugin doesn't try to pass its window off as another device.
 - Doubao has no make-up check-in (补签): its app has no such request, so
   there is nothing to press for a missed day.
 - Every `/alice/` call carries the common query the app puts on its own calls

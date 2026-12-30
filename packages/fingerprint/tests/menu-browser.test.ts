@@ -6,12 +6,13 @@
 // Playwright is optional, as in reauth-browser.test.ts: without it, with
 // Chromium and WebKit, these tests are skipped.
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { name as packageName } from '../package.json';
 import { cacheFixture } from './bank-fixture';
 import { startServer } from '../src/server';
+import { demoHistory } from '../src/demo';
 
 interface Locator {
   click(): Promise<void>;
@@ -162,6 +163,56 @@ function layout() {
 
 for (const [name, engine] of engines) {
   browserTest(
+    `${name}: export full history, cancel clearing, then clear and resume detection`,
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'fingerprint-history-'));
+      const jobs = join(dir, 'demo-jobs');
+      await mkdir(jobs);
+      const seed = demoHistory();
+      const ids = Array.from({ length: 200 }, (_, i) => `batch-${i}`);
+      await Promise.all(
+        ids.map((id) => writeFile(join(jobs, id + '.json'), JSON.stringify({ ...seed, id }))),
+      );
+      const service = await startServer({ port: 0, dataDir: dir, uiDir, demo: true });
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        await page.goto(`http://127.0.0.1:${service.port}/?lang=en`);
+        await page.locator('.model-row:first-child').click();
+        await page.locator('.run-footer button:disabled').waitFor({ timeout: 5000 });
+        await button('Manage history').click();
+        await button('Export all').click();
+        await page.locator('.export-sheet textarea').waitFor({ timeout: 5000 });
+        const saved = await page.evaluate(() => {
+          const data = JSON.parse(document.querySelector('textarea')!.value);
+          return { ids: data.map((j: { id: string }) => j.id), first: data[0] };
+        });
+        expect(saved.ids.sort()).toEqual(ids.sort());
+        expect(saved.first.schema).toBe('magpie-fingerprint/v1');
+        expect(saved.first.results).toEqual(seed.results);
+        await button('Close export').click();
+        await button('Clear history').click();
+        await button('Cancel').click();
+        expect(await page.evaluate(() => document.querySelectorAll('.history-row').length)).toBe(
+          200,
+        );
+        await button('Clear history').click();
+        await button('Confirm clear').click();
+        await page.locator('.empty-history').waitFor({ timeout: 5000 });
+        await page.locator('#tab-detect').click();
+        await button('Start detection').click();
+        await page.locator('.results').waitFor({ timeout: 5000 });
+      } finally {
+        await browser.close();
+        await service.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    120_000,
+  );
+
+  browserTest(
     `${name}: opening the workspace respects the package's reference check default`,
     async () => {
       const dir = await mkdtemp(join(tmpdir(), 'fingerprint-bank-ui-'));
@@ -258,6 +309,28 @@ for (const [name, engine] of engines) {
           if (JSON.stringify(after) !== JSON.stringify(before))
             problems.push(`the page moved: ${JSON.stringify(before)} → ${JSON.stringify(after)}`);
           for (const p of problems) failures.push(`${size.width}×${size.height}+${scroll} ${p}`);
+          await page.close();
+        }
+        for (const theme of ['light', 'dark']) {
+          const page = await browser.newPage();
+          const url = `http://127.0.0.1:${service.port}/?lang=en&theme=${theme}`;
+          for (const wallpaper of [false, true]) {
+            await page.goto(wallpaper ? `${url}&wall=1` : url);
+            await page.locator('.workspace-grid').waitFor({ timeout: 5000 });
+            await page.locator(`html[data-theme="${theme}"]`).waitFor({ timeout: 5000 });
+            const colors = await page.evaluate(() => {
+              const root = getComputedStyle(document.documentElement);
+              return {
+                canvas: root.backgroundColor,
+                body: getComputedStyle(document.body).backgroundColor,
+              };
+            });
+            const transparent = 'rgba(0, 0, 0, 0)';
+            expect(colors.body).toBe(transparent);
+            expect(colors.canvas).toBe(
+              wallpaper ? transparent : theme === 'dark' ? 'rgb(26, 26, 30)' : 'rgb(244, 244, 246)',
+            );
+          }
           await page.close();
         }
       } finally {

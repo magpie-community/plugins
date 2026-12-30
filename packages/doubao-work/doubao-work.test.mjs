@@ -1655,6 +1655,22 @@ test("discover takes brief_list's list over the menu, so the 对话 menu's 快�
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+// #1798: brief_list sends a model's tags whole, so tags that no longer carry a
+// 倍率 (小额免费) mean the model costs none: the rate it showed before is not
+// kept. A model whose tags went away entirely still keeps it.
+test("a model whose tags no longer carry a rate loses the rate it showed before", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom([{ label: "GLM 5.4", rate: 0.8 }, { label: "DeepSeek V4.1 Flash", rate: 0.01 }]) }))
+  const list = { status: 200, conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, model_list: { item_list: [
+    { name: "GLM 5.4", model_item_key: "person-glm-5-4", tag_list: [{ text: "小额免费", type: 6 }] },
+    { name: "DeepSeek V4.1 Flash", model_item_key: "person-deepseek-v4-1-flash-261017" }] } }] } } }
+  const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => fakePage([], { steps: { list } }), poll: 1 })
+  const t = await d.discover()
+  expect(t["glm-5.4"].rate).toBeUndefined()
+  expect(t["deepseek-v4.1-flash"].rate).toBe(0.01)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test("a models.json 0.1.9 wrote from the 对话 menu (快速, 专家) is read again from brief_list", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ at: Date.now(), models: tableFrom([{ label: "快速" }, { label: "专家" }]) }))
@@ -2878,6 +2894,8 @@ test("710010702 with complete query reports Doubao server error and logId, not c
   expect(r1.message).toContain("710010702")
   expect(r1.message).toContain("20261220091908375B058D395F315421C4")
   expect(r1.message).not.toContain("窗口打开后重试")
+  // days of it in this window alone (plugins#2935): the user's own app is the way
+  expect(r1.message).toContain("请在你平时用的豆包客户端里登录同一账号签到")
 
   const r2 = await checkinOf(callComplete, { complete: false })
   expect(r2.outcome).toBe("failed")

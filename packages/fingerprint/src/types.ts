@@ -1,5 +1,7 @@
-import type { Analysis, Challenge, Sample, Api } from '../vendor/lmfpd-sdk/index.js';
-export type { Analysis, Challenge, Sample, Api };
+import type { Analysis, Challenge, Sample as SdkSample, Api } from '../vendor/lmfpd-sdk/index.js';
+export type { Analysis, Challenge, Api };
+/** `failure` tells a sample the service ended apart from one its provider failed. */
+export type Sample = SdkSample & { failure?: 'over_limit' | 'deadline' };
 export interface Model {
   id: string;
   name: string;
@@ -30,6 +32,7 @@ export interface RunConfig {
   strict: boolean;
   targetParallel: number;
   sampleParallel: number;
+  /** Per target, from when its first sample may start; waiting for a turn doesn't count. */
   deadlineSeconds: number;
   /** History records names only; header values stay in the active run. */
   headerNames?: string[];

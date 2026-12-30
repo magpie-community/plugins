@@ -10,9 +10,15 @@
 // model's (former): a pick, a routing group or an agent left on
 // claude-opus-5-5-low is still served, by agy at that level.
 //
-// A model agy lists at one level (gpt-oss-120b-medium) is listed as it is,
-// and so is one whose id without the level agy lists too, and Orchestrator,
-// whose Carbon and Argon are planners, not levels.
+// agy may list the id without a level too (gemini-helium beside
+// gemini-helium-high, GoldenLoaf12h on X, five rows of one model). It is one
+// model all the same: a request that names a level runs that one, and a
+// request that names none runs the id without a level, as agy lists it. One
+// level is enough for that when its name says it is one.
+//
+// A model agy lists at one level alone (gpt-oss-120b-medium) is listed as it
+// is, and so is Orchestrator, whose Carbon and Argon are planners, not
+// levels.
 
 export const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
 const LEVEL = /-(minimal|low|medium|high|xhigh|max)$/i
@@ -23,19 +29,19 @@ function isOrchestrator(m) {
 }
 
 // foldModels is list (`agy models`, parseModels) with each model agy lists
-// at two levels or more as one: { id, name, variants, former } where
-// variants are its levels, least first, and former the ids it was listed
-// by. routes says, for each such model, the id of each level and the one
-// run when the request names none (defaultEffort).
+// at two levels or more, or at a level and without one, as one: { id, name,
+// variants, former } where variants are its levels, least first, and former
+// the ids they were listed by. routes says, for each such model, the id of
+// each level and the one run when the request names none (defaultEffort, ""
+// for the id without a level where agy lists it).
 //
-// The default is high, or the highest level there is without it: what
-// Antigravity itself starts on (its model config's defaultAgentModelId is
-// gemini-3.8-flash-high, and its Recommended list leads each model with
-// its -high), and what agy-cli and magpie's own Antigravity ran a model
-// named without its level at.
+// Where it doesn't, the default is high, or the highest level there is
+// without it: what Antigravity itself starts on (its model config's
+// defaultAgentModelId is gemini-3.8-flash-high, and its Recommended list
+// leads each model with its -high), and what agy-cli and magpie's own
+// Antigravity ran a model named without its level at.
 export function foldModels(list) {
   const rows = Array.isArray(list) ? list.filter((m) => m && typeof m.id === "string" && m.id) : []
-  const ids = new Set(rows.map((m) => m.id))
   const families = new Map()
   for (const m of rows) {
     const level = LEVEL.exec(m.id)
@@ -50,13 +56,16 @@ export function foldModels(list) {
   // testdata/antigravity-models-2026-10-20.json), so such a model is
   // listed as agy lists it.
   const saysOther = (l) => { const n = LEVEL_NAME.exec(l.name ?? ""); return n && n[1].toLowerCase() !== l.effort }
+  const plains = new Map(rows.filter((m) => families.has(m.id)).map((m) => [m.id, m]))
   for (const [id, levels] of families) {
-    if (levels.length < 2 || new Set(levels.map((l) => l.effort)).size !== levels.length || ids.has(id) || levels.some(saysOther)) families.delete(id)
+    const plain = plains.get(id)
+    const alone = levels.length < 2 && !(plain && LEVEL_NAME.test(levels[0].name ?? ""))
+    if (alone || new Set(levels.map((l) => l.effort)).size !== levels.length || levels.some(saysOther) || (plain && saysOther(plain))) families.delete(id)
   }
   const models = []
   const routes = new Map()
   const familyOf = new Map()
-  for (const [id, levels] of families) for (const l of levels) familyOf.set(l.id, id)
+  for (const [id, levels] of families) for (const l of [{ id }, ...levels]) familyOf.set(l.id, id)
   for (const m of rows) {
     const id = familyOf.get(m.id)
     if (!id) {
@@ -66,11 +75,12 @@ export function foldModels(list) {
     if (routes.has(id)) continue
     const levels = [...families.get(id)].sort((a, b) => EFFORT_ORDER.indexOf(a.effort) - EFFORT_ORDER.indexOf(b.effort))
     const efforts = levels.map((l) => l.effort)
-    const defaultEffort = efforts.includes("high") ? "high" : efforts.at(-1)
-    const named = levels.find((l) => l.effort === defaultEffort)
+    const plain = plains.get(id)
+    const usual = efforts.includes("high") ? "high" : efforts.at(-1)
+    const named = plain?.name && plain.name !== id ? plain : levels.find((l) => l.effort === usual)
     const name = String(named.name ?? "").replace(LEVEL_NAME, "").trim()
     models.push({ id, name: name && name !== named.id ? name : id, variants: efforts, former: levels.map((l) => l.id) })
-    routes.set(id, { byEffort: new Map(levels.map((l) => [l.effort, l.id])), efforts, defaultEffort })
+    routes.set(id, { byEffort: new Map([...levels.map((l) => [l.effort, l.id]), ...(plain ? [["", id]] : [])]), efforts, defaultEffort: plain ? "" : usual })
   }
   return { models, routes }
 }
@@ -80,15 +90,21 @@ export function foldModels(list) {
 // Thinking turned off ("none", "off", thinking disabled) asks for the
 // least there is.
 export function effortOf(body, said = "") {
+  const level = levelSaid(body, said)
+  return level === "off" ? "minimal" : level
+}
+
+// levelSaid is effortOf with "off" for thinking turned off
+function levelSaid(body, said) {
   const words = [said, body?.reasoning_effort, body?.reasoningEffort, body?.reasoning?.effort]
   for (const w of words) {
     const e = String(w ?? "").trim().toLowerCase()
     if (!e) continue
-    if (e === "none" || e === "off") return "minimal"
+    if (e === "none" || e === "off") return "off"
     if (e === "ultra") return "max"
     if (EFFORT_ORDER.includes(e)) return e
   }
-  if (body?.thinking?.type === "disabled") return "minimal"
+  if (body?.thinking?.type === "disabled") return "off"
   return ""
 }
 
@@ -108,12 +124,13 @@ export function closestEffort(effort, efforts) {
 // agyModelOf is the id agy is run with for a request for model: a level's
 // own id as it is (a pick or setting from before the levels were one
 // model), and a model listed with its levels as variants at the level the
-// request asks for, or its default. list is the account's `agy models` as
-// kept; with none kept, model is run as it is.
+// request asks for, or its default. Thinking turned off names no level where
+// agy lists the id without one: that id runs, as it did. list is the
+// account's `agy models` as kept; with none kept, model is run as it is.
 export function agyModelOf(model, list, body, said = "") {
-  if (!model || !Array.isArray(list) || list.some((m) => m?.id === model)) return model
+  if (!model || !Array.isArray(list)) return model
   const route = foldModels(list).routes.get(model)
   if (!route) return model
-  const asked = effortOf(body, said)
+  const asked = route.defaultEffort || levelSaid(body, said) !== "off" ? effortOf(body, said) : ""
   return route.byEffort.get(asked ? closestEffort(asked, route.efforts) : route.defaultEffort)
 }

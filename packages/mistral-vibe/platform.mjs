@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-export const VIBE_VERSION = "3.2.0"
+export const VIBE_VERSION = "3.2.9"
 // Oldest vibe-acp this plugin runs on: enable_model_catalog is on by default
 // (v3.1.2 and older only know mistral-medium-3.5 and refuse every catalog
 // model with "Unknown model"), _rewind/to keeps prompt cache affinity, and

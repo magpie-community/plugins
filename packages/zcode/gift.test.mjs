@@ -532,6 +532,76 @@ test("a -Trial pick with no gift and nothing held says only that there is none",
   expect(sent).toHaveLength(0)
 })
 
+// plugins#3028: the balance read failed while the account still had 66% of
+// its weekend pack, and the 400 that followed rested it for 15 minutes. A
+// read that failed is unknown, not "no quota": asked again, not rested.
+test("a -Trial pick whose balance read fails is asked again instead of rested", async () => {
+  _internal.unclaimedSeen.clear()
+  const base = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.pathname === "/api/v1/zcode-plan/billing/balance") return new Response("", { status: 500 })
+    return base(input, init)
+  }
+  const res = await send("GLM-5.3-Flash-Trial")
+  expect(res.status).toBe(503)
+  const { error } = await res.json()
+  expect(error.message).toContain("could not read this account's gifts")
+  expect(error.message).toContain("GLM-5.3-Flash-Trial")
+  expect(error.message).not.toContain("no active limited quota")
+  expect(sent).toHaveLength(0)
+})
+
+// The 503's words are read by magpie, which takes "balance", "billing" or
+// "credit" in them for an account out of credit and rests all of it for 30
+// minutes: the read that failed is told by its status and code (#3028).
+test("a balance read that failed is told without the server's words", async () => {
+  const base = globalThis.fetch
+  const cases = [
+    [() => new Response(JSON.stringify({ code: 5001, msg: "upstream balance unavailable" }), { status: 502 }), "(status 502, code 5001)"],
+    [() => new Response("billing/balance: payment service down", { status: 503 }), "(status 503)"],
+    [() => new Response(JSON.stringify({ code: 7, msg: "credit service overdue" })), "(status 200, code 7)"],
+    [() => { throw Object.assign(new Error("GET /billing/balance"), { code: "ECONNRESET" }) }, "(code ECONNRESET)"],
+    [() => { throw new Error("fetch of zcode-plan/billing/balance failed") }, "(no answer)"],
+    [() => { throw new DOMException("balance timed out", "TimeoutError") }, "(code TimeoutError)"],
+  ]
+  for (const [answer, said] of cases) {
+    _internal.unclaimedSeen.clear()
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.pathname === "/api/v1/zcode-plan/billing/balance") return answer()
+      return base(input, init)
+    }
+    const res = await send("GLM-5.3-Flash-Trial")
+    expect(res.status).toBe(503)
+    const { error } = await res.json()
+    expect(error.message).toContain(said)
+    // magpie's creditWords (internal/gateway/routing.go), without its points
+    expect(error.message).not.toMatch(/balance|credit|billing|payment|arrear|overdue|suspended|余额|欠费|充值/i)
+  }
+  globalThis.fetch = base
+  expect(sent).toHaveLength(0)
+})
+
+test("a -Trial pick on an expired ZCode sign-in says to sign in again", async () => {
+  _internal.unclaimedSeen.clear()
+  const dead = ["{}", JSON.stringify({ exp: now - 60 })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".synthetic"
+  const res = await send("GLM-5.3-Flash-Trial", { ...auth, refresh: JSON.stringify({ ...state, jwt: dead }) })
+  expect(res.status).toBe(401)
+  expect((await res.json()).error.message).toContain("sign-in has expired")
+  expect(sent).toHaveLength(0)
+})
+
+// no ZCode sign-in, so no gift was ever there to read: not a failed read,
+// which would be asked again for as long as the model is picked
+test("a -Trial pick on an account with only a key still says there is none", async () => {
+  _internal.unclaimedSeen.clear()
+  const res = await send("GLM-5.3-Flash-Trial", { ...auth, refresh: JSON.stringify({ ...state, jwt: undefined }) })
+  expect(res.status).toBe(400)
+  expect((await res.json()).error.message).toBe("ZCode has no active limited quota for GLM-5.3-Flash-Trial")
+  expect(sent).toHaveLength(0)
+})
+
 test("a -Trial pick whose feed doesn't read says only that there is none, and asks the feed again", async () => {
   balance = { server_time: now, plans: [], balances: [] }
   _internal.unclaimedSeen.clear()

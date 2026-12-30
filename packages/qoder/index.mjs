@@ -1606,6 +1606,16 @@ function endTask(t) {
 const SUB_ONE = ["items", "additionalItems", "unevaluatedItems", "contains", "not", "if", "then", "else", "propertyNames", "additionalProperties", "unevaluatedProperties"]
 const SUB_LIST = ["anyOf", "oneOf", "allOf", "prefixItems"]
 const SUB_MAP = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
+// eachSchema gives see every schema in s, s first: only where JSON Schema
+// has one, so a property named "properties" or a default's data isn't read
+// as one.
+function eachSchema(s, see, depth = 0) {
+  if (!s || typeof s !== "object" || Array.isArray(s) || depth > 64) return
+  see(s)
+  for (const k of SUB_ONE) eachSchema(s[k], see, depth + 1)
+  for (const k of SUB_LIST) for (const v of Array.isArray(s[k]) ? s[k] : []) eachSchema(v, see, depth + 1)
+  for (const k of SUB_MAP) if (s[k] && typeof s[k] === "object" && !Array.isArray(s[k])) for (const v of Object.values(s[k])) eachSchema(v, see, depth + 1)
+}
 function typedUnions(schema) {
   if (!schema || typeof schema !== "object") return schema
   const root = structuredClone(schema)
@@ -1622,19 +1632,38 @@ function typedUnions(schema) {
     if (typeof b.$ref !== "string" || seen.includes(b.$ref) || seen.length > 16) return false
     return object(target(b.$ref), [...seen, b.$ref])
   }
-  const walk = (s, depth) => {
-    if (!isObj(s) || depth > 64) return
+  eachSchema(root, (s) => {
     if (!("type" in s) && Array.isArray(s.oneOf) && s.oneOf.length && s.oneOf.every((b) => object(b))) s.type = "object"
-    for (const k of SUB_ONE) walk(s[k], depth + 1)
-    for (const k of SUB_LIST) for (const v of Array.isArray(s[k]) ? s[k] : []) walk(v, depth + 1)
-    for (const k of SUB_MAP) if (isObj(s[k])) for (const v of Object.values(s[k])) walk(v, depth + 1)
-  }
-  walk(root, 0)
+  })
+  return root
+}
+
+// saidRefNames is a tool's schema with no property named $ref in it: Qoder
+// CN's oa_qwen-plus-main reads the name as a pointer and refuses the schema
+// it finds there ("illegal ref, {"), while it takes a real pointer
+// (plugins#2887: SigNoz's dashboard tools, whose CommonJSONRef has that one
+// field). The object says the key in its description instead, with the
+// key's own schema, and allows keys beyond the ones it lists, so the model
+// can still write it and the call's arguments need no translating back.
+const refNamed = (s) => s.properties && typeof s.properties === "object" && Object.hasOwn(s.properties, "$ref")
+function saidRefNames(schema) {
+  if (!schema || typeof schema !== "object") return schema
+  const root = structuredClone(schema)
+  eachSchema(root, (s) => {
+    if (!refNamed(s)) return
+    const { $ref: named, ...others } = s.properties
+    const must = Array.isArray(s.required) && s.required.includes("$ref")
+    s.properties = others
+    if (must) s.required = s.required.filter((k) => k !== "$ref")
+    if (must && !s.required.length) delete s.required
+    for (const k of ["additionalProperties", "unevaluatedProperties"]) if (s[k] === false) delete s[k]
+    s.description = [s.description, `${must ? "Must" : "May"} have the key "$ref": ${JSON.stringify(named)}`].filter(Boolean).join(" ")
+  })
   return root
 }
 
 // resolvedRefs is a tool's schema with no $ref left in it, for a model that
-// refuses one (inlineRefs): what a pointer names in the schema itself (its
+// refuses one (mendRefs): what a pointer names in the schema itself (its
 // $defs, its definitions, its components) stands where the pointer stood,
 // with the words beside the pointer kept over it. A pointer that names
 // nothing in the schema, something outside it, or a definition it is
@@ -1671,20 +1700,25 @@ function resolvedRefs(schema) {
   return walk(rest, [])
 }
 
-// REFLESS are the models, by key, that refused a $ref in a tool's schema:
-// Qoder CN's oa_qwen-plus-main answers a 400 "Execution failed: illegal
-// ref, {" (plugins#2887). A tool's schema goes out as the client wrote it
-// to every other model, as a pointer is valid JSON Schema and the others
-// take it. inlineRefs is whether the request body was refused for one, its
-// tools' pointers resolved if so: the model is remembered, for later
-// requests to go without from the start, and the caller asks again once.
+// REFNAMES are the models, by key, that refused a tool's schema for a
+// property named $ref (saidRefNames), and REFLESS those that refused one
+// with none left, for its pointers (resolvedRefs). A tool's schema goes out
+// as the client wrote it to every other model. mendRefs is whether the
+// request body was refused for either, its tools mended if so, the name
+// first: resolving is the larger change, and a schema of many pointers
+// grows by it. The model is remembered, for later requests to go that way
+// from the start, and the caller asks again, at most once for each.
+const REFNAMES = new Set()
 const REFLESS = new Set()
 const ILLEGAL_REF = /\billegal ref\b/i
-function inlineRefs(f, body, m) {
+function mendRefs(f, body, m) {
   if (!ILLEGAL_REF.test(f?.message ?? "")) return false
-  if (!JSON.stringify(body?.tools ?? []).includes('"$ref":"')) return false
-  if (m?.key) REFLESS.add(m.key)
-  for (const t of body.tools) t.function.parameters = resolvedRefs(t.function.parameters)
+  const tools = body?.tools ?? []
+  let named = false
+  for (const t of tools) eachSchema(t.function.parameters, (s) => (named ||= refNamed(s)))
+  if (!named && !JSON.stringify(tools).includes('"$ref":"')) return false
+  if (m?.key) (named ? REFNAMES : REFLESS).add(m.key)
+  for (const t of tools) t.function.parameters = (named ? saidRefNames : resolvedRefs)(t.function.parameters)
   return true
 }
 
@@ -1875,7 +1909,10 @@ function qoderBody(chat, m, named = "", task, site) {
     system: [sys],
     messages: [{ role: "system", content: [sys] }, ...cacheMarked(qoderMessages(chat.messages ?? [], { callText: kimiModel(m) ? " " : "" }))],
   }
-  const schema = REFLESS.has(m?.key) ? resolvedRefs : (v) => v
+  const schema = (v) => {
+    if (REFNAMES.has(m?.key)) v = saidRefNames(v)
+    return REFLESS.has(m?.key) ? resolvedRefs(v) : v
+  }
   if (tools.length)
     body.tools = tools.map((t) => ({
       type: "function",
@@ -1954,6 +1991,19 @@ const BUSY_WAIT = 30
 // model fails the same way, and magpie tells that one apart by its size
 // (tooLongUnsaid), at 502 as at 400.
 const UPSTREAM_FAILED = /\berror in upstream response\b/i
+// CONTEXT_LENGTH is a model's refusal of a request past its context
+// window, in the vendor's words: "This model's maximum context length is
+// 1048576 tokens. However, you requested 1050184 tokens (921784 in the
+// messages, 128400 in the completion). Please reduce the length of the
+// messages or completion." Qoder can send it behind "Error in upstream
+// response", which read as the vendor failing was a 502, and magpie asks a
+// 502 again: a manual /compact on qoder/dfmodel met 6 such 502s with the
+// same counts, and the compaction never finished (plugins#3034). The
+// request is too long on every account, so it is a 400 with the vendor's
+// counts kept, which the client can compact on. magpie's own guess at an
+// overflow that says nothing (tooLongUnsaid) reads Qoder's 400, not its
+// 502.
+const CONTEXT_LENGTH = /\bmaximum context length is \d[\d,]* tokens\b/i
 // ALLOWANCE_USED is Qoder saying, with a 401/403, that a plan's allowance
 // is used up, in words and with no code of its own. "Daily allowance
 // exhausted. Confirm to continue at 0.8 times the normal model price using
@@ -2059,6 +2109,9 @@ function failure(status, text) {
   // none, with the ceiling for ask to send again at (plugins#822)
   const range = MAX_TOKENS_RANGE.exec(msg)
   if (range) return { status: 400, message: `Qoder refused the request's max_tokens: ${msg}`, signIn: "", maxTokens: Number(range[2]) }
+  // a request past the model's context, said behind "Error in upstream
+  // response" or on its own: the request's 400, the vendor's counts kept
+  if (CONTEXT_LENGTH.test(msg)) return { status: 400, message: msg, signIn: "" }
   if (UPSTREAM_FAILED.test(msg)) return { status: 502, message: msg, signIn: "" }
   // a refused chat is the built-in's 401, which never marked the account
   // lapsed: only a refused refresh did (errorResponse says kept). Qoder's
@@ -4865,7 +4918,7 @@ const makePlugin = (site) => async (input) => {
     let relogged = false
     let renamed = false
     let reclamped = false
-    let inlined = false
+    let mended = 0
     // paid: Qoder asked to confirm paying with Credits (145/146) and the
     // user's switch says yes, so the request goes once more with
     // Cosy-Paid-Confirmed, and its queue resends with it too
@@ -5051,9 +5104,10 @@ const makePlugin = (site) => async (input) => {
           reclamped = true
           continue
         }
-        // a tool's $ref the model refuses: asked again once with it resolved
-        if (!inlined && inlineRefs(f, body, m)) {
-          inlined = true
+        // a tool's $ref the model refuses: asked again with it mended, once
+        // for a property of that name and once for the pointers
+        if (mended < 2 && mendRefs(f, body, m)) {
+          mended++
           continue
         }
         // an answered call moves its task on, as Qoder's client moves it
@@ -5124,7 +5178,7 @@ const makePlugin = (site) => async (input) => {
     const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : []
     let relogged = false
     let reclamped = false
-    let inlined = false
+    let mended = 0
     for (let i = 0; ; ) {
       const m = order[i]
       const s = siteOf(site, cred)
@@ -5167,8 +5221,8 @@ const makePlugin = (site) => async (input) => {
         reclamped = true
         continue
       }
-      if (!inlined && inlineRefs(f, body, m)) {
-        inlined = true
+      if (mended < 2 && mendRefs(f, body, m)) {
+        mended++
         continue
       }
       if (f && LINGMA_NOT_HERE.test(f.message) && i + 1 < order.length) {
@@ -5518,4 +5572,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, resolvedRefs, REFLESS, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, resolvedRefs, saidRefNames, REFLESS, REFNAMES, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

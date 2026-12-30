@@ -5761,40 +5761,59 @@ test("readIdeCredential reads while the IDE holds its database locked: it reads 
   }
 })
 
-test("readIdeCredential: missing, unreadable, half-written or empty is unknown, and says no secret", async () => {
-  const cases = []
-  cases.push(["missing", await x.readIdeCredential(path.join(os.tmpdir(), `no-such-${process.pid}`, "state.vscdb"))])
-  cases.push(["no path", await x.readIdeCredential("")])
-  cases.push(["not sqlite", await x.readIdeCredential((await ideFixture({ raw: "IDEAK1 IDESECRET1 garbage" })).file)])
-  cases.push(["empty file", await x.readIdeCredential((await ideFixture({ raw: "" })).file)])
-  const whole = fs.readFileSync((await ideFixture({ value: ideValue(ideOrigin()) })).file)
-  cases.push(["half-written", await x.readIdeCredential((await ideFixture({ raw: whole.subarray(0, Math.floor(whole.length / 2)) })).file)])
-  cases.push(["a folder", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin()) })).dir)])
-  cases.push(["no row", await x.readIdeCredential((await ideFixture({})).file)])
-  cases.push(["not json", await x.readIdeCredential((await ideFixture({ value: '{"userInfoKey": IDEAK1' })).file)])
-  cases.push(["no token", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ securityToken: "" })) })).file)])
-  cases.push(["no secret", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ secretKey: undefined })) })).file)])
-  cases.push(["no domain", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ domainId: "" })) })).file)])
-  cases.push(["signed out", await x.readIdeCredential((await ideFixture({ value: JSON.stringify({ userInfoKey: {} }) })).file)])
-  cases.push(["unknown station", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ stationType: "mars" })) })).file)])
-  for (const [name, r] of cases) {
-    assert.equal(r.cred, undefined, name)
-    assert.equal(typeof r.reason, "string", name)
-    assert.ok(r.reason.length > 0, name)
-    assert.doesNotMatch(r.reason, SECRETS, name)
-  }
-  assert.equal(cases[0][1].missing, true)
-  assert.match(cases.at(-1)[1].reason, /mars/)
-  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+function assertNoIdeCredential(result) {
+  assert.equal(result.cred, undefined)
+  assert.equal(typeof result.reason, "string")
+  assert.ok(result.reason.length > 0)
+  assert.doesNotMatch(result.reason, SECRETS)
+}
+
+test("readIdeCredential: missing file is marked as missing", async () => {
+  const result = await x.readIdeCredential(path.join(ledgerDir, "missing.vscdb"))
+  assertNoIdeCredential(result)
+  assert.equal(result.missing, true)
+})
+
+for (const [name, makePath] of [
+  ["no path", () => ""],
+  ["not sqlite", async () => (await ideFixture({ raw: "IDEAK1 IDESECRET1 garbage" })).file],
+  ["empty file", async () => (await ideFixture({ raw: "" })).file],
+  ["half-written file", async () => {
     const { file } = await ideFixture({ value: ideValue(ideOrigin()) })
-    fs.chmodSync(file, 0o000)
-    try {
-      const r = await x.readIdeCredential(file)
-      assert.equal(r.cred, undefined)
-      assert.match(r.reason, /could not be read/)
-    } finally {
-      fs.chmodSync(file, 0o600)
-    }
+    const whole = fs.readFileSync(file)
+    return (await ideFixture({ raw: whole.subarray(0, Math.floor(whole.length / 2)) })).file
+  }],
+  ["a folder", async () => (await ideFixture({ value: ideValue(ideOrigin()) })).dir],
+  ["no row", async () => (await ideFixture()).file],
+  ["not json", async () => (await ideFixture({ value: '{"userInfoKey": IDEAK1' })).file],
+  ["no token", async () => (await ideFixture({ value: ideValue(ideOrigin({ securityToken: "" })) })).file],
+  ["no secret", async () => (await ideFixture({ value: ideValue(ideOrigin({ secretKey: undefined })) })).file],
+  ["no domain", async () => (await ideFixture({ value: ideValue(ideOrigin({ domainId: "" })) })).file],
+  ["signed out", async () => (await ideFixture({ value: JSON.stringify({ userInfoKey: {} }) })).file],
+]) {
+  test(`readIdeCredential: ${name} returns a reason without secrets`, async () => {
+    assertNoIdeCredential(await x.readIdeCredential(await makePath()))
+  })
+}
+
+test("readIdeCredential: unknown station is named in the reason", async () => {
+  const { file } = await ideFixture({ value: ideValue(ideOrigin({ stationType: "mars" })) })
+  const result = await x.readIdeCredential(file)
+  assertNoIdeCredential(result)
+  assert.match(result.reason, /mars/)
+})
+
+test("readIdeCredential: unreadable file returns a read error", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const { file } = await ideFixture({ value: ideValue(ideOrigin()) })
+  fs.chmodSync(file, 0o000)
+  try {
+    const result = await x.readIdeCredential(file)
+    assertNoIdeCredential(result)
+    assert.match(result.reason, /could not be read/)
+  } finally {
+    fs.chmodSync(file, 0o600)
   }
 })
 
