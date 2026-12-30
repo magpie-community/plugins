@@ -64,6 +64,12 @@
   const ERROR_SPOTS = [[12.3, 9.6], [14.5, 8.6], [12.9, 10.45], [14.6, 10.3]]
   const WANDER = [[7.0, 4.4], [9.4, 6.0], [5.2, 5.4], [9.0, 8.0], [10.2, 9.0], [4.9, 4.8], [5.0, 3.4], [9.6, 2.9], [2.4, 6.0]]
   const DOOR = [0.6, 2.6]
+  // South-side open floor, clear of desks, sofas, crates and the reactor.
+  // Slot 0 is the sender; receivers form a semicircle opposite it.
+  const MEETING = Object.freeze({
+    center: [11, 10.8],
+    spots: [[11, 11.25, "n"], [10.0, 10.65, "e"], [10.65, 10.25, "s"], [11.35, 10.25, "s"], [12.0, 10.65, "w"]],
+  })
 
   // ---- work stations ---------------------------------------------------
   // A working worker goes where its work is (AgentOfficeModel.activity): a
@@ -124,7 +130,7 @@
     [TERMINAL.x, TERMINAL.y, TERMINAL.w, TERMINAL.d], // the terminal on the far wall
     [OUTBOX.x, OUTBOX.y, OUTBOX.w, OUTBOX.d], // the outbox by the east wall
   ]
-  const FREE = [...DESKS.map((d) => d.seat), ...SOFA_APPROACH, ...ZONE_SPOTS, ...ERROR_SPOTS, ...WANDER, ...ACTIVITIES.map((a) => [a.ax, a.ay]), ...Object.values(STATIONS).flat(), DOOR]
+  const FREE = [...DESKS.map((d) => d.seat), ...SOFA_APPROACH, ...ZONE_SPOTS, ...ERROR_SPOTS, ...WANDER, ...ACTIVITIES.map((a) => [a.ax, a.ay]), ...Object.values(STATIONS).flat(), ...MEETING.spots.map(([x, y]) => [x, y]), DOOR]
 
   // A coarse grid of where a worker may walk, and the shortest way across
   // it: eight neighbours, diagonals only when both sides are free, then
@@ -307,6 +313,9 @@
       this.dim = opts.dim === "2d" ? "2d" : "3d"
       this.onFrame = opts.onFrame || (() => {})
       this.workers = new Map()
+      this.meeting = null
+      this.meetingReturning = new Set()
+      this.nextMeetingTry = 0
       this.t = 0
       this.last = 0
       this.running = false
@@ -1118,8 +1127,114 @@
       return -1
     }
 
+    // A single fixed meeting corner is shared by all groups. Other groups wait
+    // in place; if anybody cannot reach a slot, that group stays degraded.
+    setInteractions(plan = {}) {
+      const groups = Array.isArray(plan.groups) ? plan.groups : []
+      const ids = groups.map((group) => group.id)
+      if (this.reducedMotion || plan.reducedMotion) {
+        this.endMeeting()
+        return { degraded: ids }
+      }
+      if (this.meeting && !ids.includes(this.meeting.id)) this.endMeeting()
+      if (this.meeting) {
+        const group = groups.find((item) => item.id === this.meeting.id)
+        if (group) this.expandMeeting(group)
+      } else if (this.meetingReturning.size === 0 && this.t >= this.nextMeetingTry) {
+        this.nextMeetingTry = this.t + 0.35
+        for (const group of groups) if (this.startMeeting(group)) break
+      }
+      const ready = this.meetingReady()
+      if (ready) this.faceMeeting()
+      return {
+        ready: ready ? this.meeting.id : "",
+        moving: this.meeting && !ready ? this.meeting.id : "",
+        degraded: groups.filter((group) => group.id !== this.meeting?.id).map((group) => group.id),
+      }
+    }
+
+    meetingKeys(group) {
+      return [...new Set([group.senderKey, ...group.recipients.map((item) => item.key)].filter(Boolean))].slice(0, MEETING.spots.length)
+    }
+
+    startMeeting(group) {
+      const keys = this.meetingKeys(group)
+      if (!group.senderKey || keys.length < 2) return false
+      const workers = keys.map((key) => this.workers.get(key))
+      if (workers.some((w) => !w || w.walking || w.x == null || w.meeting)) return false
+      for (let i = 0; i < workers.length; i++) {
+        const w = workers[i], spot = MEETING.spots[i]
+        if (Math.hypot(w.x - spot[0], w.y - spot[1]) > 0.06 && NAV.path([w.x, w.y], [spot[0], spot[1]]).length === 0) return false
+      }
+      this.meeting = { id: group.id, keys: [] }
+      for (let i = 0; i < workers.length; i++) this.assignMeeting(workers[i], i, group.id)
+      return true
+    }
+
+    expandMeeting(group) {
+      if (!this.meeting) return
+      const keys = this.meetingKeys(group)
+      for (const key of keys) {
+        if (this.meeting.keys.includes(key) || this.meeting.keys.length >= MEETING.spots.length) continue
+        const w = this.workers.get(key)
+        if (!w || w.walking || w.meeting) continue
+        const slot = this.meeting.keys.length
+        if (Math.hypot(w.x - MEETING.spots[slot][0], w.y - MEETING.spots[slot][1]) > 0.06 && NAV.path([w.x, w.y], MEETING.spots[slot]).length === 0) continue
+        this.assignMeeting(w, slot, group.id)
+      }
+    }
+
+    assignMeeting(w, slot, groupId) {
+      w.meeting = {
+        id: groupId,
+        return: { kind: w.kind, slot: w.slot, desk: w.desk, tx: w.tx, ty: w.ty, facing: w.facing, transit: w.transit },
+      }
+      const target = MEETING.spots[slot]
+      this.meeting.keys.push(w.key)
+      w.kind = "meeting"
+      w.slot = slot
+      w.tx = target[0]; w.ty = target[1]; w.facing = target[2]
+      w.path = null; w.pathTo = ""; w.transit = null
+    }
+
+    endMeeting() {
+      if (!this.meeting) return
+      for (const key of this.meeting.keys) {
+        const w = this.workers.get(key)
+        if (!w?.meeting) continue
+        const saved = w.meeting.return
+        w.kind = saved.kind; w.slot = saved.slot; w.desk = saved.desk
+        w.tx = saved.tx; w.ty = saved.ty; w.facing = saved.facing
+        w.path = null; w.pathTo = ""; w.transit = null; w.meeting = null
+        this.meetingReturning.add(key)
+      }
+      this.meeting = null
+    }
+
+    meetingReady() {
+      if (!this.meeting || this.meeting.keys.length < 2) return false
+      return this.meeting.keys.every((key) => {
+        const w = this.workers.get(key)
+        return w && !w.walking && Math.hypot(w.x - w.tx, w.y - w.ty) < 0.08
+      })
+    }
+
+    faceMeeting() {
+      if (!this.meeting) return
+      const sender = this.workers.get(this.meeting.keys[0])
+      if (!sender) return
+      const receivers = this.meeting.keys.slice(1).map((key) => this.workers.get(key)).filter(Boolean)
+      const face = (from, x, y) => {
+        const dx = x - from.x, dy = y - from.y
+        from.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "e" : "w") : (dy > 0 ? "s" : "n")
+      }
+      if (receivers.length) face(sender, receivers.reduce((sum, w) => sum + w.x, 0) / receivers.length, receivers.reduce((sum, w) => sum + w.y, 0) / receivers.length)
+      for (const receiver of receivers) face(receiver, sender.x, sender.y)
+    }
+
     // ---- workers -------------------------------------------------------
     setAgents(list) {
+      this.meetingReturning ??= new Set() // W2590: Object.create()-built test scenes skip the constructor
       const seen = new Set()
       const used = { seat: new Set(), sofa: new Set(), zone: new Set(), err: new Set(), activity: new Set(), wander: new Set() }
       for (const k of Object.keys(STATIONS)) used[k] = new Set()
@@ -1140,6 +1255,12 @@
       for (const a of list) {
         const w = this.workers.get(a.key)
         if (!w) continue
+        if (w.meeting) {
+          if (working(a) && w.desk >= 0) used.seat.add(w.desk)
+          const saved = w.meeting.return
+          if (saved.slot >= 0 && used[saved.kind]) used[saved.kind].add(saved.slot)
+          continue
+        }
         if (working(a) && w.desk >= 0) used.seat.add(w.desk)
         if (w.kind === kindOf(a) && w.slot >= 0) used[w.kind].add(w.slot)
       }
@@ -1157,6 +1278,7 @@
         }
         w.a = a
         w.color = a.brand.color
+        if (w.meeting) continue
         let kind = kindOf(a)
         if (!working(a)) w.desk = -1
         else if (!(w.desk >= 0)) {
@@ -1199,7 +1321,7 @@
         w.facing = facing || "s"
         if (w.x == null) { w.x = tx; w.y = ty }
       }
-      for (const k of [...this.workers.keys()]) if (!seen.has(k)) this.workers.delete(k)
+      for (const k of [...this.workers.keys()]) if (!seen.has(k)) { this.workers.delete(k); this.meetingReturning.delete(k) }
       // finished workers linger 8–30 s at a venue, then drift to another
       // free one; the timer is wall-clock so it only ticks in a live page
       const now = Date.now()
@@ -1257,6 +1379,10 @@
         }
         w.walking = w.path.length > 0
         if (!w.walking) w.transit = null
+      }
+      for (const key of [...this.meetingReturning]) {
+        const w = this.workers.get(key)
+        if (!w || (!w.walking && Math.hypot(w.x - w.tx, w.y - w.ty) < 0.08)) this.meetingReturning.delete(key)
       }
       this.spread()
     }
@@ -1560,7 +1686,7 @@
 
   globalThis.AgentOfficeScene = {
     Scene, ROOM, DESKS, SOFA, ZONE, ZONE_SPOTS, NAV, BLOCKERS, SOFA_APPROACH, SOFA_FACE, DESKS, idlePose,
-    STATIONS, STATION_SIGNS, TERMINAL, OUTBOX, WANDER, DOOR,
+    STATIONS, STATION_SIGNS, TERMINAL, OUTBOX, WANDER, DOOR, MEETING,
     // activity venues and the new clock/camera helpers
     ACTIVITIES, POIS, POI_APPROACHES, ACTIVITY_SPOTS, SKY_PHASES, CAMERA,
     dayPhase, phaseOfHour, activityDwell,

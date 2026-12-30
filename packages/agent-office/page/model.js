@@ -284,16 +284,32 @@
     },
   }
   TEXT.en.interchat = "Show agent-to-agent activity"
+  TEXT.en.interchatScene = "Animate meetings in the office"
+  TEXT.en.interchatAnimate = "Flow light-trail ribbons"
+  TEXT.en.interchatMaxBands = "Max light-trail bands (0 = unlimited)"
+  TEXT.en.interchatSpeed = "Light-trail speed"
   TEXT.en.interTitle = "Agent activity"
   TEXT.en.interEmpty = "No agent-to-agent activity yet."
   TEXT["zh-CN"].interchat = "显示 Agent 间交流"
+  TEXT["zh-CN"].interchatScene = "在交流角演示 Agent 互动"
+  TEXT["zh-CN"].interchatAnimate = "光带流动动效"
+  TEXT["zh-CN"].interchatMaxBands = "光带数量上限（0 为无上限）"
+  TEXT["zh-CN"].interchatSpeed = "光带流动速度"
   TEXT["zh-CN"].interTitle = "Agent 交流"
   TEXT["zh-CN"].interEmpty = "暂时没有 Agent 间交流。"
   TEXT["zh-TW"].interchat = "顯示 Agent 間交流"
+  TEXT["zh-TW"].interchatScene = "在交流角演示 Agent 互動"
+  TEXT["zh-TW"].interchatAnimate = "光帶流動動效"
+  TEXT["zh-TW"].interchatMaxBands = "光帶數量上限（0 為無上限）"
+  TEXT["zh-TW"].interchatSpeed = "光帶流動速度"
   TEXT["zh-TW"].interTitle = "Agent 交流"
   TEXT["zh-TW"].interEmpty = "暫時沒有 Agent 間交流。"
   for (const v of Object.values(TEXT)) {
     v.interchat ||= TEXT.en.interchat
+    v.interchatScene ||= TEXT.en.interchatScene
+    v.interchatAnimate ||= TEXT.en.interchatAnimate
+    v.interchatMaxBands ||= TEXT.en.interchatMaxBands
+    v.interchatSpeed ||= TEXT.en.interchatSpeed
     v.interTitle ||= TEXT.en.interTitle
     v.interEmpty ||= TEXT.en.interEmpty
   }
@@ -555,7 +571,7 @@
   const DEFAULTS = {
     mode: "office", dim: "3d", scene: "office", quality: "medium", demo: false, showDone: true,
     hideAfter: "6h", approvalAfterSec: 90, agents: [], showSub: true, showIdle: true, side: false,
-    lang: "auto", progress: true, text: true, cleared: {}, interchat: false,
+    lang: "auto", progress: true, text: true, cleared: {}, interchat: false, interchatScene: false, interchatAnimate: false, interchatMaxBands: 0, interchatSpeed: 1,
   }
   // a turn whose file hasn't moved this long has made no progress
   const NOPROGRESS_MS = 8 * 60e3

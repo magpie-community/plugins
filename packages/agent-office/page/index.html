@@ -4,16 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Office</title>
-<link rel="stylesheet" href="style.css?v=5c58b454ab5b">
+<link rel="stylesheet" href="style.css?v=9a546e585c77">
 <script src="_magpie/bridge.js"></script>
 <script src="agents.js?v=27b4181f490e"></script>
-<script src="model.js?v=485f8a06c614"></script>
+<script src="model.js?v=a12a7a11377b"></script>
 <script src="icons.js?v=f830577741f3"></script>
-<script src="avatar.js?v=468afa998f93"></script>
-<script src="scene.js?v=7bf44ffe2efb"></script>
+<script src="avatar.js?v=254b2822c977"></script>
+<script src="scene.js?v=e1d0b51c0c12"></script>
 <script src="three.min.js?v=5b5a0ae404b6"></script>
-<script src="scene3d.js?v=f13987548fe6"></script>
-<script src="app.js?v=3db8aa03bb0b" defer></script>
+<script src="scene3d.js?v=f54a1a35559e"></script>
+<script src="interchat-view.js?v=ac124c976b7a"></script>
+  <script src="app.js?v=1a34db30e03a" defer></script>
 </head>
 <body>
 <main class="card" id="card">
@@ -52,6 +53,10 @@
         <label class="row"><input type="checkbox" id="optRemote"> <span data-t="remote">Include agents from other computers and gateway keys</span></label>
         <label class="row"><input type="checkbox" id="optText"> <span data-t="showText">Show prompts and replies</span></label>
         <label class="row"><input type="checkbox" id="optInter"> <span data-t="interchat">Show agent-to-agent activity</span></label>
+        <label class="row"><input type="checkbox" id="optInterScene"> <span data-t="interchatScene">Animate meetings in the office</span></label>
+        <label class="row"><input type="checkbox" id="optInterAnimate"> <span data-t="interchatAnimate">Flow light-trail ribbons</span></label>
+        <label class="row"><span data-t="interchatMaxBands">Max light-trail bands (0 = unlimited)</span> <input type="number" id="optInterMaxBands" min="0" step="1" value="0" style="width:64px"></label>
+        <label class="row"><span data-t="interchatSpeed">Light-trail speed</span> <input type="number" id="optInterSpeed" min="0.25" max="4" step="0.25" value="1" style="width:64px"></label>
         <label class="row"><input type="checkbox" id="optSub"> <span data-t="showSub">Show subagents</span></label>
         <label class="row"><input type="checkbox" id="optIdle"> <span data-t="showIdle">Show idle agents</span></label>
         <div class="row col">
