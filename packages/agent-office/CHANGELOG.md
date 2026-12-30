@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.26 · 2026-12-30
+
+### Performance
+
+- **A long Antigravity history no longer costs a CPU core every five minutes.** Each full walk listed every folder of every conversation to find the one transcript inside. Antigravity, Cursor and Claude Code's subagents keep their files under a folder of a known name, so the walk now goes straight to it. With nobody watching the page, the five-minute look keeps the listings it has instead of walking everything again; the first look after the page opens walks in full, so an old conversation that went on still shows at once ([#3131](https://github.com/magpie-community/plugins/issues/3131)).
+
+### Fixes
+
+- **On Windows the reading positions are kept in the user's own `.cache\agent-office`.** With no HOME set they landed in a `.cache` folder wherever the plugin host was started. The first start after the update reads the last two days once more; the old folder can be deleted.
+
 ## 0.3.24 · 2026-12-30
 
 ### Fixes
