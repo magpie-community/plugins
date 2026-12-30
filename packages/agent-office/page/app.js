@@ -1,7 +1,7 @@
-// The page: loads live.js (what the plugin's host part wrote) again every
-// second, works out each agent's status (model.js), and draws the office
-// (scene.js) or the grouped workbench. It reads nothing of magpie's but its
-// own options, and has no network: live.js is one of its own files.
+// The page: reads the live snapshot (what the plugin's host part wrote) as JSON
+// over the host bridge asset channel rather than re-executing a script, works out
+// each agent's status (model.js), and draws the office (scene.js) or the grouped
+// workbench. It reads nothing of magpie's but its own options and bridge.
 //
 // Interaction, kept calm on purpose: nothing opens because the pointer
 // passes over it. Hovering only highlights. A click on a worker, its name
@@ -116,6 +116,21 @@
   }
 
   // ---- reading live.js ---------------------------------------------------
+  // Read live snapshot bytes over the host bridge asset RPC instead of inserting a
+  // <script> tag: re-executing a changing live.js script compiles fresh V8 bytecode on
+  // every poll and accumulates WebView2 script code-cache entries even at a fixed URL.
+  // Removing ?t= only changes HTTP cache keys, not V8 compilation. Page CSP forbids
+  // network and eval, while postMessage to the host bridge is allowed. The host
+  // bridge "asset" RPC returns files inside this page's own folder as an ArrayBuffer
+  // over structured-clone postMessage. Decode with TextDecoder and JSON.parse ONLY
+  // the balanced JSON object: no <script> tag is added or executed, so V8 emits no
+  // new bytecode and WebView2 writes no script code cache.
+  // Keep globalThis.AgentOfficeLive updated for in-page readers.
+  const LIVE_POLL_MS = 1500 // matches host write cadence (office.hooks.mjs EVERY = 1500)
+  const SCRIPT_FALLBACK_INTERVAL_MS = 5000 // only for ancient hosts without asset RPC
+  const ASSET_RPC_TIMEOUT_MS = 2500 // bridge answers in milliseconds; short probe timeout lets non-bridge hosts fall back quickly
+  const LIVE_URL = new URL("live.js", location.href).href
+  const LIVE_PREFIX = "globalThis.AgentOfficeLive"
   let loading = false
   // magpie keeps a page the reader left for 10 minutes, in a hidden view
   // that isn't hidden to the page itself (magpie.onVisibility): nothing is
@@ -123,9 +138,113 @@
   // back to reading the session files once in five minutes
   let shown = magpie.visible !== false
   const looking = () => shown && !document.hidden
-  function load() {
-    if (loading || !looking()) return
-    loading = true
+  let lastRawLiveText = null
+  let assetChannelBroken = false // sticky fallback: set on "No such call" or repeated asset failures
+  let consecutiveAssetFails = 0
+  let lastScriptLoadAt = -Infinity
+  let assetSeq = 0
+  const pendingAssetCalls = new Map()
+  const liveLoadStats = { channel: "bridge-asset", polls: 0, parsed: 0, unchanged: 0, assetErrors: 0, lastError: null, scriptLoads: 0 }
+  try { Object.defineProperty(globalThis, "__AgentOfficeLiveLoad", { value: liveLoadStats, configurable: true }) } catch {}
+
+  addEventListener("message", (ev) => {
+    try {
+      if (ev.source !== parent) return
+      const m = ev.data
+      if (!m || typeof m !== "object" || m.magpie !== 1 || typeof m.id !== "string" || !m.id.startsWith("assetLive")) return
+      if (!("result" in m) && !("error" in m)) return
+      const entry = pendingAssetCalls.get(m.id)
+      if (!entry) return
+      pendingAssetCalls.delete(m.id)
+      if (m.error) entry.reject(Object.assign(new Error(String(m.error)), typeof m.code === "string" ? { code: m.code } : {}))
+      else entry.resolve(m.result)
+    } catch {}
+  })
+
+  function callAssetRpc(url) {
+    return new Promise((resolve, reject) => {
+      const id = "assetLive" + (++assetSeq)
+      let timer = null
+      const finish = (fn, val) => {
+        if (timer) { clearTimeout(timer); timer = null }
+        try { fn(val) } catch {}
+      }
+      timer = setTimeout(() => {
+        if (pendingAssetCalls.delete(id)) finish(reject, new Error("asset timeout"))
+      }, ASSET_RPC_TIMEOUT_MS)
+      pendingAssetCalls.set(id, {
+        resolve: (v) => finish(resolve, v),
+        reject: (e) => finish(reject, e),
+      })
+      try {
+        parent.postMessage({ magpie: 1, id, method: "asset", params: { url } }, "*")
+      } catch (err) {
+        pendingAssetCalls.delete(id)
+        finish(reject, err)
+      }
+    })
+  }
+
+  function decodeAssetBytes(data) {
+    if (data == null) return null
+    let u8 = null
+    if (typeof Uint8Array !== "undefined" && data instanceof Uint8Array) u8 = data
+    else if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView(data)) u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    else if (typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer) u8 = new Uint8Array(data)
+    else if (Array.isArray(data)) u8 = new Uint8Array(data)
+    else if (data && typeof data === "object" && data.data && typeof data.data.length === "number") {
+      try { u8 = new Uint8Array(data.data) } catch {}
+    }
+    if (!u8 || !u8.length) return null
+    return new TextDecoder("utf-8").decode(u8)
+  }
+
+  // Extract just the JSON object after the prefix using balanced-brace scan (string-aware),
+  // so trailing non-JSON characters are never parsed and NEVER executed as code.
+  function extractLiveJsonText(text) {
+    if (typeof text !== "string") return null
+    const trimmed = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text
+    const lead = trimmed.trimStart()
+    if (!lead.startsWith(LIVE_PREFIX)) return null
+    const firstBrace = trimmed.indexOf("{", trimmed.indexOf(LIVE_PREFIX) + LIVE_PREFIX.length)
+    if (firstBrace < 0) return null
+    let depth = 0, inStr = false, esc = false
+    for (let i = firstBrace; i < trimmed.length; i++) {
+      const c = trimmed.charCodeAt(i)
+      if (inStr) {
+        if (esc) esc = false
+        else if (c === 92) esc = true
+        else if (c === 34) inStr = false
+        continue
+      }
+      if (c === 34) { inStr = true; continue }
+      if (c === 123) depth++
+      else if (c === 125) {
+        depth--
+        if (depth === 0) return trimmed.slice(firstBrace, i + 1)
+      }
+    }
+    return null
+  }
+
+  function applyLiveSnapshot(snap, isInitialLoad) {
+    const prevSnap = state.snap
+    const changed = isInitialLoad || snap?.written !== prevSnap?.written
+    state.snap = snap
+    // keep the global snapshot reference current for in-page readers
+    try { globalThis.AgentOfficeLive = snap } catch {}
+    try { globalThis.AgentOfficeAvatar?.apply?.(snap?.avatar ?? null) } catch {}
+    state.loaded = true
+    return changed
+  }
+
+  function loadViaScriptTag() {
+    const now = performance.now()
+    // Release the loading lock on a throttled fallback so the next look is not skipped forever.
+    if (now - lastScriptLoadAt < SCRIPT_FALLBACK_INTERVAL_MS) { loading = false; return }
+    lastScriptLoadAt = now
+    liveLoadStats.scriptLoads++
+    liveLoadStats.channel = "script-fallback"
     const s = document.createElement("script")
     // One address for the page's whole life, never a fresh `?t=` per look: a
     // WebView2 keeps a compiled code-cache entry for every script URL it runs,
@@ -137,16 +256,72 @@
     s.src = "live.js"
     const done = () => { loading = false; s.remove() }
     s.onload = () => {
-      const snap = globalThis.AgentOfficeLive || null
-      const changed = snap?.written !== state.snap?.written
-      state.snap = snap
-      globalThis.AgentOfficeAvatar?.apply?.(snap?.avatar ?? null)
-      state.loaded = true
-      done()
-      if (changed) refresh()
+      try {
+        const snap = globalThis.AgentOfficeLive || null
+        if (snap && typeof snap === "object") {
+          const changed = applyLiveSnapshot(snap, !state.loaded)
+          done()
+          if (changed) refresh()
+          return
+        }
+      } catch {}
+      const first = !state.loaded; state.loaded = true; done(); if (first) refresh()
     }
     s.onerror = () => { const first = !state.loaded; state.loaded = true; done(); if (first) refresh() }
     document.head.append(s)
+  }
+
+  async function loadInner() {
+    liveLoadStats.polls++
+    const isInitialLoad = !state.loaded
+    const res = await callAssetRpc(LIVE_URL)
+    const text = decodeAssetBytes(res && res.data)
+    if (text === null) {
+      liveLoadStats.assetErrors++
+      liveLoadStats.lastError = "empty-asset-data"
+      loading = false
+      if (!state.loaded) { state.loaded = true; refresh() }
+      return
+    }
+    if (text === lastRawLiveText && !isInitialLoad) {
+      liveLoadStats.unchanged++
+      loading = false
+      return
+    }
+    consecutiveAssetFails = 0 // bridge responded with bytes
+    const jsonText = extractLiveJsonText(text)
+    let snap = null
+    try { if (jsonText !== null) snap = JSON.parse(jsonText) } catch (err) { liveLoadStats.lastError = "json:" + String(err && err.message || err) }
+    if (!snap || typeof snap !== "object" || Array.isArray(snap)) {
+      liveLoadStats.assetErrors++
+      if (!liveLoadStats.lastError) liveLoadStats.lastError = "not-object"
+      loading = false
+      if (!state.loaded) { state.loaded = true; refresh() }
+      return
+    }
+    lastRawLiveText = text
+    liveLoadStats.parsed++
+    liveLoadStats.lastError = null
+    const changed = applyLiveSnapshot(snap, isInitialLoad)
+    loading = false
+    if (changed) refresh()
+  }
+
+  function load() {
+    if (loading || !looking()) return Promise.resolve()
+    loading = true
+    if (assetChannelBroken) { loadViaScriptTag(); return Promise.resolve() }
+    return loadInner().catch((err) => {
+      loading = false
+      liveLoadStats.assetErrors++
+      consecutiveAssetFails++
+      const msg = String(err && err.message || err)
+      liveLoadStats.lastError = msg
+      // Switch permanently when host lacks asset RPC or never answers it; also load
+      // immediately via script fallback when we have no initial snapshot yet so the page renders.
+      if (/No such call/i.test(msg) || consecutiveAssetFails >= 3) assetChannelBroken = true
+      if (assetChannelBroken || !state.loaded) loadViaScriptTag()
+    }).catch(() => {})
   }
 
   function snapshot(now) {
@@ -1399,10 +1574,10 @@
   select("dims", "dim", view.dim)
   words()
   setMode(view.mode)
-  load()
-  // the host writes live.js within a second and a half of a change; the
-  // page looks every second, and "N min ago" moves with its own clock
-  setInterval(load, 1000)
+  void load()
+  // the host writes live.js within about a second and a half of a change;
+  // poll its bytes over the bridge asset channel at that cadence (no script compile)
+  setInterval(() => { void load() }, LIVE_POLL_MS)
   // Time-based states must move even when a stalled file never changes.
   setInterval(() => { if (looking()) refresh() }, 1000)
 })()
