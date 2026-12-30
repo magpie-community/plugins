@@ -9,6 +9,7 @@ services:
     environment:
       MAGPIE_ADDR: 127.0.0.1:3425
       GEMINI_WEB_BROWSER_CDP: ${GEMINI_WEB_BROWSER_CDP:-http://127.0.0.1:9222}
+      GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS: ${GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS:-5000}
     volumes:
       - config:/config
 

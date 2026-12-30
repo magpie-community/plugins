@@ -1605,6 +1605,41 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
   }
 }, 60_000)
 
+test("external CDP renewal retries past five seconds only when configured, then gives up", async () => {
+  const saved = process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS, realFetch = globalThis.fetch
+  const configure = (value) => {
+    if (value === undefined) delete process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS
+    else process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS = value
+  }
+  const retryWindow = async (value) => {
+    configure(value)
+    let first, last
+    globalThis.fetch = async () => {
+      first ??= Date.now()
+      last = Date.now()
+      throw new Error("Chromium is still starting")
+    }
+    const attempt = () => renew("", { cdpURL: "http://127.0.0.1:9222", browserContextId: "previous" })
+    await expect(withBackoff(attempt)).rejects.toMatchObject({ code: "cdp_unreachable" })
+    return last - first
+  }
+  try {
+    // withBackoff advances the clock in three-second steps.
+    const normal = await retryWindow(undefined)
+    expect(normal).toBeGreaterThanOrEqual(5000)
+    expect(normal).toBeLessThan(8000)
+    for (const bad of ["499", "60001", "18000ms", "1234.5"]) expect(await retryWindow(bad)).toBe(normal)
+    for (const ms of [500, 18_000, 60_000]) {
+      const elapsed = await retryWindow(String(ms))
+      expect(elapsed).toBeGreaterThanOrEqual(ms)
+      expect(elapsed).toBeLessThan(ms + 3000)
+    }
+  } finally {
+    globalThis.fetch = realFetch
+    configure(saved)
+  }
+})
+
 test("shared CDP URL validation rejects invalid schemes and embedded credentials", async () => {
   for (const bad of ["ftp://127.0.0.1:9222", "http://user:pass@127.0.0.1:9222", "not-a-url"]) {
     const p = I.createPlugin({ cdpURL: bad })
