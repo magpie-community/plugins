@@ -4492,11 +4492,15 @@ function exec(msg, tools, send, closeExec, refused, native = false, searchSpill 
 
 // Every answer says X-Magpie-Sign-In: kept. The built-in marked no Cursor
 // account lapsed, not for a 401 nor for any "expired" (a token, a session,
-// a trial), and cleared none on a success or a renewed token.
-const errorResponse = ({ status, message }) =>
+// a trial), and cleared none on a success or a renewed token. The one answer
+// that isn't kept is our own AuthError: a sign-in that has run out (or was
+// never there) has nothing left to renew, so magpie is told the account is
+// expired and its Providers row says signed out instead of routing to it
+// again (plugins#3127). A 401 from Cursor itself stays kept.
+const errorResponse = ({ status, message }, signIn = "kept") =>
   new Response(JSON.stringify({ error: { message, type: "cursor_error", code: status } }), {
     status,
-    headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" },
+    headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": signIn },
   })
 
 function kept(res) {
@@ -4529,7 +4533,8 @@ async function answerOf(auth, chat, signal, session = "", { chatSearches = false
   try {
     tok = await tokenOf(auth)
   } catch (e) {
-    return errorResponse({ status: e.status ?? 401, message: e.message })
+    // the sign-in itself, not the request: a run-out one is reported as expired
+    return errorResponse({ status: e.status ?? 401, message: e.message }, e instanceof AuthError ? "expired" : "kept")
   }
   if (signal?.aborted) return errorResponse({ status: 410, message: "the request was cancelled" })
   const search = chatSearches && chatRequestsSearch(chat)
@@ -4837,7 +4842,9 @@ export async function CursorAuthPlugin(input) {
         try {
           tok = await tokenOf(await getAuth())
         } catch (e) {
-          return { error: e.message, windows: [], signIn: "kept" }
+          // a sign-in that has run out is the account's own state, and magpie's
+          // Providers row goes by this mark (plugins#3127); anything else stays kept
+          return { error: e.message, windows: [], signIn: e instanceof AuthError ? "expired" : "kept" }
         }
         const info = planOf(tok)
         const [u, { plan }, bot] = await Promise.all([usage(tok, Object.keys(provider?.models ?? {}), includedOnly(), info), info, botUsage(tok)])

@@ -136,6 +136,13 @@ plugin's `fetch` answers them on Cursor's agent API:
   unauthenticated. Its message is kept without a sign-in hint; the
   account is kept, and this does not make the refused request succeed.
 
+  Sign-ins are kept: a 401 from Cursor itself, a refusal of a model or
+  of a region doesn't mark the account. Only the sign-in's own failure
+  does — one that ran out, or was never there (since 0.2.91,
+  plugins#3127): that answer says `X-Magpie-Sign-In: expired`, and the
+  usage read says `signIn: "expired"`, so magpie's Providers row shows
+  the account as signed out instead of routing to it again.
+
 Tool results can continue a retained Run in the same plugin process. The owner
 uses the same session/cache key and first user message as `conversation_id`, so
 Task subagents sharing their parent's session can run independently. A new

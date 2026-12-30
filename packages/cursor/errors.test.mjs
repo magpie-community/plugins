@@ -93,12 +93,24 @@ test("every answer, failed or not, says the account is kept", async () => {
   expect(await ok.text()).toBe("data: [DONE]\n\n")
 })
 
-test("a sign-in that can't give a token is a 401, the account kept", async () => {
+// plugins#3127: a Cursor account whose sign-in has run out kept saying
+// "signed in as …" on magpie's Providers row, because every answer said kept.
+// The sign-in's own failure is the one that isn't: magpie reads it as expired.
+test("a sign-in that can't give a token is a 401, reported as expired", async () => {
   const hooks = await CursorAuthPlugin()
   const l = await hooks.auth.loader(async () => ({ type: "oauth", access: "", refresh: "", expires: 0, accountId: "a@b.c" }))
   const res = await l.fetch("https://cursor.invalid/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "auto", messages: [] }) })
   expect(res.status).toBe(401)
-  expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+})
+
+test("a sign-in whose token has run out is expired in the account read too", async () => {
+  const hooks = await CursorAuthPlugin()
+  const auth = { type: "oauth", access: "a", refresh: "", expires: Date.now() - 60_000, accountId: "a@b.c" }
+  const u = await hooks.auth.usage(async () => auth, { models: {} })
+  expect(u.signIn).toBe("expired")
+  expect(u.windows).toEqual([])
+  expect(u.error).toContain("sign-in has run out")
 })
 
 // easyku (#1615): every claude-fable model failed while claude-opus-4-8

@@ -277,9 +277,11 @@ test("a refused token is the status magpie says", async () => {
   expect((await run(fresh(), () => new Response("no", { status: 401 }))).u).toEqual({ error: "Unauthorized", windows: [], signIn: "kept" })
 })
 
-test("a run-out sign-in says so, and asks nothing", async () => {
+// plugins#3127: a run-out sign-in is the account's own state, not kept: magpie's
+// Providers row says signed out for it
+test("a run-out sign-in says so, asks nothing, and is expired", async () => {
   const { u, seen } = await run({ ...auth, access: jwt(1) }, () => Response.json({}))
-  expect(u).toEqual({ error: "Cursor's sign-in has run out; sign in to Cursor again", windows: [], signIn: "kept" })
+  expect(u).toEqual({ error: "Cursor's sign-in has run out; sign in to Cursor again", windows: [], signIn: "expired" })
   expect(seen).toEqual([])
 })
 
@@ -298,7 +300,8 @@ test("a usage read keeps the account, clean or not", async () => {
   const PERIOD_OK = () => Response.json({ billingCycleEnd: "1792833042000", planUsage: { autoPercentUsed: 1, apiPercentUsed: 2, totalPercentUsed: 3 } })
   expect((await run(fresh(), PERIOD_OK)).u.signIn).toBe("kept")
   expect((await run(fresh(), () => new Response("no", { status: 401 }))).u.signIn).toBe("kept")
-  expect((await run({ ...auth, access: jwt(1) }, PERIOD_OK)).u.signIn).toBe("kept")
+  // only the sign-in's own failure isn't kept (plugins#3127)
+  expect((await run({ ...auth, access: jwt(1) }, PERIOD_OK)).u.signIn).toBe("expired")
 })
 
 // the gateway names the provider before a plugin's error
