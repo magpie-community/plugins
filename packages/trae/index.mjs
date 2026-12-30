@@ -5469,7 +5469,17 @@ function dollarUsageOf(v) {
 
 // ---- the plugin ---------------------------------------------------------------------
 
-const makePlugin = (site) => async ({ client }) => {
+// the provider editor's Plugin options (auth.options): the two Trae CN channels
+// can be turned off there; the chat path (llm_utils_chat) stays either way
+const AGENT_V3_OPTION = "agent_v3"
+const AGENT_V5_OPTION = "agent_v5"
+
+const makePlugin = (site) => async ({ client, magpie }) => {
+  // a channel switch read live: on unless the user turned it off (OpenCode,
+  // with no magpie, has both on)
+  const optionOn = (key) => magpie?.option?.(site.id, key) !== false
+  const agentV3Channel = () => optionOn(AGENT_V3_OPTION)
+  const agentV5Channel = () => optionOn(AGENT_V5_OPTION)
   // renewals under way, one to a refresh token (Trae spends it once), and
   // the last each account got here, so a sign-in from before it is given
   // that one rather than spending the token again
@@ -6539,6 +6549,36 @@ const makePlugin = (site) => async ({ client }) => {
     },
     auth: {
       provider: site.id,
+      ...(site.id === "trae-cn"
+        ? {
+            // the two Trae CN channels, each a switch in the provider editor's
+            // Plugin options (magpie's auth.options); both on unless turned off
+            options: [
+              {
+                key: AGENT_V3_OPTION,
+                label: "Try the agent channel when chat is refused",
+                description: "When Trae answers 4011 (access_rejected), the request is sent again the way Trae's own agent task goes. Off: you get the 4011.",
+                default: true,
+                labels: { zh: "对话被拒时改走智能体通道", "zh-TW": "對話被拒時改走智慧體通道" },
+                descriptions: {
+                  zh: "Trae 返回 4011（access_rejected）时，换成 Trae 智能体任务的方式再发一次。关闭后会直接收到 4011。",
+                  "zh-TW": "Trae 回傳 4011（access_rejected）時，換成 Trae 智慧體任務的方式再送一次。關閉後會直接收到 4011。",
+                },
+              },
+              {
+                key: AGENT_V5_OPTION,
+                label: "Ask the v5 channel first",
+                description: "Each request goes to Trae's v5 channel first. Off: it goes to the older chat channel first, which spares a try if v5 always refuses your account.",
+                default: true,
+                labels: { zh: "先走 v5 通道", "zh-TW": "先走 v5 通道" },
+                descriptions: {
+                  zh: "每个请求先发到 Trae 的 v5 通道。关闭后先走旧的对话通道；如果 v5 总是拒绝你的账号，可以少试一次。",
+                  "zh-TW": "每個請求先送到 Trae 的 v5 通道。關閉後先走舊的對話通道；如果 v5 總是拒絕你的帳號，可以少試一次。",
+                },
+              },
+            ],
+          }
+        : {}),
       usage,
       checkin,
       // magpie renews the token LEAD_MS before its end, once, before its
@@ -6667,7 +6707,7 @@ const makePlugin = (site) => async ({ client }) => {
             // is asked under that name: cut to "qwen4" it was a model
             // Trae doesn't have, refused, and the chat's 4011 went out
             // instead (MingZee_mz on X)
-            const v3able = site.id === "trae-cn" && !isEnterprise(a, site)
+            const v3able = site.id === "trae-cn" && !isEnterprise(a, site) && agentV3Channel()
             const v3Model = base.endsWith(MAX) && !entry ? base.slice(0, -MAX.length) : base
             let triedV3 = false
             // v3Why: what the task last said when it refused, and whether
@@ -6832,7 +6872,7 @@ const makePlugin = (site) => async ({ client }) => {
                 // Trae CN: its v3 chat is refused (4011, plugins#2998), its own v5
                 // generate (v5bridge.mjs) answers
                 const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
-                const v5able = site.id === "trae-cn" && !v5absent
+                const v5able = site.id === "trae-cn" && !v5absent && agentV5Channel()
                 // the Max window: a -max variant, or a base entry the list
                 // widens to the Max window (WIDENED)
                 const v5Max = !!max || (WIDENED[site.id]?.has(String(base).toLowerCase()) ?? false)
@@ -6984,7 +7024,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
-                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
+                  const v5again = site.id === "trae-cn" && !v5absent && agentV5Channel() ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
