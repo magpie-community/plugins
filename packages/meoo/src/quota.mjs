@@ -140,6 +140,8 @@ export function usageWindow(w = {}) {
       )
     }
     // 官方 #468 结论：没有 used 的窗口路由不计入。这不是错，但调用方要知道。
+    // 保留显式标记，窗口再经 usage() 校验一次时仍能认出它是有意写的 text-only。
+    out.textOnly = true
     return out
   }
 
@@ -225,12 +227,15 @@ export function usage(u = {}) {
     // 等于不存在（路由页「剩余额度未知」，且永远排在已知账号之后）。
     // 例外：钱包型窗口（只有 balance）没有 used，但宿主会按余额读它 —— 它是可路由的。
     // 判据与 Magicrew 实际写法（src/hooks/usage.mjs:53-59）一致，否则只有钱包窗口的账号会被误杀。
+    // 另一个例外：所有窗口都显式标了 textOnly: true —— 明确「读不到占比」，
+    // 让卡片展示 display 文字，而不是逼插件编一个 used 装作可路由。
     const routable = out.windows.filter(
       (w) => w.aside !== true && (w.used !== undefined || w.balance !== undefined),
     )
-    if (out.windows.length > 0 && routable.length === 0) {
+    const allTextOnly = out.windows.every((w) => w.textOnly === true)
+    if (out.windows.length > 0 && routable.length === 0 && !allTextOnly) {
       throw new QuotaShapeError(
-        "所有窗口都不参与路由（全是 aside: true 或 textOnly）—— " +
+        "所有窗口都不参与路由（没有 used/balance，且不全是显式 textOnly）—— " +
         "这个账号会在路由页显示「剩余额度未知」，而且一律排在已知账号之后。" +
         "至少留一条带 used 的窗口（哪怕百分比没有信息量），否则智能路由里就没有这个号",
       )
