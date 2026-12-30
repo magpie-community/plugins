@@ -257,10 +257,13 @@ const needs = {
 export function usable(c) {
   if (!c || typeof c !== "object" || c.off) return false
   const n = needs[c.type]
-  return !!n && n.every((k) => c[k] != null && String(c[k]).trim() !== "")
+  if (!n || !n.every((k) => c[k] != null && String(c[k]).trim() !== "")) return false
   if (c.type === "wxpusher") {
-    const ids = topicIds(c)
-    return String(c.uid ?? "").trim() !== "" || ids.length > 0
+    // the app must not look configured (or actually send) with no recipient,
+    // and entered topicIds must all be valid — same rule as send() and the page
+    const raw = String(c.topicIds ?? "").split(",").map((s) => s.trim()).filter(Boolean)
+    if (raw.length > 5 || topicIds(c).length !== raw.length) return false
+    return String(c.uid ?? "").trim() !== "" || raw.length > 0
   }
   return true
 }

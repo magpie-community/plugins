@@ -223,6 +223,16 @@ test("all 21 channels from PR#2 are usable when configured", () => {
   expect(usable({ type: "smtp", host: "h", port: 465, from: "a@b.com" })).toBe(false)
 })
 
+test("usable(): a WxPusher channel without a uid or valid topicIds is dropped, like the page shows", () => {
+  expect(usable({ type: "wxpusher", appToken: "AT_x" })).toBe(false)
+  expect(usable({ type: "wxpusher", appToken: "AT_x", topicIds: "abc" })).toBe(false)
+  expect(usable({ type: "wxpusher", appToken: "AT_x", topicIds: "0, -3" })).toBe(false)
+  expect(usable({ type: "wxpusher", appToken: "AT_x", topicIds: "1,2,3,4,5,6" })).toBe(false)
+  expect(usable({ type: "wxpusher", appToken: "AT_x", uid: "U1" })).toBe(true)
+  expect(usable({ type: "wxpusher", appToken: "AT_x", topicIds: "1, 2" })).toBe(true)
+  expect(usable({ type: "wxpusher", appToken: "AT_x", uid: "U1", topicIds: "abc" })).toBe(false)
+})
+
 test("every one of the 20 HTTP channels reports success on its own success body and failure on an error status", async () => {
   const success = {
     pushplus: { code: 200 }, wxpusher: { code: 1000 }, pushdeer: { code: 0 }, qmsg: { code: 0 },
