@@ -76,7 +76,9 @@ that a refused request led to. Each says what asked for it (`a chat was
 refused (401)`, `a usage read was refused (401)`, `a day old`, `near its
 end`, `magpie's own renewal`), how old the access token was, and `sign-in
 1a2b3c4d`: a hash of the account, the same on every line of that account,
-which names nobody. Since 0.2.88 the line of a refused sign-in also says when
+which names nobody. Since 0.2.100 a 401 that didn't refuse the access token
+has a line as well (`a chat was answered 401 without invalid_token`), with
+nothing spent. Since 0.2.88 the line of a refused sign-in also says when
 the account last had a good answer and to what, and how many other accounts
 were refused in the ten minutes before it: a time and a count, kept in memory
 and naming no account. Sign-ins renewed for being a day old go one at a time,
@@ -187,8 +189,11 @@ that the sign-in is gone: the refresh token refused as `invalid_grant`,
 or the access token refused (`WWW-Authenticate: … error="invalid_token"`)
 with no refresh token left to renew it with or just after renewing. A
 failed renewal for another reason, or a bare 401 without `invalid_token`,
-leaves the account as it is; a desktop sign-in is never marked. A 401
-after a renewal takes a mark off (`renewed`).
+leaves the account as it is (and a bare HTML 401, or a card read's 401
+without `invalid_token` or a WorkBuddy code, never spends a refresh token
+on it: only an already-saved token of another process is tried once);
+a desktop sign-in is never marked. A 401 after a renewal takes a mark
+off (`renewed`).
 
 Since 0.2.72 a refresh WorkBuddy says is gone (its words: 0.2.89 below) marks
 the account and keeps the mark in `state.json`: its requests are answered 401

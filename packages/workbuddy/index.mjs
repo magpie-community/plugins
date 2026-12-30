@@ -929,6 +929,12 @@ function renewalSaid(site, said, what, a, level = "info", near = "") {
   } catch {}
 }
 
+// bareSaid puts in magpie's log a 401 that didn't refuse the access token
+// (no invalid_token), so a sign-out that follows can be told from one that
+// began with a refused token (plugins#2156).
+const bareSaid = (site, client, a, asked) =>
+  renewalSaid(site, { client, why: `${asked} was answered 401 without invalid_token` }, `${site.name}'s sign-in is kept and no refresh token was spent`, a)
+
 // inLock runs fn(stored) holding magpie's renewal lock of the account
 // (client.auth.lock), stored being its sign-in as saved now. Without one
 // (OpenCode, a magpie before it, whose client answers a method it lacks
@@ -4817,7 +4823,7 @@ async function unanswered(site, a, body, err, signal) {
   const asked = await meterRefusal(site, a)
   if (!asked) throw err
   const mb = (size / (1024 * 1024)).toFixed(1)
-  return edgeRefused(site, a, `It closes the connection on a refused request over 2 MiB (this one was ${mb} MiB) instead of answering, which is why it read as ECONNRESET.`, asked.challenge)
+  return edgeRefused(site, a, `It closes the connection on a refused request over 2 MiB (this one was ${mb} MiB) instead of answering, which is why it read as ECONNRESET.`, asked.challenge, asked.code)
 }
 
 // emptyRefusal is what a chat WorkBuddy's front door answered 550 with an
@@ -4835,32 +4841,43 @@ async function emptyRefusal(site, a, res, signal) {
   const asked = await meterRefusal(site, a)
   if (!asked) return res
   await res.body?.cancel().catch(() => {})
-  return edgeRefused(site, a, "It answered 550 with an empty reply instead of 401.", asked.challenge)
+  return edgeRefused(site, a, "It answered 550 with an empty reply instead of 401.", asked.challenge, asked.code)
 }
 
-// meterRefusal is the billing API's 401 to a's sign-in, { challenge }
-// (its WWW-Authenticate), or null when it answered otherwise or not at
-// all. The billing API isn't asked with a key: what it answers one is
+// meterRefusal is the billing API's 401 to a's sign-in, { challenge, code }
+// (its WWW-Authenticate, and any numeric WorkBuddy error code in its JSON
+// body, 0 when it named none), or null when it answered otherwise or not
+// at all. The billing API isn't asked with a key: what it answers one is
 // unknown.
 async function meterRefusal(site, a) {
   if (a.source === "key") return null
   try {
     const signal = AbortSignal.timeout(20000)
     let res = await meterAsked(site, a, SUMMARY, {}, signal)
-    await res.body?.cancel().catch(() => {})
     if (noSummary(a, res)) {
-      res = await meterAsked(site, a, ENTERPRISE_USAGE, {}, signal)
       await res.body?.cancel().catch(() => {})
+      res = await meterAsked(site, a, ENTERPRISE_USAGE, {}, signal)
     }
-    return res.status === 401 ? { challenge: res.headers.get("www-authenticate") ?? "" } : null
+    if (res.status !== 401) {
+      await res.body?.cancel().catch(() => {})
+      return null
+    }
+    const challenge = res.headers.get("www-authenticate") ?? ""
+    const raw = await res.text().catch(() => "")
+    let code = 0
+    try {
+      code = Number.parseInt(JSON.parse(raw)?.code, 10) || 0
+    } catch {}
+    return { challenge, code }
   } catch {
     return null
   }
 }
 
 // edgeRefused is the 401 a chat the front door didn't answer with one
-// stands for, note saying how it answered instead.
-function edgeRefused(site, a, note, challenge) {
+// stands for, note saying how it answered instead, and code the billing
+// API's own 401 code (kept in edgeCodes for the caller, not sent out).
+function edgeRefused(site, a, note, challenge, code = 0) {
   const message =
     `${site.name} refused this account's sign-in (401). ${note} ` +
     (a.source === "desktop" ? `Sign in to ${site.name} desktop again.` : `Sign in to ${site.name} again in magpie.`)
@@ -4873,12 +4890,16 @@ function edgeRefused(site, a, note, challenge) {
     headers,
   })
   edgeNotes.set(res, note)
+  edgeCodes.set(res, code)
   return res
 }
 
 // edgeNotes is what unanswered's 401s say of the reset, for signedOut to
 // say again when the sign-in can't be renewed.
 const edgeNotes = new WeakMap()
+// edgeCodes is the billing API 401's WorkBuddy code behind an edgeRefused
+// (0 for a bare one), which its JSON answer's own code 401 doesn't carry.
+const edgeCodes = new WeakMap()
 
 // ---- a refused sign-in ----------------------------------------------------------
 
@@ -8287,6 +8308,31 @@ function makePlugin(site) {
                 ours.add(r)
                 return r
               }
+              // A bare 401 without invalid_token (an HTML 401 page, or an edgeRefused
+              // answer built from a bare, codeless meter 401 after a 550/reset) is not
+              // WorkBuddy's word that the access token was refused — WorkBuddy's own
+              // paths answer bare 401s on accepted sign-ins too (invalidToken's note),
+              // and README's own rule leaves the account as it is on one. Never spend
+              // a single-use refresh token on it (a failed spend can revoke the
+              // sign-in with 12153, plugins#2156). Still take a different token another
+              // process has already saved and send once more with it, without waiting
+              // on settle timers; otherwise pass the 401 back kept. Desktop sign-ins
+              // (reissued rereads the app's file), invalid_token or WorkBuddy-coded
+              // 401s, and sign-ins with no refresh token to spend go on as before.
+              if (refreshable(a) && a.source !== "desktop" && !invalidToken(res) && (edgeCodes.get(res) === 0 || /text\/html/i.test(res.headers.get("content-type") ?? ""))) {
+                bareSaid(site, client, a, "a chat")
+                const newer = resendable(b) ? await savedElsewhere(getAuth, [stored?.access, a.access].filter(Boolean)).catch(() => null) : null
+                if (!newer || newer.access === a.access) return kept(res, "kept")
+                await res.body?.cancel().catch(() => {})
+                renewed = true
+                a = newer
+                sign(site, a, headers)
+                chatHeaders(site, headers, model)
+                ids = reattend(headers, ids, who, (who = scopeOf(a)))
+                const again = await post(b)
+                if (again.ok) accepted(site, a, "a chat")
+                return again.status === 401 ? refusedToo(again) : again
+              }
               if (!resendable(b)) return res
               await res.body?.cancel().catch(() => {})
               const r = await reissued(site, client, getAuth, a, stored.access, "a chat")
@@ -8443,23 +8489,54 @@ function makePlugin(site) {
         let a = seen
         try {
           a = await current(site, client, auth, getAuth)
-          // a 401 is answered as a chat's is: once, by a sign-in with
-          // another access token, else the card says WorkBuddy refused
-          // the sign-in and what to do
+          // an invalid_token (or WorkBuddy-coded) 401 is answered as a chat's
+          // is: once, by a sign-in with another access token; a bare 401
+          // (no invalid_token, no code) never spends the refresh token on a
+          // card read, and keeps the sign-in
           let read
           try {
             read = await accountCredits(site, a)
           } catch (e) {
             if (e?.status !== 401) throw e
-            const r = await reissued(site, client, getAuth, a, auth.access, "a usage read")
-            if (!r.a) return { error: refusedText(site, a, r.why), signIn: gone(a, r, e.invalidToken) ? "expired" : "kept" }
-            a = r.a
-            try {
-              read = await accountCredits(site, a)
-            } catch (e) {
-              if (e?.status !== 401) throw e
-              const too = renewedRefused(site, client, a, "a usage read", e.invalidToken)
-              return { error: refusedText(site, a, too.why), signIn: gone(a, too, e.invalidToken) ? "expired" : "kept" }
+            // An HTML or empty 401 (no invalid_token and no WorkBuddy error code) on
+            // a background usage read doesn't say the access token was refused.
+            // Never spend a refresh token on it: only adopt a different sign-in
+            // already saved in the store (neither the stored token we began with
+            // nor the one just refused, looked up once without settle waits) and
+            // read with it, else keep the sign-in with the card's error. A second
+            // 401 on that adopted token never renews again either: an invalid_token
+            // one still goes through renewedRefused's hold, another just keeps the
+            // sign-in with a fixed message. Desktop sign-ins (reissued rereads the
+            // app's file), 401s carrying invalid_token or a WorkBuddy code, and
+            // sign-ins with no refresh token to spend go through reissued as before.
+            if (!e.invalidToken && !e.code && refreshable(a) && a.source !== "desktop") {
+              bareSaid(site, client, a, "a usage read")
+              const newer = await savedElsewhere(getAuth, [auth.access, a.access].filter(Boolean)).catch(() => null)
+              if (!newer || newer.access === a.access) {
+                return { error: `${site.name} answered the usage read with a 401 without an invalid_token challenge; no refresh was spent on this read and the sign-in is kept`, signIn: "kept" }
+              }
+              a = newer
+              try {
+                read = await accountCredits(site, a)
+              } catch (e2) {
+                if (e2?.status !== 401) throw e2
+                if (e2.invalidToken) {
+                  const too = renewedRefused(site, client, a, "a usage read", true)
+                  return { error: refusedText(site, a, too.why), signIn: gone(a, too, true) ? "expired" : "kept" }
+                }
+                return { error: `${site.name} answered the usage read with a 401 on the already-saved token too; the sign-in is kept`, signIn: "kept" }
+              }
+            } else {
+              const r = await reissued(site, client, getAuth, a, auth.access, "a usage read")
+              if (!r.a) return { error: refusedText(site, a, r.why), signIn: gone(a, r, e.invalidToken) ? "expired" : "kept" }
+              a = r.a
+              try {
+                read = await accountCredits(site, a)
+              } catch (e) {
+                if (e?.status !== 401) throw e
+                const too = renewedRefused(site, client, a, "a usage read", e.invalidToken)
+                return { error: refusedText(site, a, too.why), signIn: gone(a, too, e.invalidToken) ? "expired" : "kept" }
+              }
             }
           }
           // WorkBuddy took the sign-in: a mark on the account comes off
