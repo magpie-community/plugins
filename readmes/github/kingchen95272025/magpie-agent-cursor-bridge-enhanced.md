@@ -1,5 +1,7 @@
 # Grok Build（Cursor）· Magpie Bridge（增强版）
 
+> **官网 / 在线演示**：<https://kingchen95272025.github.io/magpie-agent-cursor-bridge-enhanced/> —— 不用安装即可在线体验手机远程控制（真实界面 + 虚构演示数据）
+
 **无需 Grok Build（Cursor）账号或订阅，自由接入 Magpie 模型，还能用手机扫码远程控制会话。**
 
 **它是什么**：「Grok Build（Cursor）· Magpie Bridge」是一个 Magpie 插件：把 **Magpie** 中配置的模型与路由组接进 **Grok Build（Cursor）** 的模型菜单，并在本机完成协议转译——Grok Build 以为自己在和官方后端对话，实际请求全部走 Magpie。同时附带内置控制台与**手机 / 浏览器远程控制（Beta）**。
@@ -15,13 +17,13 @@
 - **多任务子代理与虚拟账号** —— Multitask 后台子代理；虚拟账号免登录 / 真实账号一键切换
 - **跨平台** —— macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64
 
-> 当前版本 `0.3.75`（引擎 `0.2.74`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
+> 当前版本 `0.3.78`（引擎 `0.2.75`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ## 快速开始
 
 1. **安装插件** —— Magpie → Plugins，添加固定版本地址：
    ```text
-   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.75
+   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.79
    ```
 2. **连接模型** —— 安装后自动初始化并启动后台；在 **Magpie → Agents** 选择 **Grok Build（Cursor）· Magpie Bridge** 并分配模型或路由组，重启 Grok Build 即可在模型菜单选择 Magpie 模型
 3. **打开控制台** —— 在该 Agent 行菜单选择「桥接控制台」（本机 `127.0.0.1:3580`）；也可以在控制台「连接模型」卡片直接选择并连接模型，无需重启 Grok Build
@@ -30,20 +32,43 @@
 
 ## 手机远程控制（Beta）
 
+> **在线体验**：[远程控制 · 在线演示](https://kingchen95272025.github.io/magpie-agent-cursor-bridge-enhanced/) —— 复用真实前端界面 + 虚构演示数据，无需安装即可体验运行中会话、AskQuestion、工具授权、消息队列、工作区源代码控制、历史会话、语音、登录遮罩等全部功能（移动端优先，桌面端双栏）。
+
+**无需守在电脑前**：手机扫码就能查看实时执行流、继续发消息、回答 AskQuestion、批准工具授权、管理消息队列；还能打开工作区看源代码控制、翻历史会话、用语音对话。远程控制页是独立的本机服务（默认端口 `3590`），链接与二维码**不含连接密钥**，打开后在登录页输入连接密钥或动态密码即可登录。
+
+**亮点**
+
+- **实时执行流** —— 思考、正文、Read / Write / StrReplace / Delete / Shell / Grep / Glob / WebSearch / Task 子代理 / AskQuestion / TodoWrite / MySQL MCP 工具卡完整还原；文件 diff、全屏终端、全屏文件查看器一应俱全
+- **随时接手会话** —— 发送消息由当前会话继续执行；运行中再发自动进入**消息队列**（编辑 / 立即发送 / 重排 / 删除）；停止可强制清理残留运行态
+- **提问与工具授权** —— AskQuestion 单选 / 多选 / 补充说明；删除文件、执行命令等操作在手机上允许或拒绝后会话继续
+- **工作区 · 源代码控制** —— 未提交 / 已暂存分区、diff、暂存 / 提交 / 推送、提交记录、分支切换、PR 与 CI 检查项、文件树与代码预览；桌面宽屏自动双栏
+- **历史会话与子代理** —— 历史会话整页（分页 / 搜索）；子代理树与子代理会话、一键返回主代理；会话长按重命名、复制 / 分支、删除确认、项目组、钉住、拖拽排序、加载更多
+- **语音** —— 语音输入（实时转写）与语音对话（29 种音色、Standard 8k / High 24k）、语音记录回看
+- **登录与动态密码** —— 连接密钥 / 动态密码（TOTP，Microsoft Authenticator 等）/ 连接密钥 + 动态密码三种模式与一次性恢复码；链接与二维码不含密钥
+- **移动端优先** —— 侧栏抽屉、底部输入岛、下拉刷新、返回手势栈、双指缩放、长按与左滑；支持安装为 PWA 网页应用
+
+**四步开始**
+
 ![控制台远程控制卡片：连接密钥、公网访问与二维码](docs/images/remote-control/console-remote-card.png)
 
 1. **配置连接密钥** —— 控制台「远程控制」卡片 →「① 连接密钥」→ 点「新增连接密钥」（自动生成 32 位随机密钥，可改名，如「我的手机」）
 2. **启动执行服务** —— 「执行服务」点「启动服务」，出现本机 / 局域网链接与二维码（默认端口 `3590`）
 3. **公网访问（可选）** —— 「② 公网访问」选择方式并「开启远程访问」：快速隧道免账号、重启换随机地址（可开启「地址变化邮件通知」把新地址发到邮箱）；固定域名（Token 或本地 `config.yml`）地址不变
-4. **动态密码（可选）** ——「① 连接密钥」管理面板为任意密钥点「绑定动态密码」：用手机 Microsoft Authenticator 等 App 扫描二维码（或手动输入密钥）→ 输入 App 中显示的 6 位代码确认；随后可为该密钥选择认证方式「仅连接密钥 / 仅动态密码 / 连接密钥 + 动态密码」。登录页顶部先选三种模式「连接密钥 / 动态密码 / 连接密钥 + 动态密码」：仅动态密码的设备选择「动态密码」直接输入 6 位动态码（或一次性恢复码）即可登录；重新绑定 / 解绑后旧会话立即失效
+4. **动态密码（可选）** —— 「① 连接密钥」管理面板为任意密钥点「绑定动态密码」：用手机 Microsoft Authenticator 等 App 扫描二维码（或手动输入密钥）→ 输入 App 中显示的 6 位代码确认；随后可为该密钥选择认证方式「仅连接密钥 / 仅动态密码 / 连接密钥 + 动态密码」
 
-随后用手机扫描「手机扫码访问」二维码或打开链接：**链接与二维码不含密钥**，页面会显示登录输入框——先选认证模式：「动态密码」只填 6 位动态码（仅动态密码设备），「连接密钥」填控制台里的连接密钥，「连接密钥 + 动态密码」两个都填（选「连接密钥」遇到双因素设备会自动切到该模式并预填密钥）。手机上可以查看执行过程、继续发消息、停止当前回合、回答 AskQuestion；连接密钥统一校验本机 / 局域网 / 公网，禁用、删除或轮换后下一个请求即失效。换手机或丢失手机时，可使用绑定时展示的一次性恢复码，或在本机控制台重新绑定。
+登录页顶部先选三种模式「连接密钥 / 动态密码 / 连接密钥 + 动态密码」：仅动态密码的设备选择「动态密码」直接输入 6 位动态码（或一次性恢复码）即可登录；重新绑定 / 解绑后旧会话立即失效。
 
-| 手机端列表 | 手机端详情 |
-|---|---|
-| ![手机端执行列表](docs/images/remote-control/execution-mobile-list.png) | ![手机端执行详情](docs/images/remote-control/execution-mobile-detail.png) |
+| 手机端 · 运行中会话 | 手机端 · AskQuestion | 手机端 · 工具授权 | 桌面端 · 双栏执行流 |
+|---|---|---|---|
+| ![手机端运行中](docs/images/remote-control/execution-mobile-running.png) | ![手机端 AskQuestion](docs/images/remote-control/execution-mobile-ask.png) | ![手机端工具授权](docs/images/remote-control/execution-mobile-approval.png) | ![桌面端执行流](docs/images/remote-control/execution-desktop-running.png) |
 
-完整步骤、密钥管理、三种隧道与排障见 [docs/remote-control.md](docs/remote-control.md)；原理见 [2.4 网页端远程控制会话原理](#24-网页端远程控制会话原理) 与 [2.5 远程隧道控制原理](#25-远程隧道控制原理)。
+| 手机端 · 消息队列 | 手机端 · 工作区源代码控制 | 手机端 · 历史会话 | 手机端 · 登录遮罩 |
+|---|---|---|---|
+| ![消息队列](docs/images/remote-control/execution-mobile-queue.png) | ![工作区源代码控制](docs/images/remote-control/execution-mobile-workspace-source.png) | ![历史会话](docs/images/remote-control/execution-mobile-history.png) | ![登录遮罩](docs/images/remote-control/execution-access-gate.png) |
+
+更多截图见 [docs/images/remote-control/](docs/images/remote-control/)：子代理会话、图片消息、MySQL 报表、语音记录、文件树、桌面端工作区等。
+
+完整步骤、密钥管理、三种隧道与排障见 [docs/remote-control.md](docs/remote-control.md)；原理见 [2.4 网页端远程控制会话原理](#24-网页端远程控制会话原理) 与 [2.5 远程隧道控制原理](#25-远程隧道控制原理)；在线演示源码见 [demo/](demo/)。
 
 ---
 
@@ -232,7 +257,7 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 推荐在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.75
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.79
 ```
 
 本机源码安装：
@@ -355,9 +380,9 @@ bash setup.command uninstall
 
 ### 与上游的关系
 
-基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.74`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)。
+基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.75`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)。
 
-本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.75`），也支持本机源码安装。
+本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.79`），也支持本机源码安装。
 
 ### 致谢
 

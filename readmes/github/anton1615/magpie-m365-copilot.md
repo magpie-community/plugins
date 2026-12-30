@@ -53,14 +53,23 @@ is one JSON object:
   "refresh_token": "refresh-token-from-sign-in",
   "email": "user@example.com",
   "object_id": "00000000-0000-0000-0000-000000000000",
-  "tenant_id": "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa"
+  "tenant_id": "84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa",
+  "cookies": {
+    "ESTSAUTH": { "value": "…", "domain": ".live.com", "path": "/" }
+  }
 }
 ```
 
 `refresh_token` is a Microsoft consumer account token for the `copilot.com`
 client. `email` and `object_id` identify the account. `object_id` is the
 substrate account id used in the ChatHub path. `tenant_id` is optional and
-defaults to the consumer substrate tenant shown above.
+defaults to the consumer substrate tenant shown above. `cookies` is optional:
+a jar of long-lived login cookies (`name: {value, domain, path}`; an array of
+`{name, value, domain, path}` is also accepted) captured from the browser
+sign-in. When Microsoft rejects the refresh token with an expired-grant error
+(`AADSTS70000`), the plugin retries sign-in silently with those cookies and
+mints new tokens without an OTP code; the cookies are preserved in the returned
+`key` bundle.
 
 Import the bundle through the `m365-copilot` sign-in method. magpie stores the
 exchange result as an OAuth record and renews it before expiry:
@@ -90,8 +99,10 @@ magpie calls `auth.refresh` before the access token expires, from its background
 keep-alive or before a request, models or usage read, and saves the returned
 `access`, `refresh`, `expires`, `key` and `metadata` atomically. The loader uses
 the saved `access` token and never exchanges the refresh token itself, so a
-rotating token is spent once. A legacy `type: "api"` record has no `access`
-field and asks for a fresh sign-in.
+rotating token is spent once. If a refresh token is already expired and the
+bundle carries `cookies`, `auth.refresh` (and sign-in verification) falls back
+to the cookie-based silent SSO before reporting the sign-in expired. A legacy
+`type: "api"` record has no `access` field and asks for a fresh sign-in.
 
 ## Models
 
@@ -269,6 +280,22 @@ Pin a request to one account:
 Check which account served a request with `magpie usage --csv` or
 `GET /v1/magpie/quotas`.
 
+## Onboarding accounts
+
+The tracked probe tools mint sign-in bundles browserlessly through the Oracle
+outlook pool:
+
+- `probe/copilot_login.py` — single-account login with the OTP read by
+  `probe/sidecar_code.py`; takes a lease JSON from the Oracle outlook pool.
+- `probe/batch_login.py --count N --workers 4` — leases pool mailboxes, logs
+  in, broker-exchanges, and saves `records.jsonl` with login cookies.
+  `--import` merges those records into magpie's `plugin-auth.json` under
+  `flock`.
+
+The probes route through a SOCKS tunnel to memoh-ws, created with
+`ssh -fN -D 127.0.0.1:18081 -M -S /tmp/memoh_socks.sock user@memoh-ws`.
+`M365_PROXY` defaults to `socks5h://127.0.0.1:18081`.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -281,26 +308,6 @@ Check which account served a request with `magpie usage --csv` or
 ```sh
 bun test
 ```
-
-The suite has 29 offline tests. They use a fake `fetch` and WebSocket and cover
-credential parsing, prompt flattening, image resolution, request and URL
-building, the streaming answer accumulator, error mapping, model metadata and
-tone mapping, OAuth-refresh renewal, a stale 401 left for magpie to renew, SSE
-streaming, and usage windows.
-
-### Files
-
-| Path | Purpose |
-| --- | --- |
-| `index.mjs` | Magpie plugin hooks: config, provider models, auth, OpenAI response shaping |
-| `src/api.mjs` | Token exchange, `UploadFile`, SignalR chat, usage |
-| `src/creds.mjs` | Auth bundle parsing and formatting |
-| `src/prompt.mjs` | OpenAI messages to Copilot prompt and image attachments |
-| `src/models.mjs` | Model rows and tone mapping |
-| `tests/plugin.test.mjs` | Offline tests |
-| `GLOSSARY.md` | Protocol and plugin terms |
-| `docs/adr/0001-stateless-transcript-and-image-upload.md` | Transcript and image pipeline decisions |
-| `docs/adr/0002-magpie-managed-oauth-renewal.md` | Host-managed OAuth renewal decision |
 
 ## License
 

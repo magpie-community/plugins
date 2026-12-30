@@ -12,7 +12,7 @@ A page in magpie for your usage and accounts. It can also tell which model an ac
 - Shows which projects, sessions and models your money goes to, what made today cost more than yesterday, and roughly what the month will come to.
 - Shows how much of each account's quota is left, about when it runs out and when it resets.
 - Shows why requests failed and which failures you need to do something about.
-- Opens your Claude Code and Codex sessions with the cost of each question, and shows what every subagent did and what it cost. A session that is still running refreshes by itself.
+- Opens your Claude Code and Codex sessions with the cost of each question, pictures and diagrams included, and shows what every subagent did and what it cost. A session that is still running refreshes by itself.
 - Has an AI assistant you can ask instead of looking. It can read your conversations and tell you what got done today, or change magpie's configuration after showing you the change.
 - Turns a stretch of your records into a set of pictures, the report card, to send to friends.
 

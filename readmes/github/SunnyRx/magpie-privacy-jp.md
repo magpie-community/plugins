@@ -20,7 +20,7 @@ Run `./bin/detect --version` or `.\bin\detect.exe --version` on Windows to check
 ## What is detected
 
 - `JP_MY_NUMBER` checks the final digit for an isolated 12-digit value or a 4-4-4 sequence. Explicit fields such as 個人番号 also cover 12 digits with a transcription error.
-- `JP_PHONE` covers common domestic and +81 formats, mobile, fixed, IP and selected service numbers. Unformatted domestic landlines need a label. `JP_POSTAL` accepts hyphenated 3-4 or a labelled code.
+- `JP_PHONE` covers common domestic and +81 formats, mobile, fixed, IP and selected service numbers. Unformatted domestic landlines need a label. `JP_POSTAL` accepts labelled or 〒 codes, or hyphenated 3-4 digits when standalone or in Japanese address context.
 - `JP_ADDRESS` uses address fields or structured Japanese addresses with block numbers. `JP_NAME` requires explicit name or reading fields. `JP_PLATE` requires region, three-character class, kana and serial. Unusual addresses, buildings, nonstandard names and old plates can be missed.
 - `JP_BANK` covers labelled bank details and selected Japan Post account pairs. `JP_OTP` finds 4–8 digit verification codes with relevant context. `JP_HEALTH` handles selected labelled Japanese health insurance fields.
 - `JP_RESIDENCE` recognizes the two-letter, eight-digit, two-letter shape. `JP_LICENSE` and `JP_PENSION` require labelled 12- and 10-digit fields respectively.

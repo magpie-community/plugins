@@ -72,10 +72,10 @@ magpie plugin add https://github.com/RunCodes/magpie-share \
 
 ### 3. 登录
 
-打开 magpie → 插件 → magpie-share → 点击 **登录平台**
+打开 magpie → 插件 → magpie-share → 点击 **登录 / 注册**
 
-- 输入手机号，点击「获取验证码」，输入短信验证码完成登录
-- 没有账号：点「注册一个」，同样输入手机号和验证码，注册成功后自动登录并接入中继
+- 输入手机号，点击「获取验证码」，输入短信验证码后点「登录 / 注册」
+- 平台里没有这个手机号的账号会自动注册再登录，已有账号直接登录
 - 之后重启：自动用 token 连接，无需再次输入验证码
 
 ### 4. 配置消费者（云服务器上的 magpie）
@@ -114,24 +114,33 @@ magpie plugin add https://github.com/RunCodes/magpie-share \
 账号是 11 位大陆手机号，登录/注册都要短信验证码（验证码由 newapi 平台的短信服务发送，中继通过内部接口申请和校验）。
 
 ```bash
-# 发送验证码（purpose: register 或 login）
+# 发送验证码
 curl -X POST http://服务器:8444/api/sms/send-code \
   -H "content-type: application/json" \
-  -d '{"phone":"13800138000","purpose":"register"}'
+  -d '{"phone":"13800138000"}'
 # 返回 {"ok":true,"challengeId":123,"expiresAtMs":...,"resendAvailableAtMs":...}
 
-# 注册（返回 token 和端口）
-curl -X POST http://服务器:8444/api/register \
-  -H "content-type: application/json" \
-  -d '{"phone":"13800138000","code":"123456","challengeId":123}'
-
-# 登录（每次登录会轮换 token）
+# 登录 / 注册：账号不存在会自动注册（每次登录会轮换 token）
 curl -X POST http://服务器:8444/api/login \
   -H "content-type: application/json" \
-  -d '{"phone":"13800138000","code":"123456","challengeId":124}'
+  -d '{"phone":"13800138000","code":"123456","challengeId":123}'
 ```
 
-返回 `{"ok":true,"token":"xxx","port":9001}`。
+返回 `{"ok":true,"token":"xxx","port":9001,"registered":false}`，`registered` 为 true 表示这次是新注册的账号。
+
+```bash
+# 上报当前已授权的模型（插件每次切换供应商/模型后自动调用，整份覆盖）
+curl -X POST http://服务器:8444/api/authorizations \
+  -H "content-type: application/json" \
+  -d '{"token":"xxx","models":[{"provider":"anthropic","model":"anthropic/claude-opus-5-6","name":"Claude Opus 5.6"}]}'
+
+# 退出登录：平台会把该用户的 magpie 渠道启用开关自动关闭并标记离线
+curl -X POST http://服务器:8444/api/logout \
+  -H "content-type: application/json" \
+  -d '{"token":"xxx"}'
+```
+
+插件每 15 秒发一次心跳 ping，中继在认证成功和每次心跳时会把在线时间上报给平台，平台按 45 秒内是否有心跳判断连接状态。退出登录会通知中继把渠道的“启用”自动关掉；之后用户重新登录并连上中继时，只有因为是“退出登录”被关掉的渠道才会自动恢复启用，超管手动关闭的不会被自动打开。
 
 ## 自建 relay
 
@@ -145,7 +154,7 @@ relay 代码在 `relay.js`，配置通过环境变量：
 | MAGPIE_PLATFORM_URL | http://127.0.0.1:3000 | newapi 平台地址（发送/校验短信验证码） |
 | MAGPIE_SHARE_INTERNAL_SECRET | config.json 的 internalSecret | 与 newapi 平台共享的内部接口密钥 |
 
-用户数据保存在 `users.json`；手机号注册的账号没有密码字段，老账号保留密码哈希。
+手机号账号保存在 newapi 平台的 MySQL 表 `magpie_share_accounts`（字段：手机号、端口、token、创建/最近登录时间），由中继通过平台内部接口增删改查；老的用户名/密码账号仍保存在 `users.json`。
 
 ## 常见问题
 
@@ -157,6 +166,9 @@ A: 最低 1C1G。relay 只转发流量不处理数据，带宽消耗等于实际
 
 **Q: 安全性？**
 A: WebSocket 通信走 token 认证。密码 scrypt 哈希存储。建议用 HTTPS + Nginx 反代（生产环境）。
+
+**Q: 网络断了或中继重启后，需要手动重启插件吗？**
+A: 不用。插件每 15 秒给中继发一次心跳 ping，中继回 pong；超过 45 秒没收到任何回应就判定连接失效，自动重连。中继那侧也每 30 秒检查一次，连续无响应的僵尸连接会被直接断开。
 
 **Q: 一个 relay 能服务多少用户？**
 A: 理论上数千。每个用户一个端口，每个请求一个 WebSocket 消息。

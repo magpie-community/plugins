@@ -1,3 +1,11 @@
+## 0.2.41 · 按官方 box-agent 自动压缩上下文
+
+- 预算公式纠正为官方 `box_agent/config.py` 的 `derive_context_token_limit`：`reserve = min(max_output_tokens, 20_000)`，`inputBudget = floor((context_window - reserve) * 0.8)`；`limit.input` 同步更新（256k/80k → 188,800，512k/100k → 393,600）。
+- 估算达到预算（`>= inputBudget`）时自动压缩历史，不再直接 400：保留最近最多 5 个完整轮次/约 15,000 tokens（工具调用与结果作为一组），旧历史调用同一模型生成 `<summary>` 续接摘要，摘要消息替换旧历史并附上最多 10,000 tokens 的旧用户消息原文。
+- 摘要失败时本地回退：按完整工具轮次从旧到新裁剪到预算内，并插入截断提示；最后一条消息本身仍超预算时才本地 400。
+- 摘要结果按旧历史前缀 + 模型缓存复用；`RACCOON_CONTEXT_COMPACT=0` 关闭自动压缩（保留本地 400 闸门），`RACCOON_CONTEXT_GUARD=0` 关闭整套上下文机制。
+- 回归：新增 `context-compaction.test.mjs` 7 项；全套 360 项 `bun test --max-concurrency 1` 全过。
+
 ## 0.2.31 · 上下文长度对齐官方客户端 + 本机风控闸门
 
 - 起因：商汤会悄悄改模型的上下文长度，第三方客户端若还按旧长度发请求，会被判成非官方调用（200109）。本版把限额的来源收回到官方桌面端 1.3.7 的同一套规则。

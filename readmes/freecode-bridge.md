@@ -20,17 +20,16 @@
 
 先装好 [Magpie](https://usemagpie.ai) 和 [Freecode 桌面端](https://freecode.sh/download)，并登录 Freecode。
 
-1. **安装插件**。第二条命令提示输入时，填 `local`：
+1. **安装插件**。在 Magpie 的插件页搜 `freecode-bridge` 安装，或者运行：
 
    ```bash
    magpie plugin add freecode-bridge
-   magpie plugin login freecode
    ```
 
-2. **点连接**。点 Magpie 侧边栏的 **freecode-bridge**，再点 **连接 Freecode**，等十几秒。
+2. **点登录**。在 Magpie 的供应商里找到 **freecode-bridge**，点一下登录。不用填任何东西，它会自动打开 Freecode 并连好，等十几秒。
 3. **选模型**。在 Magpie 里选一个 freecode 的模型，就能用了。
 
-想先确认通不通，点页面上的 **测试一下**。
+想先确认通不通，点 Magpie 侧边栏的 **freecode-bridge**，再点 **测试一下**。以后断开了，也在这个页面点 **连接 Freecode**。
 
 | 模型 | 说明 |
 | --- | --- |
@@ -93,10 +92,9 @@ One click connects your own Freecode desktop app to the coding agents in [Magpie
 
 ```bash
 magpie plugin add freecode-bridge
-magpie plugin login freecode   # enter: local
 ```
 
-Then open **freecode-bridge** in the Magpie sidebar, click **连接 Freecode** (Connect), and pick a freecode model. Keep the Freecode window visible so its ads can show. Tested on macOS only.
+Then click sign in on the **freecode-bridge** provider in Magpie. There is nothing to type: it opens Freecode and connects by itself. Pick a freecode model and you are ready. Keep the Freecode window visible so its ads can show. Tested on macOS only.
 
 ## License
 

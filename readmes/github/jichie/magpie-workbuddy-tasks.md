@@ -9,7 +9,7 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.16-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.17-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Tests](https://img.shields.io/badge/tests-772%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
@@ -370,6 +370,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.17**（2026-12-30）：合入 PR #23 —— 同步国内版桌面客户端指纹至 WorkBuddy `5.13.2` / CLI `2.185.0`（更新 `DESKTOP_VERSION_CN`、`DESKTOP_UA_CN`、`DESKTOP_COMMIT_CN`、`DESKTOP_RELEASE_DATE_CN`、`WEB_UA` 及相关测试断言，对齐 `@magpie-community/opencode-workbuddy-auth`）。
 - **0.4.16**（2026-12-29）：合入 PR #22 —— 入口卡「打开看板」改用 Magpie 页面桥接 API `magpie.open(url)`（Magpie ≥ `v0.1.6983`），点击处理器内同步调用保留用户激活、成功直接拉起浏览器且不复制地址，旧宿主或调用被拒自动回落复制降级；并加固 500ms 防双击冷却、并发重入、`{ ok: false }` 降级及 14 项页面单测。
 - **0.4.15**（2026-12-23）：合入 PR #21 —— 宿主未提供 `@opencode-ai/plugin` 时自动回退为原生 JSON Schema 注册全部 8 个 MCP 工具；收敛 `plainSchema` / `plainArgs` / `importPluginSdk` 为非导出函数（统一挂 `_internal`）杜绝 Magpie `servers(mod)` 误调用，修正回退日志矛盾文案，并新增 `checkOptArrayArgs` 拦截非数组 `uids`/`legs`/`codes` 误传。
 - **0.4.14**（2026-12-16）：收录 `Buddy_APP_Click`（「体验 WorkBuddy 『发现应用』」），复用 `buddy5` 5.12.3 桌面 5 连埋点自动接取、点亮并领奖。

@@ -56,7 +56,7 @@ Choose **dao → 连接与状态 → 回复方式** and click **保存设置**. 
 
 Before the first text is sent, both modes use the same recovery rules. Once text has reached Magpie, dao no longer retries that request. If the reply then ends without a valid completion, dao sends an explicit failure and records it. This avoids duplicating text or tool calls.
 
-Completed Responses with no answer, refusal, or usable output are recovered inside the same budget. This includes empty output, reasoning-only output, and commentary without a tool call. Valid final answers and explicit incomplete responses retain their meaning. [Recovery policy](docs/recovery-policy.md) documents the full decision flow and host boundaries.
+Completed Responses with no answer, refusal, or usable output are recovered inside the same budget. This includes empty output, reasoning-only output, and commentary without a tool call. Valid final answers and explicit incomplete responses retain their meaning. The full decision flow and host boundaries are in the [recovery policy](https://github.com/xinxinxiaoxin/dao/blob/main/docs/recovery-policy.md).
 
 A lone `[DONE]`, a failed stream and truncated JSON are not successful chat replies. Numeric error codes inside an HTTP 200 response also count: `429` uses the rate-limit delay and `503` uses the service-error delay. Input-token counts and compacted context do not need to contain a chat answer.
 
@@ -98,7 +98,7 @@ The page's local access token is stored in the plugin data directory and remains
 
 ## Development
 
-Use Node.js 24 or later:
+Clone the repository for the tests and design notes. Use Node.js 24 or later.
 
 ```sh
 npm test
@@ -109,7 +109,7 @@ npm pack
 Pass a release archive as the final argument to test its contents:
 
 ```sh
-node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.17.tgz
+node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.18.tgz
 ```
 
 For comparison with the original gateway:

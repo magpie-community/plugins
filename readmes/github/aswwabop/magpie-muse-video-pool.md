@@ -24,6 +24,8 @@ magpie 插件运行在 magpie 的 Bun 插件宿主里，只能声明 provider、
 
 单个账号可能只能生成 30 秒。请求更长时（`seconds` 字段或提示词里写“90秒”），插件会按每个账号的单段上限切段、并行派给不同账号，每段带统一协调要求（同一角色、风格、叙事承接），全部就绪后让号池桥剪辑拼接，agent 拿到拼好的完整视频和分段清单。用量卡片按账号显示单段上限、额度和空闲状态，还有「号池状态/刷新账号」按钮；号池忙碌度会上报给 magpie 路由。更多优化点见 [docs/optimizations.md](docs/optimizations.md)。
 
+失败与断线现状：某段失败或中途断线时，先看用量卡片与分段清单确认停在哪一段；当前版本未承诺失败段自动换账号重试、断线后按原任务续查，遇到失败请保留分段清单后重新派活，不要反复连点派活。
+
 ## 自己选号池账号（和叠号分组）
 
 在 magpie 供应商页登录插件时就能选账号：插件加载时先自动识别本机叠号，桥在运行的话直接弹出下拉选择——全部已加入账号、每个叠号分组、每个单个账号，或者自定义组合；桥没开时退回文本填写，填叠号账号别名或 `@分组名`，逗号分隔，比如 `小号一, @视频组`，留空就是用全部已加入号池的账号。分组用的是叠号里现成的群聊分组，在叠号里增减成员即可，不用改 magpie 配置。选择会随请求发给号池网关（`x-muse-pool-accounts` / `x-muse-pool-groups` 头和建任务的 `pool_accounts` / `pool_groups`），不同 agent 用不同登录就能各选各的子集。选了不存在的账号或分组，用量卡片会直接报名字。也可以用环境变量 `MUSE_VIDEO_POOL_ACCOUNTS="小号一,@视频组"`。
@@ -53,7 +55,7 @@ magpie 插件运行在 magpie 的 Bun 插件宿主里，只能声明 provider、
 
 1. **下载桥**：到桥仓库的 [Release v0.1.0](https://github.com/aswwabop/multi-agent-account-manager-magpie/releases/tag/v0.1.0) 下载对应系统的桥包（Windows：`magpie-bridge-payload-windows.zip`，macOS：`magpie-bridge-payload-macos.zip`）并解压。桥仓库：[aswwabop/multi-agent-account-manager-magpie](https://github.com/aswwabop/multi-agent-account-manager-magpie)。
 2. **在 magpie 装插件**：在 magpie 插件页搜索本插件安装，或用命令行 `magpie plugin add <本仓库地址或本地文件夹>`，然后 `magpie plugin login muse-video-pool`。
-3. **选叠号目录安装桥**：登录时填写叠号安装目录（也可粘贴路径，插件会自动识别根目录），在供应商卡片点「选择叠号目录并安装桥」用文件管理器选根目录，桥会装进叠号目录下的 `magpie-bridge` 子文件夹并带标记清单，只新增这一个文件夹、不改叠号原有文件；卸载时点「卸载桥」整夹删除。
+3. **选叠号目录安装桥**：登录时填写叠号安装目录（也可粘贴路径，插件会自动识别根目录），在供应商卡片点「选择叠号目录并安装桥」用文件管理器选根目录，桥会装进叠号目录下的 `magpie-bridge` 子文件夹并带标记清单，只新增这一个文件夹、不改叠号原有文件。卸载：先关桥版退出桥，在 magpie 供应商卡片点「卸载桥」整夹删除叠号目录下的 `magpie-bridge` 子文件夹，再在 magpie 移除/停用插件，最后删下载解压的发行包；重新运行原版即可恢复原样。不要手动逐个删叠号原有文件。
 4. **开桥勾账号**：关掉原版叠号，运行 `magpie-bridge` 文件夹里的桥版程序（与原版共用数据、不用重登，两者不要同时开；macOS 未签名需右键选「打开」），在设置里打开 Magpie 桥开关，勾选要加入号池的 Muse 账号并填单段秒数。建议先只勾一个小号试。
 5. **选账号保存**：回 magpie 插件登录，下拉选账号或叠号分组保存，地址与 token 由插件自动配对，不用复制。其他 agent 选 `Magpie × 叠号 · Muse 视频号池 / muse-video` 即可派活；也可直接调 magpie 网关：
 
@@ -63,6 +65,10 @@ curl http://127.0.0.1:3425/v1/videos -H "Authorization: Bearer magpie-test" `
   -H "Content-Type: application/json" `
   -d '{"model":"muse-video-pool/muse-video","prompt":"a lighthouse at dusk, waves"}'
 ```
+
+### 第一次试跑
+
+真机状态：Windows 真机短视频尚未实测验证，请按顺序试，不要一上来派长视频。第一步空跑自检：开桥勾一个小号，回 magpie 保存后看用量卡片账号与状态正常、网关连通，再派活。第二步单账号短视频：只勾一个小号派一条短视频，确认成片能回 agent 页面，再逐步加账号与时长。
 
 ## 配置
 

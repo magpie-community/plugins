@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-A lightweight **Magpie async gateway request hook** (`onRequest`) that gives **every agent calling Codex-sourced GPT models through Magpie** real-time awareness of your Codex 5-hour rolling quota, 7-day weekly quota, reset countdowns, and tight/ample warning labels.
+A lightweight **Magpie async gateway request hook** (`onRequest`) that gives **every agent calling Codex-sourced GPT models through Magpie** real-time awareness of your Codex 5-hour rolling quota, 7-day weekly quota, reset countdowns, and tight-quota warnings.
 
 Whether you call `codex/gpt-6.3-astra` (or bare `gpt-6.3-astra` from Codex Desktop) through **DSH**, **Claude Code**, **Antigravity**, **Hermes**, other agents, or **Codex** itself, this hook appends one short status line to the latest user turn when the quota changes meaningfully — keeping system prompts and upstream prefix caches untouched.
 
@@ -18,10 +18,9 @@ Whether you call `codex/gpt-6.3-astra` (or bare `gpt-6.3-astra` from Codex Deskt
   - Single account: `Codex 5h quota remaining 68% | resets in 2h`
   - Multi-account: `Codex 5h quota remaining 99.5% (2 accounts) | next reset in 2h`
   - Partial unknown: `Codex 5h known remaining 60% (2 accounts, 1 unknown) | next reset in 2h`
-  - 7-day weekly quota (included on every fresh user turn; quiet when healthy, labeled when tight/critical or near reset with plenty left):
+  - 7-day weekly quota (included on every fresh user turn; labeled only when tight or critical):
     - Healthy: `... | 7d remaining 78% (next reset in 4d 20h)`
     - Tight: `... | 7d remaining 28% (next reset in 4d 20h | tight weekly quota)`
-    - Ample: `... | 7d remaining 65% (next reset in 1d | ample weekly quota)`
 - **Large-pool softening (`>= 5` accounts)**: When 5 or more readable accounts share at least 1 full account's worth of remaining quota, `critical quota` softens to `tight quota`.
 - **Fresh user turns + cache-safe tool-continuation tail append**: Never modifies `system`, `model`, `stream`, `tools`, `tool_choice`, or any earlier `user` message in history.
   - On fresh user turns, appends the status line to the trailing `user` message every time (set `throttle: true` to suppress unchanged repeats).
@@ -71,7 +70,7 @@ magpie plugin options magpie-quota-hook '{"lang":"en","magpieUrl":"http://127.0.
 | `allowRemote` | `false` | Set `true` only if `magpieUrl` is a non-loopback host. |
 | `apiKey` | `""` | Optional bearer token if your gateway requires auth. |
 | `cacheTtlMs` | `20000` | In-memory quota cache TTL in milliseconds. |
-| `throttle` | `false` | Optional: suppress repeated reminders on unchanged user turns (5% / 3% / 1% delta, label/reset change, or `remindIntervalMs`). |
+| `throttle` | `false` | Optional: suppress repeated reminders on unchanged user turns (5% / 3% / 1% delta, tight-label/reset change, or `remindIntervalMs`). |
 | `remindIntervalMs` | `600000` | Max interval between reminders when `throttle: true` (10 min). |
 | `alwaysInject` | `false` | Bypass throttling and tail-append even on every pure tool-result continuation. |
 | `gatewayTimeoutMs` | `1000` | Magpie hook timeout budget (100–30000 ms). |

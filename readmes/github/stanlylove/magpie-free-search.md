@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **69 个独立搜索来源**和 **1 个聚合来源**，共 **70 个搜索入口**；另有 10 个平台来源与 29 个领域垂直来源通过 `platform_search` / `domain_search` 调用。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.18.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.7.4`（提交 `fa7d5a8`）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.19.0`。最近核对并适配的上游版本：[`DDDMUC/dsh-free-search` `1.7.7`](https://github.com/DDDMUC/dsh-free-search/releases/tag/v1.7.7)（提交 `737d76f`）。完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 功能概览
 
@@ -48,7 +48,7 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 
 ### 3. 调整插件选项（可选）
 
-打开 **设置 → 插件 → 免费搜索 · 搜索 API 设置**。保存插件选项后，请在插件列表中关闭并重新开启插件，使配置生效。
+打开 **设置 → 插件 → 免费搜索 · 搜索 API 设置**。页面按路由与回退、搜索来源、结果与缓存、网页抓取和扩展工具组织。切换标签会保留未保存的编辑，也可以点击「撤销更改」恢复上次保存的设置。保存插件选项后，请在插件列表中关闭并重新开启插件，使配置生效。
 
 ## 搜索来源
 
@@ -118,7 +118,7 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 | 抓取代理 | `githubPrefix` | 可选 GitHub 专用 URL 前缀代理（仅接受无凭据、无查询参数的 `https://` 前缀，留空关闭）；仅作用于 GitHub 查询与 `web_fetch` / `research` 抓取，每跳仍校验公网地址。 |
 | 扩展工具 | `extraTools`、`disabledTools`、`toolbox` | 默认关闭；开启后可逐个选择要注册的工具；`toolbox` 开启时 13 个长尾工具改由 `extra_search` 统一调用。 |
 
-设置页的长来源列表顶部提供筛选框，按来源 ID 过滤，只改变显示，不改变启用状态或 Magpie 配置；按 `Esc` 或点击“清除筛选”恢复完整列表。设置页默认只保留外层滚动条，内容过高时启用内层滚动，并在到达顶部或底部后联动外层设置页。
+设置页的长来源列表可按来源 ID 筛选；按 `Esc` 或点击「清除筛选」恢复完整列表。保存时保留当前版本未列出的引擎和工具记录，方便在不同版本之间切换。网页抓取标签会显示当前配置的回退顺序。设置页默认由 Magpie 外层滚动，内容过高时启用内层滚动，并在到达顶部或底部后联动外层设置页。
 
 ## 扩展工具
 

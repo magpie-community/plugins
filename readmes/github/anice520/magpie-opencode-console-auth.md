@@ -33,6 +33,8 @@ Magpie's Usage page shows the selected workspace, the Go 5-hour, weekly and mont
 
 The plugin excludes models marked free for this account from the Go quota windows. When available, the Extra Usage row shows whether Go can spend workspace credit after the subscription limit is reached.
 
+The displayed cache write price uses the lowest advertised tier. Longer retention can cost more.
+
 Budget remaining is the amount left under a spending limit. When available, the plugin also displays the workspace prepaid balance and the Go paid period end and confirmed renewal state. The monthly quota reset is independent of the plan renewal date. These optional details use undocumented Console UI endpoints and may be absent if unavailable or unrecognized. Quota and budget reads continue independently. For full plan and billing details, visit [Console billing](https://opencode.ai/docs/console/billing/).
 
 ## Credentials and requests
@@ -43,7 +45,7 @@ The package also ships OpenCode 1.x and 2.x entry points. Standalone OpenCode us
 
 The plugin uses OpenCode's device authorization with the public `opencode-cli` client ID and sends its own User-Agent. Model discovery reads the public catalog and applies the selected workspace's model settings. An empty settings object leaves the catalog unchanged. Explicitly disabled models stay hidden. An invalid catalog leaves Magpie's previous list in place. Inference uses the protocol declared by the model and preserves conversation IDs. A standalone model test gets its own ID.
 
-When workspace configuration temporarily fails in standalone OpenCode, the provider can filter a fresh public catalog to the model IDs allowed by the last successful configuration for the same credentials and workspace. It uses current catalog details and checks newly listed models once the configuration refresh succeeds. The provider keeps up to eight sets of model IDs in memory for the lifetime of the plugin instance. The discovery hook reports authentication failures and invalid responses as errors.
+When workspace configuration temporarily fails in standalone OpenCode, the provider can filter a fresh public catalog to the model IDs allowed by the last successful configuration for the same credentials and workspace. It uses current catalog details and checks newly listed models once the configuration refresh succeeds. The provider keeps up to eight sets of model IDs in memory for the lifetime of the plugin instance. A workspace 401 or 403 clears saved IDs and publishes an empty list until discovery succeeds again. Invalid responses remain errors.
 
 ## Development
 
@@ -61,6 +63,8 @@ The tests mock OpenCode responses and use synthetic accounts. For upstream chang
 
 部分 Go 限时免费模型允许服务商将输入和回复用于训练或改进模型。发送私有代码前，请先查阅[所选模型的数据使用政策](https://opencode.ai/docs/console/go/)。免费模型不计入 Go 订阅额度，但可能有独立的使用上限。
 
+缓存写入价格有多档时，单价按最低档估算，较长的缓存保留时间可能产生更高费用。
+
 「用量」页显示 Go 的 5 小时、每周和每月额度及重置时间，以及可读的 Console 预算。预算剩余是还能支出的预算上限。可读取时也显示工作区预付余额、Go 付费周期结束时间、已确认的续费状态和 Extra Usage 开关。月度额度重置时间与续费日期彼此独立。这些可选信息来自未公开文档的 Console 界面接口，不可用或格式不符合预期时会省略，不影响额度和预算读取。
 
-独立运行 OpenCode 时，如果工作区配置暂时读取失败，插件可按同一凭据和工作区上次成功配置允许的模型 ID，过滤最新的公共模型目录。插件仍可读取最新的模型详情，并在配置恢复后检查新增模型。每个插件实例最多在内存中缓存八组模型 ID。模型发现接口会报告认证失败和无效响应。
+独立运行 OpenCode 时，如果工作区配置暂时读取失败，插件可按同一凭据和工作区上次成功配置允许的模型 ID，过滤最新的公共模型目录。插件仍可读取最新的模型详情，并在配置恢复后检查新增模型。每个插件实例最多在内存中缓存八组模型 ID。工作区返回 401 或 403 时，插件会清除已保存的模型 ID 并显示空列表，直至刷新成功。无效响应仍会报错。

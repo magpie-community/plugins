@@ -95,7 +95,7 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后从 GitHub Release 安装插件：
 
 ```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.8"
+magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.9"
 ```
 
 ### 版本检查与手动升级
@@ -113,9 +113,9 @@ magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标�
 
 | 方式 | 命令 | 用途 |
 | --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.8"` | 默认方式，安装正式发布版本 |
+| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.9"` | 默认方式，安装正式发布版本 |
 | 跟踪主分支 | `magpie plugin add "github:lmy414/magpie-agent-trae"` | 跟随 `main` 分支，可配合 `magpie plugin update` 拉取最新提交 |
-| 离线包 | 下载 `magpie-agent-trae-0.4.8.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
+| 离线包 | 下载 `magpie-agent-trae-0.4.9.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
 
 发布页提供 `.tgz` 和 `SHA256SUMS.txt`：[Releases](https://github.com/lmy414/magpie-agent-trae/releases)
 
@@ -159,7 +159,23 @@ TraeWork 仍由 Trae 云端编排会话。模型请求通过 Trae 原生反向�
 
 同步器每 5 秒检查连接配置。配置不变时，每 60 秒重新核对 Trae 账户中的模型目录。接口响应和回读确认也需要时间，检查间隔不等于同步耗时。
 
-每次写入前先记录待完成操作，调用接口后回读确认。若响应丢失，下次同步先查询目录，再决定是否重试。移除模型或断开时，只处理当前账号日志记录的模型。用户在 Trae 中改过的条目会保留，并报告 `model_edited_in_trae`。账号变化时，插件先把旧账号的日志原子归档为 `managed-models.<accountHash>.json`，再加载新账号自己的归档日志或创建空日志。新账号会正常同步，断开时即使新账号没有日志也会进入 `disconnected`，绝不会把旧账号的 ID、条目或快照用于新账号。日后切回旧账号且仍处于断开状态时，插件会自动恢复该账号的归档日志并撤回孤儿条目，完成后清理归档。
+每次写入前先记录待完成操作，调用接口后回读确认。若响应丢失，下次同步先查询目录，再决定是否重试。若待完成操作的目标条目已不在目录中，插件会再读取一次目录确认，然后只丢弃这条日志记录并继续同步，不发起任何删除或覆盖。移除模型或断开时，只处理当前账号日志记录的模型。用户在 Trae 中改过的条目会保留，并报告 `model_edited_in_trae`。账号变化时，插件先把旧账号的日志原子归档为 `managed-models.<accountHash>.json`，再加载新账号自己的归档日志或创建空日志。新账号会正常同步，断开时即使新账号没有日志也会进入 `disconnected`，绝不会把旧账号的 ID、条目或快照用于新账号。日后切回旧账号且仍处于断开状态时，插件会自动恢复该账号的归档日志并撤回孤儿条目，完成后清理归档。
+
+## 从 WSL 访问桥接
+
+桥接只监听 `127.0.0.1`，只接受本机回环客户端，并要求本地桥接标记。插件不会为此开放局域网或公网访问，也不会修改防火墙。
+
+- **镜像网络（推荐）**：WSL 与 Windows 共享回环时，WSL 内直接使用 `http://127.0.0.1:3498/v1/chat/completions`。启用方式：`wsl --networking-mode mirrored`，或在 `%USERPROFILE%\.wslconfig` 的 `[wsl2]` 写入 `networkingMode=mirrored`，然后执行 `wsl --shutdown`。需要 WSL 2.0.5 及以上、Windows 11 23H2 及以上。
+- **NAT 网络**：WSL 内的 `127.0.0.1` 指向 WSL 自己，访问不到 Windows 上的桥接。请改用镜像网络。
+- **代理**：WSL 里设置了 `http_proxy` / `https_proxy` 时，请求可能被代理接走。请把 `127.0.0.1` 明确写进 `no_proxy`（curl 不识别 `127.*` 这类通配），或在客户端禁用代理。
+- **504 / 502**：响应来自代理或 CDN（例如 `volc-dcdn`）时，说明请求没有到达桥接。
+- **不要改成局域网地址**：桥接不监听局域网地址，并拒绝非回环客户端；这类请求会超时或被拒绝。
+
+运行 `magpie-trae wsl-check` 做只读诊断。它读取本机 `/health` 和 `%USERPROFILE%\.wslconfig`，在 WSL 内分别以绕过代理和遵循代理的方式探测一次 `/health`，输出 `diagnosis` 与处理建议。命令不写任何文件，不修改网络或防火墙设置；`diagnosis` 不是 `loopback_ok` 时退出码为 1。
+
+`diagnosis` 取值：`loopback_ok`、`proxy_intercepts_loopback`、`nat_loopback_unreachable`、`loopback_blocked`、`bridge_down`、`wsl_unavailable`、`probe_failed`、`probe_unavailable`。
+
+Trae 运行在 Windows 上，同步写入的地址保持 `http://127.0.0.1:<端口>/v1/chat/completions`，不需要改动。
 
 ## 配置与环境变量
 
@@ -204,8 +220,9 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | `magpie-trae setup` | 显示平台、版本、模式、`trust` 通道，以及手动接入所需的 URL 和本地令牌 |
 | `magpie-trae update [--check]` | 检查 GitHub Releases；不加 `--check` 时交给 `magpie plugin add` 安装最新 Release |
 | `magpie-trae serve` | 只启动桥接，不启用原生同步，用于排查 |
+| `magpie-trae wsl-check` | 只读诊断 WSL 能否访问本机桥接，输出 `diagnosis` 与处理建议 |
 | `magpie-trae restore-client` | 仅清理 0.3.x 在 Windows 上留下的客户端加载语句 |
-| `magpie-trae reset-journal` | 将当前活动日志归档为账号隔离备份，清除卡住的同步状态并从空日志重新开始 |
+| `magpie-trae reset-journal` | 将当前活动日志归档为账号隔离备份，清除所有日志里卡住的 `pending` 记录（保留模型条目），并让下次同步按目录重新核对 |
 
 `update` 输出 JSON。`action` 取值：`checked`、`up_to_date`、`updated`、`failed`、`error`。仅 `failed` 和 `error` 会把退出码设为 1。安装失败时附带可手动执行的 `hint`。
 
@@ -245,6 +262,7 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | `sync_account_invalid` | 登录账号或日志中的账号哈希不是 64 位小写十六进制 | 插件拒绝读写云端，检查日志文件并使用 `magpie-trae reset-journal` 归档 |
 | `sync_journal_account_mismatch` | 归档文件名与日志内容的账号哈希不一致 | 插件拒绝使用该归档，修复或移走异常文件后重试 |
 | `trae_journal_scope_changed` | 企业租户或 API 域发生变化 | 切回原环境完成撤回，或先断开再重连 |
+| `pending_model_missing_in_trae` | 待完成更新的目标条目已不在账户目录中（旧版会一直卡在 `trae_pending_model_missing`） | 插件只丢弃该条日志记录并重新核对：仍在使用的模型会重新写入，不发起任何删除或覆盖 |
 
 报告问题时，提供插件和 Trae 的版本、错误代码和已移除凭据的状态信息。连接信息和恢复日志可能包含凭据，请勿上传。
 
@@ -252,7 +270,7 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 
 - 手动接入：在 Magpie 关闭 Trae 接入，再到 Trae 的“设置 → 模型”移除不再使用的手动条目，然后卸载插件。
 - 自动同步：在 Magpie 关闭 Trae 接入，等同步状态变为 `disconnected` 后再卸载。撤回完成前保留当前活动日志和所有 `managed-models.<accountHash>.json` 归档。
-- 如果同步因账号切换卡住，运行 `magpie-trae reset-journal`。命令会归档当前日志并清除 `pending` 状态，后续同步会按当前登录账号建立新的活动日志。
+- 如果同步因账号切换卡住，运行 `magpie-trae reset-journal`。命令会归档当前日志，并清除活动日志与所有账号归档里卡住的 `pending` 记录；模型条目保持不变，后续同步会按当前登录账号和账户目录重新核对。若待完成更新的目标条目已在 Trae 中被删除，同步会自动丢弃该条记录并继续，不再需要手动清理。
 - 回滚到旧版本：`magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.1"`，或使用对应的 `.tgz`。
 
 ### 旧版 0.3.x 清理

@@ -129,7 +129,7 @@ magpie plugin add magpie-advanced-provider
 
 ### 💰 余额查询
 
-在 Magpie 侧栏按账号显示余额，仅用于展示。
+在 Magpie 侧栏按账号显示余额，签到预设与自定义脚本也可通过 `ctx.queryBalance()` 查询当前账号余额。
 
 | 预设 | 说明 |
 | --- | --- |
@@ -140,11 +140,11 @@ magpie plugin add magpie-advanced-provider
 | `anyrouter` | 动态 Cookie 查 `/api/user/self` |
 | `none` | 不查询 |
 
-也支持自定义查询（函数体、上传 JS 模块或本地模块）。NewAPI / AnyRouter 需填写 `balance_key`。详见[余额查询](docs/development.md#余额查询)。
+也支持自定义查询（函数体、上传 JS 模块或本地模块）。NewAPI / AnyRouter 需填写 `balance_key`；12ZX 使用 NewAPI 余额预设。详见[余额查询](docs/development.md#余额查询)。
 
 ### 🗜️ 自动压缩
 
-在「压缩策略」中设置两种上限，客户端保留原始对话和会话 ID。
+在「压缩策略」中设置两种上限。「消息超限后」支持多选，按原生压缩、模型摘要、本地打包的顺序尝试已选方式。清空选择可关闭消息超限压缩。原生压缩和模型摘要共用「压缩超时」，默认每次尝试 25 秒。
 
 | 触发条件 | 可选策略 |
 | --- | --- |
@@ -154,7 +154,8 @@ magpie plugin add magpie-advanced-provider
 
 ```json
 {
-  "compactionMode": "model",
+  "compactionMode": ["model", "pack"],
+  "compactionTimeoutMs": 25000,
   "summary": { "useCurrentModel": true },
   "maxMessages": 80,
   "compactionTargetRatio": 0.5,
@@ -172,7 +173,7 @@ magpie plugin add magpie-advanced-provider
 
 | 文档 | 内容 |
 | --- | --- |
-| [自定义签到](docs/checkin.md) | 自定义签到代码、Telegram 账号与预设 |
+| [自定义签到](docs/checkin.md) | 自定义签到代码、Telegram 账号与预设；12ZX 支持通过 `checkin.targetBalance` 维持目标余额，并自动续期公益余额 24 小时 |
 | [开发文档](docs/development.md) | 本地开发、服务启动、完整配置参考与路由细节 |
 | [配置示例](examples/options.jsonc) | 带注释的完整配置示例 |
 
