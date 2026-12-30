@@ -226,8 +226,8 @@ const SITES = {
           if (tokens?.unlimited || q.unlimited) out.balance = "unlimited"
           else if (tokens) windows.push(tokens.window)
           else if (q.limit > 0) windows.push(seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), yuan, "CNY"))
-          // beside the seat, not instead of it: a sentinel or a missing
-          // paygo_currency_quota adds nothing (#2659)
+          // beside the seat, not instead of it: a missing paygo_currency_quota
+          // adds nothing, and a sentinel adds only a spend it names (#2659)
           const over = paygoWindow(quota, core, yuan, "CNY")
           if (over) windows.push(over)
           const c = page ? credits(page) : null
@@ -5367,12 +5367,25 @@ function paygoSpentOf(core) {
 }
 
 // paygoWindow is that allowance in the seat window's shape, so the card
-// reads it as pay-as-you-go currency beside Seat Usage. null when there is
-// no real quota to show.
+// reads it as pay-as-you-go currency beside Seat Usage. A pool the console
+// leaves at the sentinel has no limit, and no row of its own — unless it is
+// being spent: measured 12-29 on a tenant whose seat sat still while its
+// requests burned the pay-as-you-go account (¥268.36 of a period), and a
+// spend under the sentinel is real money the card should name. That row is
+// the spend alone, with no share of anything ("used", so it isn't taken for
+// money left). null when there is no real
+// quota, or a sentinel no one has spent.
 function paygoWindow(quota, core, money, unit) {
+  const name = "Pay-as-you-go"
   const p = paygoPoolOf(quota)
-  if (!p) return null
-  return seatUsageWindow(p, paygoSpentOf(core), entResetOf(core), money, unit, "Pay-as-you-go")
+  if (p) return seatUsageWindow(p, paygoSpentOf(core), entResetOf(core), money, unit, name)
+  const raw = quota?.user_model_quota?.paygo_currency_quota
+  const used = Number.isFinite(Number(raw)) && Number(raw) >= PAYGO_UNLIMITED ? paygoSpentOf(core) : null
+  if (!(used > 0)) return null
+  const w = { name, used: null, display: `${money(used)} used`, amount: round(used), unit }
+  const until = entResetOf(core)
+  if (until) w.resetsAt = until
+  return w
 }
 
 // TOKEN_PRODUCTS are the tenant products whose seat pool the console counts
