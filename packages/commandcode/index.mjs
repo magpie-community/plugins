@@ -1747,6 +1747,110 @@ async function generate(key, chat, signal, place, zdr = false, noted = true) {
   return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
 }
 
+// webpAsPng is a DeepSeek model's request with each WebP image sent inline
+// written as a PNG instead. Command Code's Provider API refuses a WebP
+// image to a DeepSeek model with 400 invalid_request_error, whatever type
+// the data URL declares, while the same image as PNG or JPEG passes
+// (plugins#3059, liu1cun, on deepseek/deepseek-v4.1-flash). DeepSeek
+// Harness sends pictures with transparency as WebP, so such a turn failed.
+// The image is known by its bytes (RIFF....WEBP), not by the declared
+// type. PNG keeps transparency. Other models, PNG and JPEG images, images
+// given by URL, and a host without Bun.Image or an image it can't read go
+// as they came. The same object when nothing changes.
+const DEEPSEEK_MODEL = /(^|\/)deepseek[-/]/i
+
+function webpBytes(url) {
+  if (typeof url !== "string") return null
+  const m = /^data:[^,]*;base64,(.*)$/is.exec(url)
+  if (!m) return null
+  // the first 12 bytes tell; the rest is decoded for a WebP only, as every
+  // turn sends the conversation's pictures again
+  const b = Buffer.from(m[1].slice(0, 16), "base64")
+  if (b.length < 12 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WEBP") return null
+  return Buffer.from(m[1], "base64")
+}
+
+async function pngDataUrl(bytes, cache) {
+  const key = bytes.toString("base64")
+  if (cache.has(key)) return cache.get(key)
+  let out = null
+  const I = globalThis.Bun?.Image
+  if (typeof I === "function") {
+    try {
+      const png = await new I(bytes).png().bytes()
+      out = "data:image/png;base64," + Buffer.from(png).toString("base64")
+    } catch {
+      out = null
+    }
+  }
+  cache.set(key, out)
+  return out
+}
+
+// imageUrlGone is an image part's URL as PNG when it is a WebP sent
+// inline, else the URL as it came. url is a string or {url}.
+async function imageUrlGone(url, cache) {
+  const s = typeof url === "string" ? url : url?.url
+  const bytes = webpBytes(s)
+  if (!bytes) return url
+  const png = await pngDataUrl(bytes, cache)
+  if (!png) return url
+  return typeof url === "string" ? png : { ...url, url: png }
+}
+
+async function partsGone(parts, cache) {
+  if (!Array.isArray(parts)) return parts
+  let changed = false
+  const out = []
+  for (const p of parts) {
+    if ((p?.type === "image_url" || p?.type === "input_image") && p.image_url !== undefined) {
+      const u = await imageUrlGone(p.image_url, cache)
+      if (u !== p.image_url) {
+        changed = true
+        out.push({ ...p, image_url: u })
+        continue
+      }
+    }
+    out.push(p)
+  }
+  return changed ? out : parts
+}
+
+async function webpAsPng(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !DEEPSEEK_MODEL.test(String(body.model ?? ""))) return body
+  const cache = new Map()
+  let out = body
+  if (Array.isArray(body.messages)) {
+    let changed = false
+    const messages = []
+    for (const m of body.messages) {
+      const c = await partsGone(m?.content, cache)
+      if (c !== m?.content) {
+        changed = true
+        messages.push({ ...m, content: c })
+      } else messages.push(m)
+    }
+    if (changed) out = { ...out, messages }
+  }
+  if (Array.isArray(body.input)) {
+    let changed = false
+    const input = []
+    for (const item of body.input) {
+      let next = item
+      if (item && typeof item === "object") {
+        const c = await partsGone(item.content, cache)
+        if (c !== item.content) next = { ...next, content: c }
+        const o = await partsGone(item.output, cache)
+        if (o !== item.output) next = { ...next, output: o }
+      }
+      if (next !== item) changed = true
+      input.push(next)
+    }
+    if (changed) out = { ...out, input }
+  }
+  return out
+}
+
 // providerBody is the chat completion chat as the Provider API is sent it,
 // or undefined when it goes as it came: off, magpie's none or a client's
 // "off", is "off" for a model that turns thinking off (THINK_OFF), and
@@ -2036,7 +2140,7 @@ async function billingLineGone(input, init = {}) {
     return undefined
   }
   let bare = withoutBillingLine(body)
-  if (responding) bare = responsesBody(withoutMuseNoneTools(bare))
+  if (responding) bare = await webpAsPng(responsesBody(withoutMuseNoneTools(bare)))
   return bare === body ? undefined : JSON.stringify(bare)
 }
 
@@ -2108,6 +2212,8 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               // Go's /v1/generate alike (withoutBillingLine)
               const sent = chat
               chat = withoutBillingLine(chat)
+              // a WebP image a DeepSeek model refuses goes as a PNG (webpAsPng)
+              chat = await webpAsPng(chat)
               stripped = chat !== sent
               if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }
