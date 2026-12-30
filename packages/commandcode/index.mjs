@@ -1757,7 +1757,16 @@ async function generate(key, chat, signal, place, zdr = false, noted = true) {
 // type. PNG keeps transparency. Other models, PNG and JPEG images, images
 // given by URL, and a host without Bun.Image or an image it can't read go
 // as they came. The same object when nothing changes.
+//
+// An image may come from a page or a tool the agent read, and every turn
+// sends it again: 34 bytes of WebP can say 16383x16383, which took 2 GB
+// and 17 s of the one process all plugins share. So one over WEBP.pixels
+// (~4 bytes each once decoded, a 200 MB ceiling) is refused by its header,
+// unread, and a request's images together get WEBP.ms and WEBP.chars of
+// PNG. What is past a limit, or left when the agent has gone, goes as it
+// came.
 const DEEPSEEK_MODEL = /(^|\/)deepseek[-/]/i
+const WEBP = { pixels: 50_000_000, ms: 60_000, chars: 128 * 1024 * 1024 }
 
 function webpBytes(url) {
   if (typeof url !== "string") return null
@@ -1770,41 +1779,46 @@ function webpBytes(url) {
   return Buffer.from(m[1], "base64")
 }
 
-async function pngDataUrl(bytes, cache) {
+// work is one request's: the images done, and what is left of its limits
+async function pngDataUrl(bytes, work) {
   const key = bytes.toString("base64")
-  if (cache.has(key)) return cache.get(key)
+  if (work.done.has(key)) return work.done.get(key)
   let out = null
   const I = globalThis.Bun?.Image
-  if (typeof I === "function") {
+  if (typeof I === "function" && !work.signal?.aborted && Date.now() < work.until) {
     try {
-      const png = await new I(bytes).png().bytes()
-      out = "data:image/png;base64," + Buffer.from(png).toString("base64")
+      const png = await new I(bytes, { maxPixels: WEBP.pixels }).png().bytes()
+      const chars = Math.ceil(png.length / 3) * 4
+      if (chars <= work.chars) {
+        work.chars -= chars
+        out = "data:image/png;base64," + Buffer.from(png).toString("base64")
+      }
     } catch {
       out = null
     }
   }
-  cache.set(key, out)
+  work.done.set(key, out)
   return out
 }
 
 // imageUrlGone is an image part's URL as PNG when it is a WebP sent
 // inline, else the URL as it came. url is a string or {url}.
-async function imageUrlGone(url, cache) {
+async function imageUrlGone(url, work) {
   const s = typeof url === "string" ? url : url?.url
   const bytes = webpBytes(s)
   if (!bytes) return url
-  const png = await pngDataUrl(bytes, cache)
+  const png = await pngDataUrl(bytes, work)
   if (!png) return url
   return typeof url === "string" ? png : { ...url, url: png }
 }
 
-async function partsGone(parts, cache) {
+async function partsGone(parts, work) {
   if (!Array.isArray(parts)) return parts
   let changed = false
   const out = []
   for (const p of parts) {
     if ((p?.type === "image_url" || p?.type === "input_image") && p.image_url !== undefined) {
-      const u = await imageUrlGone(p.image_url, cache)
+      const u = await imageUrlGone(p.image_url, work)
       if (u !== p.image_url) {
         changed = true
         out.push({ ...p, image_url: u })
@@ -1816,15 +1830,15 @@ async function partsGone(parts, cache) {
   return changed ? out : parts
 }
 
-async function webpAsPng(body) {
+async function webpAsPng(body, signal) {
   if (!body || typeof body !== "object" || Array.isArray(body) || !DEEPSEEK_MODEL.test(String(body.model ?? ""))) return body
-  const cache = new Map()
+  const work = { done: new Map(), until: Date.now() + WEBP.ms, chars: WEBP.chars, signal }
   let out = body
   if (Array.isArray(body.messages)) {
     let changed = false
     const messages = []
     for (const m of body.messages) {
-      const c = await partsGone(m?.content, cache)
+      const c = await partsGone(m?.content, work)
       if (c !== m?.content) {
         changed = true
         messages.push({ ...m, content: c })
@@ -1838,9 +1852,9 @@ async function webpAsPng(body) {
     for (const item of body.input) {
       let next = item
       if (item && typeof item === "object") {
-        const c = await partsGone(item.content, cache)
+        const c = await partsGone(item.content, work)
         if (c !== item.content) next = { ...next, content: c }
-        const o = await partsGone(item.output, cache)
+        const o = await partsGone(item.output, work)
         if (o !== item.output) next = { ...next, output: o }
       }
       if (next !== item) changed = true
@@ -2140,13 +2154,13 @@ async function billingLineGone(input, init = {}) {
     return undefined
   }
   let bare = withoutBillingLine(body)
-  if (responding) bare = await webpAsPng(responsesBody(withoutMuseNoneTools(bare)))
+  if (responding) bare = await webpAsPng(responsesBody(withoutMuseNoneTools(bare)), init.signal ?? req?.signal)
   return bare === body ? undefined : JSON.stringify(bare)
 }
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, googleRoom, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { WEBP, sessionOf, uuidOf, fallbacks, googleSchema, googleRoom, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -2213,7 +2227,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               const sent = chat
               chat = withoutBillingLine(chat)
               // a WebP image a DeepSeek model refuses goes as a PNG (webpAsPng)
-              chat = await webpAsPng(chat)
+              chat = await webpAsPng(chat, init.signal ?? (input instanceof Request ? input.signal : undefined))
               stripped = chat !== sent
               if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }

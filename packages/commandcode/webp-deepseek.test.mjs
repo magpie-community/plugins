@@ -8,8 +8,10 @@ import { afterEach, expect, test } from "bun:test"
 import { CommandCodePlugin, _internal } from "./index.mjs"
 
 const real = globalThis.fetch
+const limits = { ..._internal.WEBP }
 afterEach(() => {
   globalThis.fetch = real
+  Object.assign(_internal.WEBP ?? {}, limits)
   _internal.subsSeen.clear()
   _internal.extraSeen.clear()
 })
@@ -34,7 +36,7 @@ const pixels = async (url) => {
 
 // post sends body to path through an account of plan and gives the body
 // the upstream was sent (the Provider API, or Go's /v1/generate params)
-async function post(path, body, plan = "GOAT") {
+async function post(path, body, plan = "GOAT", signal = undefined) {
   let seen
   globalThis.fetch = async (input, init = {}) => {
     const url = typeof input === "string" ? input : input.url
@@ -53,6 +55,7 @@ async function post(path, body, plan = "GOAT") {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   })
   expect(res.status).toBe(200)
   return seen
@@ -133,4 +136,102 @@ test("a Responses request's WebP images go to a DeepSeek model as PNG, in a mess
   expect(isPng(seen.json.input[2].output[0].image_url)).toBe(true)
   const other = { ...body, model: "moonshotai/Kimi-K3" }
   expect((await post("/responses", other)).json).toEqual(other)
+})
+
+// oneColour is a lossless WebP of one colour that says it is w by h: five
+// one-symbol prefix codes, so no pixel costs a bit and any size is 34 bytes
+function oneColour(w, h) {
+  const bits = []
+  const put = (v, n) => {
+    for (let i = 0; i < n; i++) bits.push((v >> i) & 1)
+  }
+  put(0x2f, 8)
+  put(w - 1, 14)
+  put(h - 1, 14)
+  put(1, 1) // alpha
+  put(0, 3) // version
+  put(0, 3) // no transform, no colour cache, no meta prefix codes
+  for (const v of [10, 200, 30, 128, 0]) {
+    put(0b101, 3) // a simple code of one symbol, 8 bits long
+    put(v, 8)
+  }
+  const data = Buffer.alloc(Math.ceil(bits.length / 8))
+  bits.forEach((b, i) => {
+    data[i >> 3] |= b << (i & 7)
+  })
+  const body = data.length % 2 ? Buffer.concat([data, Buffer.alloc(1)]) : data
+  const head = Buffer.alloc(20)
+  head.write("RIFF", 0)
+  head.writeUInt32LE(12 + body.length, 4)
+  head.write("WEBPVP8L", 8)
+  head.writeUInt32LE(data.length, 16)
+  return "data:image/webp;base64," + Buffer.concat([head, body]).toString("base64")
+}
+
+// counted runs f and gives how many images were opened meanwhile
+async function counted(f) {
+  const realImage = Bun.Image
+  let n = 0
+  Bun.Image = class extends realImage {
+    constructor(...a) {
+      super(...a)
+      n++
+    }
+  }
+  try {
+    await f()
+  } finally {
+    Bun.Image = realImage
+  }
+  return n
+}
+
+test("a few bytes of WebP that say they are a huge picture go as they came, on every route", async () => {
+  const small = await post("/chat/completions", chatWith(DS, oneColour(64, 48)))
+  expect(await pixels(small.json.messages[0].content[1].image_url.url)).toEqual({ format: "png", width: 64, height: 48 })
+
+  const huge = oneColour(8000, 8000)
+  expect(huge.length).toBeLessThan(100)
+  expect((await post("/chat/completions", chatWith(DS, huge))).json).toEqual(chatWith(DS, huge))
+  const go = await post("/chat/completions", chatWith(DS, huge), "Go")
+  expect(JSON.stringify(go.json)).toContain(huge.slice(huge.indexOf(",") + 1))
+  const body = {
+    model: DS,
+    input: [
+      { role: "user", content: [{ type: "input_image", image_url: huge }] },
+      { type: "function_call", call_id: "c1", name: "read_image", arguments: "{}" },
+      { type: "function_call_output", call_id: "c1", output: [{ type: "input_image", image_url: huge }] },
+    ],
+  }
+  const seen = await post("/responses", body)
+  expect(seen.json.input[0].content[0].image_url).toBe(huge)
+  expect(seen.json.input[2].output[0].image_url).toBe(huge)
+}, 60_000)
+
+test("a request's images share one limit of time and of size", async () => {
+  const urls = [oneColour(10, 10), oneColour(11, 10), oneColour(12, 10)]
+  const body = { model: DS, messages: [{ role: "user", content: urls.map((url) => ({ type: "image_url", image_url: { url } })) }] }
+  const sent = async () => (await post("/chat/completions", body)).json.messages[0].content.map((p) => p.image_url.url)
+  const all = await sent()
+  expect(all.map(isPng)).toEqual([true, true, true])
+
+  // room for two of the three
+  _internal.WEBP.chars = all[0].length + all[1].length
+  const some = await sent()
+  expect(some.map(isPng)).toEqual([true, true, false])
+  expect(some[2]).toBe(urls[2])
+  Object.assign(_internal.WEBP, limits)
+
+  _internal.WEBP.ms = 0
+  expect(await counted(async () => expect(await sent()).toEqual(urls))).toBe(0)
+})
+
+test("no image is opened for a caller that has gone", async () => {
+  const url = "data:image/webp;base64," + WEBP
+  expect(await counted(() => post("/chat/completions", chatWith(DS, url)))).toBe(1)
+  const gone = AbortSignal.abort()
+  expect(await counted(() => post("/chat/completions", chatWith(DS, url), "GOAT", gone).catch(() => {}))).toBe(0)
+  const body = { model: DS, input: [{ role: "user", content: [{ type: "input_image", image_url: url }] }] }
+  expect(await counted(() => post("/responses", body))).toBe(1)
+  expect(await counted(() => post("/responses", body, "GOAT", gone).catch(() => {}))).toBe(0)
 })
