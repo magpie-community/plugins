@@ -1371,11 +1371,24 @@ async function enterpriseOf(site, a, who) {
 // 「WorkBuddy 教育公益版」 took the place of the same person's personal
 // account, and the two could never be in one pool. An enterprise WorkBuddy
 // names no name for is told by the end of its id.
+//
+// An enterprise may keep a login name ("admin") as the nickname, with the
+// person's own in displayName (#3122, shanengcn): its accounts are named as
+// WorkBuddy's own client names one, by displayName, then
+// enterpriseUserName, then the nickname. A personal account stays named by
+// its nickname.
 function accountName(who, ent) {
-  const person = who?.nickname || who?.phoneNumber || who?.uid || ""
-  if (!ent?.id) return person
+  const nick = who?.nickname || who?.phoneNumber || who?.uid || ""
+  if (!ent?.id) return nick
+  const person = enterpriseNameOf(who) || nick
   const team = ent.name || `enterprise ${ent.id.slice(-6)}`
   return person ? `${person} · ${team}` : team
+}
+
+// enterpriseNameOf is the person's name an enterprise account's record
+// gives besides its nickname, "" for none.
+function enterpriseNameOf(who) {
+  return str(who?.displayName) || str(who?.enterpriseUserName)
 }
 
 // WorkBuddy's own client names each chat to its gateway four ways: the
@@ -4354,7 +4367,31 @@ async function poll(site, path, headers, retry, deadline, signal, page = "") {
   }
 }
 
-async function browserSignIn(site) {
+// enterpriseHost is the cloud-hosted enterprise's host in what a person
+// typed or pasted as its address (acme.sso.copilot.tencent.com, or a link to
+// a page there), "" for any other: a self-hosted enterprise's isn't one
+// requests are routed to (endpointOf), and iOA's is served at the build's
+// own endpoint, where the usual sign-in goes.
+function enterpriseHost(v) {
+  const typed = str(v).trim()
+  let host
+  try {
+    host = new URL(/^https?:\/\//i.test(typed) ? typed : "https://" + typed).hostname.toLowerCase()
+  } catch {
+    return ""
+  }
+  return !IOA.has(host) && CLOUD_HOSTED.some((r) => r.test(host)) ? host : ""
+}
+
+const NOT_ENTERPRISE =
+  "Not a cloud-hosted enterprise's address: it ends in .sso.copilot.tencent.com, .copilot.qq.com or .sso.codebuddy.cn · 不是云托管企业的域名"
+
+// browserSignIn signs in at home, WorkBuddy's own site, or with enterprise
+// (enterpriseHost) at a cloud-hosted enterprise's: the client sets the
+// enterprise's endpoint and then signs in as it does anywhere
+// (applyEnterpriseEndpoint, before its login).
+async function browserSignIn(home, enterprise = "") {
+  const site = enterprise ? at(home, { domain: enterprise }) : home
   let state
   try {
     state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(site.platform)}`, {
@@ -4389,6 +4426,9 @@ async function browserSignIn(site) {
         const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline, signal, url.host)
         if (!token.accessToken) return { type: "failed", error: `${site.name} sent back no token` }
         let a = merge({}, token)
+        // a token is valid where it was signed in for: the enterprise's
+        // host, whatever domain the answer names, or none
+        if (enterprise && endpointOf(home, a) !== site.endpoint) a.domain = enterprise
         const who = await poll(site, `/v2/plugin/login/account?state=${q}`, {
           Authorization: "Bearer " + a.access,
           "X-Domain": domainOf(site, a),
@@ -4465,7 +4505,7 @@ function readDesktop(site) {
       tokenType: typeof t.tokenType === "string" ? t.tokenType : "",
       uid: acct.uid,
       ...(typeof acct.enterpriseId === "string" && acct.enterpriseId.trim() ? { enterpriseId: acct.enterpriseId.trim() } : {}),
-      name: acct.nickname || acct.phoneNumber || acct.uid,
+      name: (str(acct.enterpriseId) && enterpriseNameOf(acct)) || acct.nickname || acct.phoneNumber || acct.uid,
       // what the errors below say to do goes by it: sign in to the app again
       source: "desktop",
     }
@@ -4527,7 +4567,7 @@ const str = (v) => (typeof v === "string" ? v.trim() : "")
 const sealed = (v) => !!(v && typeof v === "object" && v.$wbEncrypted)
 // plain is an account a file names with only its plain words: WorkBuddy 5.6
 // and later seal the nickname too ({ $wbEncrypted }), which isn't a name
-const plain = (who) => who && { ...who, nickname: str(who.nickname), phoneNumber: str(who.phoneNumber), uid: str(who.uid) }
+const plain = (who) => who && { ...who, displayName: str(who.displayName), enterpriseUserName: str(who.enterpriseUserName), nickname: str(who.nickname), phoneNumber: str(who.phoneNumber), uid: str(who.uid) }
 // atMs is the time a sign-in's file says a token ends: at in milliseconds
 // (what the desktop app writes here) or in seconds, as some files and the
 // tools that copy them have it (plugins#2879), else inSec from now. In
@@ -4781,8 +4821,13 @@ async function emptyRefusal(site, a, res, signal) {
 async function meterRefusal(site, a) {
   if (a.source === "key") return null
   try {
-    const res = await meterAsked(site, a, "/billing/meter/get-user-resource-summary", {}, AbortSignal.timeout(20000))
+    const signal = AbortSignal.timeout(20000)
+    let res = await meterAsked(site, a, SUMMARY, {}, signal)
     await res.body?.cancel().catch(() => {})
+    if (noSummary(a, res)) {
+      res = await meterAsked(site, a, ENTERPRISE_USAGE, {}, signal)
+      await res.body?.cancel().catch(() => {})
+    }
     return res.status === 401 ? { challenge: res.headers.get("www-authenticate") ?? "" } : null
   } catch {
     return null
@@ -4979,6 +5024,30 @@ function signedOut(site, a, why, expired, note) {
 
 // meter asks the billing API as magpie's built-in did, its errors said
 // the same: WorkBuddy's message, else its code, else the HTTP status.
+// SUMMARY is a personal account's credits, ENTERPRISE_USAGE an enterprise
+// account's. The meter has no /v2 prefix, on either site.
+const SUMMARY = "/billing/meter/get-user-resource-summary"
+const ENTERPRISE_USAGE = "/billing/meter/get-enterprise-user-usage"
+
+// noSummary tells whether said, the summary's answer or meter's error, is
+// that a's enterprise has none: a cloud-hosted enterprise answers it 404,
+// and its accounts' credits at ENTERPRISE_USAGE alone (#3122, shanengcn).
+function noSummary(a, said) {
+  return said?.status === 404 && !!str(a?.enterpriseId).trim()
+}
+
+// accountCredits reads a's credits: { sum } the summary, or { ent } what the
+// enterprise meter says where there is no summary. What it throws is the
+// answer of the one that serves a, a refused sign-in's 401 included.
+async function accountCredits(site, a) {
+  try {
+    return { sum: await meter(site, a, SUMMARY) }
+  } catch (e) {
+    if (!noSummary(a, e)) throw e
+    return { ent: enterpriseUsageOf(await meter(site, a, ENTERPRISE_USAGE)) }
+  }
+}
+
 async function meter(site, a, path, body = {}) {
   const res = await meterAsked(site, a, path, body)
   const raw = await res.text()
@@ -5101,7 +5170,7 @@ async function checkinOf(site, a, { waits = [0, 0] } = {}) {
         if (e?.code === 1003) return { outcome: "inactive", message: e.message }
         if (e?.status === 401) {
           try {
-            await meter(site, a, "/billing/meter/get-user-resource-summary")
+            await accountCredits(site, a)
           } catch {
             throw e
           }
@@ -8350,21 +8419,19 @@ function makePlugin(site) {
         let a = seen
         try {
           a = await current(site, client, auth, getAuth)
-          // the meter has no /v2 prefix, on either site
-          const SUMMARY = "/billing/meter/get-user-resource-summary"
           // a 401 is answered as a chat's is: once, by a sign-in with
           // another access token, else the card says WorkBuddy refused
           // the sign-in and what to do
-          let sum
+          let read
           try {
-            sum = await meter(site, a, SUMMARY)
+            read = await accountCredits(site, a)
           } catch (e) {
             if (e?.status !== 401) throw e
             const r = await reissued(site, client, getAuth, a, auth.access, "a usage read")
             if (!r.a) return { error: refusedText(site, a, r.why), signIn: gone(a, r, e.invalidToken) ? "expired" : "kept" }
             a = r.a
             try {
-              sum = await meter(site, a, SUMMARY)
+              read = await accountCredits(site, a)
             } catch (e) {
               if (e?.status !== 401) throw e
               const too = renewedRefused(site, client, a, "a usage read", e.invalidToken)
@@ -8373,6 +8440,15 @@ function makePlugin(site) {
           }
           // WorkBuddy took the sign-in: a mark on the account comes off
           const said = accepted(site, a, "a usage read")
+          // the card of an enterprise account, ent its credits
+          const enterpriseCard = async (ent) => {
+            await spareFree(site, a, [ent], () => usageList(a, timed))
+            return { plan: auth.plan || "Enterprise", windows: [ent], signIn: said }
+          }
+          // no summary: the enterprise meter's word, null for no limit of the
+          // account's own
+          if ("ent" in read) return read.ent ? await enterpriseCard(read.ent) : { plan: auth.plan || "Enterprise", windows: [], signIn: said }
+          const { sum } = read
           const pack = packOf(a, sum)
           const out = usageOf(sum, auth.plan, site)
           // an enterprise account's summary has no packages: its credits
@@ -8382,12 +8458,9 @@ function makePlugin(site) {
           if (!out.windows.length) {
             let ent = null
             try {
-              ent = enterpriseUsageOf(await meter(site, a, "/billing/meter/get-enterprise-user-usage"))
+              ent = enterpriseUsageOf(await meter(site, a, ENTERPRISE_USAGE))
             } catch {}
-            if (ent) {
-              await spareFree(site, a, [ent], () => usageList(a, timed))
-              return { plan: auth.plan || "Enterprise", windows: [ent], signIn: said }
-            }
+            if (ent) return await enterpriseCard(ent)
           }
           // when the plan's credits start again (cycleOf), and when the credits
           // left run out, for routing to spend them first (runsOutOf);
@@ -8487,6 +8560,32 @@ function makePlugin(site) {
           label: `${site.name} API key`,
           placeholder: `from ${site.keys.replace(/^https:\/\//, "")}`,
         },
+        // a cloud-hosted enterprise signs in at its own address, which the
+        // site's page has no place to name (#3122). A method of its own, so
+        // that the usual sign-in asks nothing new; WorkBuddy AI isn't known
+        // to have such enterprises
+        ...(site.ai
+          ? []
+          : [{
+              type: "oauth",
+              label: `${site.name} enterprise account (browser)`,
+              labels: { zh: `${site.name} 企业账号（浏览器）`, "zh-TW": `${site.name} 企業帳號（瀏覽器）`, ja: `${site.name} 企業アカウント（ブラウザ）` },
+              prompts: [
+                {
+                  type: "text",
+                  key: "domain",
+                  message: "Your enterprise's WorkBuddy address",
+                  messages: { zh: "企业的 WorkBuddy 登录域名", "zh-TW": "企業的 WorkBuddy 登入網域", ja: "企業の WorkBuddy アドレス" },
+                  placeholder: "acme.sso.copilot.tencent.com",
+                  validate: (v) => (enterpriseHost(v) ? undefined : NOT_ENTERPRISE),
+                },
+              ],
+              authorize: (inputs) => {
+                const host = enterpriseHost(inputs?.domain)
+                if (!host) throw new Error(NOT_ENTERPRISE)
+                return browserSignIn(site, host)
+              },
+            }]),
       ],
     },
   }
