@@ -28,6 +28,7 @@
   - [模型目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/models.json)
   - [价格表](https://basellm.github.io/llm-metadata/api/newapi/ratio_config-v1-base.json)
 - 价格按 New API 的 `billing_expr` 计算，并支持保留上游原始费用；刷新按钮会重新读取三个接口并更新匹配结果。
+- 插件由本地服务下载这三份公开 JSON，独立网页版由浏览器直接下载。请求不携带账单、模型归并规则或网关密钥。
 
 ## 安装
 

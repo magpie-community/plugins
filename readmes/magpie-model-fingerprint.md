@@ -65,7 +65,7 @@ After enabling, open **Model Fingerprint** in the sidebar, or choose **Model Fin
 Manual runs and automatic monitors default to **Model Fingerprint (standard 3 rounds)**. Each probe runs in a fresh chat without conversation history:
 
 - **Model Fingerprint** (3 requests): Identifies the exact underlying model against the online reference bank, paired with four-state conclusions and protocol/fake-stream auditing.
-- **Quick Test** (1 request, minimal usage): **Ciallo** (checks for a kaomoji reply) or **Dingdong** (sends `叮咚鸡` and checks for `大狗叫`). Missing replies flag rate-limiting (`🔴限流降智`); off-pattern replies flag suspected degradation (`🟠降智`).
+- **Quick Test** (1 request, minimal usage): **Ciallo** (checks for a kaomoji reply) or **Dingdong** (sends `叮咚鸡` and checks that the reply contains all three characters `大`、`狗`、`叫`, e.g. `大狗叫` or `大狗大狗，叫叫叫`). Missing replies flag rate-limiting (`🔴限流降智`); off-pattern replies flag suspected degradation (`🟠降智`).
 - **Capability Probes** (1 request each): **Tool calling** (`fp_echo_code` across Chat / Responses / Messages), **Vision anti-drop** (dynamic 4-digit PNG), **Candy puzzle** (minimum 21 candies), **Pelican SVG**, and **Animated pelican**.
 
 Optional per-account daily limits default to `0` (unlimited) and apply only to background automatic monitoring—never silently blocking explicit manual tests or retests. Age-based history cleanup is disabled by default (`0` days).

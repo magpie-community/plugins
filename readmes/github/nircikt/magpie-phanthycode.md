@@ -48,9 +48,14 @@ provider   phanthycode        模型名 phanthycode/<id>
 ### 推理
 
 - **每请求签名**：设备密钥由插件自己生成（`~/.cache/magpie`），请求头按官方协议逐请求签名，不依赖桌面端。
-- **推理令牌自动换**：服务端回 403 `request_not_authorized` 时自动换一张推理令牌再重签重试。
+- **403 换票按官方预算**：严格只认 `error.code === "request_not_authorized"`，最多 4 次、20 秒冷却、45 秒总预算；单飞换票后重签 canonical，透传 `retry-after` 与 `x-phanthy-lease-reason`。
+- **401 桥内刷新**：单飞刷新 OAuth access（只重试一次），与 403 换票锁隔离；证明时间戳按 `clockSkewMs` 校正。
+- **双 persona 严格隔离**：默认 A 路（`claude-cli/2.1.92 (external, cli)`、8 个 `X-Stainless-*`、12 段证明）；`PHANTHY_PERSONA=codeo` 切 B 路（`phanthy-codeo/0.2.23`、12 字段设备头，无证明与 Stainless 头），出站前校验互斥头集。
+- **端点头集不混搭**：模型目录 2 头、签名面 8 头、普通数据面 5 头，按端点分发，不再统一叠全家桶；`ipCandidates` 上限 256。
+- **产品事件子集**：上报 `login_succeeded` / `app_daily_active` / `message_sent` / `api_request_failed` 四类，避免「有 API 流量、零客户端事件」的画像矛盾；`PHANTHY_DISABLE_PRODUCT_EVENTS=1` 可关。
+- **终局熔断**：一旦识别封禁文案或 `disabled_account` / `account_frozen`，落盘 24 小时全局停手，保留登录态（`X-Magpie-Sign-In: kept`），不换票、不切模型试探；后台自发请求另设单账号出站预算。
 - **不误杀账号**：模型级错误带 `X-Magpie-Sign-In: kept`，不会因为某个模型不可用就把整账号标成登录失效。
-- **不串会话**：每请求带会话头，多开对话互不干扰。
+- **不串会话**：会话头用进程内稳定 UUID，不截断宿主 sessionID，多开对话互不干扰。
 
 ### 稳定
 
@@ -104,10 +109,12 @@ node scripts/doctor.mjs --token <access>   # 再用一张令牌实测账号：�
 开发者自检：
 
 ```bash
-npm test         # 742 个用例（递归全量，含 tests/helpers）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌、版本四级链、429/503 退避、官方 SDK 头与会话头、运行时版本钉死
-npm run check    # 契约 / UA / 错误码 / 文档一致性（50 项）
+npm test         # 全量用例（npm test 实测 829 通过）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌、版本四级链、429/503 退避、官方 SDK 头与会话头、运行时版本钉死
+npm run check    # 插件规定 65 项（manifest / 图标 / 入口 / UA / 错误码 / 编码 / 防封接线静态门禁）；不含契约快照差分
 npm run doctor
 node scripts/probe-client-version.mjs   # 官方安装包实测版本 vs 插件基线（运维/CI 用，联网）
+node scripts/contract-diff.mjs --constants-only   # 四项官方常量差分（SDK 0.80.0 / Runtime v24.3.0 / CLI 2.1.92 / codeo 0.2.23；默认模式，可接 CI）
+node scripts/contract-diff.mjs --contract <file>  # 额外对固化契约快照做 HOOKS.md 字段差分（快照由 extract-contract.py 生成）
 ```
 
 ## 版本号从哪来
@@ -118,7 +125,7 @@ node scripts/probe-client-version.mjs   # 官方安装包实测版本 vs 插件�
 2. 本机官方客户端的版本资源自解析 —— Windows 读 exe 的 PE `FileVersion`，macOS 读 `Info.plist` 的 `CFBundleShortVersionString`，结果缓存 5 分钟，`PHANTHY_DISABLE_LOCAL_PROBE=1` 可关；
 3. 基线常量兜底（`BASE_CLIENT_VERSION`，文件里同时记 `BASE_PROBED_AT` 探测日期）。
 
-三个出站标识同源：`x-phanthy-client-version`、`x-phanthy-cli-device.cliVersion`、数据面 UA `phanthy-code-cli/<版本>`。推理面 UA 是 `claude-cli/2.1.92 (external, cli)`，那是 Anthropic 客户端自己的版本，**与桌面端版本无关**。
+三个出站标识同源：`x-phanthy-client-version`、`x-phanthy-cli-device.cliVersion`、数据面 UA `phanthy-code-cli/<版本>`。SDK `0.80.0`、Runtime `v24.3.0`、CLI `2.1.92`、codeo `0.2.23` 四项同样由 `resolveSdkConstants()` 从本机官方 sidecar 自解析并有基线回落；推理面 UA 是 `claude-cli/2.1.92 (external, cli)`，B 路 UA 是 `phanthy-codeo/0.2.23`，两者与桌面端版本无关。
 
 基线漂了怎么办：跑 `node scripts/probe-client-version.mjs`，它会走「下载页 302 → 对象存储 → 只读 PE 的 `.rsrc` 节」拿到官方 latest 的真实 `FileVersion`，与基线不一致就退非 0 并打印该改哪个常量。
 
