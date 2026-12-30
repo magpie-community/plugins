@@ -552,6 +552,37 @@ test("a -Trial pick whose balance read fails is asked again instead of rested", 
   expect(sent).toHaveLength(0)
 })
 
+// The 503's words are read by magpie, which takes "balance", "billing" or
+// "credit" in them for an account out of credit and rests all of it for 30
+// minutes: the read that failed is told by its status and code (#3028).
+test("a balance read that failed is told without the server's words", async () => {
+  const base = globalThis.fetch
+  const cases = [
+    [() => new Response(JSON.stringify({ code: 5001, msg: "upstream balance unavailable" }), { status: 502 }), "(status 502, code 5001)"],
+    [() => new Response("billing/balance: payment service down", { status: 503 }), "(status 503)"],
+    [() => new Response(JSON.stringify({ code: 7, msg: "credit service overdue" })), "(status 200, code 7)"],
+    [() => { throw Object.assign(new Error("GET /billing/balance"), { code: "ECONNRESET" }) }, "(code ECONNRESET)"],
+    [() => { throw new Error("fetch of zcode-plan/billing/balance failed") }, "(no answer)"],
+    [() => { throw new DOMException("balance timed out", "TimeoutError") }, "(code TimeoutError)"],
+  ]
+  for (const [answer, said] of cases) {
+    _internal.unclaimedSeen.clear()
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.pathname === "/api/v1/zcode-plan/billing/balance") return answer()
+      return base(input, init)
+    }
+    const res = await send("GLM-5.3-Flash-Trial")
+    expect(res.status).toBe(503)
+    const { error } = await res.json()
+    expect(error.message).toContain(said)
+    // magpie's creditWords (internal/gateway/routing.go), without its points
+    expect(error.message).not.toMatch(/balance|credit|billing|payment|arrear|overdue|suspended|余额|欠费|充值/i)
+  }
+  globalThis.fetch = base
+  expect(sent).toHaveLength(0)
+})
+
 test("a -Trial pick on an expired ZCode sign-in says to sign in again", async () => {
   _internal.unclaimedSeen.clear()
   const dead = ["{}", JSON.stringify({ exp: now - 60 })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".synthetic"

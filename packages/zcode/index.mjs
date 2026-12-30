@@ -109,6 +109,16 @@ class ZError extends Error {
   }
 }
 
+// unreadWhy says why a read failed by its status and code only, never in the
+// server's words: the read is of ZCode's billing/balance, and magpie takes a
+// 503 that says "balance" or "billing" for an account out of credit and rests
+// all of it for 30 minutes (#3028).
+function unreadWhy(e) {
+  const code = e?.status ? e.envCode || e.code || "" : typeof e?.code === "string" ? e.code : e?.name
+  const said = [e?.status && `status ${e.status}`, /^\w{1,40}$/.test(String(code ?? "")) && String(code) !== "Error" && `code ${code}`].filter(Boolean)
+  return said.join(", ") || "no answer"
+}
+
 // replySays is what a reply that failed says when it has no msg: another
 // message field of its JSON, else the first ~200 characters of a body that
 // isn't JSON (an HTML page's tags dropped, whitespace collapsed). Before, a
@@ -4309,7 +4319,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                   try {
                     gift = await startPlan(s.jwt, s.device)
                   } catch (e) {
-                    why = String(e?.message ?? e ?? "").trim() || "unknown error"
+                    why = e?.message === EXPIRED ? EXPIRED : unreadWhy(e)
                   }
                 }
                 const raw = giftModel(gift, m)
