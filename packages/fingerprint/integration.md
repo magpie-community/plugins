@@ -72,11 +72,19 @@ upstream revision is documented in `THIRD_PARTY_NOTICES.md`.
 
 ## Gateway reads
 
-The service reads `GET /v1/models` with `X-Magpie-Drawers: 1` and
-`User-Agent: magpie` for Magpie's provider-qualified catalog and routing-group
-metadata, including when its client-facing list uses bare IDs only. Fingerprint
-uses the returned IDs for sampling and filters out routing groups and image-only
-models. It validates batch targets against a fresh catalog before sampling.
+The service reads `GET /v1/models` with `X-Magpie-Drawers: 1` for Magpie's
+provider-qualified catalog, including when its client-facing list uses bare IDs
+only. It asks under its own name, as it sends the samples, so the picker offers
+the models the samples may use. Fingerprint uses the returned IDs for sampling
+and filters out routing groups and image-only models. It validates batch targets
+against a fresh catalog before sampling.
+
+Magpie tells a caller with a gateway key, or on another computer, neither which
+rows are routing groups nor which APIs a model is native to. The service then
+reads the list a second time as a peer (`User-Agent: magpie`) and adds those
+details by ID; it offers no model from the second list alone. A model only the
+plugin may use has no details: its **Auto** protocol is Chat Completions, and an
+`auto/…` or `…/group/…` ID counts as a routing group.
 
 It reads `GET /v1/magpie/quotas?kept=1` for cached subscription account labels. The
 `kept=1` form does not ask vendors for a fresh quota reading. Account rows are
@@ -92,6 +100,18 @@ Magpie and is never forwarded upstream. A header value is ASCII, so a user that
 isn't (`北冥`) is sent percent-encoded (`encodeURIComponent`), which Magpie
 v0.1.2658 and later read back; an ASCII user is sent as it is.
 
+Every request the plugin makes — the model catalog, the account read and each
+sample — carries `User-Agent: page-fingerprint/<version>`. Magpie otherwise
+names a request that carries no User-Agent after the gateway key, and a provider
+kept to some agents (**Advanced → Allowed agents**) refuses that name: its models
+never reach the picker and every sample comes back 403. Add `page-fingerprint` to
+the provider's Allowed agents to let the plugin read the catalog and send the
+samples. A custom header, a client preset or the provider's own Magpie
+User-Agent setting still replaces this name where it applies.
+
+Since 0.2.18 the plugin no longer goes by the name of its gateway key: a provider
+that allowed that name needs `page-fingerprint` instead.
+
 ## Custom request headers
 
 Under **Run settings → Advanced settings**, enter one `Name: value` per line.
@@ -103,7 +123,9 @@ X-Client-Name: fingerprint
 ```
 
 These headers apply to every sample in that batch, across Chat Completions,
-Responses and Messages. They are not sent to the model catalog, account reads,
+Responses and Messages, and replace the plugin's own `page-fingerprint/<version>`
+name where they name the same header. They are not sent to the model catalog,
+account reads,
 route metadata or reference downloads. Only header names are recorded in job
 history and exports; values remain in memory for the run and are not saved by
 the page. A later batch without custom headers uses the normal defaults.

@@ -1,5 +1,6 @@
 import type { Account, Model, Provenance } from './types';
 import { boundedText } from './http';
+import { version } from '../package.json';
 /**
  * X-Magpie-Account's value for an account. A header value is ASCII on the
  * wire and fetch refuses to send any other, so a name that isn't (北冥,
@@ -40,6 +41,11 @@ export class Gateway {
   ) {}
   headers(extra: Record<string, string> = {}) {
     return {
+      // Magpie names a request that carries no User-Agent after the gateway key,
+      // and a provider kept to some agents refuses both the catalog and the
+      // samples for that name (plugins#3047). Naming the plugin itself lets the
+      // user add page-fingerprint to Allowed agents once and get both.
+      'user-agent': `page-fingerprint/${version}`,
       'content-type': 'application/json',
       ...(this.key ? { authorization: `Bearer ${this.key}` } : {}),
       ...extra,
@@ -50,11 +56,10 @@ export class Gateway {
       .replaceAll(this.key || '\u0000', '[redacted]')
       .slice(0, 500);
   }
-  async catalog(): Promise<{ models: Model[]; accounts: Account[] }> {
+  private async rows(extra: Record<string, string> = {}): Promise<Record<string, any>[]> {
     const res = await fetch(`${this.url}/v1/models`, {
       // Magpie's peer catalog keeps provider-qualified IDs even in Bare IDs Only mode.
-      // The peer user agent also keeps routing-group metadata on remote gateway reads.
-      headers: this.headers({ 'X-Magpie-Drawers': '1', 'User-Agent': 'magpie' }),
+      headers: this.headers({ 'X-Magpie-Drawers': '1', ...extra }),
       signal: AbortSignal.timeout(5000),
       redirect: 'error',
     });
@@ -65,7 +70,30 @@ export class Gateway {
     const data = JSON.parse(await boundedText(res, 4 * 1024 * 1024)) as {
       data?: Record<string, any>[];
     };
-    const raw = Array.isArray(data.data) ? data.data : [];
+    return Array.isArray(data.data) ? data.data : [];
+  }
+  /**
+   * The models the plugin may use: Magpie's list for the plugin's own name, as
+   * the samples are sent, so a provider kept to other agents is not offered
+   * (plugins#3047). A caller with a gateway key, or on another computer, is not
+   * told which rows are routing groups or which APIs are native. Only a peer
+   * Magpie is, so those details are read under that name and added by ID.
+   * `told` is false for a row that still has none.
+   */
+  private async listed() {
+    const own = await this.rows();
+    const told = (m: Record<string, any>) => typeof m?.magpie_by === 'string';
+    if (!own.length || own.some(told)) return { rows: own, told: () => true };
+    const peer = new Map((await this.rows({ 'user-agent': 'magpie' })).map((m) => [m?.id, m]));
+    const described = [...peer.values()].some(told);
+    return {
+      rows: own.map((m) => ({ ...peer.get(m?.id), ...m })),
+      // an older Magpie that describes no row to anyone leaves nothing to miss
+      told: (m: Record<string, any>) => !described || peer.has(m.id),
+    };
+  }
+  async catalog(): Promise<{ models: Model[]; accounts: Account[] }> {
+    const { rows: raw, told } = await this.listed();
     const seen = new Set<string>();
     const models: Model[] = [];
     for (const m of raw) {
@@ -78,6 +106,14 @@ export class Gateway {
       // Remote gateways prefix group IDs with their own paths. A provider can be named "auto".
       if (
         m.magpie_by === 'routing group' &&
+        ((id.startsWith('auto/') && m.owned_by !== 'auto') ||
+          id.includes('/group/') ||
+          id.includes('/auto/'))
+      )
+        continue;
+      // Not described: a group is known by its ID and owner alone.
+      if (
+        !told(m) &&
         ((id.startsWith('auto/') && m.owned_by !== 'auto') ||
           id.includes('/group/') ||
           id.includes('/auto/'))
@@ -152,7 +188,11 @@ export class Gateway {
     try {
       const res = await fetch(
         `${this.url}/v1/magpie/route?session=${encodeURIComponent(provenance.session)}`,
-        { headers: this.headers(), signal: AbortSignal.timeout(2500), redirect: 'error' },
+        {
+          headers: this.headers(),
+          signal: AbortSignal.timeout(2500),
+          redirect: 'error',
+        },
       );
       if (!res.ok) {
         await res.body?.cancel();

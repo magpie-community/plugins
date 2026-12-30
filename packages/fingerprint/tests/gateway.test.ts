@@ -33,7 +33,12 @@ test('catalog reads cached local and remote subscription accounts without leakin
                   name: 'Vendor',
                   kind: 'subscription',
                 },
-                { provider: 'vendor', user: 'key-card', name: 'Key', kind: 'balance' },
+                {
+                  provider: 'vendor',
+                  user: 'key-card',
+                  name: 'Key',
+                  kind: 'balance',
+                },
                 { provider: 'vendor', kind: 'subscription' },
               ],
             },
@@ -141,6 +146,8 @@ test('rejects confirmed routing groups and cannot sample from a stale catalog', 
         if (mode === 'offline') return new Response(null, { status: 502 });
         const peer =
           req.headers.get('User-Agent') === 'magpie' && req.headers.get('X-Magpie-Drawers') === '1';
+        // Every caller is given the same IDs. Only a peer is told what each row is.
+        const told = (more: object = {}) => (peer ? { magpie_by: 'routing group', ...more } : {});
         const rows =
           mode === 'provider'
             ? [{ id: target, owned_by: 'auto', magpie_by: 'routing group' }]
@@ -148,20 +155,30 @@ test('rejects confirmed routing groups and cannot sample from a stale catalog', 
                 {
                   id: target,
                   owned_by: 'vendor',
-                  ...(peer ? { magpie_by: 'routing group', magpie_cards: ['vendor'] } : {}),
+                  ...told({ magpie_cards: ['vendor'] }),
                 },
-                ...(peer
-                  ? [
-                      { id: 'auto/without-cards', owned_by: 'vendor', magpie_by: 'routing group' },
-                      { id: 'auto/empty-cards', owned_by: 'vendor', magpie_cards: [] },
-                      { id: 'office/group/fast', owned_by: 'office', magpie_cards: ['office/a'] },
-                      { id: 'office/group/old', owned_by: 'office', magpie_by: 'routing group' },
-                      { id: 'far/office/auto/model', owned_by: 'far', magpie_by: 'routing group' },
-                      { id: 'office/auto/model', owned_by: 'office', magpie_by: 'Auto' },
-                    ]
-                  : []),
+                { id: 'auto/without-cards', owned_by: 'vendor', ...told() },
+                {
+                  id: 'auto/empty-cards',
+                  owned_by: 'vendor',
+                  ...told({ magpie_cards: [] }),
+                },
+                {
+                  id: 'office/group/fast',
+                  owned_by: 'office',
+                  ...told({ magpie_cards: ['office/a'] }),
+                },
+                { id: 'office/group/old', owned_by: 'office', ...told() },
+                { id: 'far/office/auto/model', owned_by: 'far', ...told() },
+                {
+                  id: 'office/auto/model',
+                  owned_by: 'office',
+                  ...told({ magpie_by: 'Auto' }),
+                },
               ];
-        return Response.json({ data: [primary, { id: 'group/fast' }, ...rows] });
+        return Response.json({
+          data: [primary, { id: 'group/fast' }, ...rows],
+        });
       }
       if (req.method === 'POST') sampleRequests++;
       return Response.json({ data: [] });
@@ -185,7 +202,10 @@ test('rejects confirmed routing groups and cannot sample from a stale catalog', 
     const api = (path: string, config?: object) =>
       fetch(`${base}/api/${path}`, {
         method: config ? 'POST' : 'GET',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
         body: config && JSON.stringify(config),
       });
     const config = {
@@ -209,7 +229,10 @@ test('rejects confirmed routing groups and cannot sample from a stale catalog', 
     const stale = await api('jobs', config);
     expect(stale.status).toBe(400);
     expect((await stale.json()).error).toContain(`unknown model: ${target}`);
-    const remote = await api('jobs', { ...config, targets: [{ model: 'far/office/auto/model' }] });
+    const remote = await api('jobs', {
+      ...config,
+      targets: [{ model: 'far/office/auto/model' }],
+    });
     expect(remote.status).toBe(400);
     expect((await remote.json()).error).toContain('unknown model: far/office/auto/model');
     const { models } = await (await api('models')).json();
@@ -249,7 +272,9 @@ test('X-Magpie-Account carries a name that is not ASCII percent-encoded', async 
       (e) => String(e),
     );
     expect(raw).toMatch(/invalid/i);
-    await fetch(url, { headers: { 'X-Magpie-Account': accountHeader('北冥') } });
+    await fetch(url, {
+      headers: { 'X-Magpie-Account': accountHeader('北冥') },
+    });
     expect(seen).toEqual(['%E5%8C%97%E5%86%A5']);
   } finally {
     server.stop(true);
@@ -277,7 +302,13 @@ test('X-Magpie-Model and X-Magpie-Provider decode raw UTF-8 wire bytes without f
       if (url.pathname === '/v1/models') {
         const id = req.headers.get('X-Magpie-Drawers') === '1' ? model : upstreamModel;
         return Response.json({
-          data: [{ id, owned_by: 'vendor', native_endpoints: ['/v1/chat/completions'] }],
+          data: [
+            {
+              id,
+              owned_by: 'vendor',
+              native_endpoints: ['/v1/chat/completions'],
+            },
+          ],
         });
       }
       if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
@@ -330,7 +361,10 @@ test('X-Magpie-Model and X-Magpie-Provider decode raw UTF-8 wire bytes without f
     const api = (path: string, init: RequestInit = {}) =>
       fetch(`${base}/api/${path}`, {
         ...init,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
       });
 
     const created = await api('jobs', {
@@ -367,5 +401,86 @@ test('X-Magpie-Model and X-Magpie-Provider decode raw UTF-8 wire bytes without f
     await service?.close();
     gateway.stop(true);
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// A provider kept to some agents is refused by the caller's name, for the
+// catalog and for each sample alike (plugins#3047). Rows and details here are
+// what Magpie v0.1.8050 answers a gateway key: the same IDs for every name but
+// the kept providers, and magpie_by and native_endpoints for a peer only.
+test('lists what the plugin itself may use, with the details a peer is told', async () => {
+  const asked: string[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      const agent = req.headers.get('User-Agent') ?? '';
+      asked.push(`${url.pathname} ${agent.replace(/\/\d+\.\d+\.\d+$/, '/<version>')}`);
+      if (url.pathname !== '/v1/models') return Response.json({ data: [] });
+      const peer = agent === 'magpie';
+      const row = (id: string, by: string, more: object = {}) => ({
+        id,
+        owned_by: id.slice(0, id.indexOf('/')),
+        ...more,
+        ...(peer ? { magpie_by: by, native_endpoints: ['/v1/responses'] } : {}),
+      });
+      return Response.json({
+        data: [
+          row('auto/shared', 'routing group', { owned_by: 'open' }),
+          row('open/shared', 'Open'),
+          ...(peer ? [row('peers/only', 'Peers')] : []),
+          ...(peer
+            ? []
+            : [
+                row('codex/gpt-6.3', 'Codex'),
+                row('auto/kept', 'routing group', { owned_by: 'codex' }),
+                row('auto/own', 'Auto'),
+              ]),
+        ],
+      });
+    },
+  });
+  try {
+    const { models } = await new Gateway(`http://127.0.0.1:${server.port}`, 'key').catalog();
+    expect(models.map((m) => [m.id, m.nativeEndpoints])).toEqual([
+      ['open/shared', ['/v1/responses']],
+      ['codex/gpt-6.3', []],
+      ['auto/own', []],
+    ]);
+    expect(asked).toEqual([
+      '/v1/models page-fingerprint/<version>',
+      '/v1/models magpie',
+      '/v1/magpie/quotas page-fingerprint/<version>',
+    ]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test('asks once where Magpie tells the plugin the details itself', async () => {
+  const asked: string[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== '/v1/models') return Response.json({ data: [] });
+      asked.push(req.headers.get('User-Agent') ?? '');
+      return Response.json({
+        data: [
+          { id: 'codex/gpt-6.3', owned_by: 'codex', magpie_by: 'Codex' },
+          { id: 'auto/gpt-6.3', owned_by: 'codex', magpie_by: 'routing group' },
+        ],
+      });
+    },
+  });
+  try {
+    const { models } = await new Gateway(`http://127.0.0.1:${server.port}`).catalog();
+    expect(models.map((m) => m.id)).toEqual(['codex/gpt-6.3']);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/^page-fingerprint\/\d+\.\d+\.\d+$/);
+  } finally {
+    server.stop(true);
   }
 });
