@@ -489,6 +489,13 @@ MAGPIE=/path/to/magpie scripts/try.sh <name> [login <id> | provider test <id>-pl
 `try.sh` runs magpie in a sandbox HOME (`.sandbox/<name>`), so your own
 magpie, agents and sign-ins are left alone.
 
+A built or vendored file that can't be read line by line (a bundle, a
+minified library) ships as it is committed, so a pull request that changes
+one has it rebuilt from its recipe in `scripts/built.mjs`, which must give
+the same bytes. A new such file needs a recipe there first, on main: the
+check runs main's copy of the script. `node scripts/built.mjs` rebuilds
+every recipe.
+
 The tests run on Bun, from a checkout of this repository: some use helpers in
 `scripts/`, so a package folder copied out on its own can't run all of its own.
 Several refuse to run in your real home folder, so give them a new one:
