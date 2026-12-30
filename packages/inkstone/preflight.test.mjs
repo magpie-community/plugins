@@ -4,7 +4,7 @@
 // 时这里的测试要跟着对）。
 import "./nonet.mjs"
 import { describe, expect, test } from "bun:test"
-import { IMAGE_LIMITS, decodedBytes, imageOf, precheckImages, rewriteBody, translateError } from "./lib/preflight.mjs"
+import { IMAGE_LIMITS, decodedBytes, imageOf, precheckImages, rewriteBody, sanitizeSchemaPatterns, sanitizeToolPatterns, translateError, xgrammarPatternSupported } from "./lib/preflight.mjs"
 
 /* ------------------------------------------------ 宿主词表（fallback.go 原样） */
 
@@ -176,6 +176,135 @@ describe("the refusal hits the host's shapeRefused, never its exclusions", () =>
   }
 })
 
+/* ------------------------------------------------ 工具 schema 的 pattern（vLLM/xgrammar） */
+
+// MiniMax Code 的 miniapp 工具里真实的 path pattern：两个环视，xgrammar 编译
+// 不了；整条带工具请求在端砚上游 400（vllm-project/vllm#72663 / #55153）。
+const MINIAPP_PATTERN = String.raw`^/(?!/)(?:[^\u0000-\u0020\u007f\\#%]|%[0-9a-fA-F]{2})*(?![\s\S])`
+
+const miniappTool = () => ({
+  name: "miniapp",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["open", "close"] },
+      path: { type: "string", pattern: MINIAPP_PATTERN },
+      query: { type: "string", pattern: "^[a-zA-Z0-9=&?_-]*$" },
+    },
+    required: ["action"],
+  },
+})
+
+describe("xgrammarPatternSupported", () => {
+  test("patterns xgrammar compiles are kept", () => {
+    for (const pattern of [
+      "^[a-z]+$",
+      "^\\s*$",
+      "^\\S+$",
+      "^[\\s\\S]*$",
+      "^[\\w.-]+$",
+      "^\\d{4}-\\d{2}-\\d{2}$",
+      "^(?:a|b)$",
+      "^(?<name>[a-z]+)$",
+      "^a{2,4}$",
+      "^a+?$",
+      "^[^\\u0000-\\u0020]+$",
+      "^\\/api\\/v1$",
+      "[^\\n]+",
+      "[\\d-]",
+      "[-\\d]",
+      "[\\u{1F600}-\\u{1F64F}]",
+    ]) {
+      expect(xgrammarPatternSupported(pattern), pattern).toBe(true)
+    }
+  })
+  test("what xgrammar refuses is caught", () => {
+    for (const pattern of [
+      MINIAPP_PATTERN,
+      "(?=a)",
+      "(?!a)",
+      "(?<=a)",
+      "(?<!a)",
+      "\\bword\\b",
+      "\\Bword",
+      "\\p{L}+",
+      "\\P{L}+",
+      "(?i)abc",
+      "(a)\\1",
+      "(?<x>a)\\k<x>",
+      "a++",
+      "a*+",
+      "a{2}+",
+      "a{2}?+",
+      "[]",
+      "(abc",
+      "abc)",
+      "[abc",
+      "a\\u12",
+      "a\\xZZ",
+      "a{2,a}",
+      "[^\n]+", // a real newline inside the class, not \\n
+      "[.-\\s]",
+      "*a",
+      "(a|*b)",
+      "a{3,2}",
+      "[z-a]",
+    ]) {
+      expect(xgrammarPatternSupported(pattern), pattern).toBe(false)
+    }
+  })
+})
+
+describe("sanitizeSchemaPatterns", () => {
+  test("removes only the patterns xgrammar cannot compile, at any schema depth", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        path: { type: "string", pattern: MINIAPP_PATTERN },
+        id: { type: "string", pattern: "^[a-z0-9-]+$" },
+        list: { type: "array", items: { type: "object", properties: { ref: { pattern: "\\bword\\b" } } } },
+        either: { anyOf: [{ pattern: "^(?:a|b)$" }, { pattern: "(?=x)" }] },
+      },
+      patternProperties: { "^x": { type: "string" }, "(?=bad)": { type: "string" } },
+      $defs: { x: { type: "string", pattern: "\\p{L}+" } },
+      default: { pattern: "(?=kept)" }, // data, not a schema
+    }
+    expect(sanitizeSchemaPatterns(schema)).toBe(true)
+    expect(schema.properties.path.pattern).toBeUndefined()
+    expect(schema.properties.id.pattern).toBe("^[a-z0-9-]+$")
+    expect(schema.properties.list.items.properties.ref.pattern).toBeUndefined()
+    expect(schema.properties.either.anyOf[0].pattern).toBe("^(?:a|b)$")
+    expect(schema.properties.either.anyOf[1].pattern).toBeUndefined()
+    expect(Object.keys(schema.patternProperties)).toEqual(["^x"])
+    expect(schema.$defs.x.pattern).toBeUndefined()
+    expect(schema.default.pattern).toBe("(?=kept)")
+    expect(sanitizeSchemaPatterns(schema)).toBe(false) // second pass finds nothing left
+    expect(Object.keys(schema.properties.path)).toEqual(["type"])
+  })
+})
+
+describe("sanitizeToolPatterns", () => {
+  test("an Anthropic tool's input_schema keeps everything but the bad pattern (miniapp)", () => {
+    const b = { model: "Sage-A1.5", messages: [{ role: "user", content: "hi" }], tools: [miniappTool()] }
+    expect(sanitizeToolPatterns(b)).toBe(true)
+    expect(b.tools[0].input_schema.properties.path.pattern).toBeUndefined()
+    expect(b.tools[0].input_schema.properties.query.pattern).toBe("^[a-zA-Z0-9=&?_-]*$")
+    expect(b.tools[0].input_schema.properties.action.enum).toEqual(["open", "close"])
+    expect(b.tools[0].input_schema.required).toEqual(["action"])
+    expect(sanitizeToolPatterns(b)).toBe(false)
+  })
+  test("OpenAI function parameters and response_format json_schema are covered too", () => {
+    const b = {
+      tools: [{ type: "function", function: { name: "f", parameters: { type: "object", properties: { a: { pattern: "(?=x)" } } } } }],
+      response_format: { type: "json_schema", json_schema: { name: "r", schema: { type: "object", properties: { b: { pattern: "\\p{L}+" } } } } },
+    }
+    expect(sanitizeToolPatterns(b)).toBe(true)
+    expect(b.tools[0].function.parameters.properties.a.pattern).toBeUndefined()
+    expect(b.response_format.json_schema.schema.properties.b.pattern).toBeUndefined()
+    expect(sanitizeToolPatterns(b)).toBe(false)
+  })
+})
+
 /* ------------------------------------------------ 改写 */
 
 describe("rewriteBody", () => {
@@ -201,6 +330,17 @@ describe("rewriteBody", () => {
   test("a body that parses clean goes out byte-for-byte, not re-serialized (review N1)", () => {
     const spaced = '{\n  "model": "Sage-A1.5",\n  "messages": [ { "role": "user", "content": "hi" } ]\n}'
     expect(rewriteBody(spaced)).toBe(spaced)
+  })
+  test("drops an xgrammar-incompatible tool pattern and reserializes", () => {
+    const b = { ...body(0), tools: [miniappTool()] }
+    const out = JSON.parse(rewriteBody(JSON.stringify(b)))
+    expect(out.tools[0].input_schema.properties.path.pattern).toBeUndefined()
+    expect(out.tools[0].input_schema.properties.query.pattern).toBe("^[a-zA-Z0-9=&?_-]*$")
+  })
+  test("a tool schema with only supported patterns goes out byte-for-byte", () => {
+    const b = { ...body(0), tools: [{ input_schema: { type: "object", properties: { path: { type: "string", pattern: "^[a-z]+$" } } } }] }
+    const text = JSON.stringify(b, null, 2)
+    expect(rewriteBody(text)).toBe(text)
   })
   test("a body that is not JSON, not an object, or already clean goes back as it came", () => {
     expect(rewriteBody("not json")).toBe("not json")
