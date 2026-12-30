@@ -169,6 +169,48 @@ test("interrupted after three steps: the session is cut after the last step's re
   })
 })
 
+for (const fails of [false, true]) {
+  test(fails ? "a failed batch resume replays the whole request" : "a steer resumes before the pending batch, after the last committed result", async () => {
+    const pluginInput = { magpie: { option: (provider, key) => provider === "agy-cli" && key === "batch_tools" ? true : undefined } }
+    const sessionResumeError = fails ? { code: -32000, message: "no such session" } : null
+    await withKit({ agentVersion: "1.6.4", pluginInput, sessionResumeError }, async (kit) => {
+      const seen = { prompts: [] }
+      const files = ["/batch/alpha.txt", "/batch/beta.txt"]
+      kit.prompts.push(async (agent) => {
+        await agent.tool("Read", { path: "/prior" })
+        // agy has asked for A only. Neither result has reached MCP when the user steers.
+        const dir = path.join(kit.home, ".gemini", "antigravity-cli", "brain", agent.sessionId, ".system_generated", "logs")
+        fs.mkdirSync(dir, { recursive: true })
+        const tool_calls = files.map(path => ({ name: "mcp_ide-tools_Read", args: { path } }))
+        const plan = { type: "PLANNER_RESPONSE", status: "DONE", step_index: 5, response_id: "two", tool_calls }
+        fs.appendFileSync(path.join(dir, "transcript_full.jsonl"), JSON.stringify(plan) + "\n")
+        seen.call = await agent.tool("Read", { path: files[0] })
+        await agent.tool("Read", { path: files[1] })
+      })
+      recordPrompts(kit, seen)
+      const opening = baseBody()
+      const prior = await readSse(await kit.request(opening))
+      const step = continueWithToolResults(opening, prior, () => "PRIOR_RESULT ".repeat(200))
+      const batch = await readSse(await kit.request(step))
+      assert.deepEqual(batch.content.map(c => c.input.path), files)
+      const body = continueWithToolResults(step, batch, (_, i) => "saved-result-" + i)
+      body.messages.at(-1).content.push({ type: "text", text: "Change direction now" })
+      assert.equal((await readSse(await kit.request(body))).stopReason, "end_turn")
+      const first = methods(kit, "session/prompt")[0].sessionId
+      assert.deepEqual(methods(kit, "session/resume").map(r => r.params.sessionId), [first])
+      assert.equal(methods(kit, "session/new").length, fails ? 2 : 1)
+      assert.equal(methods(kit, "session/prompt").at(-1).sessionId === first, !fails)
+      assert.equal(seen.call ?? null, null)
+      assert.equal(seen.prompts.length, 1)
+      const [prompt] = seen.prompts
+      assert.equal(prompt.includes("PRIOR_RESULT"), fails)
+      for (const text of [...files, "saved-result-0", "saved-result-1", "Change direction now"]) {
+        assert.equal(prompt.split(text).length, 2, `expected one copy of ${text}`)
+      }
+    })
+  })
+}
+
 test("a session/resume that fails falls back to the whole replay in a new session", async () => {
   await withKit({ sessionResumeError: { code: -32000, message: "no such session (test)" } }, async (kit) => {
     const { seen, body } = await interruptedAfter(kit)

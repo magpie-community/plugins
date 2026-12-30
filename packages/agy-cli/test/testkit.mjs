@@ -46,6 +46,7 @@ export const CLOAK_FILE = path.join(REPO_DIR, "cloak.mjs")
 export const LOGIN_FILE = path.join(REPO_DIR, "login.mjs")
 export const RE2_PATTERN_FILE = path.join(REPO_DIR, "re2-pattern.mjs")
 export const STEP_USAGE_FILE = path.join(REPO_DIR, "step-usage.mjs")
+const PLANNED_TOOLS_FILE = path.join(REPO_DIR, "planned-tools.mjs")
 export const SIGNIN_FILE = path.join(REPO_DIR, "signin.mjs")
 export const TOOL_SCHEMA_FILE = path.join(REPO_DIR, "tool-schema.mjs")
 export const TOOL_BUDGET_FILE = path.join(REPO_DIR, "tool-budget.mjs")
@@ -887,6 +888,7 @@ export async function createBridgeKit(options = {}) {
   const loginUrl = pathToFileURL(LOGIN_FILE).href
   const re2Url = pathToFileURL(RE2_PATTERN_FILE).href
   const stepUsageUrl = pathToFileURL(STEP_USAGE_FILE).href
+  const plannedToolsUrl = pathToFileURL(PLANNED_TOOLS_FILE).href
   const signinUrl = pathToFileURL(SIGNIN_FILE).href
   const toolSchemaUrl = pathToFileURL(TOOL_SCHEMA_FILE).href
   const toolBudgetUrl = pathToFileURL(TOOL_BUDGET_FILE).href
@@ -915,6 +917,7 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./login.mjs") module = sourceModule(LOGIN_FILE, "", loginUrl)
     else if (key === "./re2-pattern.mjs") module = sourceModule(RE2_PATTERN_FILE, "", re2Url)
     else if (key === "./step-usage.mjs") module = sourceModule(STEP_USAGE_FILE, "", stepUsageUrl)
+    else if (key === "./planned-tools.mjs") module = sourceModule(PLANNED_TOOLS_FILE, "", plannedToolsUrl)
     else if (key === "./signin.mjs") module = sourceModule(SIGNIN_FILE, "", signinUrl)
     else if (key === "./tool-schema.mjs") module = sourceModule(TOOL_SCHEMA_FILE, "", toolSchemaUrl)
     else if (key === "./tool-budget.mjs") module = sourceModule(TOOL_BUDGET_FILE, "", toolBudgetUrl)
