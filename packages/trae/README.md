@@ -1073,13 +1073,20 @@ as its console's with no new sign-in (plugins#1516):
   `total_cost_currency` summed — the console gives no total of its own. A
   `paygo_currency_quota` below that sentinel is a second allowance (the
   core page's `PayAsYouGoTotal` stays 0 and is not the limit); what was
-  spent of it is `PayAsYouGoUsed`. The console answers an empty body with
+  spent of it is `PayAsYouGoUsed`. A pool left at the sentinel is no
+  allowance, but a real `PayAsYouGoUsed` beside it is a spend of real money
+  all the same — measured 12-29 on a tenant whose seat sat still while its
+  requests burned ¥268.36 of pay-as-you-go — and since 0.2.107 it is a row
+  of its own. The console answers an empty body with
   the current period's spend, which is what the pool resets on; a real
   account's sum matches its usage page. Only the account's own seat is
   counted: an administrator's answer carries every seat in the tenant.
-- **What it shows:** a Seat Usage window, `¥used / ¥total` and the share,
-  resetting when the console says the period does, then a Pay-as-you-go
-  window when that quota is a real one, then a Credits window of the
+- **What it shows:** a seat window named 席位用量, `¥used / ¥total` and the
+  share, resetting when the console says the period does, then a
+  Pay-as-you-go window named 按量付费 — the allowance and its share when
+  that quota is a real one, the
+  spend alone when the pool is the sentinel and is being spent — then a
+  Credits window of the
   consumer page's allowance, marked `aside`. A spend page that fails
   leaves the seat row saying `? / ¥total` rather than reading as nothing
   spent; a pay-as-you-go figure the core page does not give says
@@ -1118,7 +1125,8 @@ deployment's own enterprise console, which bills in dollars:
   `total_cost_currency` summed.
 - **What it shows:** one Seat Usage window, `$used / $total` and the share,
   resetting when the console says the period does, and a Pay-as-you-go
-  window when that quota is a real one, as on Trae CN. The international
+  window when that quota is a real one or is being spent under the
+  sentinel, as on Trae CN. The international
   realm has no consumer credits page, so there is no credits row.
 - **Which accounts:** the sign-in named `console.enterprise.trae.ai` as the
   account's host. Any other account is read as before.

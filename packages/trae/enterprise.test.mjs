@@ -24,7 +24,7 @@ const creditsWindow = { name: "Credits", used: (4.396 / 4500) * 100, display: "4
 // the console's own period, which the usage page reads its reset date from
 const RESET = 1796054400000
 const core = (over = {}) => json({ code: 0, message: "", Data: { ChatUsed: 0, ChatTotal: 500, PayAsYouGoUsed: 0, PayAsYouGoTotal: 0, ResetTime: RESET, ChatStartTime: 1793462399000, ChatEndTime: 1796054399000, PayAsYouGoStartTime: 1793462399000, PayAsYouGoEndTime: 1796054399000, TotalSeats: 163, ...over }, count: 0 })
-const seatWindow = (over = {}) => ({ name: "Seat Usage", used: 47.72, display: "¥381.73 / ¥800.00", amount: 381.73, limit: 800, unit: "CNY", resetsAt: new Date(RESET).toISOString(), ...over })
+const seatWindow = (over = {}) => ({ name: "席位用量", used: 47.72, display: "¥381.73 / ¥800.00", amount: 381.73, limit: 800, unit: "CNY", resetsAt: new Date(RESET).toISOString(), ...over })
 
 async function enterpriseHooks(extra = {}) {
   f = fakeTrae()
@@ -378,13 +378,13 @@ test("an enterprise pay-as-you-go quota is a window beside the seat (#2659)", as
   const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
   expect(u.error).toBeUndefined()
   expect(u.balance).toBeUndefined()
-  expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage", "Pay-as-you-go", "Credits"])
+  expect(u.windows.map((w) => w.name)).toEqual(["席位用量", "按量付费", "Credits"])
   expect(u.windows[0].limit).toBe(100)
   expect(u.windows[0].amount).toBe(43.38)
   expect(u.windows[0].display).toBe("¥43.38 / ¥100.00")
   const pay = u.windows[1]
   expect(pay).toEqual({
-    name: "Pay-as-you-go",
+    name: "按量付费",
     used: 0,
     display: "¥0.00 / ¥400.00",
     amount: 0,
@@ -415,7 +415,7 @@ test("a pay-as-you-go window spends PayAsYouGoUsed, else says it is unknown (#26
   f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: null, PayAsYouGoTotal: 0 }))
   const hooks2 = await TraeCNAuthPlugin({ client: {} })
   const v = await hooks2.auth.usage(async () => signedIn({ host: ENT }))
-  expect(v.windows[1].name).toBe("Pay-as-you-go")
+  expect(v.windows[1].name).toBe("按量付费")
   expect(v.windows[1].amount).toBeUndefined()
   expect(v.windows[1].used).toBeNull()
   expect(v.windows[1].display).toBe("? / ¥400.00")
@@ -440,10 +440,25 @@ for (const [how, over] of [
     f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
     const hooks = await TraeCNAuthPlugin({ client: {} })
     const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
-    expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage", "Credits"])
+    expect(u.windows.map((w) => w.name)).toEqual(["席位用量", "Credits"])
     expect(u.windows[0].limit).toBe(100)
   })
 }
+
+// Measured 12-29 on a real tenant whose seat sat still while its requests
+// burned the pay-as-you-go account: under the sentinel the console still
+// names a real PayAsYouGoUsed, and that spend is the row.
+test("a sentinel pay-as-you-go pool that is being spent is a row of the spend alone", async () => {
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 100 }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([55.9025]))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: 268.35780476, ResetTime: 1798646400000 }))
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+  expect(u.windows.map((w) => w.name)).toEqual(["席位用量", "按量付费", "Credits"])
+  expect(u.windows[1]).toEqual({ name: "按量付费", used: null, display: "¥268.36", amount: 268.36, unit: "CNY", resetsAt: new Date(1798646400000).toISOString() })
+})
 
 // #1989 (shufenl): a token-metered enterprise seat. The console's personal
 // page counts such a tenant's seat pool in tokens, not yuan: which one is
@@ -457,7 +472,7 @@ for (const [how, over] of [
 const userInfo = (productType) => json({ ResponseMetadata: { RequestId: "r-1" }, Data: { TenantInfoBase: { TenantID: "392641536", ProductType: productType }, UserInfo: { UserID: "393834752" } } })
 const spentTokens = (tokens) => json({ code: 0, message: "success", user_usage_list: [{ tenant_id: "392641536", user_id: "393834752", entitlement_id: "443246848", model_usage_detail_list: [], in_seat_detail: { chat_usage_details: tokens.map((t, i) => ({ config_name: `m-${i}`, provider: "default", config_source: 1, input_token_usage: 0, output_token_usage: 0, total_token_usage: t, display_name: `M ${i}`, total_cost_currency: null, input_cost_currency: null, output_cost_currency: null, billing_source: null })), cue_token_usage: 0 }, seat_total_cost_currency: null, extra_total_cost_currency: null }] })
 const RESET_1989 = Date.parse("2026-12-15T00:00:00+08:00")
-const tokenWindow = (over = {}) => ({ name: "Seat Usage", used: 1.41, display: "703,112 / 50,000,000", amount: 703112, limit: 50000000, unit: "tokens", resetsAt: new Date(RESET_1989).toISOString(), ...over })
+const tokenWindow = (over = {}) => ({ name: "席位用量", used: 1.41, display: "703,112 / 50,000,000", amount: 703112, limit: 50000000, unit: "tokens", resetsAt: new Date(RESET_1989).toISOString(), ...over })
 
 async function tokenSeat({ product, quotaOver = { seat_pool_currency_quota: 9999999999 }, used = [512000, 191112] } = {}) {
   f = fakeTrae()
@@ -518,7 +533,7 @@ test("a token seat's unlimited pool says so, and an unreadable count is unknown,
   f.route("POST /cloudide/api/v3/trae/GetUserInfo", () => userInfo(220))
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const v = await hooks.auth.usage(async () => signedIn({ host: ENT }))
-  expect(v.windows[0]).toEqual({ name: "Seat Usage", used: null, display: "? / 50,000,000", limit: 50000000, unit: "tokens" })
+  expect(v.windows[0]).toEqual({ name: "席位用量", used: null, display: "? / 50,000,000", limit: 50000000, unit: "tokens" })
 })
 
 // a failed read is not a spend of zero: the pool stands, but the count is
@@ -547,7 +562,7 @@ test("an enterprise account whose credits page fails still shows the pool", asyn
   const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
   expect(u.error).toBeUndefined()
   expect(u.signIn).toBe("kept") // a second row's 401 is not the sign-in's
-  expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage"])
+  expect(u.windows.map((w) => w.name)).toEqual(["席位用量"])
 })
 
 test("an unlimited credits page adds no row of its own", async () => {
@@ -559,7 +574,7 @@ test("an unlimited credits page adds no row of its own", async () => {
   ] }))
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
-  expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage"])
+  expect(u.windows.map((w) => w.name)).toEqual(["席位用量"])
 })
 
 // the console's period is what the usage page's own "席位额度将于 <date>
@@ -572,7 +587,7 @@ test("a seat pool whose console names no period has no reset date", async () => 
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
   expect(u.error).toBeUndefined()
-  expect(u.windows[0].name).toBe("Seat Usage")
+  expect(u.windows[0].name).toBe("席位用量")
   expect(u.windows[0].resetsAt).toBeUndefined()
 })
 
