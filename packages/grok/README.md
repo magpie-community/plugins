@@ -59,6 +59,12 @@ magpie) keeps where that home is, the token and its expiry. Importing a CPA
 account writes only its translated xAI OAuth fields to a private home owned
 by this plugin; the selected CPA file is left unchanged.
 
+When magpie syncs the account to another computer, that folder isn't there.
+The plugin then uses the same account's sign-in on that computer: its own
+folder of the same name, Grok Build's home, or another of its folders. It
+never uses another account's. With none, the request fails and says to sign
+Grok Build in to the same account there, or to add the account again.
+
 The plugin reads `auth.json`; Grok Build refreshes the token, which changes
 each time. The plugin runs `grok models` in that home, so the CLI renews
 it, then reads it again:

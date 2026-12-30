@@ -414,6 +414,55 @@ function shared(home) {
   return resolve(home) === resolve(cliHome())
 }
 
+// homeHere is the folder on this computer that holds auth's sign-in. The
+// saved sign-in names it by its whole path on the computer it was made on,
+// and magpie's sync carries that to the others, where the path need not
+// exist (macOS's /Users/… on Linux): there it is the folder of the same
+// name among this plugin's own, else a folder here that holds the same
+// account, never another one's. One this computer signed in to a different
+// account is no stand-in, so with none the error says what to do. What is
+// saved stays as it is: written over with this computer's path, the next
+// sync would break the computer it came from.
+async function homeHere(auth) {
+  const home = auth?.refresh
+  if (!home || shared(home) || existsSync(home)) return home
+  const own = ownHomes()
+  const name = home.match(/[\\/]opencode-grok-auth[\\/](\w+)[\\/]?$/)?.[1]
+  if (name && existsSync(join(own, name))) return join(own, name)
+  const who = String(auth.accountId ?? "").trim().toLowerCase()
+  let ended = ""
+  let torn = ""
+  for (const h of who ? [cliHome(), ...homesIn(own)] : []) {
+    const r = await read(h)
+    if (r.torn) torn ||= r.why
+    if (![r.c?.email, r.c?.user].some((x) => x && x.toLowerCase() === who)) continue
+    if (!endedFor(h, r.c.key)) return h
+    ended ||= h
+  }
+  if (ended) return ended
+  // one that can't be read now may be the account's: unknown, not signed out
+  if (torn) throw new Error(`Grok Build's sign-in couldn't be read (${torn}); it may be mid-write, try again in a moment`)
+  throw told(home, "", Object.assign(new Error(notHere()), { final: true }))
+}
+
+function homesIn(dir) {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(dir, e.name)).sort()
+  } catch {
+    return []
+  }
+}
+
+// notHere says the account's sign-in folder isn't on this computer and no
+// other here holds the account, and what to do about it.
+function notHere() {
+  const not = "This Grok account's sign-in folder isn't on this computer (it was signed in on another one, or the folder was removed)"
+  const cursor = look(cliHome()).cursor ? "; Grok Build here has only a Cursor sign-in, which Grok doesn't take" : ""
+  const { exe, found, rolled } = cli()
+  if (rolled && !exe) return `${not}${cursor}. ${rolledOut(found, rolled, "sign in")}`
+  return `${not}${cursor}. Sign Grok Build in here to the same account with \`${loginCmd()}\`, or add the account in magpie again on this computer`
+}
+
 // loginCmd is the command that signs Grok Build in where this plugin reads
 // the sign-in: `grok login`, or, where grok is the unified build, whose
 // login makes no xAI sign-in (plugins#1771; a Cursor one, plugins#1910),
@@ -1626,8 +1675,7 @@ const failure = (status, message, extra = {}) =>
     headers: { "content-type": "application/json", ...extra },
   })
 
-async function transcribe(auth, req, init) {
-  const home = auth?.refresh
+async function transcribe(home, req, init) {
   if (req.url.includes("/audio/translations")) return failure(400, "Grok's speech to text transcribes; it doesn't translate")
   const raw = init?.body
   const body = typeof raw === "string" ? Buffer.from(raw) : raw
@@ -1813,8 +1861,14 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
       // doesn't call this.
       refreshLead: LEAD_MS,
       async refresh(auth) {
-        const home = auth?.refresh
-        if (auth?.type !== "oauth" || !home) return undefined
+        if (auth?.type !== "oauth" || !auth.refresh) return undefined
+        let home
+        try {
+          home = await homeHere(auth)
+        } catch (e) {
+          if (e.quiet) return undefined // said once already
+          throw e
+        }
         let c = await credential(home)
         // renewed already (by the CLI, or before a request), the store not
         // yet saying so
@@ -1860,10 +1914,10 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           apiKey: "grok",
           async fetch(input, init) {
             const auth = await getAuth()
-            const home = auth?.refresh
-            if (!home) throw new Error("Grok is not signed in; run `grok login`")
+            if (!auth?.refresh) throw new Error("Grok is not signed in; run `grok login`")
+            const home = await homeHere(auth)
             const req = new Request(input, init)
-            if (new URL(req.url).pathname.match(/\/audio\/(transcriptions|translations)$/)) return transcribe(auth, req, init)
+            if (new URL(req.url).pathname.match(/\/audio\/(transcriptions|translations)$/)) return transcribe(home, req, init)
             const search = new URL(req.url).pathname.endsWith("/responses") && magpie?.option?.(PROVIDER, "x_search") === true
             let body = rewrite(bodyText(init?.body), search)
             let parsed = {}
@@ -1974,15 +2028,17 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           authorize: importCPA,
         },
       ],
-      // magpie's: how much of the subscription's allowance is gone; each
-      // read keeps the sign-in (signIn), as the built-in's marked no
-      // account lapsed nor cleared one
+      // magpie's: how much of the subscription's allowance is gone. A read
+      // Grok answered shows the sign-in works, so it clears a mark that says
+      // to sign in again; one that failed leaves the account as it is
       async usage(getAuth) {
         const auth = await getAuth()
+        let home
         let c
         try {
           if (!auth || auth.type !== "oauth" || !auth.refresh) throw new Error("Grok is not signed in; run `grok login`")
-          c = await token(auth.refresh)
+          home = await homeHere(auth)
+          c = await token(home)
         } catch (e) {
           return { error: e.message, windows: [], signIn: "kept" }
         }
@@ -1991,7 +2047,7 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         // a token turned away is renewed once, as a request's is
         if (u.status === 401) {
           try {
-            c = await token(auth.refresh, c.key, u.said)
+            c = await token(home, c.key, u.said)
           } catch (e) {
             return { error: e.message, windows: [], signIn: "kept" }
           }
@@ -2000,8 +2056,8 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         }
         delete u.status
         delete u.said
-        if (!u.error) u.windows = [...rateWindow(auth.refresh), ...u.windows]
-        return { ...u, signIn: "kept" }
+        if (!u.error) u.windows = [...rateWindow(home), ...u.windows]
+        return { ...u, signIn: u.error ? "kept" : "renewed" }
       },
     },
 
@@ -2018,9 +2074,11 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           if (!e?.quiet) throw e
           return { ...have, [Symbol.for("magpie.fellBack")]: true }
         }
+        let home
         let c
         try {
-          c = await token(auth.refresh)
+          home = await homeHere(auth)
+          c = await token(home)
         } catch (e) {
           return quietly(e)
         }
@@ -2031,12 +2089,12 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           if (e?.status !== 401) throw e
           // turned away before its time: renewed once, as a request's is
           try {
-            c = await token(auth.refresh, c.key, e.said)
+            c = await token(home, c.key, e.said)
           } catch (e) {
             return quietly(e)
           }
           list = await listModels(c.key).catch((e) => {
-            throw e?.status === 401 ? new Error(dead(auth.refresh)) : e
+            throw e?.status === 401 ? new Error(dead(home)) : e
           })
         }
         const base = have["grok-4.7"] ?? Object.values(have)[0] ?? {}
