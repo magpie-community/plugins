@@ -42,12 +42,17 @@ test("a renewal that never reached the vendor is unspent", async () => {
 // connection ends before an answer
 async function proxied(reply) {
   const srv = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(s) { if (reply) s.write(reply); s.end() } } })
+  // a NO_PROXY naming this machine would go past the proxy, straight to a
+  // port nothing listens on
+  const past = ["NO_PROXY", "no_proxy"].map((k) => [k, process.env[k]])
+  for (const [k] of past) delete process.env[k]
   const real = globalThis.fetch
   globalThis.fetch = (_url, init) => real("https://127.0.0.1:1/token", { ...init, proxy: `http://127.0.0.1:${srv.port}` })
   try {
     return await refreshTokens("r1").catch((x) => x)
   } finally {
     globalThis.fetch = real
+    for (const [k, v] of past) if (v !== undefined) process.env[k] = v
     srv.stop(true)
   }
 }
