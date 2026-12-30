@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -96,6 +97,42 @@ describe("ws gateway", () => {
     const closed = new Promise<number>((res) => ws.on("close", (code) => res(code)));
     ws.send(JSON.stringify({ t: "hello", token: "wrong" }));
     expect(await closed).toBe(4401);
+  });
+
+  // A connection may send before its hello. One that sends pings and never reads the pongs had every pong kept
+  // in the daemon's memory (GHSA-37g9-w4hg-h9qr, ws before 8.23.0).
+  it("pings whose pongs are never read → cut off, before any hello", async () => {
+    const sock = net.connect(port, "127.0.0.1");
+    let gone = false;
+    sock.on("error", () => { gone = true; });
+    await new Promise<void>((res) => {
+      sock.once("data", (d) => {
+        expect(String(d)).toContain(" 101 ");
+        sock.pause(); // from here on nothing is read
+        res();
+      });
+      sock.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n`);
+    });
+    // a masked ping of 125 zero bytes, many to a write
+    const ping = Buffer.concat([Buffer.from([0x89, 0x80 | 125, 0, 0, 0, 0]), Buffer.alloc(125)]);
+    const pings = Buffer.concat(Array.from({ length: 8000 }, () => ping));
+    // more than both sockets' own buffers can hold
+    const most = 64 * 1024 * 1024;
+    let sent = 0;
+    while (!gone && sent < most) {
+      sent += pings.length;
+      // a write to a socket the daemon has ended fails, maybe before "close" is said
+      await new Promise<void>((res) => sock.write(pings, (e) => { if (e) gone = true; res(); }));
+    }
+    sock.destroy();
+    expect(sent).toBeLessThan(most);
+
+    // and the daemon still answers the next one
+    const ws = await connect();
+    const hello = nextMsg(ws, (o) => o.t === "hello.ok");
+    ws.send(JSON.stringify({ t: "hello", token: TOKEN }));
+    expect((await hello).version).toBe("9.9.9");
+    ws.close();
   });
 
   it("unknown method → not_found; bad params → bad_params", async () => {
