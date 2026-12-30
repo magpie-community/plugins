@@ -13,7 +13,7 @@ import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomU
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
-import { v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
+import { V5Text, v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -226,8 +226,8 @@ const SITES = {
           if (tokens?.unlimited || q.unlimited) out.balance = "unlimited"
           else if (tokens) windows.push(tokens.window)
           else if (q.limit > 0) windows.push(seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), yuan, "CNY"))
-          // beside the seat, not instead of it: a sentinel or a missing
-          // paygo_currency_quota adds nothing (#2659)
+          // beside the seat, not instead of it: a missing paygo_currency_quota
+          // adds nothing, and a sentinel adds only a spend it names (#2659)
           const over = paygoWindow(quota, core, yuan, "CNY")
           if (over) windows.push(over)
           const c = page ? credits(page) : null
@@ -830,6 +830,9 @@ const taskRefusedRequest = (w, site) =>
 // whose agent task answered instead chats on the task before
 // llm_utils_chat is asked first again
 const V3_HOLD = 60 * 60 * 1000
+// SEAT_VIA_HOLD is how long an enterprise seat's model that its console's v5
+// refused is asked first where it was answered instead (seatVia)
+const SEAT_VIA_HOLD = 60 * 60 * 1000
 // UPLOAD_WAIT is how long the images of a turn have to go up before the
 // agent task is asked (agentv3.mjs)
 const UPLOAD_WAIT = 30_000
@@ -4364,19 +4367,28 @@ function reasoned(model, rounds, cut, why = "") {
   return `${who}wrote no answer: it spent ${rounds} round${rounds === 1 ? "" : "s"} in a row only reasoning, each cut at Trae's ${cut}-token round limit for enterprise models${why ? `, and the next ask ${why}` : ""}. Try a shorter task or another model.`
 }
 
-// addUsage is two asks' usage as one: each ask is billed on its own, so
-// both its prompt and its reply count
+// addUsage is a cut reply's usage over the asks continued made of it: each ask
+// re-reads the same prompt (plus what the earlier asks wrote), so the prompt
+// and the cache read are the first ask's, while what was written and thought
+// is all of the asks together (turnUsage, #2860). A later ask's cache read
+// belongs to its larger prompt, so mixing it with the first prompt can read
+// as cache >= prompt. Cache is named once, in the first ask's shape; only a
+// first ask that named no cache keeps magpie_cache_unknown.
 function addUsage(a, b) {
   if (!a) return b
   if (!b) return a
-  const out = {
-    prompt_tokens: a.prompt_tokens + b.prompt_tokens,
-    completion_tokens: a.completion_tokens + b.completion_tokens,
-    total_tokens: a.total_tokens + b.total_tokens,
+  const prompt = Number(a.prompt_tokens) || 0
+  const completion = (Number(a.completion_tokens) || 0) + (Number(b.completion_tokens) || 0)
+  const out = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }
+  const read = Math.max(Number(a.prompt_tokens_details?.cached_tokens) || 0, Number(a.cache_read_input_tokens) || 0)
+  if (a.prompt_tokens_details) {
+    out.prompt_tokens_details = { ...a.prompt_tokens_details, cached_tokens: read }
+  } else if (read) {
+    out.cache_read_input_tokens = read
   }
-  const cached = (u) => Number(u.prompt_tokens_details?.cached_tokens) || 0
-  if (a.prompt_tokens_details || b.prompt_tokens_details) out.prompt_tokens_details = { cached_tokens: cached(a) + cached(b) }
-  if (a.magpie_cache_unknown || b.magpie_cache_unknown) out.magpie_cache_unknown = true
+  const thought = (Number(a.completion_tokens_details?.reasoning_tokens) || 0) + (Number(b.completion_tokens_details?.reasoning_tokens) || 0)
+  if (a.completion_tokens_details || b.completion_tokens_details) out.completion_tokens_details = { reasoning_tokens: thought }
+  if (!read && a.magpie_cache_unknown) out.magpie_cache_unknown = true
   return out
 }
 
@@ -4403,8 +4415,9 @@ function addUsage(a, b) {
 // writes it whole.
 // A later round that fails (an error, a stream broken off, nothing written
 // short of the cut) ends the asking: the text written stays, and the reply
-// ends for length, not as an error. The usage sent is every round's
-// together; a reply still cut at the end ends for length.
+// ends for length, not as an error. The usage sent is the rounds' together
+// over the first round's prompt (addUsage); a reply still cut at the end ends
+// for length.
 async function* continued(answer, limit, cut, more, model = "") {
   let text = ""
   let total = null
@@ -4526,13 +4539,27 @@ class Thoughts {
 // parts turns Trae's events into what the answer is made of: text,
 // reasoning, tool calls, the token counts, the finish, or an error. tools
 // are the request's, a call to one named otherwise going on under its name.
-async function* parts(events, tools = []) {
-  const tt = new TextTools(tools)
+// v5text, on a v5 turn, takes the calls the text holds to Trae's own tools,
+// which no client is to see (V5Text).
+async function* parts(events, tools = [], v5text = null) {
+  const reader = () => new TextTools(v5text ? v5text.offered : tools)
+  let tt = reader()
   const nc = new NativeCalls()
   const th = new Thoughts()
   const call = (c) => {
     const name = toolNamed(c.name, tools)
     return { call: { ...c, name, arguments: unwrapped(c.arguments, name, tools) } }
+  }
+  const read = function* (r, end = false) {
+    const t = r.reasoning && th.add(r.reasoning)
+    if (t) yield { reasoning: t }
+    const said = v5text ? v5text.read(r.text, end) : { text: r.text, calls: [] }
+    if (said.text) yield { text: said.text }
+    for (const c of [...said.calls, ...r.calls]) {
+      const got = v5text ? v5text.take(c) : c
+      if (got) yield call({ ...got, id: callId() })
+    }
+    if (r.error) yield { error: r.error, code: null }
   }
   let finish = ""
   // with MAGPIE_TRAE_DEBUG, what Trae sent that nothing here reads: the
@@ -4546,6 +4573,15 @@ async function* parts(events, tools = []) {
       const name = eventName(event)
       const d = data && typeof data === "object" ? data : {}
       if (data === "[DONE]") break
+      // a round of the turn is over: what its text still held back is
+      // read before v5Events decides whether to ask for another
+      if (name === "v5_round") {
+        const r = tt.push("", true)
+        yield* read(r, true)
+        if (r.error) return
+        tt = reader()
+        continue
+      }
       if (unread) {
         if (!ANSWER.has(name) && !["error", "token_usage", "done", "response_done", "stream_done"].includes(name)) note(`event:${name}`, JSON.stringify(data ?? "").length)
         else if (ANSWER.has(name)) {
@@ -4588,14 +4624,8 @@ async function* parts(events, tools = []) {
       if (/^(Building prompt:|Completed building prompt)/.test(text)) text = ""
       if (text) {
         const r = tt.push(text)
-        const t = r.reasoning && th.add(r.reasoning)
-        if (t) yield { reasoning: t }
-        if (r.text) yield { text: r.text }
-        for (const c of r.calls) yield call({ ...c, id: callId() })
-        if (r.error) {
-          yield { error: r.error, code: null }
-          return
-        }
+        yield* read(r)
+        if (r.error) return
       }
       for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) nc.push(tc)
       const u = tokensOf(d.usage)
@@ -4603,14 +4633,8 @@ async function* parts(events, tools = []) {
       finish = finishOf(d) || finish
     }
     const r = tt.push("", true)
-    const t = r.reasoning && th.add(r.reasoning)
-    if (t) yield { reasoning: t }
-    if (r.text) yield { text: r.text }
-    for (const c of r.calls) yield call({ ...c, id: callId() })
-    if (r.error) {
-      yield { error: r.error, code: null }
-      return
-    }
+    yield* read(r, true)
+    if (r.error) return
     for (const c of nc.take(tools)) yield call(c)
     if (finish) yield { finish }
   } finally {
@@ -4655,6 +4679,9 @@ function failure(site, status, code, message, ctx = "") {
 // the settled turn record fills the two readings token_usage leaves out: the
 // credits the turn spent and the cache it really read. A cache the stream
 // named wins; the commercial count is only used when the stream gave none.
+// A record that counts 0 read says no more than a stream that does (tokensOf):
+// since 12-28 Trae CN settles every turn with cache_read_token 0 while its
+// credits are the cache price's, so it stays unknown, not a 0% (#3102).
 function withBilling(usage, bill) {
   if (!usage || !bill) return usage
   // magpie's ledger reads the settled charge as `credit` (singular) on the
@@ -4664,7 +4691,7 @@ function withBilling(usage, bill) {
     usage.credit = bill.credits
     usage.credits = bill.credits
   }
-  if (bill.cacheRead != null && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
+  if (bill.cacheRead > 0 && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
     usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: bill.cacheRead }
     delete usage.magpie_cache_unknown
   }
@@ -5340,12 +5367,25 @@ function paygoSpentOf(core) {
 }
 
 // paygoWindow is that allowance in the seat window's shape, so the card
-// reads it as pay-as-you-go currency beside Seat Usage. null when there is
-// no real quota to show.
+// reads it as pay-as-you-go currency beside Seat Usage. A pool the console
+// leaves at the sentinel has no limit, and no row of its own — unless it is
+// being spent: measured 12-29 on a tenant whose seat sat still while its
+// requests burned the pay-as-you-go account (¥268.36 of a period), and a
+// spend under the sentinel is real money the card should name. That row is
+// the spend alone, with no share of anything ("used", so it isn't taken for
+// money left). null when there is no real
+// quota, or a sentinel no one has spent.
 function paygoWindow(quota, core, money, unit) {
+  const name = "Pay-as-you-go"
   const p = paygoPoolOf(quota)
-  if (!p) return null
-  return seatUsageWindow(p, paygoSpentOf(core), entResetOf(core), money, unit, "Pay-as-you-go")
+  if (p) return seatUsageWindow(p, paygoSpentOf(core), entResetOf(core), money, unit, name)
+  const raw = quota?.user_model_quota?.paygo_currency_quota
+  const used = Number.isFinite(Number(raw)) && Number(raw) >= PAYGO_UNLIMITED ? paygoSpentOf(core) : null
+  if (!(used > 0)) return null
+  const w = { name, used: null, display: `${money(used)} used`, amount: round(used), unit }
+  const until = entResetOf(core)
+  if (until) w.resetsAt = until
+  return w
 }
 
 // TOKEN_PRODUCTS are the tenant products whose seat pool the console counts
@@ -5459,6 +5499,13 @@ const makePlugin = (site) => async ({ client }) => {
   // its chats go to the task first, and llm_utils_chat is asked again
   // after, in case Trae lets it chat there again.
   const onV3 = new Map()
+  // seatVia: where a seat that chats on its console was answered after the
+  // console's v5 refused it, by account and model (who|base): "billing", a
+  // preset refused 5900000 for every function and answered by v5's billing
+  // host, or "v3", one whose v5 turned the seat's token away (401, code 1001)
+  // and the console's own llm_utils_chat answered (plugins#3086). For
+  // SEAT_VIA_HOLD from then the model is asked there first.
+  const seatVia = new Map()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -5858,6 +5905,23 @@ const makePlugin = (site) => async ({ client }) => {
     const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }, client), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
     const text = await res.text()
     return { status: res.status, text, v: parseJSON(text) }
+  }
+
+  // seatSignedIn says whether an enterprise seat whose chat was turned away
+  // as signed out (401, code 1001) is signed in after all: its console still
+  // reads the seat's allowance with the same token. Since 2026-12-29 Trae CN
+  // refuses some seats' chats so, freshly signed in too, and signing in again
+  // changes nothing (plugins#3086). false when the console turns the token
+  // away as well, or the read fails: nothing then says the refusal is wrong.
+  const seatSignedIn = async (a) => {
+    if (site.id !== "trae-cn" || !isEnterprise(a, site)) return false
+    try {
+      const r = await post(a, site.hosts.console + site.usage.ent.quota.path, {})
+      const { code } = errorOf(r.v)
+      return r.status === 200 && !!r.v && (!code || String(code) === "0")
+    } catch {
+      return false
+    }
   }
 
   // ownRequest sends a request for one of Trae CN's own JSON pages as the
@@ -6684,7 +6748,24 @@ const makePlugin = (site) => async ({ client }) => {
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
             askedAt.set(who, askedFrom)
-            for (let round = 0; round < 2; round++) {
+            // a seat that chats on its console asks its presets on the
+            // console's v5, as its client does: the console bills the seat
+            // pool, v5's own billing host the login's own credits — and since
+            // 2026-12-28 it also refuses presets the console answers
+            // (DeepSeek-V4.1-Flash-1017). A preset the console's v5 refuses
+            // for every function is asked on the billing host once, and a
+            // model whose v5 turns the seat's token away on the console's
+            // llm_utils_chat once; the one that answers is asked first for
+            // SEAT_VIA_HOLD (seatVia)
+            const viaKey = `${who}|${base}`
+            const kept = onConsole(hostOf(a)) ? seatVia.get(viaKey) : null
+            const via = kept && Date.now() - kept.at < SEAT_VIA_HOLD ? kept.via : ""
+            let v5billing = via === "billing" && !enterpriseModel(entry)
+            let v3only = via === "v3"
+            let fell = ""
+            // the asks above, and the console refusing the seat's chats
+            // (4245), each happen once
+            for (let round = 0; round < 4; round++) {
               const host = hostOf(a)
               let refused = false
               // Trae CN's v5 (v5bridge.mjs) answers as a solo_agent turn: its
@@ -6697,7 +6778,7 @@ const makePlugin = (site) => async ({ client }) => {
               // until the host is known to have v5 (a 404 means it doesn't),
               // the loop asks solo_agent first; a host without v5 then starts
               // over in the order the plugin has always used
-              let v5absent = false
+              let v5absent = v3only
               // the pictures of the turn go up once, before v5 is asked. One
               // that doesn't leaves the model told it can't see them
               let v5ids = null
@@ -6752,8 +6833,11 @@ const makePlugin = (site) => async ({ client }) => {
                 // generate (v5bridge.mjs) answers
                 const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
                 const v5able = site.id === "trae-cn" && !v5absent
+                // the Max window: a -max variant, or a base entry the list
+                // widens to the Max window (WIDENED)
+                const v5Max = !!max || (WIDENED[site.id]?.has(String(base).toLowerCase()) ?? false)
                 if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
-                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, sent, host) }) : null
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, sent, host), conv: session, max: v5Max }) : null
                 if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 // an ask that never became an answer throws, as one that never
                 // reached Trae always has: the turn is not told a model failed
@@ -6764,6 +6848,11 @@ const makePlugin = (site) => async ({ client }) => {
                   body: JSON.stringify(sent),
                   signal: ac.signal,
                 }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                const v5Parts = (body, v5, asked = req) => {
+                  const tools = Array.isArray(req.tools) ? req.tools : []
+                  const text = new V5Text({ tools, tool_choice: asked?.tool_choice })
+                  return parts(v5Events(body, { dev, site, v5, req: asked, tools, text, signal: ac.signal, log: v5say }), tools, text)
+                }
                 let v5on = !!v5
                 let ask = v5
                   ? await askTrae(v5.url, {
@@ -6771,8 +6860,21 @@ const makePlugin = (site) => async ({ client }) => {
                       headers: v5.headers,
                       body: v5.body,
                       signal: ac.signal,
-                    }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
+                    }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, v5) })
                   : await askV3()
+                // a continuation the server no longer takes (its context or
+                // history expired, or was dropped): ask again with the whole
+                // transcript
+                if (v5 && v5.cont && v5.fresh && !ask.res.ok) {
+                  ask.res.body?.cancel?.().catch(() => {})
+                  const whole5 = { ...v5, cont: null, fresh: null, reset: true, obj: v5.fresh.obj ?? v5.obj }
+                  ask = await askTrae(v5.url, {
+                    method: "POST",
+                    headers: v5.fresh.headers,
+                    body: v5.fresh.body,
+                    signal: ac.signal,
+                  }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, whole5) })
+                }
                 // a host without the v5 endpoint (a service that predates it,
                 // the tests' fake) answers 404: its v3 chat still answers
                 if (v5 && ask.res.status === 404) {
@@ -6859,6 +6961,7 @@ const makePlugin = (site) => async ({ client }) => {
                 if (dev !== a) shaped.add(who)
                 fnOf.set(who, fn)
                 refusals.delete(who)
+                if (fell && onConsole(host)) seatVia.set(viaKey, { via: fell, at: Date.now() })
                 const cut = enterpriseModel(entry) ? TRAE_CUT : 0
                 const answer = done ? held : chain(held, it)
                 const got = traeDebug() ? debugEnd(rid, answer, sent.max_tokens || 0, cut) : answer
@@ -6881,7 +6984,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
-                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, body, host) }) : null
+                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
@@ -6920,7 +7023,7 @@ const makePlugin = (site) => async ({ client }) => {
                     return null
                   }
                   const p = v5more
-                    ? parts(v5Events(r.body, { dev, site, v5: v5again, req: again, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : [])
+                    ? v5Parts(r.body, v5again, again)
                     : parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }
@@ -6946,7 +7049,25 @@ const makePlugin = (site) => async ({ client }) => {
                 return out
                 }
               }
+              // the console's v5 refused this preset for every function: the
+              // billing host may still answer it
+              if (!refused && !v5billing && !v5absent && why && String(why.code) === "5900000" && onConsole(host) && !enterpriseModel(entry)) {
+                v5billing = true
+                fell = "billing"
+                continue
+              }
+              // v5 turned the seat's token away, on the console or on the
+              // billing host: the console's llm_utils_chat may still take it
+              if (!refused && !v5absent && why && last.status === 401 && onConsole(host)) {
+                v3only = true
+                fell = "v3"
+                continue
+              }
+              // where it was answered before didn't answer now: the console's
+              // v5 is asked first again next time
+              seatVia.delete(viaKey)
               if (!refused) break
+              v3only = false
               consoleRefused.add(who)
               a = { ...a, consoleChat: false }
               await save(toAuth(a, site))
@@ -6962,7 +7083,12 @@ const makePlugin = (site) => async ({ client }) => {
                 return out
               }
             }
-            if (why?.plan != null && last.status !== 401) {
+            if (why && last.status === 401 && await seatSignedIn(a)) {
+              // a 403, not a 401: the seat's sign-in is good, so it isn't
+              // marked for a new one, and a gateway asks its next account
+              last = errorResponse(403, `${site.realm} refuses this enterprise account's chats: ${why.message || statusLine(why.status)} (code ${why.code || why.status}); its sign-in still works, as its usage is read, so signing in again doesn't help; ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`, "renewed")
+            }
+            else if (why?.plan != null && last.status !== 401) {
               // the model this plan doesn't have: kept out of this account's
               // list from now on, and the answer says which plans have it
               // and which models this one does

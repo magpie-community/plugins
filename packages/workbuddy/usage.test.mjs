@@ -73,7 +73,7 @@ test("a free WorkBuddy AI account, at its own site and domain", async () => {
   // WorkBuddy AI's desktop asks its credit reads in English (plugins#2732)
   // with the WorkBuddy/<app> it asks every credit read with
   expect(calls[0].headers.get("accept-language")).toBe("en")
-  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.12.5")
+  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.13.4")
   expect(calls[0].headers.get("x-domain")).toBe("www.codebuddy.ai")
 })
 
@@ -1002,6 +1002,50 @@ test("a WorkBuddy AI card carries the free model's window from the ledger", asyn
     // the China build's sum is no card: only WorkBuddy's refusal is one
     // (CN_WINDOWS, Dazzle_sys on X)
     expect(cn.windows.map((w) => w.name)).toEqual(["Credits"])
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
+// issenn on Discord: with no window open the card went away, and a routing
+// group that spends free quota first was told of no free tokens, so the
+// first requests of the day went to -sg, on the credits.
+test("a WorkBuddy AI window that has ended reads 0 until the next request opens one", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const row = (hours, providerAccount, model, provider = "workbuddy-ai") =>
+    JSON.stringify({ provider, providerAccount, model, t: new Date(Date.now() - hours * 3600_000).toISOString(), status: 200, in: 9_000_000, cache_read: 0, out: 0 })
+  const cards = async (who, plugin = WorkBuddyAIAuthPlugin, domain = "www.codebuddy.ai") =>
+    (await usageOf(plugin, { type: "oauth", access: `idle-${who}`, expires: later(), uid: `idle-${who}`, accountId: who, domain })).windows.slice(1)
+  try {
+    // two days' rows of another account's, so the read has a way back to go
+    writeFileSync(
+      ledger,
+      [
+        row(50, "busy@example.com", "deepseek-v4.1-flash"),
+        row(30, "gone@example.com", "deepseek-v4.1-flash"),
+        row(25, "me@example.com", "deepseek-v4.1-flash"),
+        row(20, "me@example.com", "deepseek-v4.1-flash-sg"),
+        row(20, "cn@example.com", "deepseek-v4.1-flash", "workbuddy"),
+        row(6, "me@example.com", "kimi-k3.2-flash"),
+        row(6, "kimi@example.com", "kimi-k3.2-flash"),
+      ].join("\n") + "\n",
+    )
+    serve({ "/billing/meter/get-user-resource-summary": () =>
+      ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "160", CycleUsedCapacity: "0" }] }) })
+    const mine = await cards("me@example.com")
+    expect(mine.map((w) => w.name)).toEqual(["deepseek-v4.1-flash tokens (est.)", "kimi-k3.2-flash tokens (est.)"])
+    for (const w of mine) expect(w).toMatchObject({ used: 0, amount: 0, aside: true })
+    // no end is made up: the next request opens the window
+    expect(mine.map((w) => w.resetsAt)).toEqual([undefined, undefined])
+    expect(mine.map((w) => w.span)).toEqual([86400, 18000])
+    // a model the account hasn't asked in the last day gets no card
+    expect((await cards("kimi@example.com")).map((w) => w.name)).toEqual(["kimi-k3.2-flash tokens (est.)"])
+    expect(await cards("gone@example.com")).toEqual([])
+    expect(await cards("never@example.com")).toEqual([])
+    // and the China build has none, as before
+    expect(await cards("cn@example.com", WorkBuddyAuthPlugin, "")).toEqual([])
   } finally {
     rmSync(ledger, { force: true })
   }

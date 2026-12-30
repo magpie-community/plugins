@@ -789,7 +789,17 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
       args = JSON.parse(c.arguments)
     } catch {}
     // arguments that aren't JSON go on as the model wrote them, as the chat's do
-    if (args && typeof args === "object" && !Array.isArray(args)) push(callId(), c.name, args)
+    const known = args && typeof args === "object" && !Array.isArray(args)
+    let name = c.name
+    if (known && name === "DeferExecuteTool" && !declared.has(name)) {
+      const p = args.params ?? args.arguments
+      name = String(args.toolName ?? args.tool_name ?? "").trim() || name
+      args = p && typeof p === "object" && !Array.isArray(p) ? p : {}
+    }
+    // a loop tool of Trae's the model wrote out instead of calling is no more
+    // the client's than one it called (#3103)
+    if (TRAE_OWN.has(name) && !declared.has(name)) continue
+    if (known) push(callId(), name, args)
     else out.push({ id: callId(), name: c.name, arguments: c.arguments })
   }
   // the client's own tool called by the bare name, in a turn that calls

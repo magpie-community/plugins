@@ -7,12 +7,15 @@
 // script, or an exe Bun compiles). Each probe runs in a bun process of its
 // own, with a HOME and a PATH that hold no agy — or, for the second test,
 // one that holds only the fake.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, test, setDefaultTimeout } from "bun:test"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { gzipSync } from "node:zlib"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 const unix = process.platform !== "win32"
 const VERSION = "1.5.30"

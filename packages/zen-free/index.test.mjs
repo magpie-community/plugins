@@ -236,6 +236,38 @@ test("a folder on a stranger's computer is not looked at on Windows", { skip: pr
   assert.match(environment(away), /Is directory a git repo: no/);
 });
 
+test("a .git that names a stranger's computer is not followed on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-git-")));
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const git = join(temp, "main", ".git");
+  mkdirSync(git, { recursive: true });
+  writeFileSync(join(git, "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  // a worktree each, by what names main's .git: a file of the folder's own
+  // (gitdir), the folder that file names (commondir), and one with both here
+  const worktree = (name, gitdir, commondir) => {
+    const own = join(git, "worktrees", name);
+    const app = join(temp, name);
+    mkdirSync(own, { recursive: true });
+    mkdirSync(app);
+    writeFileSync(join(app, ".git"), `gitdir: ${gitdir(own)}\n`);
+    writeFileSync(join(own, "commondir"), `${commondir}\n`);
+    return app;
+  };
+  const here = worktree("here", (own) => own, "../..");
+  const file = worktree("file", (own) => `//.${own}`, "../..");
+  const shared = worktree("shared", (own) => own, `//.${git}`);
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  const remote = sha1("git-remote:github.com/magpie/app");
+  for (const app of [here, file, shared]) assert.equal(projectID(app), remote);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(here), remote);
+  for (const app of [file, shared]) assert.equal(projectID(app), sha1(`directory:${app}`));
+});
+
 test("names the project as OpenCode does: the stated folder, or its repository's remote", (t) => {
   const root = mkdtempSync(join(tmpdir(), "zen-project-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

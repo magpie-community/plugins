@@ -287,7 +287,9 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     `usage.credits`): magpie's ledger reads the singular `credit`, as kiro
     reports it (yetone/magpie#4328), and its
     `extra_info.cache_read_token` fills `cached_tokens` when `token_usage`
-    named no cache read (0.2.58). A cache count the stream did name wins;
+    named no cache read (0.2.58). A record that counts 0 read leaves the
+    cache unknown: since 12-28 Trae CN settles every turn with 0 while it
+    charges the cache price (#3102, 0.2.109). A cache count the stream did name wins;
     a refused or failed lookup leaves the answer unchanged. The host is
     `TRAE_USAGE_API_HOST` when set, else the realm's own — and Trae CN is the
     one realm that has one: Trae Global's commercial host is not known
@@ -769,6 +771,16 @@ form: v5 refuses a tool called by its bare name without a `tool_call_delta`
 history, finish `tool_calls`), which reached the agent as a stop with no tool
 call. A round refused that way, or a `tool_calls` finish with no call parsed,
 is asked again on the same context with that reminder, at most twice (0.2.100).
+A model can also write those two calls in its text, as `<tool_call>`, `<invoke>`
+or DeepSeek's blocks or as the prompt shows them (`1. ToolSearch({…})`). They
+are read as the calls they are: a written `ToolSearch` is answered on the same
+context like a native one and a written `DeferExecuteTool` is unwrapped, unless
+the request declares a tool of that name. Before, the client was handed a
+`ToolSearch` it doesn't have (#3103, 0.2.108). A model that writes only the
+search three times ends as an error. In a code block or inside a sentence the
+prompt's form stays text. The v3 agent task unwraps a written
+`DeferExecuteTool` too, and drops a written call to another of Trae's own loop
+tools, as it does a native one.
 v5 routes by the agent the request is asked as (`solo_agent`, `chat_v3`,
 `solo_work_lite`, …): a model the request's function refuses with `500 5900000`
 is asked as the next function that lists it, `solo_agent` first. A host that
@@ -787,6 +799,13 @@ The tools a request offers are the ones it declares, only the named one when
 `tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
 a name that isn't declared goes back to the agent under that name, never as
 a tool with a similar one. `max_tokens` isn't sent on v5.
+
+A `tool_call_delta` piece can also be its own JSON object whose arrays are
+index-aligned diffs (`{}` placeholders for items already sent before the one
+still being written, string fragments for that one). `mergeV5Value` merges
+arrays by index rather than replacing them, so an `AskUserQuestion` call keeps
+every question and option (whole, not left with `{}` placeholders) and a
+multi-name `ToolSearch` keeps every name in `tool_names` (#3075, 0.2.105).
 
 Pictures go up to Trae's store as the agent task's do (above), once a turn,
 and the message names them by id. When one can't go up, none is sent and the
@@ -816,6 +835,47 @@ cache read and credits are — v5's `token_usage` answers
 `cache_read_input_tokens` 0 while Trae bills the turn at its cache price — so
 the hit rate and the credits a v5 turn reports come from the record, as
 v3's do (0.2.99).
+
+A model the plugin's list gives the Max window — a `-max` variant, or a base
+entry measured serving it (`WIDENED`) — is asked in it: the agent's
+`mode_type` 2, and `after_compaction: true` so v5 doesn't compact a
+conversation it has no history for; its flattened prompt may then use up to
+520k estimated tokens instead of 180k (at 0.4 a character that stays under
+v5's 1,500,000-character single-message cap, `4044`). Measured on
+deepseek-v4.1-flash-1214-max: 473,682 prompt tokens answered in one request,
+and 291,020 for a 1.5M-character prompt earlier.
+
+A conversation's v5 context is kept between turns: the bridge remembers the
+stream's `context_id` and `history_id_list` per conversation (in memory, 30
+minutes, the 64 most recent; keyed by account, conversation, model, function
+and Max flag) and asks the next turn as a continuation — the trailing tool
+results as `tool_results`, or the new user message as `user_message` —
+instead of flattening the whole transcript again. A continuation is taken
+only when the transcript still matches what the context was built from (a
+digest of the system/developer messages, the turns already sent and the
+declared tools), when the turn in between is the reply the model gave (its
+text and tool calls), when every tool result answers a call of that reply
+and every call has its result, and when what is new carries no picture;
+otherwise the turn starts fresh. The context stays on Trae's side and grows past one request's
+budget: 220k -> 437k -> 655k -> 872k prompt tokens were answered in a row on
+one conversation. ~1.09M ends `compaction_required`: the stored context is
+dropped and the turn answers `400` (`V5_COMPACTION_REQUIRED`), so the client
+compacts instead of being handed a quietly truncated transcript. A
+continuation the server no longer knows (an error before any output, or a
+non-2xx) is asked again with the whole transcript; a turn that starts fresh
+starts the conversation's state over, so no old history ids are carried on.
+A `history` entry with `replaces_history_ids` drops those ids from the list.
+
+A turn the client cancels mid-stream (the request's signal aborts before
+the turn completed) sends `POST /api/agent/v5/stop` with the stream's
+`context_id` and `action: "cancel"`, so v5 doesn't keep generating (and
+billing) the run on its side.
+
+With tools declared, the reasoning of a ToolSearch round is held back and
+dropped when the round only searched (as the agent task's `visible()` does);
+a round that answers or makes the client's call sends its reasoning, and a
+long or slow stream (4096 characters, 2 s) goes out at once. Events carrying
+`parent_agent_run_id` are another run's and are skipped.
 
 ### When an ask doesn't become an answer
 
@@ -922,7 +982,10 @@ The account is marked for a new sign-in in these cases:
 
 - the refresh token is turned away;
 - a request is answered 401, or with a code that means the sign-in lapsed:
-  1001 for both realms, and 20101 for Trae Global.
+  1001 for both realms, and 20101 for Trae Global. An enterprise seat of
+  Trae CN is not marked when its console still reads the seat's allowance
+  with the same token: Trae then refuses the chats, not the sign-in
+  (plugins#3086).
 
 Trae signs other clients out of an account when its token is renewed. The
 IDE may therefore ask you to sign in again after magpie renews.
@@ -932,6 +995,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | Trae's answer | What the agent gets |
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
+| 401 / code 1001 from v5 for an enterprise seat of Trae CN (0.2.104, plugins#3086) | the same request asked once on the console's `llm_utils_chat`; when that answers, the seat's requests for that model go there first for an hour. When it is turned away too and the console still reads the seat's allowance, a 403 saying Trae refuses the account's chats and that signing in again doesn't help; the account is not marked |
 | code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
 | Trae CN's 4008 once the account's credits page, read the same Beijing day, has no pack with credits left (0.2.82, plugins#2765) | 429 with Trae's words, `(code 4008)` and `resets_at` in the error: the next 00:00 Beijing time, when the day's check-in can give credits again. magpie rests the account until then instead of asking it every 15 minutes, and asks it again sooner when a reading finds credits (a check-in, a pack bought) |
 | Trae CN's 4011 from `llm_utils_chat` while the agent task refused the same request with a code of its own (0.2.85) | the task's words and code, as a 502 or Trae's status, saying it was asked of the agent task and that `llm_utils_chat` answers the account 4011 |
@@ -1009,13 +1073,20 @@ as its console's with no new sign-in (plugins#1516):
   `total_cost_currency` summed — the console gives no total of its own. A
   `paygo_currency_quota` below that sentinel is a second allowance (the
   core page's `PayAsYouGoTotal` stays 0 and is not the limit); what was
-  spent of it is `PayAsYouGoUsed`. The console answers an empty body with
+  spent of it is `PayAsYouGoUsed`. A pool left at the sentinel is no
+  allowance, but a real `PayAsYouGoUsed` beside it is a spend of real money
+  all the same — measured 12-29 on a tenant whose seat sat still while its
+  requests burned ¥268.36 of pay-as-you-go — and since 0.2.111 it is a row
+  of its own. The console answers an empty body with
   the current period's spend, which is what the pool resets on; a real
   account's sum matches its usage page. Only the account's own seat is
   counted: an administrator's answer carries every seat in the tenant.
-- **What it shows:** a Seat Usage window, `¥used / ¥total` and the share,
-  resetting when the console says the period does, then a Pay-as-you-go
-  window when that quota is a real one, then a Credits window of the
+- **What it shows:** a Seat Usage window, `¥used / ¥total` and the
+  share, resetting when the console says the period does, then a
+  Pay-as-you-go window — the allowance and its share when
+  that quota is a real one, the
+  spend alone when the pool is the sentinel and is being spent — then a
+  Credits window of the
   consumer page's allowance, marked `aside`. A spend page that fails
   leaves the seat row saying `? / ¥total` rather than reading as nothing
   spent; a pay-as-you-go figure the core page does not give says
@@ -1054,7 +1125,8 @@ deployment's own enterprise console, which bills in dollars:
   `total_cost_currency` summed.
 - **What it shows:** one Seat Usage window, `$used / $total` and the share,
   resetting when the console says the period does, and a Pay-as-you-go
-  window when that quota is a real one, as on Trae CN. The international
+  window when that quota is a real one or is being spent under the
+  sentinel, as on Trae CN. The international
   realm has no consumer credits page, so there is no credits row.
 - **Which accounts:** the sign-in named `console.enterprise.trae.ai` as the
   account's host. Any other account is read as before.

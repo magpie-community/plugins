@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -16,6 +16,9 @@ import { isAllowedImagePermission, isImageUnavailableReply, pickAspectRatio, pic
 import { newSubagentIds, pickConfigDriver, pickLegacyDriver } from "./oneshot-acp.mjs"
 import { windowsTreeKill } from "./platform.mjs"
 import { TOOL_GATE_PATH } from "./default-agent.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 function runGate(args, payload) {
   const res = spawnSync(process.execPath, [TOOL_GATE_PATH, ...args], {

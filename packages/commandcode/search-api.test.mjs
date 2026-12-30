@@ -4,7 +4,7 @@
 // gives magpie that service as a web search API (its search hook, signed
 // in as the provider's account), asked as the CLI asks it: POST
 // /v1/web-search, {query, numResults}, with the CLI's headers
-// (command-code 1.96.1, createWebSearchTool).
+// (command-code 1.100.3, createWebSearchTool).
 import { afterEach, expect, test } from "bun:test"
 import { CommandCodePlugin, _internal } from "./index.mjs"
 

@@ -75,7 +75,11 @@ export function googleCookies(list) {
   return out
 }
 
-async function connectReady(endpoint, timeout = 5000) {
+async function connectReady(endpoint) {
+  // A socket-activated Chromium can take longer to start than one CDP attempt.
+  // Keep the short per-attempt timeout for browsers that are already running.
+  const ms = Number(process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS)
+  const timeout = Number.isInteger(ms) && ms >= 500 && ms <= 60_000 ? ms : 5000
   const deadline = Date.now() + timeout
   for (;;) {
     try {
@@ -88,8 +92,8 @@ async function connectReady(endpoint, timeout = 5000) {
 }
 
 // Per-account isolated BrowserContext and target-scoped tracking via browser-runtime's openIsolatedTab().
-async function connectCdpSession(endpoint, url, { browserContextId = "", createContext = false, timeout = 5000 } = {}) {
-  const conn = await connectReady(endpoint, timeout)
+async function connectCdpSession(endpoint, url, { browserContextId = "", createContext = false } = {}) {
+  const conn = await connectReady(endpoint)
   let tab
   try {
     tab = await openIsolatedTab(conn, { url, createContext, browserContextId })

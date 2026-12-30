@@ -62,6 +62,7 @@ function fakeContext() {
     },
     model: { reload: async () => void reloads.model++ },
     aisdk: { hook: async (name, fn, filter) => hooks.push({ name, fn, filter }) },
+    session: { hook: async (name, fn, filter) => hooks.push({ name, fn, filter }) },
     storage: { get: async (k) => storage.get(k), set: async (k, v) => void storage.set(k, v) },
     event: {
       async *subscribe() {
@@ -446,5 +447,35 @@ test("an account whose list was never read gets the bundled list when its read f
   f.emit({ type: "credential.switched", data: { integrationID: "ws", credentialID: "cred_c" } })
   await until(() => f.reloads.model === 2)
   expect(f.providers()[0].models.map((m) => m.name)).toEqual(["M1", "M2", "M3"])
+  stop()
+})
+
+test("chat.headers go in before the SDK is called, where the plugin's own fetch gets them", async () => {
+  const { setup } = await import(join(packages, "cursor", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx)
+  // 2.x's http.request hook runs below the plugin's fetch, which never
+  // calls it
+  expect(f.hooks.some((h) => h.name === "http.request")).toBe(false)
+  const hook = f.hooks.find((h) => h.name === "model.request" && h.filter?.providerID === "cursor")
+  expect(hook).toBeDefined()
+  const evt = { sessionID: "ses_abc123", agent: "build", kind: "primary", model: { id: "auto-smart-intelligence", providerID: "cursor" }, headers: { "User-Agent": "opencode" } }
+  await hook.fn(evt)
+  expect(evt.headers).toEqual({ "User-Agent": "opencode", "x-magpie-cursor-session": "ses_abc123" })
+  stop()
+})
+
+test("a chat.headers name replaces the same header in another case", async () => {
+  const { setup } = await import(join(packages, "bailucode", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx)
+  const hook = f.hooks.find((h) => h.name === "model.request")
+  expect(hook).toBeDefined()
+  const evt = { sessionID: "ses_abc123", agent: "build", kind: "primary", model: { id: "m", providerID: hook.filter.providerID }, headers: { "User-Agent": "opencode", "x-opencode-client": "cli" } }
+  await hook.fn(evt)
+  const names = Object.keys(evt.headers).filter((k) => k.toLowerCase() === "user-agent")
+  expect(names).toEqual(["user-agent"])
+  expect(evt.headers["user-agent"]).toStartWith("magpie-bailucode/")
+  expect(evt.headers["x-opencode-client"]).toBe("cli")
   stop()
 })

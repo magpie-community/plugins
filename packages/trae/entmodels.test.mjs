@@ -391,7 +391,8 @@ test("a reply Trae cut at 2000 is asked on and goes out whole, in a body and in 
     expect(got.calls).toEqual([])
     expect(got.asks).toBe(3)
     expect(got.usage.completion_tokens).toBe(4900)
-    expect(got.usage.prompt_tokens).toBe(255)
+    // the prompt every round re-read is reported once, not summed
+    expect(got.usage.prompt_tokens).toBe(80)
     // each next ask: the same session and model, the text so far as the
     // assistant's turn, GO_ON after it, and what is left of the limit
     expect(asks[1].session_id).toBe(asks[0].session_id)
@@ -542,12 +543,47 @@ test("an enterprise model's stream is sent a keepalive while the next ask of a c
   }
 })
 
-test("addUsage counts both asks", () => {
+// continued asks re-read the same prompt: the prompt and the cache read are
+// the first ask's (top-level cache_read_input_tokens or prompt_tokens_details,
+// never counted twice), while only completion tokens add up — a later ask's
+// cache read belongs to its larger prompt, and putting it beside the first
+// prompt can read as cache >= prompt and halve the cache rate.
+test("addUsage keeps the first prompt and its cache, and counts both asks' completion", () => {
   const a = { prompt_tokens: 80, completion_tokens: 2000, total_tokens: 2080, prompt_tokens_details: { cached_tokens: 10 } }
   const b = { prompt_tokens: 90, completion_tokens: 5, total_tokens: 95, magpie_cache_unknown: true }
-  expect(_internal.addUsage(a, b)).toEqual({ prompt_tokens: 170, completion_tokens: 2005, total_tokens: 2175, prompt_tokens_details: { cached_tokens: 10 }, magpie_cache_unknown: true })
+  expect(_internal.addUsage(a, b)).toEqual({ prompt_tokens: 80, completion_tokens: 2005, total_tokens: 2085, prompt_tokens_details: { cached_tokens: 10 } })
   expect(_internal.addUsage(null, b)).toBe(b)
   expect(_internal.addUsage(a, null)).toBe(a)
+  const top = { prompt_tokens: 100, completion_tokens: 2000, total_tokens: 2100, cache_read_input_tokens: 96, completion_tokens_details: { reasoning_tokens: 1800 } }
+  const top2 = { prompt_tokens: 110, completion_tokens: 500, total_tokens: 610, cache_read_input_tokens: 104, completion_tokens_details: { reasoning_tokens: 200 } }
+  expect(_internal.addUsage(top, top2)).toEqual({ prompt_tokens: 100, completion_tokens: 2500, total_tokens: 2600, cache_read_input_tokens: 96, completion_tokens_details: { reasoning_tokens: 2000 } })
+  const mixed = _internal.addUsage(top2, a)
+  expect(mixed).toEqual({ prompt_tokens: 110, completion_tokens: 2500, total_tokens: 2610, cache_read_input_tokens: 104, completion_tokens_details: { reasoning_tokens: 200 } })
+  const unknown = _internal.addUsage(b, { prompt_tokens: 95, completion_tokens: 3000, total_tokens: 3095, magpie_cache_unknown: true })
+  expect(unknown).toMatchObject({ prompt_tokens: 90, completion_tokens: 3005, magpie_cache_unknown: true })
+  const firstUnknown = _internal.addUsage(b, top2)
+  expect(firstUnknown).toEqual({ prompt_tokens: 90, completion_tokens: 505, total_tokens: 595, completion_tokens_details: { reasoning_tokens: 200 }, magpie_cache_unknown: true })
+})
+
+test("a reply carried past the cut reports its prompt once and its cache read once, in a body and in a stream", async () => {
+  const usageRound = (text, prompt, completion, finish, details) => sse([
+    ["output", { response: text }],
+    ["done", { finish_reason: finish, usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion, ...details } }],
+  ])
+  const { ask } = await carried((n) => n === 1
+    ? usageRound(part(1, 40), 65000, 2000, "length", { prompt_tokens_details: { cached_tokens: 64000 }, completion_tokens_details: { reasoning_tokens: 500 } })
+    : usageRound(part(41, 50), 67000, 300, "stop", { cache_read_input_tokens: 64500, completion_tokens_details: { reasoning_tokens: 50 } }))
+  for (const stream of [false, true]) {
+    const got = await ask({ stream })
+    expect(got).toMatchObject({ finish: "stop", text: part(1, 50), asks: 2 })
+    expect(got.usage.prompt_tokens).toBe(65000)
+    expect(got.usage.completion_tokens).toBe(2300)
+    expect(got.usage.total_tokens).toBe(67300)
+    expect(got.usage.completion_tokens_details).toEqual({ reasoning_tokens: 550 })
+    expect(got.usage.prompt_tokens_details).toEqual({ cached_tokens: 64000 })
+    expect(got.usage.cache_read_input_tokens).toBeUndefined()
+    expect(got.usage.magpie_cache_unknown).toBeUndefined()
+  }
 })
 
 // the reporter's 0.2.50 report (plugins#1366): after text was written, a

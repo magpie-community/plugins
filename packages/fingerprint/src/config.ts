@@ -2,8 +2,11 @@ import { magpie } from '../package.json';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 export const DEFAULT_PORT = magpie.page.service.port;
+const MIB = 1024 * 1024;
 export interface Options {
   autoCheckBank?: boolean;
+  /** Raw reply bytes one sample may take, streamed reasoning included. */
+  maxSampleBytes?: number;
   port?: number;
   gateway?: string;
   apiKey?: string;
@@ -35,11 +38,17 @@ export function options(
     );
   if (input.autoCheckBank !== undefined && typeof input.autoCheckBank !== 'boolean')
     throw new Error('autoCheckBank must be true or false.');
+  const maxSampleBytes =
+    input.maxSampleBytes ??
+    Number(process.env.MAGPIE_FINGERPRINT_MAX_SAMPLE_BYTES || magpie.options.maxSampleBytes);
+  if (!Number.isInteger(maxSampleBytes) || maxSampleBytes < MIB || maxSampleBytes > 1024 * MIB)
+    throw new Error('maxSampleBytes must be 1048576 (1 MiB) to 1073741824 (1 GiB).');
   const port = input.port ?? Number(process.env.MAGPIE_FINGERPRINT_PORT || DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid service port.');
   return {
     port,
     autoCheckBank: input.autoCheckBank ?? magpie.options.autoCheckBank,
+    maxSampleBytes,
     gateway,
     apiKey: input.apiKey || process.env.MAGPIE_FINGERPRINT_API_KEY || '',
     dataDir:

@@ -45,7 +45,11 @@ The package exports `WorkBuddyAuthPlugin` (`workbuddy`) and
   renewed with WorkBuddy before it is added, as a browser sign-in is, so
   the app or tool the file came from is signed out of that account. An
   encrypted file (WorkBuddy 5.6 and later) and the other build's sign-in
-  are refused with why.
+  are refused with why. When a file contains a provider map keyed by
+  `workbuddy` and `workbuddy-ai`, import reads only the selected build's
+  entries, including numbered copies such as `workbuddy-1`. A sign-in that
+  names its own domain goes by that instead, and one of the other build is
+  refused before renewal.
 
 A browser sign-in is kept as an OpenCode `oauth` auth: the access and
 refresh tokens, their expiry, the user id and the domain; desktop's as a
@@ -132,6 +136,15 @@ and chats go there. Tencent's own iOA host
 WorkBuddy's `product.ioa.json`. Before 0.2.32 every account was sent to
 the build's own endpoint. A self-hosted enterprise's host isn't known to
 the plugin and isn't routed.
+
+Such an enterprise's account signs in with **WorkBuddy enterprise account
+(browser)**, which asks for the enterprise's address
+(`acme.sso.copilot.tencent.com`) and then signs in there; the usual browser
+sign-in goes to WorkBuddy's public site, which has no place to name it. The
+account is named by its `displayName`, as WorkBuddy's client names one,
+since the nickname may be a login name such as `admin`. Its credits are
+read from `/billing/meter/get-enterprise-user-usage` where the enterprise
+answers 404 to the personal summary.
 
 An enterprise's own models (`custom:<name>|<name>`) are listed after the
 plan's, as WorkBuddy's own client lists them, with their context, output,
@@ -302,9 +315,9 @@ Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
   `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0` on the China build and
-  `WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0` on WorkBuddy AI, each
+  `WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0` on WorkBuddy AI, each
   build's current app (the China build's 5.13.2 from its update feed on
-  2026-12-20, the AI build's from its 5.12.5 installers on 2026-12-19);
+  2026-12-20, the AI build's from its 5.13.4 installers on 2026-12-29);
   `X-IDE-Version` is the app's version. A User-Agent not starting
   `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
   requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
@@ -369,7 +382,7 @@ for a step that ends it. They carry the chat's ids, model, token counts and
 finish reason, and the client's common fields: the account's id and name,
 WorkBuddy's version, the desktop the CLI runs in (`extName:
 "workbuddy-desktop"`, `extVersion` the app's version), its build's
-`commit` and `releaseDate` (5.12.5's product.json, for this computer's
+`commit` and `releaseDate` (5.13.4's product.json, for this computer's
 platform), this computer's OS, CPU and memory, and a machine id that is a
 hash of the host's and user's names. Only the user's own chats
 are reported, never a message of the plugin's own; a reply cut off, a
@@ -739,6 +752,12 @@ What is measured, and what is easy to read wrongly:
 - **The window is fixed, not sliding.** It runs 24 hours (kimi's 5, below) from the first
   request answered after the previous window ended, not from the reset
   instant; a gap between the two means the new window starts later.
+- **An ended window reads 0.** Until the next request opens a new one, the
+  card stays with nothing spent and no reset, for an account that asked the
+  model in the last day. magpie's *Free quota by expiry* then still knows of
+  the free tokens and spends them before the credits. Before 0.2.93 the card
+  went away until a request opened a window. After a day without a request it
+  still does.
 - **`deepseek-v4.1-flash-sg` shares the window.** It is the paid id of the
   same model (`ModelRateLimitCap` in the product config), not a second
   allowance — switching to it continues the same window, at `x0.03`.
@@ -938,8 +957,8 @@ Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
 (2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
 and the plugin does too (#2538). From 5.12.0 its desktop sends both
 check-in calls with its Electron app's own user agent (`Mozilla/5.0 (…)
-AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5
-workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3
+AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.13.4
+workbuddy-ai/5.13.4 Chrome/138.0.7204.251 Electron/37.10.3
 Safari/537.36`, the Mac's or Windows' platform text), and its credit reads
 (the summary and the paid and free package lists) with `Accept-Language:
 en`; the plugin does the same on WorkBuddy AI (#2732). Its desktop's

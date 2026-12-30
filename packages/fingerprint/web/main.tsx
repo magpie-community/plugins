@@ -26,6 +26,7 @@ import { parseRequestHeaders } from '../src/request-headers';
 import { headerPresets, presetHeaderText } from '../src/header-presets';
 import { embedded, subscribeTheme } from './magpie';
 import { AppMenu } from './AppMenu';
+import { errorText, shortfallText } from './errors';
 import { localeFor, type Locale } from './locale';
 import './vendor/magpie-ui.css';
 import './style.css';
@@ -123,7 +124,7 @@ const zh: Text = {
   strict: '完整样本',
   targetParallel: '模型并行',
   sampleParallel: '样本并行',
-  deadline: '超时（秒）',
+  deadline: '每模型超时（秒）',
   estimated: '预计请求',
   live: '实时进度',
   results: '检测结果',
@@ -159,7 +160,7 @@ const zhHant: Text = {
   strict: '完整樣本',
   targetParallel: '模型並行',
   sampleParallel: '樣本並行',
-  deadline: '逾時（秒）',
+  deadline: '每模型逾時（秒）',
   estimated: '預計請求',
   live: '即時進度',
   results: '檢測結果',
@@ -195,7 +196,7 @@ const en: Text = {
   strict: 'Complete samples',
   targetParallel: 'Model parallelism',
   sampleParallel: 'Sample parallelism',
-  deadline: 'Deadline (sec)',
+  deadline: 'Deadline per model (sec)',
   estimated: 'Estimated requests',
   live: 'Live progress',
   results: 'Results',
@@ -233,6 +234,8 @@ const stateLabel = (t: Text, state: string) =>
           : '序列不符合检测假设',
     complete: t.locale === 'en' ? 'Complete' : t.locale === 'zh-Hant' ? '完成' : '完成',
     truncated: t.locale === 'en' ? 'Truncated' : t.locale === 'zh-Hant' ? '已截斷' : '已截断',
+    over_limit: t.locale === 'en' ? 'Over limit' : '超出上限',
+    deadline: t.locale === 'en' ? 'Out of time' : t.locale === 'zh-Hant' ? '已逾時' : '已超时',
     waiting: t.locale === 'en' ? 'Waiting' : t.locale === 'zh-Hant' ? '等待回應' : '等待响应',
     streaming: t.locale === 'en' ? 'Streaming' : t.locale === 'zh-Hant' ? '接收中' : '接收中',
   })[state] || state;
@@ -688,7 +691,7 @@ function App() {
         {error && (
           <div className="notice error" role="alert">
             <WarningCircle size={18} />
-            <span>{error}</span>
+            <span>{errorText(t.locale, error)}</span>
             <button onClick={load} aria-label={localize(t, '重新连接', '重新連線', 'Reconnect')}>
               <ArrowClockwise size={16} />
             </button>
@@ -762,7 +765,11 @@ function App() {
                   </span>
                 )}
                 {!checkingBank && boot.bankUpdate?.state === 'failed' && (
-                  <span className="bank-error" role="status" title={boot.bankUpdate.error}>
+                  <span
+                    className="bank-error"
+                    role="status"
+                    title={errorText(t.locale, boot.bankUpdate.error || '')}
+                  >
                     {localize(
                       t,
                       boot.bank
@@ -1018,7 +1025,7 @@ function App() {
                     </p>
                     {headerConfig.error && (
                       <p className="muted-line" id="request-headers-error" role="alert">
-                        {headerConfig.error}
+                        {errorText(t.locale, headerConfig.error)}
                       </p>
                     )}
                     <label>
@@ -1237,7 +1244,7 @@ function JobView({
       )}
       {job.error && (
         <div className="notice error" role="alert">
-          {job.error}
+          {errorText(t.locale, job.error)}
         </div>
       )}
       <details className="challenge-details">
@@ -1263,6 +1270,7 @@ function JobView({
           key={r.id}
           r={r}
           demo={job.demo}
+          strict={job.config.strict}
           t={t}
           expanded={expanded === r.id}
           toggle={() => setExpanded(expanded === r.id ? null : r.id)}
@@ -1321,12 +1329,14 @@ function JobView({
 function ResultRow({
   r,
   demo,
+  strict,
   t,
   expanded,
   toggle,
 }: {
   r: TargetResult;
   demo?: boolean;
+  strict: boolean;
   t: Text;
   expanded: boolean;
   toggle: () => void;
@@ -1335,6 +1345,7 @@ function ResultRow({
   const analysis = r.analysis;
   const candidates = analysis?.results || [];
   const decision = analysis?.decision;
+  const shortfall = terminal(r.state) ? shortfallText(t.locale, r.samples) : '';
   return (
     <div className={`result-card ${r.state}`}>
       <button
@@ -1357,6 +1368,7 @@ function ResultRow({
           <small>
             {r.target.account ? `${r.target.accountName || r.target.account} · ` : ''}
             {r.api} · {stateLabel(t, r.state)}
+            {shortfall && ` · ${shortfall}`}
           </small>
         </span>
         <span className="result-label">
@@ -1422,7 +1434,21 @@ function ResultRow({
               )}
             </p>
           )}
-          {r.error && <p className="notice error">{r.error}</p>}
+          {r.error && <p className="notice error">{errorText(t.locale, r.error)}</p>}
+          {strict &&
+            !analysis &&
+            r.state === 'failed' &&
+            !r.provenance.some((item) => item.mismatch) &&
+            r.samples.some((sample) => ['complete', 'truncated'].includes(sample.state)) && (
+              <p className="evidence-note">
+                {localize(
+                  t,
+                  '关闭「要求 3 条样本均完整」后重新检测，未全部完成时也会用可用样本评分。',
+                  '關閉「要求 3 條樣本均完整」後重新檢測，未全部完成時也會用可用樣本評分。',
+                  'Turn off “Require all three samples” and run again to score the samples that can be used.',
+                )}
+              </p>
+            )}
           <div className="sample-grid">
             {r.samples.map((sample, i) => (
               <div className="sample-tile" key={i}>
@@ -1430,7 +1456,9 @@ function ResultRow({
                   <b>
                     {localize(t, '采样', '取樣', 'Sample')} {i + 1}
                   </b>
-                  <span className={`status ${sample.state}`}>{stateLabel(t, sample.state)}</span>
+                  <span className={`status ${sample.state}`}>
+                    {stateLabel(t, sample.failure || sample.state)}
+                  </span>
                 </header>
                 <strong>
                   {sample.count}
@@ -1443,7 +1471,7 @@ function ResultRow({
                 {r.provenance[i]?.mismatch && (
                   <em>{localize(t, '实际路由已变化', '實際路由已變更', 'Route changed')}</em>
                 )}
-                {sample.error && <small>{sample.error}</small>}
+                {sample.error && <small>{errorText(t.locale, sample.error)}</small>}
               </div>
             ))}
           </div>

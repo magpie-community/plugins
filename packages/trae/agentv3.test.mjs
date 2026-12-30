@@ -661,3 +661,18 @@ test("the agent task's multi-call turn waits for settlement and shares cached_to
   expect(body.usage.prompt_tokens_details.cached_tokens).toBe(814)
   expect(body.usage.magpie_cache_unknown).toBeUndefined()
 })
+
+test("a loop tool of Trae's written as text isn't the client's call; the tool a DeferExecuteTool names is", async () => {
+  const time = { type: "function", function: { name: "get_time", description: "", parameters: { type: "object", properties: {} } } }
+  const wrote = (name, args) => ["thought", { thought: `<tool_call>\n${JSON.stringify({ name, arguments: args })}\n</tool_call>\n` }]
+  const end = ["turn_completion", { task_completion: true, finish_reason: "stop" }]
+  const calls = (parts) => parts.filter((p) => p.call).map((p) => [p.call.name, p.call.arguments])
+  const search = wrote("ToolSearch", { tool_names: ["get_time"] })
+  expect(calls(await read([search, wrote("DeferExecuteTool", { toolName: "get_time", params: { zone: "UTC" } }), end, ["done", {}]], [time]))).toEqual([["get_time", '{"zone":"UTC"}']])
+  const alone = await read([search, end, ["done", {}]], [time])
+  expect(calls(alone)).toEqual([])
+  expect(alone.some((p) => p.error)).toBe(true)
+  // one the client declares is its own
+  const own = { type: "function", function: { name: "ToolSearch", description: "", parameters: { type: "object", properties: { query: { type: "string" } } } } }
+  expect(calls(await read([wrote("ToolSearch", { query: "time" }), end, ["done", {}]], [time, own]))).toEqual([["ToolSearch", '{"query":"time"}']])
+})

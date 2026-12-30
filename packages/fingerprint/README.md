@@ -75,6 +75,12 @@ to it fetches a fresh copy even if the version is unchanged. A run
 also checks for missing data or a snapshot last checked at least 24 hours ago.
 If an update fails, the last usable snapshot stays available.
 
+A sample may take 32 MiB of raw reply, streamed reasoning included. The
+`maxSampleBytes` option changes that (1 MiB to 1 GiB). The deadline is for each
+model from when it starts, so models waiting for their turn lose no time. With
+**Require all three samples** on, a model is scored only when all three samples are
+complete. Turn it off to score whatever can be used.
+
 The primary source is
 `https://lm.ikale.io/data/`; its fallback is
 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's

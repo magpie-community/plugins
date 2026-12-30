@@ -5,6 +5,8 @@
 // sanitizeInputSchema, so this module does not have to live inside that
 // function (the RE2 PR also edits the end of sanitizeInputSchema).
 
+import { hintJSON } from "./tool-schema.mjs"
+
 function appendSchemaHint(node, hint) {
   if (!hint) return
   if (typeof node.description === "string" && node.description.trim()) {
@@ -77,7 +79,7 @@ function itemsFromCombinators(node) {
   const unique = []
   const seen = new Set()
   for (const item of collected) {
-    const sig = JSON.stringify(item)
+    const sig = hintJSON(item)
     if (seen.has(sig)) continue
     seen.add(sig)
     unique.push(item)

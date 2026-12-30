@@ -133,8 +133,9 @@ channel: Antigravity's models over ACP. The differences:
   cancelled before the model answers it, up to the model's window
   (`AGY_BRIDGE_MAX_REPLAY_BYTES`); the model is told when older history had
   to be left out. When magpie's image-slim swaps an earlier image for its
-  placeholder (on Codex, a whole view_image output for one line of text), or
-  magpie leaves one out to fit a size or image limit, the session holds.
+  placeholder (on Codex, a whole view_image output for one line of text),
+  magpie leaves one out to fit a size or image limit, or Hermes swaps the image
+  in an older tool result for a line of text, the session holds.
   So does a client that cuts its earlier history down while a tool call is
   pending (folds steps into a summary of its own, takes older steps out, or
   clears old tool results): the calls agy still holds from the same model
@@ -698,6 +699,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_SHIM` | auto | On Windows agy reaches the bridge through an `nc.exe` this plugin builds; set to `cmd` to use `nc.cmd` and never build it, when an antivirus quarantines it as Netcat. One removed right after its build stops the build for 7 days by itself (noted in `%TEMP%\agy-bridge-ncheld`; delete it to try again at once) |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
+| `AGY_BRIDGE_MAX_PARKED` | 256 | Maximum number of session records kept for resuming. Each save keeps the newest records. Set a positive integer. Zero or an invalid value uses the default |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | How long after its last use a session the plugin opened is removed from agy's folder, `conversations/` and `brain/` (48 hours, at least twice the resume time; `0` turns it off; or `magpie plugin options agy-cli '{"history_ttl_ms":0}'`). Only sessions the plugin wrote down in `made-sessions.json` go: never your own agy conversations, a session in use or still resumable, or one written to since (0.1.220, #2024) |
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/agy-bridge/sessions.json` | Where resumable session records are kept |

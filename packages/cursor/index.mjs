@@ -493,9 +493,12 @@ function expiry(tok) {
 const SOON = 5 * 60 * 1000
 
 class AuthError extends Error {
-  constructor(msg) {
+  // ranOut: the token's own time is over and nothing here can renew it, so
+  // the account is signed out until it is signed in again (signInOf)
+  constructor(msg, { ranOut = false } = {}) {
     super(msg)
     this.status = 401
+    this.ranOut = ranOut
   }
 }
 
@@ -518,7 +521,7 @@ async function cliTokenNow() {
   // the built-in's words (provider.CursorToken)
   if (!tok) throw new AuthError("Cursor isn't signed in; sign in from magpie's Providers page or run `cursor-agent login`")
   const e = expiry(tok)
-  if (e && e <= Date.now()) throw new AuthError("Cursor's sign-in has run out; sign in again from magpie's Providers page or run `cursor-agent login`")
+  if (e && e <= Date.now()) throw new AuthError("Cursor's sign-in has run out; sign in again from magpie's Providers page or run `cursor-agent login`", { ranOut: true })
   return tok
 }
 
@@ -662,7 +665,7 @@ async function tokenOf(auth) {
   if (!auth.access) throw new AuthError("Cursor isn't signed in")
   // Cursor's sign-in has nothing to renew it with: cursor-agent itself
   // signs in again when it runs out (about two months)
-  if (exp && exp <= Date.now()) throw new AuthError("Cursor's sign-in has run out; sign in to Cursor again")
+  if (exp && exp <= Date.now()) throw new AuthError("Cursor's sign-in has run out; sign in to Cursor again", { ranOut: true })
   return auth.access
 }
 
@@ -930,7 +933,7 @@ async function editorTokenNow(auth) {
     if (t) return t
     if (!mine(got.tok))
       throw new AuthError(`the Cursor app on this machine is signed in to another account now; sign in to ${auth.accountId || "this account"} there, or sign in another way from magpie's Providers page`)
-    throw new AuthError("the Cursor app's sign-in has run out; open Cursor on this machine once so it renews it, then try again")
+    throw new AuthError("the Cursor app's sign-in has run out; open Cursor on this machine once so it renews it, then try again", { ranOut: true })
   }
   if (got.state === "none") {
     const t = await agents()
@@ -4490,23 +4493,30 @@ function exec(msg, tools, send, closeExec, refused, native = false, searchSpill 
 
 // ---- chat completions ------------------------------------------------------------------
 
-// Every answer says X-Magpie-Sign-In: kept. The built-in marked no Cursor
-// account lapsed, not for a 401 nor for any "expired" (a token, a session,
-// a trial), and cleared none on a success or a renewed token.
-const errorResponse = ({ status, message }) =>
+// Every answer says what it means for the account (X-Magpie-Sign-In).
+// Only a token whose own time is over, with nothing here to renew it, says
+// expired: magpie's Providers row then says the account is signed out
+// (#3127). No refusal of Cursor's does, whatever its words: a 401 of one
+// model's, a session's or a trial's "expired" leaves the account as it is.
+// An answer Cursor served says renewed, which takes the mark off a sign-in
+// renewed outside magpie (`cursor-agent login`, the Cursor app opened).
+const signInOf = (e) => (e?.ranOut ? "expired" : "kept")
+
+const errorResponse = ({ status, message, signIn = "kept" }) =>
   new Response(JSON.stringify({ error: { message, type: "cursor_error", code: status } }), {
     status,
-    headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" },
+    headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": signIn },
   })
 
 function kept(res) {
   if (res.headers.has("X-Magpie-Sign-In")) return res
   const headers = new Headers(res.headers)
-  headers.set("X-Magpie-Sign-In", "kept")
+  headers.set("X-Magpie-Sign-In", res.ok ? "renewed" : "kept")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
-// answer runs a chat completion on Cursor, the account kept (errorResponse).
+// answer runs a chat completion on Cursor, and says what it means for the
+// account (errorResponse, kept).
 const answer = async (auth, chat, signal, session, opts) => kept(await answerOf(auth, chat, signal, session, opts))
 
 // maxOnly are the ids Cursor said it serves in Max Mode only.
@@ -4529,7 +4539,7 @@ async function answerOf(auth, chat, signal, session = "", { chatSearches = false
   try {
     tok = await tokenOf(auth)
   } catch (e) {
-    return errorResponse({ status: e.status ?? 401, message: e.message })
+    return errorResponse({ status: e.status ?? 401, message: e.message, signIn: signInOf(e) })
   }
   if (signal?.aborted) return errorResponse({ status: 410, message: "the request was cancelled" })
   const search = chatSearches && chatRequestsSearch(chat)
@@ -4830,14 +4840,14 @@ export async function CursorAuthPlugin(input) {
         },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
-      // is the one the sign-in read). The built-in's read, clean or not,
-      // neither marked the account nor cleared it.
+      // is the one the sign-in read). A sign-in that has run out marks the
+      // account, a clean read clears it, and a failed one leaves it.
       async usage(getAuth, provider) {
         let tok
         try {
           tok = await tokenOf(await getAuth())
         } catch (e) {
-          return { error: e.message, windows: [], signIn: "kept" }
+          return { error: e.message, windows: [], signIn: signInOf(e) }
         }
         const info = planOf(tok)
         const [u, { plan }, bot] = await Promise.all([usage(tok, Object.keys(provider?.models ?? {}), includedOnly(), info), info, botUsage(tok)])
@@ -4849,7 +4859,7 @@ export async function CursorAuthPlugin(input) {
         const last = (w) => w.name === "Total" || (w.name === "On-demand" && w.aside)
         const { credits: free = [], ...read } = u
         const windows = [...read.windows.filter((w) => !last(w)), ...bot, ...free, ...read.windows.filter(last)]
-        return { ...read, windows, ...(plan ? { plan } : {}), signIn: "kept" }
+        return { ...read, windows, ...(plan ? { plan } : {}), signIn: read.error ? "kept" : "renewed" }
       },
       // magpie's: the account's calls from since (ms) on that didn't go
       // through magpie, for its Usage page (callsOf), and with own those
@@ -4905,4 +4915,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { run, cmdLine, cliStored, cliToken, cliTokenNow, secretStore, linuxSecret, DPAPI_PS, editor, editorRead, editorStateFile, editorTokenNow, readEditorState, tokenOf, EDITOR_MARK, cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { run, cmdLine, cliStored, cliToken, cliTokenNow, secretStore, linuxSecret, DPAPI_PS, editor, editorRead, editorStateFile, editorTokenNow, readEditorState, tokenOf, EDITOR_MARK, CLI_MARK, cursorExecutable, isGrokAgentHost, poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

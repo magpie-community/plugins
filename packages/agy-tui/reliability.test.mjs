@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -27,6 +27,9 @@ import {
 import { mcpToolsOf } from "./tools.mjs"
 import * as snapshotMod from "./snapshot.mjs"
 import { experimented, experimentsState, logMarks, turnLog } from "./seed.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 const isWin = process.platform === "win32"
 

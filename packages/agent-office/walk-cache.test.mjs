@@ -7,7 +7,7 @@ import { afterAll, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { createScanner } from "./lib/scan.mjs"
+import { createScanner, sources } from "./lib/scan.mjs"
 
 const roots = []
 const tmp = () => { const r = mkdtempSync(join(tmpdir(), "office-walk-")); roots.push(r); return r }
@@ -128,4 +128,85 @@ test("two sources sharing a root at different depths keep their own listings", (
   for (const t of [now, now + 1500, now + 3000]) {
     expect(sc.scan(t).map((s) => s.query).sort()).toEqual(["helper", "main"])
   }
+})
+
+// the real sources, with every agent's home under one temporary folder
+function withHome(home, run) {
+  const names = ["HOME", "CLAUDE_CONFIG_DIR", "AGY_APP_DATA_DIR", "AGY_HOME", "CURSOR_DATA_DIR", "CURSOR_CONFIG_DIR"]
+  const was = names.map((k) => [k, process.env[k]])
+  for (const k of names) delete process.env[k]
+  process.env.HOME = home
+  try { return run() } finally {
+    for (const [k, v] of was) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+}
+
+test("a source whose files sit under a known folder lists none of its siblings (#3131)", () => {
+  const home = tmp()
+  const put = (...p) => { const f = join(home, ...p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, line("x")); return f }
+  const want = []
+  for (let i = 0; i < 3; i++) {
+    const chat = [".gemini", "antigravity-cli", "brain", "chat-" + i]
+    want.push(put(...chat, ".system_generated", "logs", "transcript.jsonl"))
+    for (let j = 0; j < 4; j++) put(...chat, ".system_generated", "steps", String(j), "output.txt")
+    put(...chat, "scratch", "deep", "transcript.jsonl")
+    want.push(put(".claude", "projects", "-p", "s" + i, "subagents", "agent-a.jsonl"))
+    put(".claude", "projects", "-p", "s" + i, "tool-results", "deep", "b.jsonl")
+    want.push(put(".cursor", "projects", "p" + i, "agent-transcripts", "c" + i, `c${i}.jsonl`))
+    want.push(put(".cursor", "projects", "p" + i, "agent-transcripts", `old${i}.jsonl`))
+    put(".cursor", "projects", "p" + i, "terminals", "t", "t.jsonl")
+  }
+  // a conversation with no log yet, and a session that never had a subagent
+  mkdirSync(join(home, ".gemini", "antigravity-cli", "brain", "empty"))
+  mkdirSync(join(home, ".claude", "projects", "-p", "plain"))
+  const srcs = withHome(home, () => sources()).filter((s) => s.dirs)
+  expect(srcs.map((s) => s.agent)).toEqual(["claude", "agy", "cursor-app", "cursor-app"])
+  const listed = []
+  const statted = new Set()
+  const sc = createScanner({
+    racyMs: -Infinity, days: 2, max: 100, sources: srcs,
+    readdir(p, o) { listed.push(p.slice(home.length + 1)); return readdirSync(p, o) },
+    statPath(p, o) { statted.add(p); return statSync(p, o) },
+  })
+  sc.scan(now)
+  // every transcript is still found …
+  expect(want.filter((p) => !statted.has(p))).toEqual([])
+  // … and nothing beside them is opened
+  expect(listed.filter((p) => /steps|scratch|tool-results|terminals|chat-\d$|s\d$/.test(p))).toEqual([])
+  // a log that starts later is seen on the next tick, with no full walk
+  const late = put(".gemini", "antigravity-cli", "brain", "empty", ".system_generated", "logs", "transcript.jsonl")
+  sc.scan(now + 1500)
+  expect(statted.has(late)).toBe(true)
+})
+
+test("an idle tick keeps the listings, and the first tick after it is a full walk (#3131)", () => {
+  const root = projects(5, 20)
+  const resumed = join(root, "-proj-3", "old-7.jsonl")
+  const { sc, calls, reset } = counted(root)
+  sc.scan(now, { idle: true })
+  expect(calls.list).toBe(6)
+  reset()
+  appendFileSync(resumed, line("resumed"))
+  // five minutes on, nobody has the page open
+  sc.scan(now + 300e3, { idle: true })
+  expect(calls.list).toBe(0)
+  expect(calls.stat.size).toBe(6)
+  // a new session is seen all the same
+  pastStamps(root)
+  const fresh = join(root, "-proj-1", "fresh.jsonl")
+  writeFileSync(fresh, line("fresh"))
+  expect(sc.scan(now + 600e3, { idle: true }).map((s) => s.path)).toEqual([fresh])
+  // the page opens: the old session that went on shows at once
+  expect(sc.scan(now + 601e3).map((s) => s.path).sort()).toEqual([fresh, resumed].sort())
+})
+
+test("with no HOME, as on Windows, the cache folder is under the user's own (#3131)", () => {
+  const cwd = tmp()
+  const env = { ...process.env, MAGPIE_AGENT_OFFICE_PAGE: join(cwd, "page") }
+  for (const k of ["HOME", "XDG_CACHE_HOME"]) delete env[k]
+  const hooks = join(import.meta.dir, "office.hooks.mjs")
+  const code = `const { homedir } = await import("node:os"); const { cacheDir } = await import(${JSON.stringify(hooks)}); console.log(JSON.stringify([cacheDir(), homedir()])); process.exit(0)`
+  const ran = Bun.spawnSync([process.execPath, "-e", code], { cwd, env })
+  const [dir, home] = JSON.parse(ran.stdout.toString())
+  expect(dir).toBe(join(home, ".cache", "agent-office"))
 })
