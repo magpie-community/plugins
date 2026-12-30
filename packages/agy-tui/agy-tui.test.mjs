@@ -2253,7 +2253,15 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     const fakeAgy = path.join(dir, "agy")
     const prevState = process.env.XDG_STATE_HOME
     const prevAgy = process.env.AGY_PATH
+    const prevTmp = process.env.TMPDIR
+    const temp = path.join(dir, "tmp")
     try {
+      // a model check's folder left by an earlier run, and one of now
+      fs.mkdirSync(path.join(temp, "agy-tui-models-old123"), { recursive: true })
+      fs.mkdirSync(path.join(temp, "agy-tui-models-new123"))
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+      fs.utimesSync(path.join(temp, "agy-tui-models-old123"), twoHoursAgo, twoHoursAgo)
+      process.env.TMPDIR = temp
       fs.mkdirSync(acpHome, { recursive: true })
       fs.writeFileSync(fakeAgy, [
         `#!${process.execPath}`,
@@ -2295,6 +2303,9 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       const mod1 = await import("./index.mjs?acp-pro")
       expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-3.1-flash-image", "gemini-4-neon"])
       expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(1)
+      const checks = () => fs.readdirSync(temp).filter((name) => name.startsWith("agy-tui-models-"))
+      for (let i = 0; i < 500 && checks().length > 1; i++) await new Promise((r) => setTimeout(r, 10))
+      expect(checks()).toEqual(["agy-tui-models-new123"])
 
       // 2. No tier from agy acp -> keeps original eligibility error, never fakes models
       fs.rmSync(path.join(acpHome, "magpie-models.json"), { force: true })
@@ -2313,6 +2324,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       delete process.env.FAKE_MODELS_ERR
       prevState === undefined ? delete process.env.XDG_STATE_HOME : (process.env.XDG_STATE_HOME = prevState)
       prevAgy === undefined ? delete process.env.AGY_PATH : (process.env.AGY_PATH = prevAgy)
+      prevTmp === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = prevTmp)
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })

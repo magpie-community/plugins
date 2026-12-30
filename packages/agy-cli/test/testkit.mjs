@@ -961,6 +961,10 @@ export async function createBridgeKit(options = {}) {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
     }
+    else if (key === "./tempdirs.mjs") {
+      const file = path.join(REPO_DIR, "tempdirs.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    }
     else if (key === "./unc.mjs") {
       const file = path.join(REPO_DIR, "unc.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)

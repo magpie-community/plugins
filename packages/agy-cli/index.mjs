@@ -20,6 +20,7 @@ import { documentRefusal, documentText } from "./documents.mjs"
 import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { expandToolSchema } from "./tool-schema.mjs"
 import { processExists } from "./proc.mjs"
+import { removeTempDir, sweepTempDirs } from "./tempdirs.mjs"
 import { strangersPath } from "./unc.mjs"
 import { fitTools } from "./tool-budget.mjs"
 import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing, restoreSlashCommands, turnsAway } from "./cloak.mjs"
@@ -1410,7 +1411,18 @@ function killQuietly(child) {
   }
 }
 
+// The folders one-off agy left here before (a model check's, a search's, a
+// usage read's), under today's names and those they had before 0.1.258.
+const ONE_OFF_DIRS = ["agy-models-", "agy-search-", "agy-usage-"].flatMap((name) => [name, `magpie-${name}`])
+let oneOffsSwept = false
+function sweepOneOffs() {
+  if (oneOffsSwept) return
+  oneOffsSwept = true
+  sweepTempDirs(os.tmpdir(), ONE_OFF_DIRS).catch(() => {})
+}
+
 async function askOffer(agyPath) {
+  sweepOneOffs()
   const state = ms()
   const home = currentHome()
   const gen = state.offeredGen
@@ -1471,7 +1483,7 @@ async function askOffer(agyPath) {
     clearTimeout(timer)
     conn?.close(new Error("probe done"))
     if (child) killQuietly(child)
-    if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
+    removeTempDir(workspace, child)
   }
 }
 
@@ -1790,7 +1802,7 @@ async function searchAsAccount(query, count, email, abort) {
     abort?.removeEventListener?.("abort", stop)
     conn?.close(new Error("search done"))
     if (child) killQuietly(child)
-    if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
+    removeTempDir(workspace, child)
   }
 }
 

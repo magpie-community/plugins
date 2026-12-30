@@ -14,6 +14,7 @@ import { canSeed, chunks, experimentsState, logMarks, mendStores, pruneSummarySt
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
 import { chatRequestsSearch, isHostedSearchTool, mcpToolsOf, unfit } from "./tools.mjs"
+import { removeTempDir, sweepTempDirs } from "./tempdirs.mjs"
 import { existingSteps, formatSearchCard, readSearchSteps } from "./search.mjs"
 import { bareName, clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
@@ -843,11 +844,21 @@ function parseAcpOfferedModels(session) {
 
 const EMPTY_ACP_PROBE = { models: [], tier: null, tierName: null }
 
+// The folders one-off agy left here before: a model check's, a usage read's.
+const ONE_OFF_DIRS = ["agy-tui-models-", "agy-usage-"]
+let oneOffsSwept = false
+function sweepOneOffs() {
+  if (oneOffsSwept) return
+  oneOffsSwept = true
+  sweepTempDirs(os.tmpdir(), ONE_OFF_DIRS).catch(() => {})
+}
+
 // Opens one short agy acp session to read its serving tier (_meta.antigravity.tier)
 // and offered models: used on sign-in / model refresh to learn the account's plan,
 // and on `agy models` eligibility refusals (plugins#2483).
 function probeAcpSession(agy, home, { timeoutMs = 15_000, signal } = {}) {
   if (signal?.aborted) return Promise.resolve(EMPTY_ACP_PROBE)
+  sweepOneOffs()
   return new Promise((resolve) => {
     let workspace = ""
     let child
@@ -866,7 +877,7 @@ function probeAcpSession(agy, home, { timeoutMs = 15_000, signal } = {}) {
       signal?.removeEventListener("abort", onAbort)
       try { child?.stdin?.end() } catch {}
       try { child?.kill() } catch {}
-      if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
+      removeTempDir(workspace, child)
       resolve(probe)
     }
     try {
@@ -3839,9 +3850,9 @@ async function launch({ agy, home, model, tools = [], search = false, helper = m
     await closed
     clearTimeout(late)
     // the links in it go, never what they point to
-    if (ownHome) fs.rmSync(ownHome, { recursive: true, force: true })
+    await removeTempDir(ownHome)
     if (process.env.AGY_TUI_KEEP) return
-    fs.rmSync(ws, { recursive: true, force: true })
+    await removeTempDir(ws)
   })()
   // the request the turn answers now: its end, before the turn's, ends it
   let sig = null
