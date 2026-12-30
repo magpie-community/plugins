@@ -315,7 +315,7 @@ class Turn {
   call(params, reply, res) {
     if (params?.name !== "invoke") return false
     const tool = this.tools.find(t => t.name === params.arguments?.name)
-    if (!tool || !this.request || this.ended || this.calls.size >= 64) return false
+    if (!tool || !this.request || this.ended) return false
     const args = params.arguments.args
     if (!args || typeof args !== "object" || Array.isArray(args)) return false
     clearTimeout(this.timer)
@@ -406,7 +406,7 @@ export async function sharedTurn(opts) {
     host = new Host(opts)
     hosts.set(opts.home, host)
   }
-  if (host.draining || host.count >= 64) throw failure(503, "agy ACP is at capacity; retry shortly")
+  if (host.draining) throw failure(503, "agy ACP is restarting; retry shortly")
   clearTimeout(host.idle)
   host.count++
   const turn = new Turn(host, opts)

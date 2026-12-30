@@ -17,8 +17,9 @@ Tool results with matching caller/session/subagent, call ID, history, model and
 tools continue the same session. The last answer closes it; subsequent turns
 replay the supplied history. Send the full conversation and preserve tool IDs.
 The server exits after 60 idle seconds. Never pause the shared process: a parked
-session holds a callback, not a terminal. The existing parked limit and wait
-still apply; the CLI can time out an MCP request earlier.
+session holds a callback, not a terminal. Shared ACP sets no default cap on requests, sessions or tool waits. Explicit
+gateway limits, a positive AGY_TUI_MAX_PARKED, timeouts and provider quotas
+still apply. TUI retains defaults of four requests and 32 waits; the CLI can time out an MCP request earlier.
 
 A loopback-only HTTP MCP bridge gives each session its own random key. Only
 the generic invoke tool is advertised; the catalog is supplied in the session.

@@ -8,7 +8,7 @@ const url = process.env.MAGPIE_E2E_URL
 assert(url && new URL(url).hostname === "127.0.0.1", "Set MAGPIE_E2E_URL to an isolated local Magpie gateway")
 const model = process.env.MAGPIE_E2E_MODEL || "agy-tui/gemini-4-neon"
 const n = Number(process.argv[2])
-assert(Number.isInteger(n) && n > 0 && n <= 32, "Specify the number of real tasks (1-32)")
+assert(Number.isInteger(n) && n > 0 && n <= 128, "Specify the number of real tasks (1-128)")
 const run = randomBytes(6).toString("hex")
 const branches = Array.from({ length: n }, (_, i) => {
   const key = "branch" + i + "_" + randomBytes(4).toString("hex")

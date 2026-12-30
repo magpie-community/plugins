@@ -242,9 +242,9 @@ const PARK_DEFAULT_MS = 60 * 60_000
 // (plugins#2281). AGY_TUI_MAX_PARKED sets it; anything but a positive
 // integer is the default.
 const MAX_PARKED = 32
-export function maxParked() {
+export function maxParked(acp = false) {
   const n = Number(process.env.AGY_TUI_MAX_PARKED)
-  return Number.isInteger(n) && n > 0 ? n : MAX_PARKED
+  return Number.isInteger(n) && n > 0 ? n : (acp ? Infinity : MAX_PARKED)
 }
 // how long a response's end waits for agy to write its calls' token counts
 const USAGE_POLL_MS = 100
@@ -4763,8 +4763,13 @@ export function park(calls, turn) {
     if (p && p.turn !== turn) p.turn.close()
   }
   if (parked.has(key)) out(key)
-  const cap = maxParked()
-  while (parked.size >= cap) out(parked.keys().next().value)
+  // A live switch can leave both transports in the same lookup table.
+  // TUI eviction must never take an unrelated shared session with it.
+  const cap = maxParked(turn.acp)
+  if (Number.isFinite(cap) && parked.size >= cap) {
+    const peers = [...parked].filter(([, p]) => !!p.turn.acp === !!turn.acp)
+    for (let i = 0; i <= peers.length - cap; i++) out(peers[i][0])
+  }
   const timer = setTimeout(() => {
     if (parked.get(key)?.turn !== turn) return
     takeParked(key)
@@ -7669,6 +7674,8 @@ export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
   return {
     auth: {
       provider: PROVIDER_ID,
+      // Omit the default for ACP. An explicit gateway limit still wins.
+      ...(sharedAcp() ? {} : { maxConcurrency: 4 }),
       options: [{
         key: "shared_acp", default: false,
         label: "Share an ACP process across chats",

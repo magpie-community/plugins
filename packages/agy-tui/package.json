@@ -64,8 +64,5 @@
   },
   "engines": {
     "magpie": ">=0.1.5538"
-  },
-  "magpie": {
-    "maxConcurrency": 4
   }
 }
