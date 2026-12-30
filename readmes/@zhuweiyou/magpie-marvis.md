@@ -58,7 +58,7 @@ magpie provider on marvis
 > - `deepseek-v4-flash-official` 实际是 `deepseek-v4.1-flash-1214`
 > - `deepseek-v4.1-flash-official` 实际是 `deepseek-v4.1-flash-1017`
 >
-> 若用最新版插件时不可用，尝试在供应商设置里打开 **「总是注入官方 system」**（`official_system_always`）。
+> 若用最新版插件时不可用，尝试在供应商设置里打开 **「始终注入官方 system」**（`official_system_always`）。
 
 ## 文生图
 

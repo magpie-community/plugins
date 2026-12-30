@@ -1,4 +1,4 @@
-# marvis 修复版（0.5.11-fix1，2026-12-30）
+# marvis 修复版（0.5.11-fix2，2026-12-30）
 
 > 基于 [try2223/magpie-marvis-2api](https://github.com/try2223/magpie-marvis-2api) 0.5.11（MIT）整理的社区修复版，使用独立的公开 GitHub 仓库分发。
 > 此次提交只包含插件源码、测试和文档，不包含使用者的账号导出、Cookie、Token、登录态或服务器配置。运行期间产生的账号数据仍由使用者自己的 Magpie 实例保存。
@@ -15,6 +15,7 @@
 | 多账号请求需要控制频率 | 首次运行设置 `routing=order`；未设置 `maxRPM` 时补为 `15`，保留已有的非零值；`maxConcurrency=1` 来自 package.json。初始化依赖宿主提供 `MAGPIE_EXE`，成功后写入标记 |
 | 旧安装仍使用早期默认路由 | 已有初始化标记且尚未完成迁移时，当前 `rotate` 会一次性改为 `order`；其他路由保留。无法区分旧默认与手动选择的 `rotate`；迁移完成后再次手动修改不会被覆盖 |
 | 流式请求被误标 swapped、hunyuan 族模型被误判换模型 | 响应头放展示名、上游原名放 `x-marvis-upstream-model`；族判定抹平 `-` `.` `_` |
+| 长历史消息与输出预算合计超过模型上下文容量 | 默认输出预算从 `32000` 调为 `8192`；旧版落盘的 `32000` 自动迁移；上游仍返回上下文溢出时，对显式 `max_tokens` / `max_completion_tokens` 自动降预算重试一次 |
 
 ## 安装（Magpie）
 
@@ -34,7 +35,7 @@ provider id 和包名仍分别为 `marvis`、`magpie-marvis-2api`。已安装旧
 
 ## 验证范围
 
-- 本地 `node --test`：260 项，232 通过，28 跳过，0 失败。
+- 本地 `node --test`：264 项，236 通过，28 跳过，0 失败。
 - 本地 `node scripts/check.mjs`：42 项通过，0 警告，0 失败。
 - 上述结果不包含需要真实登录态的上游闭环，也未验证从本仓库在 Magpie 中实际安装后的在线调用。
 - 本修复版只通过 GitHub 分发，未发布到上游同名 npm 包。更新记录见 [CHANGELOG.md](./CHANGELOG.md)。

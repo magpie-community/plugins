@@ -24,7 +24,7 @@
   - 私聊底部常驻快捷键盘栏（`/menu` 唤出、`/menu hide` 收起，群聊绝不下发），支持 `/official` 与 `/mute` 无参点选向导；
   - 支持 `/help`、`/menu`、`/status`、`/me`、`/members`、`/official`、`/digest`、`/mute`、`/bind`、`/unbind`、`/notify` 指令；
   - 每日定时汇总报告（按 `daily_digest:<YYYY-MM-DD>` 去重）。
-- **三端采集客户端**：Go Agent、Orca 插件、Magpie 插件统一支持极简 3 参数上车（`server_url` + `carpool_code` + `email`）。
+- **四端采集客户端**：Go Agent、Orca 插件、Magpie 插件、Cindy 插件统一支持极简 3 参数上车（`server_url` + `carpool_code` + `email`）。
 - **安全与权限边界**：网页取消 `bind-self` 手动认领入口，仅保留 `owner` 与只读 `viewer` 会话；所有管理接口严格校验 `owner` 权限并防止跨车队越权；CSP / CSRF / no-store / IP 限流全覆盖。
 
 ---
@@ -69,7 +69,7 @@ agy-scout status
 agy-scout autostart install
 ```
 
-也可直接安装本仓库提供的 Orca 插件（`orca-plugin.json`）或 Magpie 插件（`package.json`），填写相同的 3 个参数即可。
+也可直接安装本仓库提供的 Orca 插件（`orca-plugin.json`）、Magpie 插件（`package.json`）或 Cindy 插件（`plugins/cindy/plugin/`，Release 产物 `agy-scout-cindy-plugin-<version>.cindy`），填写相同的 3 个参数即可。
 
 > **命名空间说明（v0.1.1）**：`agy-scout` 使用独立的本地存储与凭据命名空间（`~/.agy-scout/`、`agyScout.*` / `agy_scout_*`），不会读写旧版 `agy-quota` 的凭据或缓存；从旧版切换请使用新拼车码与邮箱重新上车。已有成员新增或重绑设备需提供现有设备 Bearer 凭据或管理员签发的一次性 `enroll_token`（`agys_enr_...`）。
 
@@ -85,8 +85,8 @@ agy-scout autostart install
 
 ## 自动化 CI/CD 与发版
 
-- **`.github/workflows/ci.yml`**：全分支 `push` / `pull_request` 执行 `go vet`、`go test -race`、5 平台交叉编译、Orca/Magpie 插件单测与 Docker 构建验证。
-- **`.github/workflows/release.yml`**：推送到 `main`（提交信息不含 `[skip release]`）或手动触发后自动计算版本（首次 `0.1.1`，后续 patch `+1`），发布 5 平台二进制、插件压缩包、`SHA256SUMS.txt`、annotated tag 与多架构 GHCR 镜像（`ghcr.io/allen0039/agy-scout`）。
+- **`.github/workflows/ci.yml`**：全分支 `push` / `pull_request` 执行 `go vet`、`go test -race`、5 平台交叉编译、Orca/Magpie/Cindy 插件单测与 Docker 构建验证。
+- **`.github/workflows/release.yml`**：推送到 `main`（提交信息不含 `[skip release]`）或手动触发后自动计算版本（首次 `0.1.1`，后续 patch `+1`），发布 5 平台二进制、插件压缩包（含 `.cindy`）、`SHA256SUMS.txt`、annotated tag 与多架构 GHCR 镜像（`ghcr.io/allen0039/agy-scout`）。
 
 ---
 

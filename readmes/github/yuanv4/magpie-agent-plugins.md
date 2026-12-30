@@ -41,6 +41,10 @@ magpie plugin add /path/to/magpie-agent-plugins
 
 Open **Plugins → Agent Plugins** (`Agent 插件`) in Magpie's sidebar.
 
+Opening the sidebar or returning to it only reads the installed plugins and their status. Existing third-party plugins appear even before you track a source. **Check updates** and scheduled checks can apply updates to tracked plugins with the `auto` policy.
+
+If Magpie still shows a blank sidebar from an older version, restart Magpie once to load the new page. After a service restart, the new sidebar reloads once if its token expires. It waits for open forms to close and pending writes to finish. If authentication still fails, use **Reload**. The sidebar never resubmits a rejected action automatically.
+
 To keep this plugin itself automatically updated inside Magpie:
 
 ```bash
@@ -67,7 +71,8 @@ State and activity logs are stored in `<magpie-config-dir>/plugin-data/agent-plu
 
 - The local HTTP service binds strictly to `127.0.0.1` (never LAN-exposed).
 - Every request checks the `Host` header against loopback addresses.
-- Every startup generates a random 256-bit `pageToken` injected only into the served UI page; all API endpoints require `X-Plugin-Token` (constant-time comparison), and all mutations require `Content-Type: application/json`.
+- The initial page contains a display snapshot and a random 256-bit `pageToken` generated at service startup. The server disallows caching and cross-origin reads of this document.
+- The sandbox can read API responses with `Origin: null`. State and action requests require `X-Plugin-Token` (constant-time comparison). POST and PATCH requests require `Content-Type: application/json`. Health checks and CORS preflights are public.
 - External CLI invocations (`agy`, `codex`, `git`) run with `shell: false` and validated argument arrays — no shell string interpolation.
 - Only `https://` GitHub URLs and local paths are accepted for plugin sources.
 

@@ -2,9 +2,11 @@
 
 **[English](README.md) | [简体中文](README.zh-CN.md)**
 
-Turn the native macOS `/Applications/Gemini.app` (Task Mode) into a **strict zero-popup (`strict-background`) personal background subagent engine** — backed by an independent local supervisor daemon, SQLite WAL state store, optional Git worktree write isolation, and an async concurrent MCP server ready for Antigravity, Claude Code, Codex, Cursor, and other local AI hosts.
+Turn the native **macOS** `/Applications/Gemini.app` **or Windows 11** `Gemini.exe` desktop app (Task Mode) into a **strict zero-popup (`strict-background`) personal background subagent engine** — backed by an independent local supervisor daemon, SQLite WAL state store, optional Git worktree write isolation, and an async concurrent MCP server ready for Antigravity, Claude Code, Codex, Cursor, and other local AI hosts.
 
-> **Scope & Compliance**: Intended strictly for personal, compliant development assistance on your own macOS machine. Zero third-party Python dependencies (compatible with macOS system Python 3.9+); **no traffic interception, no MITM proxying, no reading/modifying `Gemini.app` credentials or encrypted message bodies, and never writes to `Gemini.app` private databases**. It performs **read-only** lookups of three local `Gemini.app` metadata files (authorized folder bookmarks, active account alias, and slot-creation timestamps during `prepare-pool` disambiguation; see Section 5.4).
+> **Platform Support**: **macOS** (`Gemini.app`, Swift Accessibility helper) and **Windows 11 24H2+** (`Gemini.exe`, native C# COM UI Automation helper). The platform is auto-detected at runtime; see Section 2b for Windows details.
+>
+> **Scope & Compliance**: Intended strictly for personal, compliant development assistance on your own macOS or Windows machine. Zero third-party Python dependencies (macOS system Python 3.9+ or Windows Python 3.9+); **no traffic interception, no MITM proxying, no reading/modifying `Gemini.app` credentials or encrypted message bodies, and never writes to `Gemini.app` private databases**. It performs **read-only** lookups of three local `Gemini.app` metadata files (authorized folder bookmarks, active account alias, and slot-creation timestamps during `prepare-pool` disambiguation; see Section 5.4).
 
 ---
 
@@ -14,7 +16,7 @@ Turn the native macOS `/Applications/Gemini.app` (Task Mode) into a **strict zer
    - Normal dispatch paths never launch, activate, or foreground `Gemini.app`, never open folder menus or `NSOpenPanel`, never uncollapse a hidden sidebar, never force-kill `Gemini.app`, and never overwrite an existing non-empty composer draft.
    - Dedicated per-project slots are created solely through the explicit maintenance command `prepare-pool`.
 2. **Independent Local Supervisor Daemon + Async Concurrent MCP**
-   - Serves over a private Unix Domain Socket (`daemon.sock`, mode `0600`) inside the user's private state directory and serializes native macOS AX operations in a single daemon process, eliminating multi-process `flock` races and signal deadlocks.
+   - Serves over a private Unix Domain Socket (`daemon.sock`, mode `0600`; on Windows a loopback `127.0.0.1` endpoint with a bearer token) inside the user's private state directory and serializes native macOS AX / Windows UIA operations in a single daemon process, eliminating multi-process `flock` races and signal deadlocks.
    - If the host client (Antigravity / Claude Code / Codex / Cursor) disconnects, restarts, or runs `--resume`, in-flight tasks remain safely supervised and finalized by the daemon. `setup-agent` injects a stable per-host `GEMINI_AGENT_CALLER_ID` (e.g. `mcp_antigravity` / `mcp_claude`), keeping callers isolated across hosts while allowing a host to read back its own task snapshots across restarts.
    - Exposes 9 MCP tools: `submit`, `submit_followup`, `get_task`, `get_result`, `cancel`, `capabilities`, plus synchronous compatibility wrappers `dispatch`, `followup`, and `status`.
 3. **Manual Approval by Default + Private State Allowlist**
@@ -32,8 +34,8 @@ Turn the native macOS `/Applications/Gemini.app` (Task Mode) into a **strict zer
 ## 2. Requirements & Setup
 
 ### 1. Prerequisites
-- **OS**: macOS with Xcode Command Line Tools (`swiftc` and `python3` ≥ 3.9).
-- **Client**: `/Applications/Gemini.app` installed and signed in (with Task Mode & local folder access enabled).
+- **macOS**: Xcode Command Line Tools (`swiftc` and `python3` ≥ 3.9), plus `/Applications/Gemini.app` installed and signed in (with Task Mode & local folder access enabled).
+- **Windows 11 (24H2+)**: Python ≥ 3.9 and the built-in `.NET Framework 4.8` `csc.exe` (no extra install), plus the official Gemini desktop app at `%LOCALAPPDATA%\Google\Gemini\Gemini.exe`, signed in (with Task Mode & local folder access enabled). See Section 2b.
 
 ### 2. Build the Native Swift AX Helper & Run Self-Test
 ```bash
@@ -50,7 +52,7 @@ Windows uses the official `%LOCALAPPDATA%\Google\Gemini\Gemini.exe` (Electron + 
 - **State & IPC**: `%LOCALAPPDATA%\gemini-agent\state` protected with current-user NTFS DACL; loopback `127.0.0.1` + 256-bit bearer token daemon auth; `LockFileEx` single-instance lock; Win32 handle-pinned reparse-point checks blocking both symlinks and NTFS junctions.
 - **Read-only metadata**: `%LOCALAPPDATA%\Gemini\connected_folders.json`, `%LOCALAPPDATA%\Google\Gemini\Config\account_config` (protobuf field 4), and `%LOCALAPPDATA%\Google\Gemini\logs\gemini.log` (`[turn_lifecycle]` wake signal).
 - **Concurrency**: Defaults to `max_concurrent_tasks = 1` on Windows to keep a single window safely locked onto one active conversation (`RootWebArea` URL verification). Keep the Gemini main window un-minimized (it can stay behind other windows) with the left sidebar expanded.
-- **Job-contained CLI runners**: Stdio MCP hosts keep `mcp_server` (and its child supervisor daemon) alive across the session automatically. In CI or agent command runners that set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on each shell invocation, use `gemini-agent run ...` (single-process synchronous wait) or host `gemini-agent daemon run` as a persistent background service before calling async `submit`.
+- **Job-contained CLI runners**: Stdio MCP hosts keep `mcp_server` (and its child supervisor daemon) alive across the session automatically. In CI or agent command runners that set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on each shell invocation, `gemini-agent run ...` still delegates through the local supervisor daemon while keeping the CLI process (and thus the command job) alive until the task finishes — note that interrupting or killing `gemini-agent run` early will also terminate that job's daemon (subsequent runs safely quarantine the interrupted slot). For detached async `submit` / `status` / `result` across separate shell invocations under `KILL_ON_JOB_CLOSE`, host `gemini-agent daemon run` in a persistent service/session outside the ephemeral command job.
 
 ```powershell
 # Build and self-test the Windows UIA helper
@@ -61,7 +63,7 @@ python -m gemini_agent.cli doctor --json
 python -m gemini_agent.cli setup-agent --agent antigravity --dry-run --json
 ```
 
-### 3. Configure macOS Accessibility & Authorized Folders
+### 3. Configure macOS Accessibility & Authorized Folders (macOS only; on Windows, no extra permission is needed — just keep `Gemini.exe` running at the same privilege level as your host and connect your folder in Gemini Settings → Tasks)
 1. **Authorize Workspace Folders in `Gemini.app`**:
    - Open `Gemini.app` and connect your workspace directory (connecting a shared parent folder such as `~/Projects` avoids repeating authorization per subproject).
    - Keep `Gemini.app`'s main window open in the background with its sidebar visible.
@@ -115,7 +117,7 @@ magpie library project plugin on . gemini-agent
 > **Option A vs Option B (important for Claude Code users)**:
 > - **Option A (`tools` plugin)** exposes 9 55s-safe tools (`submit`, `submit_followup`, `get_task`, `get_result`, `cancel`, `capabilities`, `status`, `manage_pool`, and opt-in `prepare_pool`) to any HTTP MCP client. Pass `wait_seconds=25` on `submit` / `submit_followup` / `get_task` for single-call quick results with seamless async fallback, and use `manage_pool` for zero-CLI pool inspection, unquarantine, and circuit-breaker resets. It **does not** install the `gemini-app-subagent` skill or `gemini-worker` subagent, never invokes `gemini_agent/setup_agent.py` (which is strictly for manual CLI `setup-agent` usage), and requires granting macOS Accessibility permission to **`Magpie.app`** (`System Settings -> Privacy & Security -> Accessibility`).
 > - **30-Second First-Run Checklist (Option A)**: ① Run `capabilities` and follow `next_steps` to grant Accessibility to `Magpie.app` and keep `Gemini.app`'s sidebar expanded; ② Connect a parent workspace folder (e.g. `~/Projects`) in `Gemini.app`; ③ Ask your agent to call `submit(..., wait_seconds=25)` for a read-only check.
-> - **Option B (`Library` plugin)** gives Claude Code the full stdio MCP + `gemini-app-subagent` skill + `gemini-worker` subagent (including synchronous `dispatch` / `followup`).
+> - **Option B (`Library` plugin)** gives Claude Code the full stdio MCP + `gemini-app-subagent` skill + `gemini-worker` subagent (including synchronous `dispatch` / `followup`). Its `.mcp.json` launches the cross-platform `node scripts/mcp_entry.mjs` wrapper (Node.js 18+, zero npm dependencies; `scripts/mcp_entry.cmd` and `scripts/mcp_entry.sh` are also included for native `cmd.exe` / POSIX / Git Bash / WSL environments, while CLI `setup-agent` registers Python directly without requiring Node.js).
 
 In the Magpie desktop UI, you can install Option A from **Plugins › Discover › Unofficial, on GitHub** (search `GeminiAgent`), or install Option B under **Library › Claude plugins** by pasting `judygirlsuper/GeminiAgent`.
 
@@ -243,11 +245,12 @@ python3 -m gemini_agent.cli policy get --project ~/Projects/my-app --json
 ## 5. Important Risks & Safety Notices
 
 1. **Account Risk & Terms-of-Service Compliance**
-   - This project automates the official macOS `Gemini.app` client via Accessibility APIs. Use it strictly for **low-frequency personal development assistance**; do not raise concurrency or disable guardrails for bulk automation or commercial resale.
+   - This project automates the official `Gemini.app` (macOS, Accessibility API) / `Gemini.exe` (Windows, UI Automation) client. Use it strictly for **low-frequency personal development assistance**; do not raise concurrency or disable guardrails for bulk automation or commercial resale.
    - **No automated account switching via MCP**: Account detection is strictly read-only with drift protection (`code: 20`). To switch accounts, wait until no tasks are active, switch manually inside `Gemini.app`, and run `prepare-pool` for that account.
    - **Uses the currently selected model in `Gemini.app`**: No MCP `model` override is exposed yet; change models manually in `Gemini.app`.
 2. **`Gemini.app` UI Coupling Risk**
-   - Relies on macOS `Gemini.app` SwiftUI Accessibility tree identifiers and structure (verified live on `Gemini.app` v1.153). Future client redesigns may break AX selectors and trigger fail-closed errors until updated under `native/`.
+   - Relies on macOS `Gemini.app` SwiftUI Accessibility tree identifiers and structure (verified live on `Gemini.app` v1.153), and on the Windows `Gemini.exe` Electron UIA tree (`native_win/`). Future client redesigns may break selectors and trigger fail-closed errors until updated under `native/` or `native_win/`.
+   - The Windows implementation is newer and has been validated by offline self-tests and independent code reviews; live-UI behavior depends on the installed `Gemini.exe` version. Please report issues.
 3. **Git Worktree Is Not a Security Sandbox**
    - `--isolation worktree` isolates **concurrent file writes** and produces clean reviewable patches, but `Gemini.app` still holds access to the connected parent folder. Always keep the default `manual` tool approval policy when auditing untrusted repositories or running write tasks.
 4. **Privacy, Local Data Reads & Credential Hygiene**
@@ -257,7 +260,8 @@ python3 -m gemini_agent.cli policy get --project ~/Projects/my-app --json
      - `~/Library/Caches/com.google.GeminiMacOS/Gemini/<account>/ChatInfo2.store` (copied to a private `0700` temp directory and opened read-only solely to read conversation creation timestamps when multiple sidebar items appear during `prepare-pool`)
    - Every dispatched task leaves short pointer prompts, tool cards, and model responses inside the dedicated `Gemini.app` slot conversation.
    - **Never** include API keys, passwords, private keys, tokens, or confidential credentials in `brief_text`.
-   - Protect your macOS user account and `~/Library/Application Support/gemini-agent/state` (`0700`/`0600`), which stores task metadata, compiled native helper binaries, `swiftc` module cache, and immutable result snapshots.
+   - On Windows the read-only files are listed in Section 2b (`connected_folders.json`, `account_config`, `gemini.log`); auth, keystore, and cookie files are never read.
+   - Protect your macOS user account and `~/Library/Application Support/gemini-agent/state` (`0700`/`0600`; on Windows `%LOCALAPPDATA%\gemini-agent\state` with a current-user-only NTFS DACL), which stores task metadata, compiled native helper binaries, `swiftc` module cache, and immutable result snapshots.
 5. **Handling `quarantined` Slots**
    - Slots transition to `quarantined` on `submission_unknown`, `pendingSend`, or unverified stop states to prevent duplicate execution. Visually confirm inside `Gemini.app` that the conversation is completely idle and clear before running `pool-reset-quarantine`.
 

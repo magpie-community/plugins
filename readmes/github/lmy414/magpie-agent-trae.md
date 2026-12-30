@@ -95,7 +95,7 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后从 GitHub Release 安装插件：
 
 ```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.9"
+magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.10"
 ```
 
 ### 版本检查与手动升级
@@ -113,9 +113,9 @@ magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标�
 
 | 方式 | 命令 | 用途 |
 | --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.9"` | 默认方式，安装正式发布版本 |
+| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.10"` | 默认方式，安装正式发布版本 |
 | 跟踪主分支 | `magpie plugin add "github:lmy414/magpie-agent-trae"` | 跟随 `main` 分支，可配合 `magpie plugin update` 拉取最新提交 |
-| 离线包 | 下载 `magpie-agent-trae-0.4.9.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
+| 离线包 | 下载 `magpie-agent-trae-0.4.10.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
 
 发布页提供 `.tgz` 和 `SHA256SUMS.txt`：[Releases](https://github.com/lmy414/magpie-agent-trae/releases)
 
@@ -163,17 +163,27 @@ TraeWork 仍由 Trae 云端编排会话。模型请求通过 Trae 原生反向�
 
 ## 从 WSL 访问桥接
 
-桥接只监听 `127.0.0.1`，只接受本机回环客户端，并要求本地桥接标记。插件不会为此开放局域网或公网访问，也不会修改防火墙。
+桥接只监听 `127.0.0.1`，只接受本机回环客户端，并要求本地桥接标记。插件不会为此开放局域网或公网访问，也不会修改防火墙。WSL 内请使用 `http://127.0.0.1:3498/v1/chat/completions`。
 
-- **镜像网络（推荐）**：WSL 与 Windows 共享回环时，WSL 内直接使用 `http://127.0.0.1:3498/v1/chat/completions`。启用方式：`wsl --networking-mode mirrored`，或在 `%USERPROFILE%\.wslconfig` 的 `[wsl2]` 写入 `networkingMode=mirrored`，然后执行 `wsl --shutdown`。需要 WSL 2.0.5 及以上、Windows 11 23H2 及以上。
-- **NAT 网络**：WSL 内的 `127.0.0.1` 指向 WSL 自己，访问不到 Windows 上的桥接。请改用镜像网络。
-- **代理**：WSL 里设置了 `http_proxy` / `https_proxy` 时，请求可能被代理接走。请把 `127.0.0.1` 明确写进 `no_proxy`（curl 不识别 `127.*` 这类通配），或在客户端禁用代理。
-- **504 / 502**：响应来自代理或 CDN（例如 `volc-dcdn`）时，说明请求没有到达桥接。
+**先在 WSL 内对比两条命令的结果**
+
+```sh
+curl --noproxy '*' http://127.0.0.1:3498/health
+curl http://127.0.0.1:3498/health
+```
+
+- 第一条返回桥接的健康状态、第二条超时或报错时，请在客户端的代理例外中加入 `127.0.0.1` 和 `localhost`。使用 curl 时请显式写入 `no_proxy` 并保留原有条目；本机实测 curl 8.18 没有按 `127.*` 跳过代理。Windows 11 22H2 及以上的 `autoProxy` 也会把 Windows 的代理信息带进 WSL。
+- 两条都失败时，请先确认 Windows 上同一地址的 `/health` 正常；Windows 正常再检查 WSL 的网络模式配置。
+- 两条都正常但对话仍返回 504 时，请再核对发起对话的客户端代理设置和上游服务。仅凭 `volc-dcdn` 之类的错误页无法确定请求在哪一段超时；请求是否到达桥接，请用桥接 `/health` 里的 `received` 和 `lastInbound` 核对。
 - **不要改成局域网地址**：桥接不监听局域网地址，并拒绝非回环客户端；这类请求会超时或被拒绝。
 
-运行 `magpie-trae wsl-check` 做只读诊断。它读取本机 `/health` 和 `%USERPROFILE%\.wslconfig`，在 WSL 内分别以绕过代理和遵循代理的方式探测一次 `/health`，输出 `diagnosis` 与处理建议。命令不写任何文件，不修改网络或防火墙设置；`diagnosis` 不是 `loopback_ok` 时退出码为 1。
+**镜像网络（mirrored）**
 
-`diagnosis` 取值：`loopback_ok`、`proxy_intercepts_loopback`、`nat_loopback_unreachable`、`loopback_blocked`、`bridge_down`、`wsl_unavailable`、`probe_failed`、`probe_unavailable`。
+按[微软文档](https://learn.microsoft.com/windows/wsl/networking)，Windows 11 22H2 及以上可在 `%USERPROFILE%\.wslconfig` 的 `[wsl2]` 段设置 `networkingMode=mirrored`。改动可能需要重启 WSL 才生效：先保存所有 WSL 工作，再在 PowerShell 执行 `wsl --shutdown`——它会立即终止所有正在运行的发行版和 WSL 2 虚拟机，然后重新打开 WSL 复测。`localhostForwarding` 在镜像网络下会被忽略。
+
+运行 `magpie-trae wsl-check` 做只读诊断。它读取本机 `/health` 和 `%USERPROFILE%\.wslconfig`，在 WSL 内分别以绕过代理环境变量和遵循代理环境变量的方式探测一次 `/health`，输出 `diagnosis` 与处理建议。命令不写任何文件，不修改网络或防火墙设置；`diagnosis` 不是 `loopback_ok` 时退出码为 1。
+
+`diagnosis` 只由实测结果决定：`loopback_ok`、`proxy_env_request_failed`、`loopback_unreachable`、`bridge_down`、`wsl_unavailable`、`probe_failed`、`probe_unavailable`。报告里的 `wsl.configuredNetworkingMode` 只是从 `.wslconfig` 读到的配置值，不是对当前生效网络模式的测量；缺省或未知取值都不能用来判断故障原因。
 
 Trae 运行在 Windows 上，同步写入的地址保持 `http://127.0.0.1:<端口>/v1/chat/completions`，不需要改动。
 

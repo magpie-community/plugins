@@ -124,6 +124,14 @@ magpie plugin login chaoxing-firefly 1
 - 插件只向学习通官方域名（`passport2.chaoxing.com`、`i.chaoxing.com`、`stat2-ans.chaoxing.com` 等）发起请求，不向任何第三方服务器发送凭据。
 
 
+## OpenAI Function Calling 工具调用
+
+插件支持标准 OpenAI `tools` 工具调用（上游模型本身只输出纯文本，插件在协议层完成 `<tool_call>` 模拟与解析）。客户端（如 DSH、OpenCode）传入 `tools` 后，模型会返回标准 `tool_calls`（`finish_reason: "tool_calls"`），支持一轮返回多个工具调用，也支持把执行结果以 `role: "tool"` 回传继续多轮调用。
+
+- 模型声明：`tool_call: true`，`attachment: true`。
+- 兼容 `&lt;tool_call&gt;` 实体转义、代码块包裹、`<tool_calls>` 外层包裹等常见模型输出形式。
+- 模型输出 `finish_reason` 为 `stop` 时表示本轮无工具调用。
+
 ## 图片识题示例（OpenAI 兼容请求）
 
 ```python
@@ -155,6 +163,7 @@ print(resp.choices[0].message.content)
 | `auto_renew` | `true` | 上游返回登录态失效 / 429 时自动重新登录并重试一次 |
 | `keep_history` | `true` | 把 OpenAI 多轮 `messages` 拼入提问上下文，让 AI 记得前文 |
 - **图文识题（多模态图片输入）**：支持 OpenAI `image_url` 格式传入 base64 图片（`data:image/...`）、纯 base64 或图片 HTTP 链接（自动带浏览器 UA 下载防 403 防盗链），自动上传到超星云盘再连同 `uploadType:1` / `files` 发给萤火虫视觉模型；单次最多 3 张，纯图片不带文字时默认按「解读图片」处理。模型已声明 `attachment: true` 与 `modalities.input: ["text", "image"]`。
+- **OpenAI Function Calling 工具调用**：支持 `tools` 定义注入、`<tool_call>` 协议解析为标准 `tool_calls`（非流式与流式 SSE 均支持、支持并行多工具）、`role: "tool"` 执行结果回传，以及 HTML 实体转义标签兼容。
 | `append_follow_ups` | `false` | 在回复末尾附上萤火虫返回的推荐追问建议 |
 
 ## 🧠 模型信息

@@ -4,7 +4,7 @@ Magpie 插件项目。首个插件是 [Vane](plugins/page-vane/README.md)，用�
 
 在 Magpie 的「插件 → 发现」搜索 Vane，或直接添加 `npm:magpie-vane`。也可以从 [GitHub Releases](https://github.com/gzers/ezio-magpie-plugins/releases) 下载 ZIP 并按本地目录安装。
 
-[KCS for Magpie](plugins/kcs/README.md) 用于验证 Codex 渠道压缩、续聊和原账号限制，安装标识为 `npm:magpie-kcs`。
+[KCS for Magpie](plugins/kcs/README.md) 用于管理渠道模型和模板、查看速度档位回执、验证 Codex 压缩及续聊限制，安装标识为 `npm:magpie-kcs`。
 
 源码工作树维护插件包。同仓 `docs/governance-main` 分支维护需求、设计讨论和后续验收资料。
 

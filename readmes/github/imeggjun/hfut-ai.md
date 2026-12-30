@@ -5,6 +5,8 @@
 - **安全隔离**：仅监听本机 `127.0.0.1`，使用独立 Chrome profile 完成学校统一认证，不读取日常浏览器 Cookie 或系统钥匙串。
 - **双模式共用**：支持 Magpie 插件模式与 macOS / Windows / Linux 独立运行，共用同一套本地代理、配置与登录态。
 - **开箱即用**：内置工具调用完整性校验、临时故障退避重试与用量额度查询。
+- **长期运行加固（v0.4.2）**：登录失败冷却与 401 日志合并、暂停弹窗后的低频自动恢复、浏览器多余标签收敛、管理接口 403 负缓存降级与统一版本来源。
+- **小预算空回答自愈（v0.4.3）**：请求显式设置了不超过 512 的输出上限、且上游因推理耗尽预算只返回空正文（`finish_reason=length`）时，自动提至 1024 重试一次；带工具定义或工具调用截断的回答仍严格拒绝，不放宽完整性校验。
 
 > **使用前准备**：Google Chrome、Node.js 22+、校园网环境，以及 AI4S API Key（前往[学校信息门户](https://one.hfut.edu.cn/) → 业务系统 → 教学科研 → AI4S 科研一体化平台 → API 与模型接入 → 创建密钥）。
 
@@ -90,6 +92,16 @@ node bin/hfut-ai.mjs config set webRecovery true
 | `watchdogMs` | 浏览器断连自动恢复检查间隔（`0` 关闭） | `30000` |
 | `logRequests` | 请求日志开关 | `true` |
 | `apiKey` | 可选：本地保存 AI4S 密钥（`0600`） | 空 |
+
+**长期运行推荐配置**（减少登录过期瞬间的 401 洪流与并发压力）：
+
+```bash
+node bin/hfut-ai.mjs config set loginHoldMs 180000
+node bin/hfut-ai.mjs config set maxConcurrency 2
+node bin/hfut-ai.mjs config set watchdogMs 60000
+```
+
+若当前 AI4S API Key 无管理接口权限，`/v2/billing/me` 会返回 403；v0.4.2 会按账号缓存该结果 15 分钟并给出明确提示，不再每分钟重复轮询，也不会影响 `/v1/chat/completions` 正常使用。
 
 数据目录：`HFUT_AI_DATA_DIR` > `~/.local/share/hfut-ai`（macOS 新安装为 `~/Library/Application Support/hfut-ai`），存放独立 Chrome profile、`config.json`、`daemon.json` 与 `daemon.log`。
 

@@ -98,6 +98,8 @@ magpie plugin add magpie-advanced-provider
 
 `baseURL` 填数组、`key` 用账号池时，同一请求内自动轮换。
 
+供应商会自动记录 WebSocket、Responses 压缩触发器（`compaction_trigger`）和压缩端点（`/responses/compact`）的能力结果。明确不支持的能力在后续请求中直接跳过，标记在重启后保留。进入「供应商 → 基本 → 已探测能力」可逐条移除标记，下次请求重新探测。标记按供应商、地址和凭据隔离，原生压缩还按模型隔离；限流、鉴权失败和临时故障继续使用原有重试策略。
+
 | 特性 | 行为 |
 | --- | --- |
 | 🔁 轮换顺序 | 先试完当前 key 的全部地址，再切换下一个 key |

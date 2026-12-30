@@ -1,6 +1,6 @@
 # Magpie Comate Auth — independent plugin
 
-当前版本为 `0.5.40`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
+当前版本为 `0.5.41`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
 不调用 Comate 本地服务的会话、工具执行或取消接口；云端不可用时直接报错。
 本插件独立维护，通过 Magpie 的非官方插件发现机制分发，未获官方市场审核批准。
 仓库是公开的非 fork 项目，并带有 `magpie-plugin` GitHub topic。无需 npm 发布。
@@ -12,10 +12,10 @@
 
 ### 方式一：直接安装公开插件（推荐）
 
-从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.40` 为例：
+从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.41` 为例：
 
 ```sh
-magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.40'
+magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.41'
 magpie plugin login comate
 ```
 
@@ -120,7 +120,7 @@ magpie plugin options github:PengJunchen/magpie-comate-auth '{"privateOrigin":"h
 
 设置后从 Magpie 的 Comate 模型目录选择企业端返回的模型。Harness 应使用相同的模型 ID。
 
-云端返回 `QUOTA_EXCEED` 时，插件保留登录并停止重试。只有识别到明确的月度资源点或试用额度耗尽通知，才返回 `comate_quota_exceeded`。其余情况返回 `comate_request_restricted`，提示本次请求受限、原因未确认。非流式请求仍返回 HTTP 429，流式请求通过 `error.code` 区分，客户端应依据错误码判断。
+云端返回 `QUOTA_EXCEED` 时，插件保留登录并停止重试。只有识别到明确的月度资源点或试用额度耗尽通知，才返回 `comate_quota_exceeded`。其余情况返回 `comate_request_restricted`。云端明确提示代理、客户端授权、请求频率或并发限制时，插件显示对应建议。缺少依据或提示冲突时仍显示原因未确认。诊断字段 `restriction_reason` 和 `task_mode` 分别标明识别结果和云端任务是否续用，不包含通知原文。非流式请求仍返回 HTTP 429，流式请求通过 `error.code` 区分，客户端应依据错误码判断。
 
 ## 工具和续聊
 
