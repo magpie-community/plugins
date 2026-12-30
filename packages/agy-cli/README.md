@@ -407,6 +407,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | 工具运行超过该时间仍未结束时，先返回 "still running" |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 秒 / 5 分钟 / 30 分钟 | 进程启动、agy 无输出、等待客户端工具结果的超时 |
 | `AGY_BRIDGE_SESSION_MCP_MS` | 6000 | agy 在会话打开几秒后才加载会话的 MCP 服务器（客户端的工具也在其中），只给 5 秒。超时的话日志里会有 `Failed to preload the session's MCP servers`，这个会话的每条提示词都看不到客户端的工具（#2297）。带工具的会话发第一条提示词前，先等 agy 在日志里写出 `Preloading N MCP servers of the session`，再等这么久没有失败。失败的会话换一个新的 agy 重开，最多两次，仍失败就返回 502。这么久都没等到这一行就照常继续，这个 agy 之后不再等；之前的会话已加载成功的 agy 也不再等 |
+| `AGY_BRIDGE_TOOL_PROBE_MS` | 5000 | agy 也可能不声不响地丢掉会话的 MCP 服务器：它在账号登录前就启动服务器并列出工具，登录后换一个新的 MCP 会话，取不到账号的管理设置时就把服务器漏掉，日志里什么都没有。带工具的会话发第一条提示词前，先让 agy 重新列一次工具，等它这么久。没有列出的会话换一个新的 agy 重开，次数和 `AGY_BRIDGE_SESSION_MCP_MS` 那种失败合算，仍失败就返回 502 |
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | 客户端已断开的挂起工具回合，最多占用进程池槽位这么久 |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688（112 KiB） | 一条提示词的字节预算（agy 会把一条提示词截在 128 KiB） |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | 模型窗口减去输出和 32K token，按每 token 2 字节算（插件不认识的模型为 384 KiB） | 新会话重放历史的字节预算，需要几条提示词就分几条发（agy 1.5.17 起）；超出的部分不发，并告诉模型 |
