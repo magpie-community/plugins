@@ -4300,10 +4300,29 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               let m = modelOf(orig)
               asked = m
               if (m.toLowerCase().endsWith("-trial")) {
-                gift ??= await startPlan(s.jwt, s.device).catch(() => null)
+                let why = ""
+                // a balance read that failed is unknown, not "no quota"
+                // (#3028): told as one, it rested an account for 15 minutes
+                // with 66% of its pack left. An account with no ZCode
+                // sign-in has no gifts to read, and is told so below.
+                if (!gift && s.jwt) {
+                  try {
+                    gift = await startPlan(s.jwt, s.device)
+                  } catch (e) {
+                    why = String(e?.message ?? e ?? "").trim() || "unknown error"
+                  }
+                }
                 const raw = giftModel(gift, m)
                 const available = raw && giftUsable(s, gift, raw)
                 if (!available) {
+                  if (why) {
+                    // an expired sign-in says so (401, asks to sign in
+                    // again); a read that failed is asked again (503), so
+                    // neither is taken for a quota that ran out
+                    const gone = jwtExpired(s.jwt) || why === EXPIRED
+                    const error = { type: gone ? "invalid_request_error" : "server_error", message: gone ? EXPIRED : `ZCode could not read this account's gifts (${why}), so whether ${m} has any left is unknown` }
+                    return kept(new Response(JSON.stringify({ type: "error", error }), { status: gone ? 401 : 503, headers: { "content-type": "application/json" } }))
+                  }
                   const held = raw ? [] : await unclaimed(s)
                   const error = { type: raw ? "rate_limit_error" : "invalid_request_error", message: raw ? `${giftRested(s, raw) ? `ZCode said the last request for ${raw} was over its quota, so it is not asked again for a minute: ` : ""}ZCode's limited quota for ${raw} is exhausted or temporarily unavailable` : `ZCode has no active limited quota for ${m}${held.length ? `. ZCode holds ${held.join(", ")} for this account unclaimed: claim it in the ZCode app (its claim needs the app's security check), and ${m} spends it` : ""}` }
                   return kept(new Response(JSON.stringify({ type: "error", error }), { status: raw ? 429 : 400, headers: { "content-type": "application/json" } }))
