@@ -53,6 +53,12 @@ record, never the app's or cursor-agent's own sign-in. A browser
 sign-in's token lasts about two months. Cursor gives the CLI no way to
 renew it, so after that you sign in again.
 
+Once a sign-in's token has run out with nothing to renew it, magpie's
+Providers row says the account is signed out, and other accounts are asked
+first. The next usage reading or request that goes through takes the mark
+off, so running `cursor-agent login` or opening the Cursor app is enough.
+A refusal from Cursor itself never marks an account.
+
 ## Requests
 
 OpenCode speaks chat completions (`@ai-sdk/openai-compatible`); the

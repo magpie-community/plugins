@@ -126,7 +126,7 @@ test("a model asked for by its bare name counts in the pool its sized ids are in
 })
 
 test("an enterprise plan's spend is no planUsage window", async () => {
-  expect((await run(fresh(), () => Response.json({ spendLimitUsage: {} }))).u).toEqual({ windows: [], signIn: "kept" })
+  expect((await run(fresh(), () => Response.json({ spendLimitUsage: {} }))).u).toEqual({ windows: [], signIn: "renewed" })
 })
 
 const SUMMARY = "https://cursor.com/api/usage-summary"
@@ -259,7 +259,7 @@ test("an enterprise summary that can't be read leaves the card empty, as before"
       if (url === SUMMARY) return reply()
       return Response.json({ billingCycleEnd: "1792925602350" })
     })
-    expect(u).toEqual({ windows: [], signIn: "kept" })
+    expect(u).toEqual({ windows: [], signIn: "renewed" })
   }
 })
 
@@ -279,7 +279,7 @@ test("a refused token is the status magpie says", async () => {
 
 test("a run-out sign-in says so, and asks nothing", async () => {
   const { u, seen } = await run({ ...auth, access: jwt(1) }, () => Response.json({}))
-  expect(u).toEqual({ error: "Cursor's sign-in has run out; sign in to Cursor again", windows: [], signIn: "kept" })
+  expect(u).toEqual({ error: "Cursor's sign-in has run out; sign in to Cursor again", windows: [], signIn: "expired" })
   expect(seen).toEqual([])
 })
 
@@ -292,13 +292,13 @@ test("anything expired is the built-in's 401", () => {
     expect(says(m)).toEqual({ status: 401, message: m + " — sign in to Cursor again in magpie" })
 })
 
-// The built-in's usage read neither marked nor cleared the account, so each
-// read says kept, a clean one too.
-test("a usage read keeps the account, clean or not", async () => {
+// A clean read clears the account's mark, a refused one leaves it, and a
+// token whose own time is over marks it (#3127).
+test("a usage read says what it means for the account", async () => {
   const PERIOD_OK = () => Response.json({ billingCycleEnd: "1792833042000", planUsage: { autoPercentUsed: 1, apiPercentUsed: 2, totalPercentUsed: 3 } })
-  expect((await run(fresh(), PERIOD_OK)).u.signIn).toBe("kept")
+  expect((await run(fresh(), PERIOD_OK)).u.signIn).toBe("renewed")
   expect((await run(fresh(), () => new Response("no", { status: 401 }))).u.signIn).toBe("kept")
-  expect((await run({ ...auth, access: jwt(1) }, PERIOD_OK)).u.signIn).toBe("kept")
+  expect((await run({ ...auth, access: jwt(1) }, PERIOD_OK)).u.signIn).toBe("expired")
 })
 
 // the gateway names the provider before a plugin's error

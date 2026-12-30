@@ -80,7 +80,7 @@ test("any expired is the built-in's 401", () => {
   expect(failure(401, "")).toEqual({ status: 401, message: "Unauthorized — sign in to Cursor again in magpie" })
 })
 
-test("every answer, failed or not, says the account is kept", async () => {
+test("a failed answer says the account is kept, and a served one that it is signed in", async () => {
   for (const status of [401, 403, 429, 502]) {
     const res = errorResponse({ status, message: "x" })
     expect(res.status).toBe(status)
@@ -88,7 +88,7 @@ test("every answer, failed or not, says the account is kept", async () => {
   }
   const ok = _internal.kept(new Response("data: [DONE]\n\n", { status: 200, headers: { "Content-Type": "text/event-stream" } }))
   expect(ok.status).toBe(200)
-  expect(ok.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  expect(ok.headers.get("X-Magpie-Sign-In")).toBe("renewed")
   expect(ok.headers.get("Content-Type")).toBe("text/event-stream")
   expect(await ok.text()).toBe("data: [DONE]\n\n")
 })
