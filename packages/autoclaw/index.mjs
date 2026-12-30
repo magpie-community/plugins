@@ -2158,6 +2158,16 @@ async function checkinCard(accessToken, providerId) {
   const read = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
   if (read.unreachable) return { outcome: "failed", message: `连续签到卡片无响应${saidTail(read, accessToken)}` };
   if (!read.env) return { outcome: "failed", message: `连续签到卡片无法解析${saidTail(read, accessToken)}` };
+  // 卡片接口 HTTP 200 + 410000（用户未登录）：与 task-list 的 401/403 同义，是当前
+  // access token 已被拒。task-list 路由下线后（plugins#2706）卡片是本区唯一的签到
+  // 判定，这里若只报 failed，checkin 永远等不到 signIn:"expired"，refresh 一次的
+  // 续期重试从不触发，账号整轮只记「失败」、30 分钟后拿同一个被拒的 token 再来
+  // （2026-12-25 真机：autoclaw 一个号卡片 410000、续期后即可领）。抛出 expired，
+  // 让 checkin 用 refresh token 续期后整轮重试；续期后仍 410000 的照旧降级成 failed
+  // （见 checkin 的 e2 分支），不会把健康账号登出。
+  if (read.env.code === CHECKIN_CODES.unauthenticated) {
+    throw Object.assign(new Error(`登录已失效（卡片 ${CHECKIN_CODES.unauthenticated}${read.env.message ? `：${read.env.message}` : ""}）`), { signIn: "expired" });
+  }
   if (read.env.code !== 0) return cardRefusal(read.env, "卡片读取");
   const card = read.env.data && typeof read.env.data === "object" ? read.env.data : null;
   if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
@@ -3100,8 +3110,13 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           //    每日签到：每日签到的 401 会抛出去续期重试整轮，卡片已拿到的结果
           //    （claimed/done/不可领）留在外层 cardPart 里，重试时不再领第二次；
           //    只有 failed 才在下一轮重来。
+          // 卡片的 410000 抛 signIn:"expired"（见 checkinCard）：不能在这里吞成 failed，
+          // 要交给 checkin 外层去续期重试；其余错误照旧只算卡片这一套失败。
           if (!cardPart || cardPart.outcome === "failed") {
-            cardPart = await checkinCard(token, providerId).catch((e) => ({ outcome: "failed", message: `连续签到失败：${e?.message ?? e}` }));
+            cardPart = await checkinCard(token, providerId).catch((e) => {
+              if (e?.signIn === "expired" || e?.banned) throw e;
+              return { outcome: "failed", message: `连续签到失败：${e?.message ?? e}` };
+            });
           }
 
           // ③ 每日签到：双 host 都查不到任务时这一套记 failed（30 分钟后重试），
@@ -3173,6 +3188,10 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             if (e?.banned || e?.signIn === "kept" || e?.signIn === "expired") throw e;
             taskPart = { outcome: "failed", message: `每日签到失败：${e?.message ?? e}` };
           }
+          // 卡片被拒（expired）而每日签到那套没抛时，上抛给外层续期：task-list 路由
+          // 已下线（plugins#2706），daily() 只会记「接口已下线」的 inactive，不能
+          // 让它把卡片的登录失效盖成普通失败。续期后仍被拒的由外层降级成 failed。
+          if (cardPart?.signIn === "expired") throw Object.assign(new Error(cardPart.message ?? "登录已失效"), { signIn: "expired" });
           // 「活动奖励未触发」只追加、不覆盖：签到的真实结果（已签到 +N / 失败
           // 原因 / 当前没有活动）必须原样上卡，登录事件的缺失只补在后面。
           const result = mergeCheckin(taskPart, cardPart);
