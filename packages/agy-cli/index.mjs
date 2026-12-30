@@ -2534,6 +2534,28 @@ function degradedSessionError(model) {
   return error
 }
 
+// This session's own offer names the model, or the one model whose level the
+// ID adds (gemini-4-neon for gemini-4-neon-high). An offer that only has
+// other levels of it (gemini-4-neon-low) doesn't count: that level may well
+// not be the account's.
+function offersModel(offeredHere, model) {
+  return Array.isArray(offeredHere) && (offeredHere.includes(model) || offeredHere.includes(offeredFamily(model)))
+}
+
+// The session lists the model and still answered session/set_model with
+// Unknown model ID, as one whose thinking levels haven't come does
+// (plugins#3137). The model is the account's, so this is no 400: it is the
+// session, closed like one with no catalog.
+function partialSessionError(model) {
+  const error = new Error(
+    `agy bridge: agy lists ${offeredFamily(model)} in this session but did not take ${model}; the session was closed, send the request again`
+  )
+  error.statusCode = 502
+  error.httpStatus = 502
+  error.code = "degraded_session"
+  return error
+}
+
 class BusyError extends Error {
   constructor(message) {
     super(message)
@@ -4860,6 +4882,7 @@ class Proc {
       if (this.catalogDegraded && !this.configMethodUnsupported && isUnknownModelError(error)) {
         throw degradedSessionError(model)
       }
+      if (isUnknownModelError(error) && offersModel(this.offeredHere, model)) throw partialSessionError(model)
       const wrapped = new Error(`agy bridge: model ${model} is unavailable to this agy account: ${error.message}`)
       wrapped.statusCode = 400
       throw wrapped
