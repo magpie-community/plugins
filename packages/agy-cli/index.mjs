@@ -1,5 +1,5 @@
-import { agyCandidates, childEnv, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
-import { spawn, spawnSync } from "node:child_process"
+import { agyCandidates, childEnv, childSpawn, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
 import { isDeepStrictEqual } from "node:util"
@@ -134,6 +134,9 @@ const SELF_POLL_NOTE = "agy bridge: gave up waiting for this tool: the client ne
 // ide-tools MCP server. One whose agy never does fails rather than running a
 // turn the model sees none of the client's tools in (plugins#1239).
 const TOOL_LIST_WAIT_MS = positiveTimeout(process.env.AGY_BRIDGE_TOOL_LIST_WAIT_MS, 20_000)
+// How long the ide-tools server has to say agy read the list it was given: its
+// own ping waits half of that (mcp-server.mjs PONG_WAIT_MS).
+const TOOL_LIST_READ_MS = 2000
 // agy loads a session's MCP servers, the bridge's ide-tools among them, some
 // seconds after the session opens, and gives them 5s (agy 1.5's
 // session_handlers.go). One that misses it says so in its log
@@ -272,24 +275,35 @@ function limitHead(line) {
 // "Add AI credits:" or "Upgrade to AI Ultra:" link and an Error ID under
 // it (planTail). Like LIMIT_LINE it is matched by its shape, at the start
 // of a line of its own (planEnding).
-const PLAN_LINE = /^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
-const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+// A Google Workspace seat (Gemini Teams Premium, agy 1.6.2) ends the same
+// way in words of its own, which Google's server gives (agy's binary has
+// none of them), with no reset: "⚠ Your usage limit has been reached.
+// Contact your administrator to enable overages." (plugins#2857).
+const PLAN_LINE = /^⚠ You(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
+const PLAN_BANNER = /\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 // the longest start of one held while it streams: "⚠ You have reached your
 // ", six words of a plan's name and "usage limi"
 const PLAN_HOLD_MAX = 160
-const PLAN_STARTS = ["⚠ You've reached your ", "⚠ You have reached your "]
+// how each wording starts, and what follows the plan's name in it
 const PLAN_WORDS = ["quota limit", "usage limit"]
+const PLAN_STARTS = [
+  ["⚠ you've reached your ", PLAN_WORDS],
+  ["⚠ you have reached your ", PLAN_WORDS],
+  ["⚠ your ", PLAN_WORDS.map((words) => words + " has been reached")],
+]
 // What of that ending's start a line has so far: "full" once it reads
-// "⚠ You've reached your … quota limit", "partial" while the line is a
-// start of one, else null.
+// "⚠ You've reached your … quota limit" or "⚠ Your … usage limit has been
+// reached", "partial" while the line is a start of one, else null.
 function planHead(line) {
   if (PLAN_LINE.test(line)) return "full"
   if (line.includes("\n") || line.length > PLAN_HOLD_MAX) return null
-  const start = PLAN_STARTS.find((start) => line.toLowerCase().startsWith(start.toLowerCase()))
-  if (!start) return PLAN_STARTS.some((start) => start.toLowerCase().startsWith(line.toLowerCase())) ? "partial" : null
-  const rest = line.slice(start.length).toLowerCase()
+  const lower = line.toLowerCase()
+  const known = PLAN_STARTS.find(([start]) => lower.startsWith(start))
+  if (!known) return PLAN_STARTS.some(([start]) => start.startsWith(lower)) ? "partial" : null
+  const [start, ends] = known
+  const rest = lower.slice(start.length)
   for (let at = 0, words = 0; ; words++) {
-    if (PLAN_WORDS.some((end) => end.startsWith(rest.slice(at)))) return "partial"
+    if (ends.some((end) => end.startsWith(rest.slice(at)))) return "partial"
     const space = rest.indexOf(" ", at)
     if (words === 6) return null
     // a word of the plan's name still streaming ("Google AI Ult")
@@ -875,7 +889,7 @@ function execOnce(file, args, opts = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      const launch = file === "taskkill" ? spawn : spawnAgy
+      const launch = file === "taskkill" ? childSpawn.spawn : spawnAgy
       const { unrefTimer: _unrefTimer, ...spawnOpts } = opts
       child = launch(file, args, {
         stdio: ["ignore", "pipe", "pipe"],
@@ -1140,6 +1154,9 @@ function parseAgyModels(stdout) {
 const OFFERED_SIGNIN_WAIT_MS = 3_000
 
 async function probeSignedIn(agy, signal) {
+  // The default home can change owners. A cached tier there may belong to
+  // the previous login, so only report a plan this probe actually observed.
+  ms().probedPlan = undefined
   // no sign-in stored, or one agy failed with: `agy models` would start
   // agy's own Google sign-in (on Windows, a browser no shim stops), so the
   // caller goes on to magpie's own sign-in link instead
@@ -1325,16 +1342,16 @@ function noteOfferedModels(configOptions, models, { update = false, tier, tierNa
 }
 
 // A model the session offers that `agy models` did not list is served as is.
-function withOffered(list) {
-  if (!ms().acpOfferedModels) return list
+function withOffered(list, offered = ms().acpOfferedModels) {
+  if (!offered) return list
   const covered = new Set(list.flatMap(model => [model.id, modelFamilyId(model)]))
-  return [...list, ...[...ms().acpOfferedModels].filter(([id]) => !covered.has(id)).map(([id, name]) => ({ id, name }))]
+  return [...list, ...[...offered].filter(([id]) => !covered.has(id)).map(([id, name]) => ({ id, name }))]
 }
 
-function offeredFilter(list) {
-  if (!ms().acpOfferedModels) return list.filter(model => /^gemini-/i.test(model.id))
-  return withOffered(list.filter(model => ms().acpOfferedModels.has(model.id) ||
-    (modelFamilyId(model) && ms().acpOfferedModels.has(modelFamilyId(model)))))
+function offeredFilter(list, offered = ms().acpOfferedModels) {
+  if (!offered) return list.filter(model => /^gemini-/i.test(model.id))
+  return withOffered(list.filter(model => offered.has(model.id) ||
+    (modelFamilyId(model) && offered.has(modelFamilyId(model)))), offered)
 }
 
 // What agy acp offers, asked with no turn: a short `agy acp` that opens a
@@ -1426,6 +1443,7 @@ async function askOffer(agyPath) {
           // the tier agy acp says the account is served on (plugins#1602)
           const tier = session?._meta?.antigravity?.tier
           noteOfferedModels(session?.configOptions, session?.models, { tier: typeof tier?.id === "string" && tier.id ? tier.id : null, tierName: tier?.name })
+          state.probedPlan = tierPlan(state.acpTier, state.acpTierName)
         })
       }
       const caps = init?.agentCapabilities ?? {}
@@ -1962,10 +1980,10 @@ function validModelRow(row) {
     (row.effort === undefined || EFFORT_ORDER.includes(row.effort))
 }
 
-function readSavedCatalog(agyPath) {
+function readSavedCatalog(agyPath, byAgy) {
   if (!agyPath) return null
   try {
-    const byAgy = catalogsOrLastGood()
+    byAgy ??= catalogsOrLastGood()
     const entry = byAgy && Object.hasOwn(byAgy, catalogKey(agyPath)) ? byAgy[catalogKey(agyPath)] : null
     if (!entry || !Number.isFinite(entry.at)) return null
     // A hand-edited entry means "unknown": the fallback serves.
@@ -1982,6 +2000,71 @@ function readSavedCatalog(agyPath) {
   } catch {
     return null
   }
+}
+
+// modelEntries applies this plugin version's metadata to the saved or
+// freshly listed models alike.
+function modelEntries(catalog) {
+  const out = {}
+  for (const model of catalog.models) {
+    const imageModel = /^(?:gemini-|claude-)/.test(model.id)
+    const mediaModel = takesMedia(model.id)
+    out[model.id] = {
+      id: model.id,
+      name: model.name,
+      npm: NPM_ANTHROPIC,
+      limit: modelLimits(model.id),
+      api: { id: model.id, url: "agy://local", npm: NPM_ANTHROPIC },
+      capabilities: {
+        ...(imageModel ? { attachment: true, input: { text: true, image: true, ...(mediaModel ? { video: true, audio: true, pdf: true } : {}) }, output: { text: true } } : {}),
+        ...(model.variants ? { reasoning: true } : {}),
+      },
+      ...(model.variants ? {
+        reasoning: true,
+        variants: Object.fromEntries(model.variants.map(effort => [effort, {}])),
+      } : {}),
+    }
+  }
+  out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
+  return out
+}
+
+// A local relist never discovers or starts agy, reads the keyring, or
+// copies a sign-in. The named home's catalog is its own; an account of
+// agy's own can use its kept home, or the shared catalog when its cached
+// identity agrees or it is the only such account known here.
+async function localModelCatalog(getAuth) {
+  let auth
+  try { auth = typeof getAuth === "function" ? await getAuth() : getAuth } catch { return null }
+  const { home, email, given } = await accountOfAuth(auth)
+  if (auth?.metadata?.agyHome && !home) return null
+  const homes = home ? [home] : []
+  if (!home) {
+    const kept = email ? keptFor(email) : null
+    if (kept) homes.push(kept)
+    const stored = inAccount(null, () => storedSignInNow({ local: true }))
+    const known = stored?.state === "present" && stored.who
+    if (!(email && heldByAnother(stored, email)) && !((email ? !known : given) && anotherOwn(email))) homes.push(null)
+  }
+  const byAgy = catalogsOrLastGood()
+  if (!byAgy) return null
+  const candidates = process.env.AGY_PATH ? [process.env.AGY_PATH] : agyCandidates(process.env, os.homedir())
+  for (const own of homes) {
+    const catalog = inAccount(own, () => {
+      for (const agy of candidates) {
+        const saved = readSavedCatalog(agy, byAgy)
+        // Until agy acp has said what the account is offered, the list is
+        // Gemini alone: magpie keeps the one it had, as in a full listing.
+        if (!saved?.offered) continue
+        const offered = new Map(saved.offered.map(({ id, name }) => [id, name]))
+        const catalog = buildModelCatalog(offeredFilter(saved.list, offered))
+        if (catalog.models.length) return catalog
+      }
+      return null
+    })
+    if (catalog) return catalog
+  }
+  return null
 }
 
 function savedRow({ id, name, effort }) {
@@ -3457,6 +3540,10 @@ class Turn {
     // ending with thinking or that retry and no text is empty (emptyEnding).
     this.saidSinceCall = false
     this.thoughtSinceCall = false
+    // anything at all came in this turn, agy's own banners and the results
+    // of a hosted search or fetch included: an ending with none of it is
+    // bare (emptyEnding)
+    this.anyOutput = false
     this.invalidOutput = false
     this.invalidOutputSeen = false
     // a call to agy's own tool was turned away (its permission refused, or
@@ -3947,12 +4034,18 @@ class Turn {
   // The model ended its reply having thought, or after agy's empty-output
   // retry, or after a call to agy's own tool was turned away, with no text
   // and no tool call since the last one. A bare empty ending (no thinking
-  // either) is left as it is: that is a reply. One after a call turned
+  // either) is empty too when the turn gave the client no tool call and had
+  // no output at all: a client takes it as a finished reply that said
+  // nothing. One after a call turned
   // away is agy ending the turn on it (plugins#1464, #1805).
   emptyEnding(stopReason) {
     if (this.steering || this.saidSinceCall) return false
     if (stopReason != null && stopReason !== "end_turn") return false
-    return this.thoughtSinceCall || this.invalidOutput || this.deniedSinceCall
+    if (this.thoughtSinceCall || this.invalidOutput || this.deniedSinceCall) return true
+    // After a call the client was given, a silent ending is the turn's own
+    // end, not an empty reply (usage-settlement covers it); agy's own retries
+    // leave their banners as the only output, and that ending is left too.
+    return !this.calls.length && !this.anyOutput
   }
 
   noteDenied() {
@@ -4777,13 +4870,23 @@ class Proc {
     return this.tools.find((tool) => agyToolName(tool.name) === name)?.name ?? name
   }
 
-  listTools() {
-    this.listedVersion = Math.max(this.listedVersion, this.toolsVersion)
+  // agy has the catalog of that version.
+  toolsRead(version) {
+    this.listedVersion = Math.max(this.listedVersion, version)
     for (const waiter of this.listWaiters.filter((item) => item.version <= this.listedVersion)) {
       clearTimeout(waiter.timer)
       waiter.resolve()
     }
     this.listWaiters = this.listWaiters.filter((item) => item.version > this.listedVersion)
+  }
+
+  // The catalog agy asks for. A server that `acks` says when agy has read it
+  // (toolsRead), and is taken to have after TOOL_LIST_READ_MS without a word;
+  // for one that doesn't, asking is all there is to go by.
+  listTools(acks = false) {
+    const version = this.toolsVersion
+    if (acks) setTimeout(() => this.toolsRead(version), TOOL_LIST_READ_MS).unref?.()
+    else this.toolsRead(version)
     // agy loads an MCP tool on demand, out of the model's function list, unless
     // the server marks it always loaded; tools with larger schemas were left out
     // and the model could not reach them (#989). Every client-declared tool is
@@ -4919,6 +5022,7 @@ class Proc {
       const text = update.content?.type === "text" ? update.content.text : ""
       if (text) {
         turn.sawGenerationOutput = true
+        turn.anyOutput = true
         if (turn.steering) {
           turn.notifyAcpTools()
           return
@@ -4929,6 +5033,7 @@ class Proc {
       const text = update.content?.type === "text" ? update.content.text : ""
       if (text) {
         turn.sawGenerationOutput = true
+        turn.anyOutput = true
         if (turn.steering) {
           turn.notifyAcpTools()
           return
@@ -4962,6 +5067,7 @@ class Proc {
     call.done = true
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.anyOutput = true // the client is given the search's results
     const fill = turn.hold()
     const useId = "srvtoolu_" + randomUUID().replace(/-/g, "").slice(0, 24)
     const failed = update.status === "failed"
@@ -5781,6 +5887,7 @@ class Proc {
   #runHostedToolCall(turn, hosted, args, socket) {
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.anyOutput = true // the client is given the fetched pages
     turn.arm()
     const controller = new AbortController()
     const active = { controller, socket }
@@ -10380,7 +10487,38 @@ function emptyObjectIsOpen(node) {
 // keywords, or non-string/empty enum entries producing `enum[0]: cannot be empty`).
 const SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"])
 const normalizeSchemaType = (item) => typeof item === "string" && SCHEMA_TYPES.has(item.toLowerCase()) ? item.toLowerCase() : item
+const NON_NEGATIVE_INT_KEYWORDS = [
+  "minLength", "maxLength", "minItems", "maxItems",
+  "minProperties", "maxProperties", "minContains", "maxContains",
+]
+const NUMBER_KEYWORDS = [
+  "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+]
+const DECIMAL_RE = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/
 
+function coerceNonNegativeInt(value) {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (typeof value === "string" && /^\s*\d+\s*$/.test(value)) {
+    const n = Number(value)
+    return Number.isSafeInteger(n) && n >= 0 ? n : null
+  }
+  return null
+}
+
+function coerceFiniteNumber(value, positiveOnly = false) {
+  let n
+  if (typeof value === "number") n = value
+  else if (typeof value === "string" && DECIMAL_RE.test(value)) n = Number(value)
+  else return null
+  if (!Number.isFinite(n)) return null
+  if (positiveOnly && n <= 0) return null
+  return n
+}
+
+// Sanitize JSON Schema constructs that agy's ACP -> Google Code Assist translator
+// converts into invalid Schema protos (e.g. union types leaving stale array/object
+// keywords, non-string/empty enum entries producing `enum[0]: cannot be empty`, or
+// Gemini proto3 int64 stringified numeric bounds rejected by agy's Draft 2020-12 validator).
 function sanitizeInputSchema(schema) {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema
   const out = { ...schema }
@@ -10417,6 +10555,8 @@ function sanitizeInputSchema(schema) {
     delete out.prefixItems
     delete out.minItems
     delete out.maxItems
+    delete out.minContains
+    delete out.maxContains
     delete out.uniqueItems
     delete out.contains
   }
@@ -10427,6 +10567,28 @@ function sanitizeInputSchema(schema) {
     delete out.minProperties
     delete out.maxProperties
     delete out.dependentRequired
+  }
+
+  for (const key of NON_NEGATIVE_INT_KEYWORDS) {
+    if (out[key] === undefined) continue
+    const n = coerceNonNegativeInt(out[key])
+    if (n !== null) out[key] = n
+    else delete out[key]
+  }
+  for (const key of NUMBER_KEYWORDS) {
+    if (out[key] === undefined) continue
+    const rawVal = out[key]
+    const n = coerceFiniteNumber(rawVal, key === "multipleOf")
+    if (n !== null) {
+      out[key] = n
+    } else {
+      if (key === "exclusiveMinimum" && rawVal === true && typeof out.minimum === "number") {
+        appendSchemaHint(out, `Must be > ${out.minimum}`)
+      } else if (key === "exclusiveMaximum" && rawVal === true && typeof out.maximum === "number") {
+        appendSchemaHint(out, `Must be < ${out.maximum}`)
+      }
+      delete out[key]
+    }
   }
 
   if (Array.isArray(out.enum)) {
@@ -12571,7 +12733,15 @@ function handleControlConnection(socket) {
     }
     try {
       if (message.kind === "list") {
-        socket.end(JSON.stringify({ result: { tools: proc.listTools() } }) + "\n")
+        const acks = message.acks === true
+        const version = proc.toolsVersion
+        socket.end(JSON.stringify({ result: { tools: proc.listTools(acks), ...(acks ? { version } : {}) } }) + "\n")
+        return
+      }
+      if (message.kind === "listed") {
+        // never one the bridge hasn't made
+        if (Number.isInteger(message.version)) proc.toolsRead(Math.min(message.version, proc.toolsVersion))
+        socket.end(JSON.stringify({ result: {} }) + "\n")
         return
       }
       if (message.kind === "watch") {
@@ -13857,8 +14027,9 @@ async function tooOldToSignIn(agy) {
 // account by it, not as "API key"). An account with a home of its own
 // (account.mjs) keeps the home's name with it, and a key of its own, so
 // two accounts whose email can't be read aren't taken for one.
-async function signedInAs(homeId = "") {
+async function signedInAs(homeId = "", ownPlan) {
   const email = await signedInEmail()
+  const plan = currentHome() ? tierPlan(ms().acpTier, ms().acpTierName) : ownPlan
   // agy's own sign-in: kept, so the account keeps working once agy holds
   // another
   if (!homeId && email) {
@@ -13878,6 +14049,7 @@ async function signedInAs(homeId = "") {
   }
   if (!homeId) ownSeen.add(ownKey(email))
   const metadata = { ...(email ? { email } : {}), ...(homeId ? { agyHome: homeId } : {}) }
+  if (plan) metadata.plan = plan
   return { type: "success", key: homeId ? `agy:${homeId}` : "agy", ...(Object.keys(metadata).length ? { metadata } : {}) }
 }
 
@@ -13929,7 +14101,7 @@ async function googleSignIn(agy, account = null, signal) {
         forgetOffered()
         const probe = await probeSignedIn(agy, opts.signal)
         if (!probe.ok) return { type: "failed", error: `agy signed in, but ${probe.why}` }
-        const result = await signedInAs(account?.id ?? "")
+        const result = await signedInAs(account?.id ?? "", ms().probedPlan)
         opts.signal?.throwIfAborted()
         if (result.type === "success") signingInHomes.delete(home)
         return result
@@ -14445,7 +14617,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             const old = await tooOldToSignIn(agy)
             if (old) return old
             if ((await probeSignedIn(agy, signal)).ok) {
-              return { url: "", instructions: "", method: "auto", callback: async () => signedInAs() }
+              const plan = ms().probedPlan
+              return { url: "", instructions: "", method: "auto", callback: async () => signedInAs("", plan) }
             }
             return googleSignIn(agy, null, signal)
           },
@@ -15018,10 +15191,15 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
     provider: {
       id: PROVIDER_ID,
       npm: NPM_ANTHROPIC,
+      localModels: true,
       // Not an OpenCode hook: the adapter in opencode2.mjs reads the list
       // once more when this background work ends.
       warming: () => catalogWarming(),
       models: async (_given, ctx) => {
+       if (ctx?.local === true) {
+         const catalog = await localModelCatalog(ctx.auth)
+         return catalog ? modelEntries(catalog) : { [Symbol.for("magpie.fellBack")]: true }
+       }
        const own = await ownOfAuth(ctx?.auth)
        // agy's sign-in may be another account's: its list isn't this one's,
        // and magpie keeps the list it had and shows why
@@ -15036,7 +15214,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         // keeps the list it had and shows why.
         const refused = agy ? refusalOf() : ""
         if (refused) throw new Error(refused)
-        const out = {}
+        const out = modelEntries(catalog)
         // Not the account's list yet: the static one (no agy, signed out,
         // or agy hasn't answered), or Gemini alone while agy acp is still
         // asked what it offers. magpie keeps the list it had and the
@@ -15052,26 +15230,6 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           out[Symbol.for("magpie.fellBack")] = true
           out[Symbol.for("magpie.fellBackWhy")] = notListedWhy(agy)
         }
-        for (const model of catalog.models) {
-          const imageModel = /^(?:gemini-|claude-)/.test(model.id)
-          const mediaModel = takesMedia(model.id)
-          out[model.id] = {
-            id: model.id,
-            name: model.name,
-            npm: NPM_ANTHROPIC,
-            limit: modelLimits(model.id),
-            api: { id: model.id, url: "agy://local", npm: NPM_ANTHROPIC },
-            capabilities: {
-              ...(imageModel ? { attachment: true, input: { text: true, image: true, ...(mediaModel ? { video: true, audio: true, pdf: true } : {}) }, output: { text: true } } : {}),
-              ...(model.variants ? { reasoning: true } : {}),
-            },
-            ...(model.variants ? {
-              reasoning: true,
-              variants: Object.fromEntries(model.variants.map(effort => [effort, {}])),
-            } : {}),
-          }
-        }
-        out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
         return out
        })
       },

@@ -470,9 +470,20 @@ export function resumed(home, id, since) {
 
 // EXPERIMENTS is what agy's log says once it has the experiments it fetches
 // after signing in, EXPERIMENTS_FAILED what it says when it couldn't fetch
-// them (agy 1.5.23's experiment_manager.go)
+// them (agy 1.5.23's experiment_manager.go). Anchored to agy's own glog line
+// head (or fake-tui-helper's simple "I " head) to reduce accidental matches
+// against prose; "ready" is terminal once seen.
 export const EXPERIMENTS = "Experiments refreshed after login"
 export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
+const EXPERIMENTS_READY_LINE = /^[IWEF](?:\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]\n]+\]\s*|\s+)Experiments refreshed after login\b/m
+const EXPERIMENTS_FAILED_LINE = /^[IWEF](?:\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[^\]\n]+\]\s*|\s+)Failed to refresh experiments\b/m
+const SCAN_OVERLAP_BYTES = 128
+
+function scanExperiments(text) {
+  if (EXPERIMENTS_READY_LINE.test(text)) return "ready"
+  if (EXPERIMENTS_FAILED_LINE.test(text)) return "failed"
+  return null
+}
 
 const LOG_HEAD_BYTES = 64 * 1024
 const logScanCache = new WeakMap()
@@ -489,6 +500,14 @@ function readSlice(file, start, length) {
   }
 }
 
+// experimentsState is agy's own experiment-fetch outcome in ws's log:
+// "ready" once agy logged EXPERIMENTS (even after an earlier failure),
+// "failed" when it logged EXPERIMENTS_FAILED without recovering, or null
+// while still pending.
+export function experimentsState(home, ws, before) {
+  return ownLogs(home, ws, before, { scan: scanExperiments })
+}
+
 // experimented is whether agy, started in ws, says in its log that it has
 // its experiments, or that it couldn't fetch them: its log is one not among
 // `before` (the log folder's names as it started) that names ws as its
@@ -498,7 +517,7 @@ function readSlice(file, start, length) {
 // the path before it otherwise than it is given here (a drive letter's
 // case, a short name, the slashes on Windows).
 export function experimented(home, ws, before) {
-  return ownLogs(home, ws, before, { match: (text) => text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED) })
+  return experimentsState(home, ws, before) !== null
 }
 
 // turnLog is the text of agy's own log of the turn started in ws (as
@@ -519,20 +538,22 @@ export function logMarks(home, ws, before) {
 // ownLogs is the text of each log agy, started in ws, wrote: one not among
 // `before` that names ws as its workspace. Caches per-`before` file ownership
 // so polling experimented() under concurrent turns never re-reads other
-// terminals' multi-megabyte logs on every tick. When `match` is given, returns
-// a boolean and caches positive matches so repeated calls stay idempotent.
-function ownLogs(home, ws, before, { max = Infinity, match = null, since = null, sizes = false } = {}) {
+// terminals' multi-megabyte logs on every tick. When `scan` is given, returns
+// "ready" | "failed" | null, caching "ready" as terminal while re-scanning
+// growing files after "failed" so a subsequent refresh is observed.
+function ownLogs(home, ws, before, { max = Infinity, scan = null, since = null, sizes = false } = {}) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
   const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
   let names = []
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return match ? false : [] }
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return scan ? null : [] }
   let seen = before && typeof before === "object" ? logScanCache.get(before) : null
   if (!seen && before && typeof before === "object") {
     seen = new Map()
     logScanCache.set(before, seen)
   }
   const out = []
+  let scanned = null
   for (const name of names) {
     const file = path.join(dir, name)
     let st
@@ -540,7 +561,7 @@ function ownLogs(home, ws, before, { max = Infinity, match = null, since = null,
     const cacheKey = `${ws}\0${name}`
     let entry = seen?.get(cacheKey)
     if (entry?.mine === false) continue
-    if (match && entry?.mine === true && entry.matched) return true
+    if (scan && entry?.mine === true && entry.state === "ready") return "ready"
     if (entry && entry.mine === null && entry.size === st.size) continue
     let head = null
     let headFull = false
@@ -549,33 +570,40 @@ function ownLogs(home, ws, before, { max = Infinity, match = null, since = null,
       try { head = headLen ? readSlice(file, 0, headLen) : "" } catch { continue }
       headFull = headLen === st.size
       if (named.test(head)) {
-        entry = { mine: true, size: st.size, checkedSize: -1, matched: false }
+        entry = { mine: true, size: st.size, checkedSize: -1, state: null }
       } else if (/workspaceDirs=\[[^\]]+\]/.test(head)) {
-        seen?.set(cacheKey, { mine: false, size: st.size, checkedSize: st.size, matched: false })
+        seen?.set(cacheKey, { mine: false, size: st.size, checkedSize: st.size, state: null })
         continue
       } else if (st.size > headLen) {
         let full
         try { full = fs.readFileSync(file, "utf8") } catch { continue }
         if (named.test(full)) {
-          entry = { mine: true, size: st.size, checkedSize: -1, matched: false }
+          entry = { mine: true, size: st.size, checkedSize: -1, state: null }
           head = full
           headFull = true
         } else {
-          seen?.set(cacheKey, { mine: /workspaceDirs=\[[^\]]+\]/.test(full) ? false : null, size: st.size, checkedSize: st.size, matched: false })
+          seen?.set(cacheKey, { mine: /workspaceDirs=\[[^\]]+\]/.test(full) ? false : null, size: st.size, checkedSize: st.size, state: null })
           continue
         }
       } else {
-        seen?.set(cacheKey, { mine: null, size: st.size, checkedSize: st.size, matched: false })
+        seen?.set(cacheKey, { mine: null, size: st.size, checkedSize: st.size, state: null })
         continue
       }
       seen?.set(cacheKey, entry)
     }
-    if (match && entry.checkedSize === st.size) continue
+    if (scan && entry.checkedSize === st.size) {
+      if (entry.state === "failed") scanned = "failed"
+      continue
+    }
     if (sizes) {
       out.push({ name, size: st.size })
       continue
     }
-    const from = since ? Math.min(st.size, since.get(name) ?? 0) : 0
+    const from = since
+      ? Math.min(st.size, since.get(name) ?? 0)
+      : scan && entry.checkedSize > 0
+        ? Math.max(0, entry.checkedSize - SCAN_OVERLAP_BYTES)
+        : 0
     let text
     if (from > 0) {
       const start = Math.max(from, st.size - max)
@@ -587,17 +615,23 @@ function ownLogs(home, ws, before, { max = Infinity, match = null, since = null,
     } else {
       try { text = fs.readFileSync(file, "utf8") } catch { continue }
     }
-    if (match) {
+    if (scan) {
       entry.checkedSize = st.size
-      if (match(text)) {
-        entry.matched = true
-        return true
+      // When reading a tail slice (from > 0), drop any partial leading line
+      // so the slice boundary is never mistaken for a line start (^).
+      const body = from > 0 ? text.slice(text.indexOf("\n") + 1) : text
+      const next = scan(body)
+      if (next === "ready") {
+        entry.state = "ready"
+        return "ready"
       }
+      if (next === "failed") entry.state = "failed"
+      if (entry.state === "failed") scanned = "failed"
       continue
     }
     out.push(text)
   }
-  return match ? false : out
+  return scan ? scanned : out
 }
 
 // chunks cuts text into pieces of at most max bytes, at a line's end where

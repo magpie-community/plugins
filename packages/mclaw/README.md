@@ -17,7 +17,7 @@ magpie plugin login mclaw
 
 **登录前提**：浏览器登录由插件自己启动一个**有界面的 Chromium 内核浏览器窗口**（CDP `--remote-debugging-pipe` 驱动，收登录态），所以要求：
 
-- 本机安装了 **Google Chrome / Microsoft Edge / Chromium / Brave** 之一（macOS 上 Safari 不行：它不支持插件用的独立 `--user-data-dir` profile，也没有 CDP）；使用 `MCLAW_BROWSER_CDP` 时改用远端 Chromium，不需要本机浏览器；
+- 本机安装了 **Google Chrome / Microsoft Edge / Chromium / Brave / Thorium** 之一（macOS 上 Safari 不行：它不支持插件用的独立 `--user-data-dir` profile，也没有 CDP）；使用 `MCLAW_BROWSER_CDP` 时改用远端 Chromium，不需要本机浏览器；
 - magpie 运行在**有图形界面的本地会话**里。远程服务器、SSH、容器、纯 headless 环境弹不出窗口——Linux 上未设置 `DISPLAY` / `WAYLAND_DISPLAY` 时插件会在选登录方式时直接报明原因。使用 `MCLAW_BROWSER_CDP` 时登录发生在远端，不受本机图形界面限制。
 
 浏览器装在非标准位置（或上述自动探测没找到）时，用 `MCLAW_CHROME_PATH` 指定可执行文件或所在目录，例如 macOS：
@@ -43,7 +43,7 @@ MCLAW_BROWSER_CDP=http://127.0.0.1:9222 magpie plugin login mclaw
 
 ---
 
-浏览器登录，一次登录凭证全自动，**没有要填的账号输入**：选「浏览器登录」→ 若本机装了 **2 个及以上** Chromium 内核浏览器且未设 `MCLAW_CHROME_PATH`，会先弹一个「**用哪个浏览器打开登录窗口？**」选择框（第一项「自动选择」用默认配置与浏览器自动检测，其余列出本机可执行的 Chrome / Edge / Chromium / Brave；选中的具体浏览器记进账号 metadata，之后的续期沿用它，不设则照旧自动探测）→ 插件弹出一个**专用浏览器窗口**（每次登录一个全新 profile，不影响日常浏览器）→ 在窗口里登录移动云 `yun.139.com`（网页支持验证码、密码、扫码等多种方式，任选）→ 插件自动收走 `authorization` Cookie（= `pc:` 票，30 天期），其余全自动：llm chat key（`na-…`）与模型倍率表自动取回，openclawId 与账号实际模型清单自动发现，vip 会话由换票链自动维持（`toSourceId 001005`，与 App vip 会员中心同渠道；进程内复用，24h 期，失败 30 分钟冷却），用量窗口（含「重置于」与逐条明细）自动接上；账号显示名 = 掩码手机号（票里解出）。**票到期前 3 天自动续期**：headless 复开该账号自己的 profile（目录存在账号 metadata 里，多账号互不串票，续期时会校验收割到的票属于本账号），网页会话自己刷新后重新收割，票换了顺手刷新 key。取消登录、登录失败或超时都会立即关掉 Chrome 并清掉当次的 profile 目录。已知限制：**重新登录同一账号会生成一个新 profile，旧目录会留在** `mclaw-browser-profiles/` 下（内含不再被任何账号引用的历史登录态，可手动删除）。
+浏览器登录，一次登录凭证全自动，**没有要填的账号输入**：选「浏览器登录」→ 若本机装了 **2 个及以上** Chromium 内核浏览器且未设 `MCLAW_CHROME_PATH`，会先弹一个「**用哪个浏览器打开登录窗口？**」选择框（第一项「自动选择」用默认配置与浏览器自动检测，其余列出本机可执行的 Chrome / Edge / Chromium / Brave / Thorium；选中的具体浏览器记进账号 metadata，之后的续期沿用它，不设则照旧自动探测）→ 插件弹出一个**专用浏览器窗口**（每次登录一个全新 profile，不影响日常浏览器）→ 在窗口里登录移动云 `yun.139.com`（网页支持验证码、密码、扫码等多种方式，任选）→ 插件自动收走 `authorization` Cookie（= `pc:` 票，30 天期），其余全自动：llm chat key（`na-…`）与模型倍率表自动取回，openclawId 与账号实际模型清单自动发现，vip 会话由换票链自动维持（`toSourceId 001005`，与 App vip 会员中心同渠道；进程内复用，24h 期，失败 30 分钟冷却），用量窗口（含「重置于」与逐条明细）自动接上；账号显示名 = 掩码手机号（票里解出）。**票到期前 3 天自动续期**：headless 复开该账号自己的 profile（目录存在账号 metadata 里，多账号互不串票，续期时会校验收割到的票属于本账号），网页会话自己刷新后重新收割，票换了顺手刷新 key。取消登录、登录失败或超时都会立即关掉 Chrome 并清掉当次的 profile 目录。已知限制：**重新登录同一账号会生成一个新 profile，旧目录会留在** `mclaw-browser-profiles/` 下（内含不再被任何账号引用的历史登录态，可手动删除）。
 
 ### External Chromium
 
@@ -83,7 +83,7 @@ aitokens 池窗口：总量、已用、剩余与「重置于」。重置于来�
 magpie plugin options mclaw '{"base": "https://ai.yun.139.com/api/llm/102001"}'
 ```
 
-环境变量（浏览器登录相关）：`MCLAW_CHROME_PATH`（Chrome / Edge / Chromium / Brave 可执行文件或所在目录，默认按平台探测；设置后会校验存在/可执行）、`MCLAW_BROWSER_PROFILE`（登录 profile 目录的根，每个账号用其下的独立子目录，默认 `~/.config/magpie/mclaw-browser-profiles/`）、`MCLAW_BROWSER_CDP`（远端 Chromium 的 CDP 地址；设置后新登录与 CDP 账号续期都走远端隔离上下文）。登录前提见上文「登录」。
+环境变量（浏览器登录相关）：`MCLAW_CHROME_PATH`（Chrome / Edge / Chromium / Brave / Thorium 可执行文件或所在目录，默认按平台探测；设置后会校验存在/可执行）、`MCLAW_BROWSER_PROFILE`（登录 profile 目录的根，每个账号用其下的独立子目录，默认 `~/.config/magpie/mclaw-browser-profiles/`）、`MCLAW_BROWSER_CDP`（远端 Chromium 的 CDP 地址；设置后新登录与 CDP 账号续期都走远端隔离上下文）。登录前提见上文「登录」。
 
 ## 许可证
 

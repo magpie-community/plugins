@@ -12,7 +12,7 @@ import { realpathSync } from "node:fs"
 let plugin
 beforeAll(async () => {
   // run as HOME=$(mktemp -d) bun test, so no real sign-in is ever read
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ KiroAuthPlugin: plugin } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }
@@ -96,5 +96,36 @@ test("with no sign-in the list given is handed back as it was, unmarked", async 
   const g = given()
   const out = await (await plugin({ client: { auth: { set: async () => {} } } })).provider.models(g, { auth: null })
   expect(out).toBe(g.models)
+  expect(out[FELL_BACK]).toBeUndefined()
+})
+
+// A read that didn't finish is no list of the account's: the models on the
+// pages left out are the ones the account still has, and handing back what
+// came before them would leave them out of magpie's list, and the picks on
+// them with it, for a read that never read them (plugins#2924).
+test("a list whose later page isn't a page of models is handed back as fallen back", async () => {
+  const seen = kiro((i) => (i === 1 ? Response.json({ ...MODELS, nextToken: "p2" }) : Response.json({ message: "no models here" })))
+  const out = await list()
+  expect(seen.lists).toBe(2)
+  expect(Object.keys(out)).toEqual(["auto"])
+  expect(out[FELL_BACK]).toBe(true)
+  expect(out[WHY]).toContain("Kiro's model list couldn't be read: ")
+})
+
+test("a list that pages in a circle is handed back as fallen back", async () => {
+  const seen = kiro(() => Response.json({ ...MODELS, nextToken: "p2" }))
+  const out = await list()
+  expect(seen.lists).toBe(2)
+  expect(Object.keys(out)).toEqual(["auto"])
+  expect(out[FELL_BACK]).toBe(true)
+})
+
+// What magpie's "left its plugin's list" is about: the catalog came back
+// without the model, so this is the account's own list and magpie drops the
+// picks on the models it lacks.
+test("a catalog that really lacks a model is handed back as the account's own list", async () => {
+  kiro(() => Response.json({ models: [{ modelId: "claude-sonnet-5.5" }], defaultModel: { modelId: "claude-sonnet-5.5" } }))
+  const out = await list()
+  expect(Object.keys(out)).toEqual(["claude-sonnet-5.5"])
   expect(out[FELL_BACK]).toBeUndefined()
 })

@@ -727,11 +727,16 @@ async function deviceSignIn(site) {
   const challenge = b64url(createHash("sha256").update(verifier).digest())
   const nonce = randomUUID()
   const machineId = randomUUID()
-  const q = new URLSearchParams({ challenge, challenge_method: "S256", nonce, machine_id: machineId, client_id: site.clientId })
-  if (site.redirect) q.set("redirect_uri", site.redirect)
+  // a site with a device wrapper of its own names the client, redirect and
+  // host that wrapper accepts (QwenWork Intl: the desktop brand's client and
+  // bare deeplink scheme on the gateway); everywhere else the site's own are
+  // the wrapper's
+  const q = new URLSearchParams({ challenge, challenge_method: "S256", nonce, machine_id: machineId, client_id: site.deviceClientId ?? site.clientId })
+  const deviceRedirect = site.deviceRedirect ?? site.redirect
+  if (deviceRedirect) q.set("redirect_uri", deviceRedirect)
   const until = Date.now() + SIGN_IN_TIMEOUT
   return {
-    url: `${site.web}/device/selectAccounts?${q}`,
+    url: `${site.deviceWeb ?? site.web}/device/selectAccounts?${q}`,
     instructions: `Sign in to ${site.name} in the browser and authorize this device`,
     method: "auto",
     async callback() {
@@ -965,9 +970,18 @@ const CN_MODELS = [
 // the while an active promotion lasts, with a price before it, is a
 // discount, not a free model; a limited-time free model (Qwen3.8-Flash:
 // 0×, its original_price_factor 0.1 struck through) is free while it is.
-function freeOf(raw) {
+//
+// That rule reads a price as the credits a request costs, which is Qoder's
+// own billing: a factor of 0 costs the plan nothing. A site whose price
+// factor says something narrower sets freePricing: false, and then only
+// is_free speaks. QwenWork Intl is one: its three tiers all carry
+// price_factor 0 — no per-token surcharge on a Free subscription — while
+// every call draws on that plan's credit pool (700 → 552 measured in one
+// session), so 0× there means "not priced per token", not "free".
+function freeOf(raw, site) {
+  const byPrice = site?.freePricing !== false
   const price = raw.price_factor ?? raw.priceFactor
-  if (typeof price === "number" && Number.isFinite(price)) {
+  if (byPrice && typeof price === "number" && Number.isFinite(price)) {
     if (price !== 0) return false
     const p = raw.promotion ?? raw.prommotion
     const before = p?.before_promotion_price_factor ?? p?.beforePromotionPriceFactor
@@ -1074,7 +1088,7 @@ function modelInfo(raw, site) {
     defaultEffort: "",
     // qoder.com marks even the organization's quota-limited models free.
     // Only personal models can be spared by spareFree on that site.
-    free: !enterprise && freeOf(raw),
+    free: !enterprise && freeOf(raw, site),
     ...rateOf(raw, enterprise),
     config: raw,
   }
@@ -1148,10 +1162,10 @@ function catalogEntries(listing, site) {
 // Kimi and MiniMax off, in every scene), and an enterprise qoder.com
 // account's stale job token was answered the same (plugins#484). A listing
 // with no model that costs credits, or with one of them on, isn't it.
-function freeView(entries) {
+function freeView(entries, site) {
   let off = false
   for (const m of entries) {
-    if (!m || ["", "auto", "default"].includes(String(m.key ?? "").trim()) || freeOf(m)) continue
+    if (!m || ["", "auto", "default"].includes(String(m.key ?? "").trim()) || freeOf(m, site)) continue
     if (m.enable) return false
     off = true
   }
@@ -1619,6 +1633,61 @@ function typedUnions(schema) {
   return root
 }
 
+// resolvedRefs is a tool's schema with no $ref left in it, for a model that
+// refuses one (inlineRefs): what a pointer names in the schema itself (its
+// $defs, its definitions, its components) stands where the pointer stood,
+// with the words beside the pointer kept over it. A pointer that names
+// nothing in the schema, something outside it, or a definition it is
+// already inside of (a tree's node naming itself) is left out, which allows
+// anything there: the tool stays usable. REF_NODES is how much may be
+// inlined in all, for definitions that name each other many times over
+// would grow without end; past it a pointer is left out too.
+const REF_NODES = 20_000
+function resolvedRefs(schema) {
+  if (!schema || typeof schema !== "object") return schema
+  const isObj = (v) => v && typeof v === "object" && !Array.isArray(v)
+  // nothing points at the definitions once this is done
+  const { $defs, definitions, ...rest } = schema
+  const target = (ref) => {
+    if (ref === "#") return rest
+    if (!ref.startsWith("#/")) return undefined
+    let at = schema
+    for (const k of ref.slice(2).split("/")) at = at?.[k.replaceAll("~1", "/").replaceAll("~0", "~")]
+    return isObj(at) ? at : undefined
+  }
+  let left = REF_NODES
+  const walk = (node, chain) => {
+    if (Array.isArray(node)) return node.map((v) => walk(v, chain))
+    if (!isObj(node)) return node
+    if (chain.length) left--
+    // a property may itself be named $ref: its value is a schema, no string
+    const ref = typeof node.$ref === "string" ? node.$ref : undefined
+    const out = {}
+    for (const [k, v] of Object.entries(node)) if (k !== "$ref" || ref === undefined) out[k] = walk(v, chain)
+    if (ref === undefined || chain.includes(ref) || left <= 0) return out
+    const at = target(ref)
+    return at ? { ...walk(at, [...chain, ref]), ...out } : out
+  }
+  return walk(rest, [])
+}
+
+// REFLESS are the models, by key, that refused a $ref in a tool's schema:
+// Qoder CN's oa_qwen-plus-main answers a 400 "Execution failed: illegal
+// ref, {" (plugins#2887). A tool's schema goes out as the client wrote it
+// to every other model, as a pointer is valid JSON Schema and the others
+// take it. inlineRefs is whether the request body was refused for one, its
+// tools' pointers resolved if so: the model is remembered, for later
+// requests to go without from the start, and the caller asks again once.
+const REFLESS = new Set()
+const ILLEGAL_REF = /\billegal ref\b/i
+function inlineRefs(f, body, m) {
+  if (!ILLEGAL_REF.test(f?.message ?? "")) return false
+  if (!JSON.stringify(body?.tools ?? []).includes('"$ref":"')) return false
+  if (m?.key) REFLESS.add(m.key)
+  for (const t of body.tools) t.function.parameters = resolvedRefs(t.function.parameters)
+  return true
+}
+
 // modelConfig is the model_config a request carries for model m, built as
 // Qoder's own client builds it (Qoder CN's CLI 1.1.81 and desktop 0.4.3,
 // the qoder-agent-sdk worker's model resolution): the listing entry's key,
@@ -1806,10 +1875,11 @@ function qoderBody(chat, m, named = "", task, site) {
     system: [sys],
     messages: [{ role: "system", content: [sys] }, ...cacheMarked(qoderMessages(chat.messages ?? [], { callText: kimiModel(m) ? " " : "" }))],
   }
+  const schema = REFLESS.has(m?.key) ? resolvedRefs : (v) => v
   if (tools.length)
     body.tools = tools.map((t) => ({
       type: "function",
-      function: { name: t.function.name, description: t.function.description ?? "", parameters: typedUnions(t.function.parameters) ?? { type: "object", properties: {} } },
+      function: { name: t.function.name, description: t.function.description ?? "", parameters: schema(typedUnions(t.function.parameters)) ?? { type: "object", properties: {} } },
     }))
   return body
 }
@@ -3517,7 +3587,21 @@ function deviceRefreshBody(site, refresh, a = {}) {
   const body = a?.identity === "biz" && a?.teamId
     ? { refresh_token: refresh, target: "biz", team_id: a.teamId }
     : { refresh_token: refresh, target: site.deviceRefreshTarget }
-  return site.clientId && site.redirect ? { ...body, client_id: site.clientId, redirect_uri: site.redirect } : body
+  // the pair that minted the token is the one to renew it: the device
+  // wrapper's where a site has one of its own (qwenwork-intl, whose wrapper
+  // signs in as a different client than the issuer knows), and the site's
+  // own otherwise, where the two coincide. Measured at the gateway's own
+  // field check with a dummy refresh token, so it settles the shape and not
+  // the token — a real refresh token has not been carried through — and the
+  // wrapper's pair is the only one that passes it: answered
+  // 401 INVALID_REFRESH_TOKEN carrying Ory's own invalid_grant as
+  // upstreamError, i.e. forwarded to the issuer. The issuer's pair is 400
+  // INVALID_REFRESH_REQUEST with no upstream (refused before it leaves), and
+  // so is every mixed pair. Omitting either field is a 400 naming it
+  // (field=redirect_uri / field=client_id, missing_required_field).
+  const clientId = site.deviceClientId ?? site.clientId
+  const redirect = site.deviceRedirect ?? site.redirect
+  return clientId && redirect ? { ...body, client_id: clientId, redirect_uri: redirect } : body
 }
 
 // refreshDevice trades the device refresh token for a new pair; it rotates
@@ -3778,6 +3862,23 @@ const QWORK_FALLBACK_LISTING = {
     { key: "qwen3.8-max-preview", display_name: "Qwen3.8-Max", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
   ],
 }
+// The international site's catalog is three tiers and nothing else: the
+// gateway's /algo/api/v2/model/list answers its 11 scenes with only `qwork`
+// filled, holding qwork-auto / qwork-advanced / qwork-ultimate, and every
+// named id the public cloud has (flash, pro, qwen3.8-max-preview, qwen4-max,
+// deepseek-flash, glm-5.3, kimi-k3.1-pro …) answers `unknown or disabled
+// model` there. So this site must not inherit QWENWORK_MODELS: before a
+// sign-in magpie would offer models the gateway refuses. Each tier is a
+// routing pool, not a model — the upstream answer echoes the tier's own name
+// ("Pro"), never the base model behind it.
+// images: true is the listing's own is_vl, true on all three. The context
+// each offers (200K / 400K / 1M, 180K max_input_tokens when a request names
+// none) is left to the signed-in listing, which carries it.
+const QWENWORK_INTL_MODELS = [
+  { id: "qwork-auto", name: "Standard｜Qwen3.8-Flash", images: true },
+  { id: "qwork-advanced", name: "Pro", images: true },
+  { id: "qwork-ultimate", name: "Flagship", images: true },
+]
 const QWENWORK_RSA_KEY = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDA8iMH5c02LilrsERw9t6Pv5Nc
 4k6Pz1EaDicBMpdpxKduSZu5OANqUq8er4GM95omAGIOPOh+Nx0spthYA2BqGz+l
@@ -3919,13 +4020,16 @@ function accountIdentity(v) {
   return isBiz && orgId && teamId ? { identity: "biz", teamId } : {}
 }
 
-const QWENWORK_COMMON = {
-  clientId: "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb", // the desktop client's
+// QwenWork's shared identity: one product whose sites differ in the client
+// the desktop app signs in as and in the redirect that sign-in carries. Both
+// are given per site; everything else is the same client.
+const qwenworkCommon = ({ clientId, redirect }) => ({
+  clientId,
   rsaKey: QWENWORK_RSA_KEY,
   usagePath: "/api/v1/adapter/user/account-context?include=user,plan,quota",
   parseUsage: parseAccountContext,
   cosyVersion: "1.1.59",
-  redirect: "qwenwork-cn://",
+  redirect,
   deviceOnly: true, // the device token is itself the chat token
   deviceRefreshTarget: "c",
   clientHeaders: qwenworkClientHeaders,
@@ -3937,7 +4041,7 @@ const QWENWORK_COMMON = {
   checkin: false,  // no campaigns endpoint, and no Qoder desktop identity to send
   models: QWENWORK_MODELS,
   systemPrompt: "You are QwenWork (qw), a helpful assistant. Use the instructions below and the tools available to you to assist the user.",
-}
+})
 
 const SITES = {
   qoder: {
@@ -3996,7 +4100,7 @@ const SITES = {
   // QwenWork's public cloud. QWENWORK_ENT_DOMAIN (the enterprise preset)
   // is the only variable read; the sites are these constants.
   qwenwork: {
-    ...QWENWORK_COMMON,
+    ...qwenworkCommon({ clientId: "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb", redirect: "qwenwork-cn://" }),
     id: "qwenwork",
     name: "QwenWork",
     // the public cloud's personal accounts have wallets; the client asks
@@ -4006,12 +4110,61 @@ const SITES = {
     openapi: "https://gateway.qwenwork.cn",
     api: "https://gateway.qwenwork.cn",
   },
+  // QwenWork's international site. qwenwork.ai is an Ory issuer of its own:
+  // its discovery puts authorize on /oauth2/auth, token on /auth/oauth/token,
+  // userinfo on /user/info, revoke on /oauth2/revoke, and it knows the desktop
+  // client as qwenwork-desktop-app (e883ade2-… is invalid_client there).
+  //
+  // The issuer's own RFC 8628 device grant is not open to that client (POST
+  // /oauth2/device/auth answers invalid_grant, "does not have the
+  // 'urn:ietf:params:oauth:grant-type:device_code' grant"), so this site signs
+  // in through the site's own device wrapper instead. Each line below is a
+  // live measurement:
+  // - the wrapper is gateway.qwenwork.ai/device/selectAccounts, and it answers
+  //   302 for exactly one pair: client_id cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a
+  //   (the brand's oauthClientId, not qwenwork-desktop-app) with
+  //   redirect_uri=qwenwork:// (the bare deeplink scheme). Every other pair
+  //   measured — qwenwork-desktop-app, the registered callback, no redirect_uri
+  //   at all — is 400 INVALID_DEVICE_FLOW, field=query, reason=not_allowed.
+  // - that 302 lands on qwenwork.ai/oauth2/auth with client_id
+  //   qwenwork-desktop-app, redirect_uri https://gateway.qwenwork.ai/oauth/
+  //   callback and scope "openid profile email offline_access qwen_work": the
+  //   wrapper is what holds the desktop client, so the redirect above stays
+  //   the issuer's registered one and deviceRedirect carries the wrapper's.
+  // - the poll is gateway.qwenwork.ai/api/v1/deviceToken/poll, which answers
+  //   404 with an empty body until the browser authorizes — the same 404 {} the
+  //   CN gateway gives a pending flow — so a 404 is a wait, not a failure.
+  "qwenwork-intl": {
+    ...qwenworkCommon({ clientId: "qwenwork-desktop-app", redirect: "https://gateway.qwenwork.ai/oauth/callback" }),
+    id: "qwenwork-intl",
+    name: "QwenWork Intl",
+    web: "https://qwenwork.ai",
+    openapi: "https://gateway.qwenwork.ai",
+    api: "https://gateway.qwenwork.ai",
+    // the wrapper, and the client and redirect only it knows
+    deviceWeb: "https://gateway.qwenwork.ai",
+    deviceClientId: "cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a",
+    deviceRedirect: "qwenwork://",
+    // the pools behind a personal balance, on the gateway like the rest: it
+    // answers 401 INVALID_TOKEN there without a token and 404 to a path it
+    // doesn't have (12-23)
+    walletsPath: "/api/v1/adapter/user/wallets",
+    // the site's catalog, read off its own gateway: three tiers, and none of
+    // the public cloud's named models are accepted here
+    models: QWENWORK_INTL_MODELS,
+    // all three tiers carry price_factor 0, which on this site means "no
+    // per-token surcharge", not "free": a Free account pays from its credit
+    // pool on every call (700 → 552 observed in one session), and nothing in
+    // the catalog states that. So freeOf reads is_free alone here, and magpie
+    // stops labelling tiers 免费 while the balance falls
+    freePricing: false,
+  },
   // QwenWork's enterprise flagship (企业旗舰版): the enterprise's own
   // domain, asked at sign-in — web/openapi/api all live on that one host,
   // and its device flow sends no redirect_uri. QWENWORK_ENT_DOMAIN presets
   // the domain so the sign-in asks nothing.
   "qwenwork-enterprise": {
-    ...QWENWORK_COMMON,
+    ...qwenworkCommon({ clientId: "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb", redirect: "qwenwork-cn://" }),
     id: "qwenwork-enterprise",
     name: "QwenWork 企业版",
     web: "https://gateway.qwenwork.cn",
@@ -4399,7 +4552,7 @@ const makePlugin = (site) => async (input) => {
       served.add(m.key)
       if (!m.enable) l.off.add(m.key)
     }
-    if (!s.modelScene) l.freeView = freeView(personal)
+    if (!s.modelScene) l.freeView = freeView(personal, s)
     return l
   }
   // Commit only a confirmed catalog. A free view can be provisional until
@@ -4712,6 +4865,7 @@ const makePlugin = (site) => async (input) => {
     let relogged = false
     let renamed = false
     let reclamped = false
+    let inlined = false
     // paid: Qoder asked to confirm paying with Credits (145/146) and the
     // user's switch says yes, so the request goes once more with
     // Cosy-Paid-Confirmed, and its queue resends with it too
@@ -4897,6 +5051,11 @@ const makePlugin = (site) => async (input) => {
           reclamped = true
           continue
         }
+        // a tool's $ref the model refuses: asked again once with it resolved
+        if (!inlined && inlineRefs(f, body, m)) {
+          inlined = true
+          continue
+        }
         // an answered call moves its task on, as Qoder's client moves it
         if (!f) task.answered = true
         // with another account, provider or group member after this one
@@ -4965,6 +5124,7 @@ const makePlugin = (site) => async (input) => {
     const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : []
     let relogged = false
     let reclamped = false
+    let inlined = false
     for (let i = 0; ; ) {
       const m = order[i]
       const s = siteOf(site, cred)
@@ -5005,6 +5165,10 @@ const makePlugin = (site) => async (input) => {
       }
       if (!reclamped && reclamp(f, body, m)) {
         reclamped = true
+        continue
+      }
+      if (!inlined && inlineRefs(f, body, m)) {
+        inlined = true
         continue
       }
       if (f && LINGMA_NOT_HERE.test(f.message) && i + 1 < order.length) {
@@ -5293,6 +5457,7 @@ export const QoderAuthPlugin = makePlugin(SITES.qoder)
 export const QoderCNAuthPlugin = makePlugin(SITES["qoder-cn"])
 export const QoderTeamAuthPlugin = makePlugin(SITES["qoder-team"])
 export const QwenWorkAuthPlugin = makePlugin(SITES.qwenwork)
+export const QwenWorkIntlAuthPlugin = makePlugin(SITES["qwenwork-intl"])
 
 // enterpriseDomain reads what the user entered as their enterprise's
 // address, as the desktop client's enterprise mode reads its endpoint
@@ -5353,4 +5518,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, resolvedRefs, REFLESS, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

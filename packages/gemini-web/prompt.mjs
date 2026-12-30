@@ -6,15 +6,16 @@
 
 import { OPEN, CLOSE } from "./tool-calls.mjs"
 
-function partText(content) {
+// fileText says where the model finds a part's file, when there is somewhere it can.
+function partText(content, fileText = () => "") {
   if (content == null) return ""
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return typeof content === "object" ? JSON.stringify(content) : String(content)
   return content
     .map((p) => {
       if (typeof p === "string") return p
-      if (p?.type === "image_url" || p?.type === "input_image" || p?.type === "image") return "[image omitted: only text reaches this model]"
-      if (p?.type === "file" || p?.type === "input_file") return "[file omitted: only text reaches this model]"
+      if (p?.type === "image_url" || p?.type === "input_image" || p?.type === "image") return fileText(p) || "[image omitted: only text reaches this model]"
+      if (p?.type === "file" || p?.type === "input_file") return fileText(p) || "[file omitted: only text reaches this model]"
       return p?.text ?? ""
     })
     .join("")
@@ -52,8 +53,9 @@ export function toolsOn(body) {
 export const TOOL_LIMIT_CORRECTION =
   "Your last reply said the tool calls were used up or limited. That is wrong: these tools run on the caller's machine and have no limit. Write the next [assistant] turn again, calling the tools the task needs."
 
-// flatten writes an OpenAI chat request as one message.
-export function flatten(body) {
+// flatten writes an OpenAI chat request as one message. fileText(part) is what stands where an image
+// or a file is.
+export function flatten(body, { fileText } = {}) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const tools = toolsOn(body) ? body.tools.map((t) => t?.function ?? t).filter((f) => f?.name) : []
   const out = ["You are the language model behind a client application. You cannot run anything yourself and must not use your own tools, web search, files or computer: you only write text."]
@@ -78,7 +80,7 @@ export function flatten(body) {
     if (m.role === "system" || m.role === "developer") {
       const text = partText(m.content).trim()
       if (text) system.push(text)
-    } else if (m.role === "user") turns.push("[user]\n" + partText(m.content))
+    } else if (m.role === "user") turns.push("[user]\n" + partText(m.content, fileText))
     else if (m.role === "assistant") {
       const parts = []
       const text = partText(m.content)
@@ -90,7 +92,7 @@ export function flatten(body) {
       if (parts.length) turns.push("[assistant]\n" + parts.join("\n"))
     } else if (m.role === "tool" || m.role === "function") {
       const n = m.name ?? names.get(m.tool_call_id)
-      turns.push(`[tool result${n ? " of " + n : ""}]\n` + partText(m.content))
+      turns.push(`[tool result${n ? " of " + n : ""}]\n` + partText(m.content, fileText))
     }
   }
   if (system.length) out.push("# Instructions from the client\n\n" + system.join("\n\n"))
@@ -99,6 +101,8 @@ export function flatten(body) {
     const schema = body.response_format.json_schema?.schema
     out.push("Answer with one JSON value and nothing else." + (schema ? " It must match this JSON Schema: " + JSON.stringify(schema) : ""))
   }
+  // The first line keeps the model off its own files; these are the conversation's.
+  if (turns.some((t) => t.includes("[Task file: "))) out.push("Each [Task file: <path>] below is an image or a file of the conversation. Open it and look at it before you answer.")
   out.push("# Conversation so far\n\n" + turns.join("\n\n"))
   out.push("Write the next [assistant] turn now, without the [assistant] label.")
   return out.join("\n\n")

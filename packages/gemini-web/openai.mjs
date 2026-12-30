@@ -35,16 +35,18 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
         if (sent || (!tools && (r.text || r.reasoning))) { begun = true; onFirst() }
       }, both)
       const p = parse(final?.text ?? text, newId, { tools, toolChoice })
-      if (tools && !p.calls.length && p.broken) throw brokenCallError(p.broken, "Gemini 网页版")
+      // An answer that ran out of its time (final.partial) ends as "length", with what stands before a call it was cut in.
+      const cut = Boolean(final?.partial && tools && !p.calls.length && p.broken)
+      if (tools && !p.calls.length && p.broken && !cut) throw brokenCallError(p.broken, "Gemini 网页版")
       begun = true
       onFirst()
       emit(final)
       const prefix = text.slice(0, shown)
-      let tail = p.raw.startsWith(prefix) ? p.raw.slice(prefix.length) : ""
+      let tail = !cut && p.raw.startsWith(prefix) ? p.raw.slice(prefix.length) : ""
       if (p.calls.length) tail = stripEmptyFences(tail).trim() ? stripEmptyFences(tail).trimEnd() : ""
       if (tail) send({ content: tail })
       if (p.calls.length) send({ tool_calls: p.calls.map((x, index) => ({ index, id: x.id, type: "function", function: x.function })) })
-      send({}, p.calls.length ? "tool_calls" : "stop")
+      send({}, p.calls.length ? "tool_calls" : final?.partial ? "length" : "stop")
       send({}, null, { choices: [], usage: usage(promptTokens(final), final.text, final.reasoning) })
       push(sseEvent("[DONE]"))
     } catch (e) {
@@ -65,8 +67,11 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
 }
 
 export function completion({ id, model, final, promptTokens, newId, tools, toolChoice }) {
-  const { text, calls, broken } = parse(final.text ?? "", newId, { tools, toolChoice })
-  if (tools && !calls.length && broken) throw brokenCallError(broken, "Gemini 网页版")
+  let { text, calls, broken } = parse(final.text ?? "", newId, { tools, toolChoice })
+  if (tools && !calls.length && broken) {
+    if (!final.partial) throw brokenCallError(broken, "Gemini 网页版")
+    text = final.text.slice(0, heldFrom(final.text)).trimEnd()
+  }
   const message = { role: "assistant", content: text || (calls.length ? null : ""), ...(final.reasoning ? { reasoning_content: final.reasoning } : {}), ...(calls.length ? { tool_calls: calls } : {}) }
-  return { id, object: "chat.completion", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop" }], usage: usage(promptTokens, final.text, final.reasoning) }
+  return { id, object: "chat.completion", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : final.partial ? "length" : "stop" }], usage: usage(promptTokens, final.text, final.reasoning) }
 }

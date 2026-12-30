@@ -14,10 +14,10 @@ import { FactoryAuthPlugin, _internal } from "./index.mjs"
 const DROID = ["droid-1.32.4-models.txt", "droid-0.241.1-costs.txt", "droid-0.251.0-deepseek-1017.txt", "droid-1.7.0-models.txt", "droid-1.7.1-carbon.txt", "droid-1.10.0-hydrogen.txt", "droid-1.21.1-models.txt"]
   .map((name) => readFileSync(new URL(`./testdata/${name}`, import.meta.url), "utf8")).join("\n")
 
-// droid 1.38.0's registry has no source text: its entries are read out of
+// droid 1.39.0's registry has no source text: its entries are read out of
 // droid itself (scripts/droid-models.mjs). A model newer than the text
 // fixtures is read from that dump.
-const DUMP = JSON.parse(readFileSync(new URL("./testdata/droid-1.38.0-models.json", import.meta.url), "utf8")).models
+const DUMP = JSON.parse(readFileSync(new URL("./testdata/droid-1.39.0-models.json", import.meta.url), "utf8")).models
 
 // cost is a model's cost text, as its entry keeps it (Inkling's key unquoted),
 // or undefined when only the dump has it.

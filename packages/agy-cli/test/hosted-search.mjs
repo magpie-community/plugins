@@ -338,6 +338,25 @@ test("hosted web_fetch_20250910 executes parallel fetches and emits web_fetch_to
   }
 })
 
+test("a turn that fetched and then ended with no words hands over the pages, and is not asked again", async () => {
+  const mock = await startMockMcpServer(async ({ toolArgs }) => ({ text: `Markdown content of ${toolArgs.url}` }))
+  try {
+    await withKit({ promptImages: true, env: { AGY_BRIDGE_SEARCH_URL: mock.url } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        await agent.tools([["web_fetch", { urls: ["https://a.example"] }]])
+        return { stopReason: "end_turn" }
+      }
+      const parsed = await readSse(await kit.request(baseBody({ tools: [HOSTED_WEB_FETCH] })))
+      assert.equal(parsed.error, null)
+      assert.equal(parsed.stopReason, "end_turn")
+      assert.equal(parsed.content.filter((b) => b.type === "web_fetch_tool_result").length, 1)
+      assert.equal(kit.acpLog.filter((entry) => entry.method === "session/prompt").length, 1)
+    })
+  } finally {
+    await mock.close()
+  }
+})
+
 test("web_fetch enforces max_uses, rejects shared offset across multiple URLs, and supports per-URL offsets", async () => {
   const mock = await startMockMcpServer(async ({ toolArgs }) => ({
     text: `URL: ${toolArgs.url}\n\nSlice from ${toolArgs.offset} (max=${toolArgs.max_chars})`,

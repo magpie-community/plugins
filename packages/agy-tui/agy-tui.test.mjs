@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, modelUnserved, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -790,6 +790,23 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
       expect(Buffer.from(blob[7][0]).toString()).toBe(want)
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+  // agy's own logs have them 16.4s after the start at the slowest, and a
+  // turn with tools or a PDF fails without them
+  test("a turn that fails without agy's experiments waits longer for them than one that goes on", async () => {
+    const { experimentsTimeout } = await import("./index.mjs")
+    const was = process.env.AGY_TUI_EXPERIMENTS_MS
+    try {
+      delete process.env.AGY_TUI_EXPERIMENTS_MS
+      expect(experimentsTimeout(true)).toBe(20_000)
+      expect(experimentsTimeout(false)).toBe(10_000)
+      process.env.AGY_TUI_EXPERIMENTS_MS = "700"
+      expect(experimentsTimeout(true)).toBe(700)
+      expect(experimentsTimeout(false)).toBe(700)
+    } finally {
+      if (was === undefined) delete process.env.AGY_TUI_EXPERIMENTS_MS
+      else process.env.AGY_TUI_EXPERIMENTS_MS = was
     }
   })
   test("agy has its experiments, or couldn't fetch them, when its own log, new since it started and naming its folder, says so", () => {
@@ -2628,6 +2645,23 @@ test("plugins#2678: agy's 5-hour third-party usage limit says third-party quota 
   expect(gemini.message).not.toMatch(/third-party quota reached/i)
 })
 
+test("plugins#2857: a Workspace seat's usage limit notice fails as a 429 that rests the model, with no reset made up", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  const line = "Your usage limit has been reached. Contact your administrator to enable overages."
+  const error = of(`⚠ ${line}`)
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  expect(error.message).toBe(`agy-tui: Antigravity quota reached: ${line} (individual quota reached)`)
+  expect(error.retryAfter).toBeFalsy()
+  expect(of(`⚠ ${line}\nError ID: 0f3c-redacted`)).toMatchObject({ status: 429 })
+  // agy's log of the same refusal, when the screen has no notice it knows
+  expect(logQuotaFailure("⚠ Future quota banner\nError ID: future-1", `E1222 04:52:58.722683 968 errorreport.go:271] ${line}`))
+    .toMatchObject({ status: 429, kind: "rate_limit_error" })
+  // the model's words, not agy's notice
+  expect(of(line)).toBeNull()
+  expect(of("⚠ Your usage limit is close to its end.")).toBeNull()
+  expect(of(`⚠ ${line}\nError ID: 0f3c-redacted\nand then the model went on`)).toBeNull()
+})
+
 test("plugins#2728: agy 1.6.0's same-day reset without \"at\" has its Retry-After, and its plan banner rests the model, not the sign-in", () => {
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
   // the notices from the issue, as agy 1.6.0 draws them
@@ -3014,6 +3048,16 @@ const gone = async (file) => {
   for (let i = 0; i < 100 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50))
   return !fs.existsSync(file)
 }
+
+// plugins#2926: agy's own log of a turn that could not resolve the model
+// flag, its fetch of the account's models ending in EOF: the account does
+// serve the model, the turn failed on the network
+const TRANSIENT_FLAG_LOG = [
+  "I1222 12:35:09.706402     435 model_resolver.go:107] Resolving model gemini-4-neon-high",
+  "E1222 12:35:09.706681     435 common.go:397] failed to apply model override: failed to resolve model: model gemini-4-neon-high is not recognized as a known model or custom model in settings",
+  'E1222 12:35:12.727171     435 errorreport.go:282] Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+  "W1222 12:35:14.870174     435 model_config_manager.go:100] Failed to resolve model flag gemini-4-neon-high: model gemini-4-neon-high is not recognized as a known model or custom model in settings",
+].join("\n")
 
 // agy's default agent, never a custom one: from agy 1.5.17 a session of a
 // custom agent (--agent, .agents/agents/*) costs about four times the quota
@@ -3440,6 +3484,60 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env[env]
       }
+    }
+  }, 60_000)
+
+  // plugins#2926: agy that could not resolve the model flag, its fetch of
+  // the account's models ending in EOF, is agy's own trouble at the start
+  // of the turn: the account does serve the model, and the turn is worth
+  // retrying. Said as a model this account doesn't have, magpie rests the
+  // account for that model for a day (provider.ModelUnserved), and asks
+  // the other accounts only.
+  test("plugins#2926: agy that could not resolve the model flag, its fetch of the account's models failed, fails the turn as worth retrying, not as a model this account doesn't have", async () => {
+    set("AGY_PATH", resumes)
+    set("FAKE_TUI_LOG", TRANSIENT_FLAG_LOG)
+    try {
+      clearRecords()
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-4-neon-high", messages: [hello] }),
+      })
+      expect(res.status).toBe(503)
+      const { error } = await res.json()
+      expect(error.type).toBe("api_error")
+      // never the words that rest the account for the model
+      expect(error.message).not.toMatch(/not available/i)
+      expect(error.message).toContain("Failed to resolve model flag")
+      // nothing typed: agy never ran the model
+      expect(fs.existsSync(record + ".turn")).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_LOG
+    }
+  }, 60_000)
+
+  // the same report's other logs: the flag not resolved, then the model
+  // asked settled on 0.7 to 3.8 s later. The turn waits for that, and
+  // runs; one that settles on another model is still a swap
+  test("plugins#2926: agy that settles on the model asked a moment after it could not resolve the flag runs the turn; on another one, it is a swap", async () => {
+    const settles = (label) => `I1222 12:35:16.864702     435 model_config_manager.go:379] Propagating selected model override to backend: label="${label}"`
+    const ask = () => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-4-neon-high", messages: [hello] }) })
+    set("AGY_PATH", resumes)
+    set("FAKE_TUI_LOG", TRANSIENT_FLAG_LOG)
+    try {
+      set("FAKE_TUI_LOG_LATER", settles("Gemini 4 Neon (High)"))
+      clearRecords()
+      const res = await ask()
+      expect(`${res.status} ${await res.clone().text()}`).toStartWith("200 ")
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+
+      set("FAKE_TUI_LOG_LATER", settles("Gemini 3.1 Pro (Low)"))
+      clearRecords()
+      const message = await unservedBody(await ask())
+      expect(message).toContain('agy runs "Gemini 3.1 Pro (Low)" instead')
+      expect(fs.existsSync(record + ".turn")).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_LOG
+      delete process.env.FAKE_TUI_LOG_LATER
     }
   }, 60_000)
 
@@ -5978,8 +6076,13 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // agy settles what a conversation takes of the workspace (the AGENTS.md
     // rule, the MCP servers, the hooks) by the experiments it fetches once
     // signed in; a message typed before them went without, and the model
-    // called agy's own tools, each refused by rule (agy 1.5.23, seen)
-    test("a carried-on turn's message waits for agy's experiments, and goes on without them after a while", async () => {
+    // called agy's own tools, each refused by rule (agy 1.5.23, seen).
+    // With tools, a turn waits through transient failures until ready and
+    // fails with 503 on timeout instead of silently dropping caller tools
+    // (preserving the kept conversation for retry, returning HTTP 503 on
+    // stream:true too, and never leaking a failed spare's 503); without
+    // tools, a turn still goes on after the bounded wait.
+    test("experiments gating: tool turns wait for recovery and fail 503 on timeout (stream + retry + spare safe), plain turns proceed", async () => {
       const withTools = { tools: [READ] }
       const m1 = [{ role: "user", content: "experiments first" }]
       await say("one", m1, withTools)
@@ -5993,16 +6096,63 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         await say("two", m2, withTools)
         expect(turnRec().conversation).toBe(id)
         expect(turnRec().experiments).toBe(true)
+
+        // transient failure followed by recovery within timeout -> succeeds (200)
+        set("FAKE_TUI_LOG", "W1223 05:19:25.100000 226 experiment_manager.go:115] Failed to refresh experiments: UNAVAILABLE")
+        set("AGY_TUI_EXPERIMENTS_MS", "3000")
+        const mRecover = [...m2, { role: "assistant", content: "two" }, { role: "user", content: "recovers after failure" }]
+        expect((await say("recovered", mRecover, withTools)).content).toBe("recovered")
+        expect(turnRec().conversation).toBe(id)
+        expect(turnRec().experiments).toBe(true)
+
+        // with tools + persistent failure through timeout + stream:true -> real HTTP 503
         set("FAKE_TUI_NO_EXPERIMENTS", "1")
         set("AGY_TUI_EXPERIMENTS_MS", "400")
-        const m3 = [...m2, { role: "assistant", content: "two" }, { role: "user", content: "without them" }]
-        const at = Date.now()
-        expect((await say("three", m3, withTools)).content).toBe("three")
+        const m3 = [...mRecover, { role: "assistant", content: "recovered" }, { role: "user", content: "without them" }]
+        const failAt = Date.now()
+        const failed = await chat(m3, { ...withTools, stream: true })
+        expect(failed.status).toBe(503)
+        expect((await failed.json()).error?.message).toContain("couldn't refresh its experiments")
+        expect(Date.now() - failAt).toBeGreaterThanOrEqual(400)
+
+        // with tools + no log line through timeout -> 503 naming elapsed ms
+        delete process.env.FAKE_TUI_LOG
+        const toAt = Date.now()
+        const timedOut = await chat(m3, withTools)
+        expect(timedOut.status).toBe(503)
+        expect((await timedOut.json()).error?.message).toContain("didn't refresh its experiments within 400ms")
+        expect(Date.now() - toAt).toBeGreaterThanOrEqual(400)
+
+        // once experiments recover, retrying the same m3 succeeds and keeps the same conversation id
+        delete process.env.FAKE_TUI_NO_EXPERIMENTS
+        set("FAKE_TUI_EXPERIMENTS_MS", "50")
+        expect((await say("retried ok", m3, withTools)).content).toBe("retried ok")
         expect(turnRec().conversation).toBe(id)
+        expect(turnRec().experiments).toBe(true)
+
+        // with spares enabled, a spare that fails experiments during background boot is discarded and does not poison the next request
+        set("AGY_TUI_SPARES", "1")
+        set("FAKE_TUI_NO_EXPERIMENTS", "1")
+        set("AGY_TUI_EXPERIMENTS_MS", "300")
+        const freshFail = await chat([{ role: "user", content: "spare seed fail" }], withTools)
+        expect(freshFail.status).toBe(503)
+        delete process.env.FAKE_TUI_NO_EXPERIMENTS
+        set("AGY_TUI_EXPERIMENTS_MS", "2000")
+        expect((await say("spare ok", [{ role: "user", content: "fresh after spare fail" }], withTools)).content).toBe("spare ok")
+        expect(turnRec().experiments).toBe(true)
+
+        // without tools + experiments timeout -> still proceeds after bounded wait
+        set("AGY_TUI_SPARES", "0")
+        set("FAKE_TUI_NO_EXPERIMENTS", "1")
+        set("AGY_TUI_EXPERIMENTS_MS", "400")
+        const plainAt = Date.now()
+        expect((await say("plain ok", [{ role: "user", content: "no tools without experiments" }])).content).toBe("plain ok")
         expect(turnRec().experiments).toBe(false)
-        expect(Date.now() - at).toBeGreaterThanOrEqual(400)
+        expect(Date.now() - plainAt).toBeGreaterThanOrEqual(400)
       } finally {
-        for (const k of ["FAKE_TUI_EXPERIMENTS_MS", "FAKE_TUI_NO_EXPERIMENTS", "AGY_TUI_EXPERIMENTS_MS"]) delete process.env[k]
+        await settled()
+        set("AGY_TUI_SPARES", "0")
+        for (const k of ["FAKE_TUI_EXPERIMENTS_MS", "FAKE_TUI_NO_EXPERIMENTS", "FAKE_TUI_LOG", "AGY_TUI_EXPERIMENTS_MS"]) delete process.env[k]
       }
     }, 30_000)
 
@@ -8174,6 +8324,48 @@ describe("a model agy swapped", () => {
     expect(modelSwapOf("", `${early}\n${SETTLED("Gemini 4 Neon (High)")}`, "Gemini 4 Neon (High)")).toBeNull()
     const flag = `${HEAD(8)}Failed to resolve model flag gemini-4-neon-high: retrying\n${SETTLED("Gemini 4 Neon  (High)")}`
     expect(modelSwapOf("", flag, "gemini 4 neon (high)")).toBeNull()
+  })
+
+  test("plugins#2926: with no list kept, the label agy settles on is matched to the id asked by its words", () => {
+    const flag = `${HEAD(8)}Failed to resolve model flag gemini-4-neon-high: retrying\n`
+    for (const label of ["Gemini 4 Neon (High)", "Gemini Neon (High)"]) expect(modelSwapOf("", flag + SETTLED(label), "")).toBeNull()
+    for (const label of ["Gemini 4 Neon (Low)", "Gemini 3.1 Pro (High)"]) expect(modelSwapOf("", flag + SETTLED(label), "")).toMatchObject({ used: label })
+    expect(namesModel("Claude Opus 4.6 (Thinking)", "claude-opus-4-6-thinking")).toBe(true)
+    expect(namesModel("", "gemini-4-neon-high")).toBe(false)
+  })
+
+  // plugins#2926: a model flag agy could not resolve, with no model it
+  // settled on after it, is agy's own trouble at the start of the turn (it
+  // had not the account's models): the account does serve the model
+  test("plugins#2926: a model flag agy could not resolve, with no model it settled on, is agy's own trouble, not a model this account doesn't have", () => {
+    // agy's fetch of the account's models failed: it had no models, so it
+    // resolved no flag
+    expect(modelSwapOf("", TRANSIENT_FLAG_LOG, "")).toMatchObject({ asked: "gemini-4-neon-high", transient: true })
+    // the account's own list names the model: it does serve it
+    expect(modelSwapOf("", TRANSIENT_FLAG_LOG, "Gemini 4 Neon (High)", true)).toMatchObject({ asked: "gemini-4-neon-high", transient: true })
+    // agy's log says its fetch of the account's models failed
+    expect(modelFetchFailed(TRANSIENT_FLAG_LOG)).toBe(true)
+    // a model agy settled on another one for is a swap all the same
+    const genuine = `${HEAD(8)}Failed to resolve model flag claude-opus-4-6: model claude-opus-4-6 is not recognized as a known model or custom model in settings\n${SETTLED("Gemini 3.1 Pro (Low)")}`
+    expect(modelFetchFailed(genuine)).toBe(false)
+    expect(modelSwapOf("", genuine, "Claude Opus 4.6")).toMatchObject({ asked: "claude-opus-4-6", used: "Gemini 3.1 Pro (Low)" })
+    expect(modelSwapOf("", genuine, "Claude Opus 4.6")).not.toHaveProperty("transient")
+    // the plan's own model unavailable is a swap too
+    expect(modelSwapOf("", `${HEAD(1)}Static model claude-opus-4-6-thinking is unavailable; falling back to default model gemini-3.8-flash-high`, "Claude Opus 4.6 (Thinking)", true)).not.toHaveProperty("transient")
+    // and so is agy's own notice of the model it runs instead
+    expect(modelSwapOf('agy\n  ⎿  model claude-opus-4-6 is not recognized as a known model or custom model in settings. Using "Gemini 3.1 Pro (Low)" instead.', TRANSIENT_FLAG_LOG, "Gemini 4 Neon (High)", true)).not.toHaveProperty("transient")
+    // the failure of such a turn is a retryable one, and never the words
+    // that rest the account for the model
+    const failure = modelFailureOf("gemini-4-neon-high", modelSwapOf("", TRANSIENT_FLAG_LOG, ""))
+    expect(failure.status).toBe(503)
+    expect(failure.kind).toBe("api_error")
+    expect(failure.message).not.toMatch(/not available/i)
+    // a model this account really doesn't serve is still the 400 that
+    // rests it for the model
+    const unserved = modelFailureOf("claude-opus-4-6", modelSwapOf("", genuine, "Claude Opus 4.6"))
+    expect(unserved.status).toBe(400)
+    expect(unserved.kind).toBe("invalid_request_error")
+    expect(unserved.message).toContain("model claude-opus-4-6 is not available to this agy account")
   })
 
   test("words that quote agy's, in the chat on the screen or in a logged message, are not agy's", () => {

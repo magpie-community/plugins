@@ -6,13 +6,16 @@
 // Playwright is optional, as in reauth-browser.test.ts: without it, with
 // Chromium and WebKit, these tests are skipped.
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { name as packageName } from '../package.json';
+import { cacheFixture } from './bank-fixture';
 import { startServer } from '../src/server';
 
 interface Locator {
   click(): Promise<void>;
+  press(key: string): Promise<void>;
   waitFor(o?: { timeout?: number }): Promise<void>;
 }
 interface PwResponse {
@@ -110,7 +113,9 @@ function check(): { problems: Problem[]; count: number } {
   const tr = document.querySelector('button[aria-label="Provider"]')!.getBoundingClientRect();
   const at = list.getBoundingClientRect();
   if (Math.abs(at.top - tr.bottom) > 8 && Math.abs(tr.top - at.bottom) > 8)
-    problems.push(`not at its trigger: list ${Math.round(at.top)}–${Math.round(at.bottom)}, trigger ${Math.round(tr.top)}–${Math.round(tr.bottom)}`);
+    problems.push(
+      `not at its trigger: list ${Math.round(at.top)}–${Math.round(at.bottom)}, trigger ${Math.round(tr.top)}–${Math.round(tr.bottom)}`,
+    );
   // it opens on the side with room: not squeezed into a sliver it scrolls in
   if (list.clientHeight < Math.min(list.scrollHeight, 200))
     problems.push(`squeezed to ${list.clientHeight}px of ${list.scrollHeight}px`);
@@ -124,7 +129,9 @@ function check(): { problems: Problem[]; count: number } {
     const name = option.textContent?.trim() || '?';
     if (r.width < 1 || r.height < 1) problems.push(`${name}: no size`);
     if (r.left < 0 || r.top < 0 || r.right > vw || r.bottom > vh)
-      problems.push(`${name}: ${Math.round(r.left)},${Math.round(r.top)} → ${Math.round(r.right)},${Math.round(r.bottom)} outside ${vw}×${vh}`);
+      problems.push(
+        `${name}: ${Math.round(r.left)},${Math.round(r.top)} → ${Math.round(r.right)},${Math.round(r.bottom)} outside ${vw}×${vh}`,
+      );
     for (const [x, y] of [
       [r.left + r.width / 2, r.top + r.height / 2],
       [r.left + 2, r.top + r.height / 2],
@@ -132,7 +139,9 @@ function check(): { problems: Problem[]; count: number } {
     ] as const) {
       const hit = document.elementFromPoint(x, y);
       if (!hit || !option.contains(hit))
-        problems.push(`${name}: at ${Math.round(x)},${Math.round(y)} the top is ${hit ? `${hit.tagName}.${hit.className}` : 'nothing'}`);
+        problems.push(
+          `${name}: at ${Math.round(x)},${Math.round(y)} the top is ${hit ? `${hit.tagName}.${hit.className}` : 'nothing'}`,
+        );
     }
     const label = option.querySelector<HTMLElement>('span');
     if (label && label.scrollWidth > label.clientWidth + 1) problems.push(`${name}: label cut`);
@@ -152,6 +161,58 @@ function layout() {
 }
 
 for (const [name, engine] of engines) {
+  browserTest(
+    `${name}: opening the workspace respects the package's reference check default`,
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'fingerprint-bank-ui-'));
+      const cache = join(dir, 'reference.bin');
+      await writeFile(cache, cacheFixture());
+      await utimes(cache, new Date(0), new Date(0));
+      let probes = 0;
+      const fixture = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(req) {
+          if (new URL(req.url).pathname === '/bundle.json') {
+            probes++;
+            return new Response('offline', { status: 503 });
+          }
+          return Response.json({ data: [] });
+        },
+      });
+      const origin = `http://127.0.0.1:${fixture.port}`;
+      const service = await startServer({
+        port: 0,
+        dataDir: dir,
+        uiDir,
+        gateway: origin,
+        bankSource: origin,
+      });
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage();
+        await page.goto(`http://127.0.0.1:${service.port}/?lang=en`);
+        await page.locator('.bank-download').waitFor({ timeout: 5000 });
+        if (packageName === 'magpie-fingerprint') {
+          await page.locator('.bank-error').waitFor({ timeout: 5000 });
+        } else {
+          expect(probes).toBe(0);
+          await page.getByRole('button', { name: 'Check for updates' }).click();
+          await page.locator('.bank-error').waitFor({ timeout: 5000 });
+        }
+        expect(probes).toBe(1);
+        await page.getByRole('button', { name: 'Download reference data again' }).click();
+        await page.locator('.bank-error').waitFor({ timeout: 5000 });
+        expect(probes).toBe(2);
+      } finally {
+        await browser.close();
+        await service.close();
+        await fixture.stop(true);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
   browserTest(
     `${name}: the provider menu shows whole above the cards beside it`,
     async () => {
@@ -180,6 +241,19 @@ for (const [name, engine] of engines) {
           });
           const { problems, count } = await page.evaluate(check);
           expect(count).toBe(providers.length + 1);
+          const list = page.locator('[role="listbox"]');
+          for (const key of ['End', 'Home']) {
+            await list.press(key);
+            const visible = await page.evaluate(() => {
+              const menu = document.querySelector('[role="listbox"]')!;
+              const option = document.getElementById(menu.getAttribute('aria-activedescendant')!)!;
+              const item = option.getBoundingClientRect();
+              const box = menu.getBoundingClientRect();
+              return item.top >= box.top && item.bottom <= box.bottom;
+            });
+            expect(visible).toBe(true);
+          }
+          await list.press('Escape');
           const after = await page.evaluate(layout);
           if (JSON.stringify(after) !== JSON.stringify(before))
             problems.push(`the page moved: ${JSON.stringify(before)} → ${JSON.stringify(after)}`);

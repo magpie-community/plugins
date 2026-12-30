@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs"
 
 let WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin, _internal } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }
@@ -204,6 +204,39 @@ test("WorkBuddy's own refusal is still the day's failed answer", async () => {
     "/v2/billing/meter/daily-checkin": () => business(4001, "活动太火爆"),
   })
   expect(await checkinOf(WorkBuddyAuthPlugin, auth)).toEqual({ outcome: "failed", message: "活动太火爆" })
+})
+
+test("a check-in blocked for security isn't asked again until the next Beijing day", async () => {
+  // WorkBuddy AI, 2026-12-22 (plugins#2845): asked every 30 minutes, it
+  // refused the account all day
+  const said = "This check-in was blocked for security reasons. Please try again later."
+  const auth = { type: "oauth", access: "at", refresh: "r", expires: later(), uid: "u", domain: "" }
+  const beijing = (ms) => new Date(ms + 8 * 3600_000).toISOString()
+  const active = () => ok({ active: true, todayCheckedIn: false })
+  const status = "/v2/billing/meter/checkin-activity-status"
+  const claim = "/v2/billing/meter/daily-checkin"
+  for (const plugin of [WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin]) {
+    for (const [routes, asked] of [
+      [{ [status]: active, [claim]: () => business(4003, said) }, 2],
+      // not a hiccup to ask again at once, whatever its status and code
+      [{ [status]: active, [claim]: () => new Response(JSON.stringify({ code: 10000, msg: said }), { status: 503 }) }, 2],
+      [{ [status]: () => new Response(JSON.stringify({ code: 4003, msg: said }), { status: 403 }) }, 1],
+    ]) {
+      const calls = serve(routes)
+      const before = Date.now()
+      const got = await checkinOf(plugin, auth)
+      expect(got).toEqual({ outcome: "failed", message: said, until: expect.any(Number) })
+      expect(calls).toHaveLength(asked)
+      expect(beijing(got.until)).toEndWith("T00:00:00.000Z")
+      expect(got.until).toBeGreaterThan(before)
+      expect(got.until - Date.now()).toBeLessThanOrEqual(24 * 3600_000)
+    }
+  }
+  // the turn of the day itself is the day after's
+  const at = (iso) => new Date(_internal.checkinRefused(new Error(said), Date.parse(iso)).until).toISOString()
+  expect(at("2026-12-22T14:31:00+08:00")).toBe("2026-12-22T16:00:00.000Z")
+  expect(at("2026-12-22T23:59:59+08:00")).toBe("2026-12-22T16:00:00.000Z")
+  expect(at("2026-12-23T00:00:00+08:00")).toBe("2026-12-23T16:00:00.000Z")
 })
 
 test("a failed check-in says what the reply's body said, not only the status", async () => {

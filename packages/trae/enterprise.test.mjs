@@ -20,7 +20,7 @@ const page = (over = {}) => json({ is_credits_billing: true, user_entitlement_pa
   { display_desc: "每月登录赠送", entitlement_base_info: { quota: { credits_limit: 500 }, end_time: 1896054399 }, usage: {} },
   ...(over.extra ?? []),
 ] })
-const creditsWindow = { name: "Credits", used: (4.396 / 4500) * 100, display: "4.4 / 4500", amount: 4.4, limit: 4500, unit: "credits", aside: true, resetsAt: new Date(1895012095 * 1000).toISOString(), runsOutAt: new Date(1895012095 * 1000).toISOString(), runsOut: 3995.6 }
+const creditsWindow = { name: "Credits", used: (4.396 / 4500) * 100, display: "4.4 / 4500", amount: 4.4, limit: 4500, unit: "credits", aside: true, resetsAt: new Date(1895012095 * 1000).toISOString(), runsOutAt: new Date(1895012095 * 1000).toISOString(), runsOut: 3995.6, outlasts: 500 }
 // the console's own period, which the usage page reads its reset date from
 const RESET = 1796054400000
 const core = (over = {}) => json({ code: 0, message: "", Data: { ChatUsed: 0, ChatTotal: 500, PayAsYouGoUsed: 0, PayAsYouGoTotal: 0, ResetTime: RESET, ChatStartTime: 1793462399000, ChatEndTime: 1796054399000, PayAsYouGoStartTime: 1793462399000, PayAsYouGoEndTime: 1796054399000, TotalSeats: 163, ...over }, count: 0 })
@@ -83,9 +83,10 @@ test("the enterprise way opens the console's authorization page with the IDE's p
     const u = new URL(a.url)
     expect(u.origin).toBe(site.hosts.console)
     expect(u.pathname).toBe("/authorization")
-    // what the console's page checks before it calls back
+    // what the console's page checks before it calls back; upgraded enterprise
+    // plans (ProductType 420/430) refuse auth_from=solo (#2823)
     for (const k of ["auth_from", "login_trace_id", "device_id", "auth_callback_url"]) expect(u.searchParams.get(k)).toBeTruthy()
-    expect(["trae", "solo"]).toContain(u.searchParams.get("auth_from"))
+    expect(u.searchParams.get("auth_from")).toBe("trae")
     expect(new URL(u.searchParams.get("auth_callback_url")).hostname).toBe("127.0.0.1")
     await fetch(u.searchParams.get("auth_callback_url") + "?error=x")
     expect(await a.callback()).toEqual({ type: "failed", error: "x" })

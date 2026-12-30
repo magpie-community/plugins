@@ -12,7 +12,10 @@ Cloud IAM) use `@magpie-community/opencode-codearts-auth`.
 > Code; their names and marks belong to their owners. It talks to the endpoints DevEco Code uses
 > and identifies itself the way DevEco Code does, which may not be allowed by Huawei's terms, and
 > those endpoints may change at any time. Use it at your own risk, including the risk of
-> restrictions on your account.
+> restrictions on your account. **Huawei has suspended accounts used this way**: since 2026-12-21
+> several users were told "Your account has been temporarily suspended due to multiple anomalous
+> usage records", for two weeks ([#2822](https://github.com/magpie-community/plugins/issues/2822)).
+> Don't sign in with a HUAWEI ID you can't do without.
 >
 > Every request is read from DevEco Code's own MIT source (0.2.6, and 0.3.1-stable for a chat
 > call's headers) and tested against a fake server. 0.1.0's chat calls failed for everyone (400
@@ -26,8 +29,8 @@ What DevEco Code asks of an account, this asks too:
 - a **mainland China** HUAWEI ID (DevEco Code serves no other region);
 - **real-name verification** done for that HUAWEI ID;
 - DevEco Code's **product agreements accepted**: for the browser sign-in they must be accepted
-  on this computer — install DevEco Code, sign in once and accept them (or run `deveco auth
-  consent`). The plugin reads DevEco Code's own record,
+  on this computer — install DevEco Code and run `deveco auth consent --accept` (signing in to
+  DevEco Code alone writes no record of it). The plugin reads DevEco Code's own record,
   `$XDG_STATE_HOME/deveco/product-agreement.json` (else `~/.local/state/deveco/…`, on every
   system), and the browser sign-in does not start without it. DevEco Code used inside DevEco
   Studio counts too: Studio signs the agreements itself, and its DevEco Code keeps its files in
@@ -94,6 +97,11 @@ one with `Accept: text/event-stream`, whatever the caller asked (each answers 40
 When a reply has been read, or the caller stops reading it, the plugin leaves the model's queue
 (`exitSessionQueue`), as DevEco Code does. Queue and rate errors come back as Huawei sends them.
 
+A refusal that says the account is suspended is answered 403 with Huawei's words and the time it
+gives (Beijing time; a day when it gives none). Until then no chat request is sent for that
+sign-in, and its usage says why; signing in again asks Huawei at once. The hold is kept in
+`$XDG_STATE_HOME/opencode-deveco-auth/suspended.json` (else `~/.local/state/…`).
+
 ## Usage
 
 The account's credits from `codeGenie/credit/query`. Where credits aren't on for the account,
@@ -108,13 +116,14 @@ the hourly, weekly and monthly windows of `queryUsageQuota`.
 MaaS（华为云 CodeArts / OfficeAce 请用 `@magpie-community/opencode-codearts-auth`）。
 
 > **非官方**，与华为及 DevEco Code 无关，按 DevEco Code 的方式调用其接口，可能不符合华为的条款，接口也可能随时变化，
-> 风险自负。所有请求读自 DevEco Code 的 MIT 源码（0.2.6，对话请求头按 0.3.1-stable），在模拟服务器上测试过。
+> 风险自负，包括账号被限制的风险。**华为已经封过这样使用的账号**：2026-12-21 起有几位用户被提示“账号因多次异常使用记录被临时停用”，
+> 为期两周（[#2822](https://github.com/magpie-community/plugins/issues/2822)），重要的华为账号请不要用在这里。所有请求读自 DevEco Code 的 MIT 源码（0.2.6，对话请求头按 0.3.1-stable），在模拟服务器上测试过。
 0.1.1 起 `Session-Id` 和 `x-deveco-task` 都是 DevEco Code 自己的 30 字符格式，不再报 “X-DevEco-Task is too long”。
 0.1.6 起没带会话的请求按对话开头认会话，同一段对话的每一步不再各开一个新会话（UserSessionLimitExceeded）。
 > 遇到问题请带上报错开 issue。
 
-使用条件与 DevEco Code 相同：中国大陆华为账号、已完成实名认证、已在本机的 DevEco Code 里同意产品协议（或运行
-`deveco auth consent`），且不在欧洲时区使用。
+使用条件与 DevEco Code 相同：中国大陆华为账号、已完成实名认证、已在本机同意 DevEco Code 的产品协议（运行
+`deveco auth consent --accept`；只登录 DevEco Code 不会留下同意记录），且不在欧洲时区使用。
 
 ```sh
 magpie plugin add @magpie-community/opencode-deveco-auth
@@ -124,3 +133,5 @@ magpie plugin login deveco
 登录时插件在 `127.0.0.1` 的 10101、34567–34570 端口等待回调（与 DevEco Code 相同，请不要同时登录两者），
 用 tempToken 换取 JWT，再换取 30 分钟有效的 access token；JWT 作为长期凭据，magpie 会在到期前 5 分钟续期。
 模型列表来自账号自己的 `codeGenie/modelConfig`；用量显示积分，未开通积分的账号显示小时、周、月额度。
+华为提示账号被停用时，返回 403，写明华为的原话和恢复时间（北京时间；没写时间则为一天）；在那之前不再用这次登录发对话请求，
+用量里也写明原因。重新登录会马上再问一次。

@@ -194,6 +194,16 @@ test("one read serves a burst; a dead sign-in blocks background runs until anoth
   assert.equal(isDead({ state: "present", fp: "one" }), false)
 })
 
+test("a local storedSignInNow does not start a cold keyring read", async () => {
+  forgetStoredSignIn({ dead: true })
+  let reads = 0
+  const read = async () => { reads++; return { state: "missing" } }
+  assert.equal(storedSignInNow({ read, local: true }), null)
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(reads, 0)
+  forgetStoredSignIn({ dead: true })
+})
+
 test("storedSignInNow answers from the last read without waiting, and reads again when it is old", async () => {
   forgetStoredSignIn({ dead: true })
   let reads = 0

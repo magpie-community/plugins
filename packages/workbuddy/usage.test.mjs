@@ -10,7 +10,7 @@ let WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin, _internal, home
 beforeAll(async () => {
   // Bun reads HOME once, at start: run as HOME=$(mktemp -d) bun test, so
   // no real sign-in is ever read
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   home = homedir()
   ;({ WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin, _internal } = await import("./index.mjs"))
 })
@@ -186,6 +186,37 @@ test("the desktop's sign-in is renewed in memory only", async () => {
   // and held: the next ask doesn't renew again
   await usageOf(WorkBuddyAuthPlugin, auth, client)
   expect(calls.filter((c) => c.url.pathname.endsWith("/refresh")).length).toBe(1)
+})
+
+// plugins#2879: a file whose times are in seconds read as ended in 1970
+test("the desktop's sign-in with its times in seconds is used while it lasts, then renewed", async () => {
+  const dir = process.platform === "darwin" ? join(home, "Library", "Application Support", "CodeBuddyExtension")
+    : process.platform === "win32" ? join(home, "AppData", "Local", "CodeBuddyExtension") : join(home, ".local", "share", "CodeBuddyExtension")
+  mkdirSync(join(dir, "Data", "Public", "auth"), { recursive: true })
+  const file = join(dir, "Data", "Public", "auth", "workbuddy-desktop.info")
+  const s = Math.floor(Date.now() / 1000)
+  const write = (expiresAt) => writeFileSync(file, JSON.stringify({ auth: { accessToken: "desk-seconds", refreshToken: "desk-seconds-refresh", expiresAt, refreshExpiresAt: s + 45 * 86400, domain: "www.codebuddy.cn" },
+    account: { uid: "u-seconds", nickname: "x" } }))
+  const auth = { type: "oauth", access: "", refresh: "", expires: 0, source: "desktop", uid: "u-seconds" }
+  const client = { auth: { set: async () => {} } }
+  try {
+    write(s + 30 * 86400)
+    let calls = serve({ "/billing/meter/get-user-resource-summary": () => ok(PAID) })
+    expect((await usageOf(WorkBuddyAuthPlugin, auth, client)).plan).toBe("Pro")
+    expect(calls.some((c) => c.url.pathname.endsWith("/refresh"))).toBe(false)
+    expect(calls[0].headers.get("authorization")).toBe("Bearer desk-seconds")
+    // and renewed once it ends: its refresh token hadn't ended in 1970
+    write(s - 60)
+    _internal.desktopHeld.clear()
+    calls = serve({
+      "/v2/plugin/auth/token/refresh": () => ok({ accessToken: "desk-renewed", expiresIn: 3600 }),
+      "/billing/meter/get-user-resource-summary": () => ok(PAID),
+    })
+    await usageOf(WorkBuddyAuthPlugin, auth, client)
+    expect(calls.at(-1).headers.get("authorization")).toBe("Bearer desk-renewed")
+  } finally {
+    rmSync(file, { force: true })
+  }
 })
 
 test("a desktop sign-in with the app signed out says why it failed", async () => {
@@ -964,7 +995,7 @@ test("a WorkBuddy AI card carries the free model's window from the ledger", asyn
     // China build's does: not "Free model tokens" (plugins#1567)
     expect(out.windows.map((w) => w.name)).toEqual(["Credits", "deepseek-v4.1-flash tokens (est.)"])
     // the ledger's sum is set aside: shown, never the allowance (plugins#641)
-    expect(out.windows[1]).toMatchObject({ amount: 30_000_000, limit: 1e8, unit: "", aside: true })
+    expect(out.windows[1]).toMatchObject({ amount: 30_000_000, limit: 5e7, unit: "", aside: true })
     serve({ "/billing/meter/get-user-resource-summary": () =>
       ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "500", CycleUsedCapacity: "0" }] }) })
     const cn = await usageOf(WorkBuddyAuthPlugin, { ...auth, domain: "" })

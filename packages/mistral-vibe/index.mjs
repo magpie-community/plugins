@@ -239,6 +239,7 @@ function theBridge() {
     vibeHome: vibeHome(),
     version: VERSION,
     maxProcs: process.env.VIBE_BRIDGE_MAX_PROCS,
+    sessionsPerProc: process.env.VIBE_BRIDGE_SESSIONS_PER_PROC,
     idleMs: process.env.VIBE_BRIDGE_IDLE_MS,
     keepMs: process.env.VIBE_BRIDGE_KEEP_MS,
     toolWaitMs: process.env.VIBE_BRIDGE_TOOL_WAIT_MS,

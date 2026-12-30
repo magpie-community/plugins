@@ -39,6 +39,22 @@ const SESSION_HEADERS = ["x-magpie-session", "x-session-id", "x-claude-code-sess
 const DROP = new Set(["authorization", "x-api-key", "cookie", "proxy-authorization", "content-length", "host", "connection",
   "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "keep-alive", ...SESSION_HEADERS])
 const DEAD = new Set(["invalid_grant", "invalid_token", "unauthorized_client", "invalid_client"])
+const RESET_ACTION = {
+  id: "use-reset",
+  label: "Use a banked reset",
+  confirm: "Uses one of your banked resets now, clearing the 5-hour and weekly windows.",
+}
+// omp's words for it: Stencil spends a reset for a browser sign-in only
+const RESET_LOGIN = "a banked reset needs the browser sign-in, not an API key."
+const RESET_CODES = {
+  already_redeemed: "that reset was already used.",
+  no_credit: "there is no banked reset to use.",
+  nothing_to_reset: "the 5-hour and weekly windows have no usage to reset.",
+  plan_inactive: "the OMP Pass plan is not active.",
+  reset_requires_login: RESET_LOGIN,
+  billing_unavailable: "billing is unavailable right now; try again later.",
+  invalid_request: "Stencil refused the reset request.",
+}
 
 const text = (v) => (typeof v === "string" ? v.trim() : "")
 const positive = (v) => typeof v === "number" && Number.isFinite(v) && v > 0
@@ -501,10 +517,29 @@ function when(v) {
   return v < 1e12 ? v * 1000 : v
 }
 
+function pickResetCredit(r) {
+  if (!object(r)) return undefined
+  const available = Number.isFinite(r.available) ? Math.max(0, Math.trunc(r.available)) : 0
+  const redeemable = typeof r.redeemable === "number"
+    ? Math.min(available, Math.max(0, Math.trunc(r.redeemable)))
+    : r.redeemable === true ? available : 0
+  if (redeemable <= 0) return undefined
+  const credits = (Array.isArray(r.credits) ? r.credits : []).filter(object)
+  const next = text(r.nextCreditId)
+  if (next && credits.some((c) => text(c.id) === next)) return next
+  return text(credits[0]?.id) || undefined
+}
+
+function resetErrorMessage(code, status) {
+  if (code && RESET_CODES[code]) return `${NAME}: ${RESET_CODES[code]}`
+  if (code) return `${NAME}: reset failed (${code}).`
+  return `${NAME}: reset failed${status ? ` (HTTP ${status})` : ""}.`
+}
+
 // usageOf is a /v1/usage body as magpie's usage card: the plan, the two
 // window gauges (usedFraction of the window; Cloud's own state says when
 // one is used up), and the banked resets.
-export function usageOf(body, user = "") {
+export function usageOf(body, user = "", { cardActions = false } = {}) {
   if (!object(body)) throw new AuthError("invalid_usage_response")
   const plan = object(body.plan) ? body.plan : {}
   const windows = []
@@ -528,6 +563,7 @@ export function usageOf(body, user = "") {
     const each = (Array.isArray(r.credits) ? r.credits : []).filter(object).map((c) => ({ ...(when(c.expiresAt) ? { until: when(c.expiresAt) } : {}) }))
     out.resets = { count, each }
   }
+  if (cardActions && pickResetCredit(r)) out.actions = [RESET_ACTION]
   return out
 }
 
@@ -562,14 +598,53 @@ export async function OmpPassAuthPlugin(input = {}, options = {}) {
 }
 
 // createPlugin is the plugin with its clock, fetch and port given (tests)
-export async function createPlugin({ client } = {}, deps = {}) {
+export async function createPlugin({ client, magpie } = {}, deps = {}) {
   const auth = createAuth(client, deps)
   const request = deps.request ?? ((...a) => fetch(...a))
   const now = deps.now ?? (() => Date.now())
+  const cardActions = magpie?.cardActions === true
   // the last /v1/usage answer per credential, for If-None-Match
   const etags = new Map()
   // the last usage card per account, which held() reads a window back from
   const cards = new Map()
+  // the reset per account whose answer never came: {creditId, requestId}.
+  // It may have been spent, so the next press sends the same pair again,
+  // which Cloud answers without spending a second one (omp does the same).
+  const unanswered = new Map()
+
+  const accountHash = (a) => sha(a.type === "oauth" ? text(a.accountId) || text(a.email) || bearerOf(a) : bearerOf(a))
+
+  // Inference responses carry Stencil-Limit-{5h,7d}-{Used,Reset}; update
+  // cached window gauges when a card already exists so the card stays fresh
+  // between /v1/usage polls without inventing a card before the first read.
+  function noteLimitHeaders(a, headers) {
+    try {
+      const who = accountHash(a)
+      const prev = cards.get(who)
+      if (!prev) return
+      const updates = new Map()
+      for (const [id, name] of [["5h", "5 Hour"], ["7d", "Weekly"]]) {
+        const rawUsed = headers.get(`stencil-limit-${id}-used`)
+        if (rawUsed === null || rawUsed.trim() === "") continue
+        const usedFrac = Number(rawUsed)
+        if (!Number.isFinite(usedFrac)) continue
+        const rawReset = headers.get(`stencil-limit-${id}-reset`)
+        const resetNum = rawReset && rawReset.trim() !== "" ? Number(rawReset) : NaN
+        updates.set(name, { used: Math.max(0, usedFrac * 100), resetsAt: Number.isFinite(resetNum) ? when(resetNum) : undefined })
+      }
+      if (!updates.size) return
+      const windows = prev.windows.map((w) => {
+        const u = updates.get(w.name)
+        if (!u || w.display) return w
+        return { ...w, used: u.used, ...(u.resetsAt ? { resetsAt: u.resetsAt } : {}) }
+      })
+      const next = { ...prev, windows }
+      cards.set(who, next)
+      const k = sha(bearerOf(a))
+      const cached = etags.get(k)
+      if (cached) etags.set(k, { ...cached, usage: next })
+    } catch {}
+  }
 
   async function signedFetch(getAuth, input, init) {
     const req = new Request(input, init)
@@ -600,6 +675,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
       res = await send(a)
     }
     if (res.status === 403) res = await restricted(res)
+    noteLimitHeaders(a, res.headers)
     const headers = new Headers(res.headers)
     // fetch decoded the body: the wire's encoding and size no longer apply
     headers.delete("content-encoding")
@@ -654,9 +730,9 @@ export async function createPlugin({ client } = {}, deps = {}) {
     let body
     try { body = await r.json() } catch { return { error: `${NAME}: usage unreadable.`, windows: [], ...signIn } }
     let out
-    try { out = usageOf(body, text(a.email) || (a.type === "oauth" ? text(a.accountId) : "")) } catch (e) { return { error: e.message, windows: [], ...signIn } }
+    try { out = usageOf(body, text(a.email) || (a.type === "oauth" ? text(a.accountId) : ""), { cardActions: cardActions && a.type === "oauth" }) } catch (e) { return { error: e.message, windows: [], ...signIn } }
     // keyed by the account, not the token, which renewal changes
-    const who = sha(a.type === "oauth" ? text(a.accountId) || text(a.email) || bearerOf(a) : bearerOf(a))
+    const who = accountHash(a)
     out = held(out, cards.get(who), now())
     cards.set(who, out)
     const etag = r.headers.get("etag")
@@ -723,6 +799,68 @@ export async function createPlugin({ client } = {}, deps = {}) {
       refreshLead: LEAD,
       refresh: auth.refresh,
       usage,
+      async action(getAuth, _provider, { id, signal } = {}) {
+        if (id !== RESET_ACTION.id) throw new Error(`${NAME}'s card has no action ${JSON.stringify(String(id))}`)
+        let a = await abortable(() => auth.fresh(getAuth), signal)
+        if (a.type !== "oauth") throw new Error(`${NAME}: ${RESET_LOGIN}`)
+        // ask sends one request, and once more with a renewed token on a 401
+        const ask = async (path, init) => {
+          const send = () => request(BASE + path, {
+            ...init,
+            headers: { Accept: "application/json", ...init?.headers, Authorization: "Bearer " + bearerOf(a), "X-Stencil-Client": CLIENT },
+            redirect: "error", signal: withTimeout(signal, 20000),
+          })
+          let res = await send()
+          if (res.status === 401) {
+            await res.body?.cancel()
+            a = await abortable(() => auth.fresh(getAuth, a.access), signal)
+            res = await send()
+          }
+          if (res.status === 401) {
+            await res.body?.cancel()
+            throw new AuthError("not_signed_in", true, 401)
+          }
+          return res
+        }
+        const who = accountHash(a)
+        let spend = unanswered.get(who)
+        if (!spend) {
+          const res = await ask("/usage")
+          if (!res.ok) {
+            await res.body?.cancel()
+            throw new Error(`${NAME}: could not read resets (HTTP ${res.status}).`)
+          }
+          let usageBody
+          try { usageBody = await res.json() } catch { throw new Error(`${NAME}: usage unreadable.`) }
+          const creditId = pickResetCredit(usageBody?.resets)
+          if (!creditId) throw new Error(`${NAME}: there is no banked reset to use.`)
+          spend = { creditId, requestId: randomBytes(16).toString("hex") }
+        }
+        const unsure = () => new Error(`${NAME}: couldn't confirm whether the reset was used. Trying again won't use a second one.`)
+        unanswered.set(who, spend)
+        let res
+        try {
+          res = await ask("/usage/resets/consume", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ creditId: spend.creditId, redeemRequestId: spend.requestId }),
+          })
+        } catch (e) {
+          throw e instanceof AuthError ? e : unsure()
+        } finally {
+          etags.delete(sha(bearerOf(a)))
+          cards.delete(who)
+        }
+        let body
+        try { body = await res.json() } catch { body = undefined }
+        const code = text(body?.code) || text(body?.error?.code)
+        // a 5xx, a 429 or an unreadable answer doesn't settle an earlier press
+        if (res.status >= 500 || res.status === 429 || (res.ok && !code))
+          throw RESET_CODES[code] || res.status === 429 ? new Error(resetErrorMessage(code, res.status)) : unsure()
+        unanswered.delete(who)
+        if (!res.ok || code !== "reset") throw new Error(resetErrorMessage(code, res.status))
+        return { message: "Reset used. The 5-hour and weekly windows are clear." }
+      },
       async loader(getAuth) {
         const a = await auth.read(getAuth)
         if (a?.type !== "oauth" && a?.type !== "api") return {}
@@ -730,7 +868,47 @@ export async function createPlugin({ client } = {}, deps = {}) {
       },
       methods: [
         { type: "oauth", label: "Stencil account (browser)", authorize: auth.authorize },
-        { type: "api", label: "OMP Pass API key (sk-omp-…)", placeholder: "sk-omp-…" },
+        {
+          type: "api",
+          label: "OMP Pass API key (sk-omp-…)",
+          placeholder: "sk-omp-…",
+          prompts: [
+            {
+              type: "password",
+              key: "apiKey",
+              message: "OMP Pass API key (sk-omp-…)",
+              placeholder: "sk-omp-…",
+              validate: (v) => (text(v) ? undefined : "API key is required"),
+            },
+          ],
+          async authorize(inputs, { signal } = {}) {
+            const key = text(inputs?.apiKey)
+            if (!key) return { type: "failed", error: `${NAME}: API key is required.` }
+            let res
+            try {
+              res = await request(BASE + "/models", {
+                headers: { Accept: "application/json", Authorization: "Bearer " + key, "X-Stencil-Client": CLIENT },
+                redirect: "error", signal: withTimeout(signal, 15000),
+              })
+            } catch {
+              return { type: "failed", error: `${NAME}: could not reach Stencil Cloud to verify the API key.` }
+            }
+            if (res.status === 401 || res.status === 403) {
+              await res.body?.cancel()
+              return { type: "failed", error: `${NAME}: Stencil refused this API key (HTTP ${res.status}).` }
+            }
+            if (!res.ok) {
+              await res.body?.cancel()
+              return { type: "failed", error: `${NAME}: could not verify the API key (HTTP ${res.status}).` }
+            }
+            let body
+            try { body = await res.json() } catch { body = undefined }
+            if (!Array.isArray(body?.data) || body.data.length === 0) {
+              return { type: "failed", error: `${NAME}: Stencil returned no models for this API key.` }
+            }
+            return { type: "success", key }
+          },
+        },
       ],
     },
   }

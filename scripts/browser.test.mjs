@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { test } from 'node:test'
-import { browserArgs, browserCandidates, connectCDP, edgeCompatArgs, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
+import { browserArgs, browserCandidates, browserName, connectCDP, edgeCompatArgs, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
 
 const browser = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== '1'
   ? process.env.BROWSER_TEST : browserCandidates()[0]
@@ -103,6 +103,7 @@ test('the compatibility switch reaches the actual spawn call for pipe, port and 
 test('a Windows default-browser command is read only when it is Chromium', () => {
   assert.equal(windowsBrowserPath('"D:\\普通软件\\Chrome++_beta\\Chrome\\chrome.exe" --single-argument %1'), 'D:\\普通软件\\Chrome++_beta\\Chrome\\chrome.exe')
   assert.equal(windowsBrowserPath('"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe" %1'), 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe')
+  assert.equal(windowsBrowserPath('"D:\\普通软件\\Thorium\\Thorium\\thorium.exe" --single-argument %1'), 'D:\\普通软件\\Thorium\\Thorium\\thorium.exe')
   assert.equal(windowsBrowserPath('"C:\\Program Files\\Mozilla Firefox\\firefox.exe" "%1"'), undefined)
   assert.equal(windowsBrowserPath(''), undefined)
   assert.equal(windowsBrowserPath('chrome.exe --single-argument %1'), undefined)
@@ -119,6 +120,20 @@ test('an injected Windows default-browser command is discovered, including Chrom
   })
   assert.equal(paths[0], portable)
   assert.equal(new Set(paths).size, paths.length)
+})
+
+test('Thorium is found as the Windows default, by its folder and where it installs itself (#2844)', () => {
+  const thorium = 'D:\\普通软件\\Thorium\\Thorium\\thorium.exe'
+  const env = { PROGRAMFILES: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' }
+  const only = (file) => (p) => p === file
+  const command = `"${thorium}" --single-argument %1`
+  assert.deepEqual(browserCandidates({ platform: 'win32', env, exists: only(thorium), defaultBrowser: command }), [thorium])
+  assert.deepEqual(browserCandidates({ platform: 'win32', env, exists: only(thorium), explicit: win32.dirname(thorium) }), [thorium])
+  const installed = 'C:\\Users\\x\\AppData\\Local\\Thorium\\Application\\thorium.exe'
+  assert.deepEqual(browserCandidates({ platform: 'win32', env, exists: only(installed) }), [installed])
+  assert.deepEqual(browserCandidates({ platform: 'darwin', env: {}, exists: only('/Applications/Thorium.app/Contents/MacOS/Thorium') }), ['/Applications/Thorium.app/Contents/MacOS/Thorium'])
+  assert.deepEqual(browserCandidates({ platform: 'linux', env: {}, exists: only('/usr/bin/thorium-browser') }), ['/usr/bin/thorium-browser'])
+  for (const path of [thorium, '/usr/bin/thorium-browser', '/Applications/Thorium.app/Contents/MacOS/Thorium']) assert.equal(browserName(path), 'Thorium')
 })
 
 test('a configured browser may be a preference or an exclusive choice', t => {
@@ -199,6 +214,34 @@ test('a DevToolsActivePort that cannot be read yet is waited for, not a failed l
     openBrowser({ browser: chrome, profile, transport: 'port', timeout: 400, spawnProcess, lockRoot: join(dir, 'locks') }),
     error => error.code === 'cdp_timeout' && /debugging port/.test(error.message),
   )
+})
+
+// macOS says EPERM for the group of a Chrome that has exited and isn't reaped
+// yet; closing it threw that, and left the profile locked
+test('a browser that exits as it is closed is closed, not a failed close', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = profileDir()
+  const chrome = join(dir, 'chromium'), profile = join(dir, 'profile'), lockRoot = join(dir, 'locks')
+  writeFileSync(chrome, '')
+  // more than any system's largest pid, so no real group is ever signalled
+  const pid = 2 ** 30
+  const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+  const input = stream(), output = stream()
+  input.write = text => output.emit('data', JSON.stringify({ id: JSON.parse(text.slice(0, -1)).id, result: {} }) + '\0')
+  const child = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, stdio: [null, null, stream(), input, output] })
+  const spawnProcess = () => { queueMicrotask(() => child.emit('spawn')); return child }
+  const kill = process.kill, signals = []
+  t.after(() => { process.kill = kill; rmSync(dir, { recursive: true, force: true }) })
+  process.kill = (to, signal) => {
+    if (to !== -pid) return kill.call(process, to, signal)
+    signals.push(signal)
+    setTimeout(() => { child.exitCode = 0; child.emit('exit', 0) }, 20)
+    throw Object.assign(new Error('kill() failed: EPERM: Operation not permitted'), { code: 'EPERM' })
+  }
+  const handle = await openBrowser({ browser: chrome, profile, transport: 'pipe', spawnProcess, lockRoot })
+  output.emit('end')
+  assert.deepEqual(await handle.close(), { forced: false })
+  assert.deepEqual(signals, ['SIGTERM'])
+  await (await lockProfile(profile, { root: lockRoot }))()
 })
 
 test('a browser that cannot start fails at once instead of waiting for a page', async (t) => {

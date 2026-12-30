@@ -207,3 +207,80 @@ test("an Enterprise page's HTML yields the projectNumber and the resolvedModels 
   expect(t.models["gemini-helium"].name).toBe("Helium")
   expect(t.models["gemini-auto"].name).toBe("Auto")
 })
+
+const PNG = "data:image/png;base64,iVBORw0KGgo="
+const JPG = "data:image/jpeg;base64,/9j/4AAQ"
+const image = (url, name) => ({ type: "image_url", image_url: { url }, ...(name ? { name } : {}) })
+// client asks a Workspace account's plugin; chat stands for the agent and gets what would be sent.
+async function client(chat, options = {}, page) {
+  const p = I.createPlugin({
+    fetchImpl: enterpriseFetch({ page }), browser: { profileRoot: () => "/root", signIn: async () => null, renew: async () => null },
+    workspace: { models: async () => ({ "gemini-auto": { name: "Auto" }, "gemini-neon": { name: "Neon" } }), chat }, ...options,
+  })
+  const auth = { access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/p", accountId: ACCOUNT }
+  const l = await p.auth.loader(async () => auth)
+  const ask = (body) => l.fetch(l.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-auto", ...body }) })
+  return { ask, models: () => p.provider.models(undefined, { auth }) }
+}
+
+test("a Workspace account's models take images and its measured limits, a consumer account's keep theirs", async () => {
+  const mine = await (await client()).models()
+  expect(mine["gemini-auto"]).toMatchObject({ attachment: true, modalities: { input: ["text", "image", "pdf"], output: ["text"] }, limit: { context: 262_144, output: 40_000 } })
+  // 4 Neon through a browser's page is typed there as text.
+  const byPage = await (await client(undefined, { neonCdpURL: "http://127.0.0.1:9223" })).models()
+  expect(byPage["gemini-neon"]).toMatchObject({ attachment: false, limit: { context: 128_000, output: 32_768 } })
+  expect(byPage["gemini-auto"].attachment).toBe(true)
+  const others = I.models({ "gemini-auto": { name: "Auto" } })
+  expect(others["gemini-auto"]).toEqual({ name: "Auto", limit: { context: 128_000, output: 32_768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } })
+})
+
+test("a conversation's images go along once each and are named where they stood", async () => {
+  const asked = []
+  const { ask } = await client(async (text, o) => { asked.push({ text, files: o.files }); return { text: "Coral", reasoning: "" } })
+  const r = await ask({ messages: [
+    { role: "user", content: [{ type: "text", text: "first" }, image(PNG, "image.png")] },
+    { role: "assistant", content: "seen" },
+    { role: "user", content: [{ type: "text", text: "second" }, image(JPG, "image.png"), image(PNG, "image.png")] },
+    { role: "user", content: [{ type: "text", text: "a link" }, image("https://example.com/a.png")] },
+  ] })
+  expect(r.status).toBe(200)
+  expect((await r.json()).choices[0]).toMatchObject({ message: { content: "Coral" }, finish_reason: "stop" })
+  const { text, files } = asked[0]
+  expect(files.map((f) => f.mime)).toEqual(["image/png", "image/jpeg"])
+  expect(new Set(files.map((f) => f.name)).size).toBe(2)
+  const at = (s) => text.indexOf(s)
+  const [png, jpg] = files.map((f) => `[Task file: /workspace/userdata/${f.name}]`)
+  expect(at("first")).toBeLessThan(at(png))
+  expect(at(png)).toBeLessThan(at("seen"))
+  expect(at("second")).toBeLessThan(at(jpg))
+  expect(text.split(png).length - 1).toBe(2)
+  expect(text).toContain("Open it and look at it before you answer.")
+  // A link is not the file.
+  expect(text.slice(at("a link"))).toContain("[image omitted: only text reaches this model]")
+})
+
+test("a conversation without a file asks as it always did", async () => {
+  const asked = []
+  const { ask } = await client(async (text, o) => { asked.push({ text, files: o.files }); return { text: "hi", reasoning: "" } })
+  await ask({ messages: [{ role: "user", content: "hello" }] })
+  expect(asked[0].files).toEqual([])
+  expect(asked[0].text).not.toContain("Task file")
+})
+
+test("an answer its deadline cut ends as length, also in the middle of a tool call", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const messages = [{ role: "user", content: "write" }]
+  const cut = 'Here is the file.\n{"tool_calls": [{"name": "read", "arguments": {"path": "/a'
+  let asks = 0, state = ""
+  const { ask } = await client(async (_text, o) => { asks++; o.onUpdate?.({ text: state, reasoning: "" }); return { text: state, reasoning: "", partial: true } })
+  for (const [said, shown] of [["Once upon a", "Once upon a"], [cut, "Here is the file."]]) {
+    state = said; asks = 0
+    const whole = await (await ask({ messages, tools })).json()
+    expect(whole.choices[0]).toMatchObject({ finish_reason: "length", message: { content: shown } })
+    expect(asks).toBe(1)
+    const lines = (await (await ask({ messages, tools, stream: true })).text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    expect(lines.some((l) => l.error)).toBe(false)
+    expect(lines.map((l) => l.choices[0]?.delta?.content ?? "").join("").trim()).toBe(shown)
+    expect(lines.map((l) => l.choices[0]?.finish_reason).filter(Boolean)).toEqual(["length"])
+  }
+})

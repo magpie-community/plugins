@@ -1,9 +1,15 @@
-import { spawn } from "node:child_process"
+import { spawn as nodeSpawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { accountEnv, currentHome } from "./account.mjs"
 import { processExists } from "./proc.mjs"
+
+// The spawn every child of this plugin goes through. A test replaces it to
+// watch the calls the plugin makes; production keeps Node's (plugins#2747:
+// replacing childProcess.spawn never reached the plugin, so it spawned for
+// real).
+export const childSpawn = { spawn: nodeSpawn }
 
 export function agyCandidates(env, home, platform = process.platform) {
   const windows = platform === "win32"
@@ -224,7 +230,7 @@ export function spawnAgy(file, args, options = {}) {
   const env = childEnv(process.env, extraEnv)
   let child
   try {
-    child = spawn(command.file, command.args, { ...options, ...command.options, windowsHide: true, env })
+    child = childSpawn.spawn(command.file, command.args, { ...options, ...command.options, windowsHide: true, env })
   } catch (error) {
     if (meiDir) removeMeiDir(meiDir).catch(() => {})
     throw error

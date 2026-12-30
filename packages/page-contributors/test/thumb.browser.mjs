@@ -4,7 +4,8 @@
 // scrolls. The list is virtualized, its height estimated until rows are
 // measured; held, the list keeps its height and no row is anchored, so the
 // thumb stays on the pointer; let go, the list's own height comes back
-// below the screen, the rows on it unmoved. Chromium drags a real (classic,
+// below the screen, the rows on it unmoved. The pane's own thumb is dragged
+// in both engines. Where the frame scrolls, Chromium drags a real (classic,
 // styled) scroll bar thumb; WebKit tells the page nothing of a press on a
 // scroll bar, so there the drag is the scrolls it makes. A wheel scroll
 // still anchors the rows on screen. zh dark over a wallpaper, en light.
@@ -53,15 +54,18 @@ const winBase = `http://localhost:${win.address().port}/`;
 
 // the scroller: the list's pane, or the frame's page
 const state = (f) => f.evaluate(() => {
-  const w = document.querySelector(".cw-wrap");
+  const w = document.querySelector(".cw-scroll");
   const ov = getComputedStyle(w).overflowY;
   const pane = (ov === "auto" || ov === "scroll") && w.clientHeight > 0 && w.clientHeight < innerHeight - 8;
   const el = pane ? w : document.documentElement;
   const b = pane ? w.getBoundingClientRect() : { left: 0, top: 0 };
-  return { pane, y: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight, cw: el.clientWidth, left: b.left + el.clientLeft, top: b.top + el.clientTop };
+  // the pane draws its own bar (0.1.8): its thumb's middle
+  const t = pane ? document.querySelector(".cw-thumb").getBoundingClientRect() : null;
+  const thumb = t && { x: t.left + t.width / 2, y: t.top + t.height / 2 };
+  return { pane, y: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight, cw: el.clientWidth, left: b.left + el.clientLeft, top: b.top + el.clientTop, thumb };
 });
 const scrollTo = (f, frac) => f.evaluate((frac) => {
-  const w = document.querySelector(".cw-wrap");
+  const w = document.querySelector(".cw-scroll");
   const ov = getComputedStyle(w).overflowY;
   const el = (ov === "auto" || ov === "scroll") && w.clientHeight < innerHeight - 8 ? w : document.documentElement;
   el.scrollTop = Math.round(frac * (el.scrollHeight - el.clientHeight));
@@ -103,10 +107,10 @@ try {
         assert.equal(s0.pane, width >= 900, `${name}: the list ${s0.pane ? "has" : "hasn't"} its own pane`);
         assert.ok(s0.sh > 100000, `${name}: the wall is only ${s0.sh}px`);
         const drift = [];
-        if (ename === "chromium") {
-          assert.ok(s0.cw < (s0.pane ? 2000 : width), `${name}: no classic scroll bar`);
-          const thumbAt = (s) => { const th = Math.max(24, s.ch * s.ch / s.sh); return s.top + th / 2 + (s.y / (s.sh - s.ch)) * (s.ch - th); };
-          const x = s0.left + s0.cw + 7, y0 = thumbAt(s0);
+        if (ename === "chromium" || s0.thumb) {
+          assert.ok(s0.pane || s0.cw < width, `${name}: no classic scroll bar`);
+          const thumbAt = (s) => { if (s.thumb) return s.thumb.y; const th = Math.max(24, s.ch * s.ch / s.sh); return s.top + th / 2 + (s.y / (s.sh - s.ch)) * (s.ch - th); };
+          const x = s0.thumb ? s0.thumb.x : s0.left + s0.cw + 7, y0 = thumbAt(s0);
           await page.mouse.move(x, y0);
           await page.mouse.down();
           // a sweep down a third of the track, then slowly, half a pixel at

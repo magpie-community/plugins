@@ -1236,6 +1236,229 @@ test("a vibe-acp that exits while it starts is answered, with nothing thrown", a
   }
 }, STARTS_MS)
 
+function sharedBridge(name, maxProcs = 1) {
+  return new Bridge({
+    findAcp: () => process.env.VIBE_ACP_PATH,
+    vibeHome: path.join(tmp, "home-shared-" + name),
+    maxProcs,
+    sessionsPerProc: 2,
+  })
+}
+
+function sharedRequest(bridge, scope, messages, { apiKey = "shared-key", signal, ...body } = {}) {
+  const input = typeof messages === "string" ? [{ role: "user", content: messages }] : messages
+  return bridge.handle({ model: "mistral-medium-3.5", messages: input, ...body }, { apiKey, scope, signal })
+}
+
+const acpCalls = (method) => stubLog().filter((e) => e.kind === "in" && e.method === method)
+
+test("shared vibe-acp starts two concurrent sessions at the process cap and cancels only one", async () => {
+  const env = { VIBE_BRIDGE_SESSIONS_PER_PROC: "2", VIBE_BRIDGE_MAX_PROCS: "1" }
+  const saved = Object.keys(env).map((key) => [key, process.env[key]])
+  Object.assign(process.env, env)
+  const alpha = new AbortController()
+  const beta = new AbortController()
+  const ask = (agent, content, { signal, model = "mistral-medium-3.5" } = {}) =>
+    send({ model, stream: !!signal, messages: [{ role: "user", content }] }, {
+      headers: { ...S1, "x-magpie-subagent": agent }, signal,
+    })
+  const pending = [
+    ask("alpha", "SLOW alpha", { signal: alpha.signal }),
+    ask("beta", "SLOW beta", { signal: beta.signal, model: "mistral-large-4-0" }),
+  ]
+  try {
+    await waitFor(() => prompts().length === 2, 10_000)
+    const [alphaResponse, betaResponse] = await Promise.all(pending)
+    const a = prompts().find((p) => p.text.endsWith("SLOW alpha"))
+    const b = prompts().find((p) => p.text.endsWith("SLOW beta"))
+    expect(a.pid).toBe(b.pid)
+    expect(a.sessionId).not.toBe(b.sessionId)
+    expect([a.model, b.model]).toEqual(["mistral-medium-3.5", "mistral-large-4-0"])
+    expect(started()).toBe(1)
+    expect(acpCalls("initialize")).toHaveLength(1)
+    expect(new Set(acpCalls("session/new").map((e) => e.params.cwd)).size).toBe(2)
+
+    alpha.abort()
+    const alphaEvents = events(await alphaResponse.text())
+    expect(streamed(alphaEvents).text).toBe("alpha")
+    expect(alphaEvents.find((e) => e.type === "error")?.error.message).toContain("cancelled")
+    expect(await said(await ask("gamma", "SAY gamma"))).toBe("gamma")
+    expect(prompts().at(-1).pid).toBe(b.pid)
+    expect(acpCalls("session/cancel").map((e) => e.params.sessionId)).toEqual([a.sessionId])
+    expect(acpCalls("session/close").map((e) => e.params.sessionId)).toEqual([a.sessionId])
+
+    beta.abort()
+    const betaEvents = events(await betaResponse.text())
+    expect(streamed(betaEvents).text).toBe("beta")
+    expect(betaEvents.find((e) => e.type === "error")?.error.message).toContain("cancelled")
+    expect(started()).toBe(1)
+  } finally {
+    alpha.abort()
+    beta.abort()
+    await Promise.allSettled(pending)
+    plugin.closeBridge()
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}, STARTS_MS)
+
+const SHARED_TOOL = { name: "echo.tool", input_schema: { type: "object" } }
+const SHARED_TOOL_PROMPT = 'TOOL echo.tool {"text":"same"}'
+const SHARED_TOOL_MESSAGES = [{ role: "user", content: SHARED_TOOL_PROMPT }]
+function sharedToolResult({ id, name, input }, text, extra = []) {
+  return [
+    ...SHARED_TOOL_MESSAGES,
+    { role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }, ...extra] },
+  ]
+}
+
+test("shared vibe-acp isolates identical tool calls by MCP server name and reuses closed slots", async () => {
+  const bridge = sharedBridge("tools")
+  const tools = [SHARED_TOOL]
+  const ask = async (scope, messages) => events(await (await sharedRequest(bridge, scope, messages, { system: scope, tools, stream: true })).text())
+  try {
+    const initial = await Promise.all([
+      ask("client\nalpha", SHARED_TOOL_MESSAGES),
+      ask("client\nbeta", SHARED_TOOL_MESSAGES),
+    ])
+    const [alpha, beta] = initial.map(streamed)
+    for (const out of [alpha, beta]) {
+      expect(out.stop).toBe("tool_use")
+      expect(out.tools).toHaveLength(1)
+      expect(out.tools[0].name).toBe(SHARED_TOOL.name)
+      expect(out.tools[0].input).toEqual({ text: "same" })
+    }
+    expect(alpha.tools[0].id).not.toBe(beta.tools[0].id)
+    expect(started()).toBe(1)
+    expect(prompts()).toHaveLength(2)
+    expect(stubLog().filter((e) => e.kind === "permission")).toHaveLength(0)
+    const registration = stubLog().filter((e) => e.method === "session/new" || e.kind === "session/new-reply")
+    expect(registration.map((e) => e.method ?? e.kind)).toEqual([
+      "session/new", "session/new-reply", "session/new", "session/new-reply",
+    ])
+    expect(new Set(prompts().map((p) => p.sessionId)).size).toBe(2)
+    expect(new Set(prompts().map((p) => p.pid)).size).toBe(1)
+    expect(stubLog().find((e) => e.kind === "start").env.VIBE_MCP_SERVERS).toBeUndefined()
+    const hostNames = acpCalls("session/new").flatMap((e) => e.params.mcpServers.map((server) => server.name))
+    expect(hostNames).toHaveLength(2)
+    expect(new Set(hostNames).size).toBe(2)
+    const [alphaPrompt, betaPrompt] = ["client\nalpha", "client\nbeta"].map((scope) => prompts().find((p) => p.text.includes(scope)))
+    for (const p of [alphaPrompt, betaPrompt]) {
+      expect(hostNames).toContain(p.mcpName)
+      expect(p.text).toContain(`tools.mcp_${p.mcpName}.echo_tool`)
+    }
+
+    const betaAnswer = await ask("client\nbeta", sharedToolResult(beta.tools[0], "for beta"))
+    const alphaHistory = sharedToolResult(alpha.tools[0], "for alpha")
+    const alphaAnswer = await ask("client\nalpha", alphaHistory)
+    for (const [answer, label] of [[betaAnswer, "beta"], [alphaAnswer, "alpha"]]) {
+      expect(streamed(answer)).toMatchObject({ text: "RESULT: for " + label, stop: "end_turn" })
+      expect(usageIn(answer)).toMatchObject({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 1000 })
+    }
+    expect(prompts()).toHaveLength(2)
+    expect(stubLog().filter((e) => e.kind === "tool-result")).toHaveLength(2)
+
+    const alphaAgain = streamed(await ask("client\nalpha", [
+      ...alphaHistory,
+      { role: "assistant", content: "RESULT: for alpha" },
+      ...SHARED_TOOL_MESSAGES,
+    ]))
+    expect(alphaAgain.stop).toBe("tool_use")
+    expect(prompts().at(-1)).toMatchObject({ sessionId: alphaPrompt.sessionId, mcpName: alphaPrompt.mcpName })
+
+    const gamma = streamed(await ask("client\ngamma", SHARED_TOOL_MESSAGES))
+    expect(gamma.stop).toBe("tool_use")
+    expect(acpCalls("session/close").map((e) => e.params.sessionId)).toEqual([betaPrompt.sessionId])
+    expect(acpCalls("session/new")).toHaveLength(3)
+    expect(prompts().at(-1)).toMatchObject({ pid: betaPrompt.pid, mcpName: betaPrompt.mcpName })
+    expect(prompts().at(-1).sessionId).not.toBe(betaPrompt.sessionId)
+    const gammaAnswer = streamed(await ask("client\ngamma", sharedToolResult(gamma.tools[0], "for gamma")))
+    expect(gammaAnswer).toMatchObject({ text: "RESULT: for gamma", stop: "end_turn" })
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
+test("shared vibe-acp fails both live streams on process exit and starts a fresh worker", async () => {
+  const bridge = sharedBridge("exit", 2)
+  const slow = (scope) => sharedRequest(bridge, scope, "SLOW " + scope, { stream: true })
+  const pending = [slow("alpha"), slow("beta")]
+  try {
+    await waitFor(() => prompts().length === 2, 10_000)
+    const responses = await Promise.all(pending)
+    expect(started()).toBe(1)
+    const child = stubLog().find((e) => e.kind === "start")
+    expect(prompts().map((e) => e.pid)).toEqual([child.pid, child.pid])
+    process.kill(child.pid, "SIGTERM")
+    const outputs = await Promise.all(responses.map(async (r) => events(await r.text())))
+    for (const [out, label] of [[outputs[0], "alpha"], [outputs[1], "beta"]]) {
+      expect(streamed(out).text).toBe(label)
+      expect(out.find((e) => e.type === "error")?.error.message).toContain("vibe-acp exited")
+    }
+    await waitFor(() => !fs.existsSync(path.dirname(child.env.TMPDIR)))
+
+    const fresh = await Promise.all([
+      sharedRequest(bridge, "alpha", "SAY new alpha"),
+      sharedRequest(bridge, "beta", "SAY new beta"),
+    ])
+    expect(await Promise.all(fresh.map(said))).toEqual(["new alpha", "new beta"])
+    expect(started()).toBe(2)
+    expect(prompts()).toHaveLength(4)
+    const newPids = prompts().slice(2).map((p) => p.pid)
+    expect(newPids[0]).toBe(newPids[1])
+    expect(newPids[0]).not.toBe(child.pid)
+  } finally {
+    bridge.close()
+    await Promise.allSettled(pending)
+  }
+}, STARTS_MS)
+
+test("shared vibe-acp reports shutdown to a session waiting for an eviction to close", async () => {
+  const bridge = new Bridge({
+    findAcp: () => process.env.VIBE_ACP_PATH,
+    vibeHome: path.join(tmp, "home-shared-race"),
+    maxProcs: 1,
+    sessionsPerProc: 2,
+    extraEnv: { VIBE_BRIDGE_STUB_HOLD_SESSION_CLOSE: "1" },
+  })
+  try {
+    expect(await said(await sharedRequest(bridge, "alpha", "SAY alpha"))).toBe("alpha")
+    expect(await said(await sharedRequest(bridge, "beta", "SAY beta"))).toBe("beta")
+    const pending = sharedRequest(bridge, "gamma", "SAY gamma")
+    await waitFor(() => acpCalls("session/close").length === 1)
+    bridge.close()
+    const response = await pending
+    expect(response.ok).toBe(false)
+    expect((await response.json()).error.message).toMatch(/clos(?:ed|ing)/)
+    expect(acpCalls("session/new")).toHaveLength(2)
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
+test("shared vibe-acp isolates account processes and only resumes a tool for its own account", async () => {
+  const bridge = sharedBridge("accounts", 2)
+  const tools = [SHARED_TOOL]
+  try {
+    const first = await sharedRequest(bridge, "same-scope", SHARED_TOOL_MESSAGES, { tools, stream: true, apiKey: "account-alpha" })
+    const call = streamed(events(await first.text())).tools[0]
+    const forged = sharedToolResult(call, "from wrong account", [{ type: "text", text: "SAY account beta" }])
+    expect(await said(await sharedRequest(bridge, "same-scope", forged, { apiKey: "account-beta" }))).toBe("account beta")
+    expect(stubLog().filter((e) => e.kind === "tool-result")).toHaveLength(0)
+
+    const valid = await sharedRequest(bridge, "same-scope", sharedToolResult(call, "from same account"), { tools, apiKey: "account-alpha" })
+    expect(await said(valid)).toBe("RESULT: from same account")
+    const workers = stubLog().filter((e) => e.kind === "start")
+    expect(workers.map((e) => e.env.MISTRAL_API_KEY)).toEqual(["account-alpha", "account-beta"])
+    expect(prompts().map((e) => e.pid)).toEqual(workers.map((e) => e.pid))
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
 test("tool names Vibe can't call are made callable, and told apart", () => {
   const t = toolsOf({ tools: [{ name: "a.b", input_schema: {} }, { name: "a-b", input_schema: {} }, { name: "9x", input_schema: {} }] })
   expect(t.list.map((x) => x.name)).toEqual(["a_b", "a_b_2", "_9x"])
@@ -1309,6 +1532,39 @@ test("signing in polls the console and exchanges for a key", async () => {
   expect(under("https://console.mistral.ai/api/../x", "https://console.mistral.ai/api")).toBe(false)
   expect(under("https://console.mistral.ai/api/vibe/p", "https://console.mistral.ai/api")).toBe(true)
 })
+
+test("a sign-in asked too often waits longer, and still gets its key (#2854)", async () => {
+  const at = []
+  const answers = [429, 429, 429, 429, 200]
+  const exchanges = [429, 200]
+  let life = 60_000
+  const base = await serve((req, res) => {
+    const json = (status, body, headers = {}) => res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify(body))
+    if (req.method === "POST" && req.url === "/api/vibe/sign-in") {
+      return json(200, { process_id: "p1", sign_in_url: `${base}/vibe/sign-in/p1`, poll_url: `${base}/api/vibe/sign-in/p1`, expires_at: new Date(Date.now() + life).toISOString() })
+    }
+    if (req.method === "GET") {
+      at.push(Date.now())
+      const status = answers.length > 1 ? answers.shift() : answers[0]
+      return status === 429 ? json(429, { detail: "Rate limit exceeded" }, at.length === 4 ? { "Retry-After": "1" } : {}) : json(200, { status: "completed", exchange_token: "tok" })
+    }
+    const status = exchanges.shift()
+    return status === 429 ? json(429, { detail: "Rate limit exceeded" }) : json(200, { api_key: "the-key" })
+  })
+  const env = { VIBE_BRIDGE_CONSOLE: base + "/api" }
+  const s = await startSignIn({ env, pollMs: 5 })
+  expect(await s.wait()).toBe("the-key")
+  expect(at.length).toBe(5)
+  expect(exchanges.length).toBe(0)
+  // each refused poll doubles the wait, and Mistral's own Retry-After is kept to
+  expect(at[3] - at[2]).toBeGreaterThanOrEqual(35)
+  expect(at[4] - at[3]).toBeGreaterThanOrEqual(990)
+  // refused to the end, it is the page that ran out, not a failed sign-in
+  answers.splice(0, answers.length, 429)
+  life = 400
+  const late = await startSignIn({ env, pollMs: 5 })
+  await expect(late.wait()).rejects.toThrow("ran out before you signed in")
+}, 60_000)
 
 test("a sign-in page outside the console isn't opened", async () => {
   const base = await serve((req, res) => {

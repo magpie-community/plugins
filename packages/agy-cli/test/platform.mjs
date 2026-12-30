@@ -1,8 +1,6 @@
 import assert from "node:assert/strict"
-import childProcess from "node:child_process"
-import { syncBuiltinESMExports } from "node:module"
 import { test } from "node:test"
-import { agyCandidates, agySpawnSpec, childEnv, spawnAgy, windowsMcpShim } from "../platform.mjs"
+import { agyCandidates, agySpawnSpec, childEnv, childSpawn, spawnAgy, windowsMcpShim } from "../platform.mjs"
 import { inAccount } from "../account.mjs"
 
 test("Windows discovery considers exe/cmd/bat, Path and LOCALAPPDATA", () => {
@@ -54,7 +52,7 @@ test("npm cmd-shims escape metacharacters for the second expansion pass", () => 
 })
 
 function captureSpawn(platform, inherited, callback) {
-  const originalSpawn = childProcess.spawn
+  const originalSpawn = childSpawn.spawn
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")
   const originalEnv = process.env
   const calls = []
@@ -62,19 +60,39 @@ function captureSpawn(platform, inherited, callback) {
   try {
     Object.defineProperty(process, "platform", { ...platformDescriptor, value: platform })
     process.env = inherited
-    childProcess.spawn = (file, args, options) => {
+    childSpawn.spawn = (file, args, options) => {
       calls.push({ file, args, options })
       return child
     }
-    syncBuiltinESMExports()
     callback(calls, child)
   } finally {
-    childProcess.spawn = originalSpawn
-    syncBuiltinESMExports()
+    childSpawn.spawn = originalSpawn
     process.env = originalEnv
     Object.defineProperty(process, "platform", platformDescriptor)
   }
 }
+
+// plugins#2747: the swap has to reach the plugin. Replacing
+// childProcess.spawn never did, so the plugin spawned for real and the test
+// failed with "Executable not found in $PATH" instead of asserting on the
+// spawn. The plugin's children go through childSpawn, so a test replaces that.
+test("the plugin's agy children go through the spawn a test replaces", () => {
+  const original = childSpawn.spawn
+  const calls = []
+  const agy = process.platform === "win32" ? "C:\\agy.exe" : "/opt/agy"
+  try {
+    childSpawn.spawn = (file, args, options) => {
+      calls.push({ file, args, options })
+      return {}
+    }
+    spawnAgy(agy, ["--version"])
+    assert.equal(calls.length, 1, "the plugin must not spawn for real once a test replaced its spawn")
+    assert.equal(calls[0].file, agy)
+    assert.deepEqual(calls[0].args, ["--version"])
+  } finally {
+    childSpawn.spawn = original
+  }
+})
 
 for (const platform of ["win32", "linux", "darwin"]) {
   test(`spawnAgy hides windows and keeps a user-set update value on ${platform}`, () => {

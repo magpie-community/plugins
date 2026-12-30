@@ -896,8 +896,13 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         try {
           const res = await freeGrant(token)
           // 控制台前端明确检查 has_received：为 true 表示已领到。
+          // 为 false 是平台这次没有发放，原因在 grant_check.reason（控制台读
+          // 同样的字段）。这是账号的状态，不是出错：报 ineligible，magpie 第二天
+          // 再问，不再每 30 分钟重试（#2878，一个账号四天失败了 17 次）。
           if (res?.data?.has_received === false) {
-            return { outcome: "failed", message: "free credits are not yet available" }
+            const reason = res.data.grant_check?.reason
+            const why = typeof reason === "string" ? cleanDetail(reason).trim().slice(0, 200) : ""
+            return { outcome: "ineligible", message: "InkStone gave this account no free credits" + (why ? `: ${why}` : ". Its console doesn't say why.") }
           }
           return { outcome: "done" }
         } catch (e) {

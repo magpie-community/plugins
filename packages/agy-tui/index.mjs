@@ -10,7 +10,7 @@ import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_S
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { AGY_MANUAL as AGY_INSTALL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
-import { canSeed, chunks, experimented, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, experimentsState, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
@@ -257,10 +257,12 @@ export function mcpCallSeconds() {
 }
 
 // how long a turn's message waits for agy to have its experiments
-// (experimented): agy fetches them a few seconds after it starts
-function experimentsTimeout() {
+// (experimented): agy fetches them a few seconds after it starts, 16s after
+// at the slowest seen. A turn that fails without them (needsWorkspace) waits
+// longer than one that goes on.
+export function experimentsTimeout(needsWorkspace) {
   const n = Number(process.env.AGY_TUI_EXPERIMENTS_MS)
-  return Number.isFinite(n) && n > 0 ? n : 10_000
+  return Number.isFinite(n) && n > 0 ? n : needsWorkspace ? 20_000 : 10_000
 }
 
 function attachTimeout() {
@@ -281,6 +283,52 @@ export function idleTimeout() {
 export function streamIdleTimeout() {
   const n = Number(process.env.AGY_TUI_STREAM_IDLE_TIMEOUT_MS)
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_STREAM_IDLE_TIMEOUT_MS
+}
+
+// How long agy may stay in an upstream retry countdown ("Model unavailable
+// (attempt X/Y), retrying in Ns...") before the first model output arrives,
+// as a fallback behind retryQuotaFailure for countdowns with no 429 in agy's
+// log (e.g. 503 MODEL_CAPACITY_EXHAUSTED). Set AGY_TUI_RETRY_TIMEOUT_MS=0
+// to disable early retry abort.
+const DEFAULT_RETRY_TIMEOUT_MS = 20_000
+// Cross-account bare-429 circuit breaker: when the same conversation hits
+// bare RESOURCE_EXHAUSTED (429 with no reset time) on this many distinct
+// accounts while a same-model healthy turn has started and succeeded since the
+// first bare 429, reject with 400 prompt_turned_away so magpie stops sweeping
+// and resting remaining accounts. Off unless AGY_TUI_POISON_ACCOUNTS is set:
+// a bare 429 is also what an account's own rate limit answers, so in a busy
+// pool two rate-limited accounts while a third answers another chat would
+// read as a turned-away prompt and hold a good conversation at 400 for the
+// TTL.
+const DEFAULT_POISON_ACCOUNTS = 0
+const DEFAULT_POISON_TTL_MS = 5 * 60_000
+const MAX_POISON_ENTRIES = 256
+const MAX_HEALTHY_MODELS = 64
+
+export function retryTimeout() {
+  const raw = process.env.AGY_TUI_RETRY_TIMEOUT_MS
+  if (raw === undefined || raw === "") return DEFAULT_RETRY_TIMEOUT_MS
+  const n = Number(raw)
+  if (n === 0) return 0
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_RETRY_TIMEOUT_MS
+}
+
+// How long non-retry BUSY frames must persist after a retry countdown before
+// assuming agy recovered into active thinking and clearing retryingSince.
+function retryRecoverMs(retryMs) {
+  return Math.min(3_000, Math.max(250, Math.floor(retryMs / 2)))
+}
+
+export function poisonAccounts() {
+  const raw = process.env.AGY_TUI_POISON_ACCOUNTS
+  if (raw === undefined || raw === "") return DEFAULT_POISON_ACCOUNTS
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 2 ? n : DEFAULT_POISON_ACCOUNTS
+}
+
+export function poisonTtl() {
+  const n = Number(process.env.AGY_TUI_POISON_TTL_MS)
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_POISON_TTL_MS
 }
 
 // ---- accounts
@@ -2265,7 +2313,10 @@ const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating
 // agy 1.6.0 reworded the plan quota notice to "⚠ You've reached your
 // Google AI Pro quota limit. Resets Dec 20 at 4:34 AM." followed by a
 // two-line "Upgrade to AI Ultra:\nhttps://…" link and an Error ID.
-const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+// A Google Workspace seat's (Gemini Teams Premium) is worded by Google's
+// server, with no reset: "⚠ Your usage limit has been reached. Contact
+// your administrator to enable overages." (plugins#2857).
+const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 const CREDITS_NOTICE = /^⚠ Your AI credits balance is too low to continue\b/
 const VERIFY_NOTICE = /^⚠ Verification Required\.?$/
 const BUSY_NOTICE = /^⚠ Our servers are experiencing high traffic right now\b/
@@ -2273,7 +2324,7 @@ const AUTH_NOTICE = /^⚠ Authentication expired\. Please log back in\.?$/
 const STATUS_NOTICE = /^⚠ ([A-Z][A-Z0-9_]*) \(code (\d{3})\): ?(.*)$/
 const QUOTA_DETAIL = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const EXECUTOR_PREFIX = /^(?:agent executor error:\s*)?(?:generating and executing:\s*)?/i
-const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 
 const RESET_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
 
@@ -2360,7 +2411,7 @@ function limited(why, notice) {
 // Gemini waited out the Claude reset, up to days. It is named "individual
 // quota reached" (the model's own pool), which magpie from 0.1.6659 reads
 // the same as the bare banner: the model rests, the other pool is asked.
-const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const PLAN_BANNER = /\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 function thirdPartyWhy(why, notice) {
   if (/\bthird-party quota reached\b/i.test(why)) return why
   const text = `${why}\n${notice ?? ""}`
@@ -2368,6 +2419,29 @@ function thirdPartyWhy(why, notice) {
   if (!pool && PLAN_BANNER.test(text) && !/\bindividual quota reached\b/i.test(text)) return `${why} (individual quota reached)`
   if (!pool || (/\bindividual quota reached\b/i.test(text) && !/\bthird-party\b/i.test(text))) return why
   return `${why} (third-party quota reached)`
+}
+
+// bareRateLimited builds a 429 for a bare RESOURCE_EXHAUSTED refusal with no
+// reset duration. Its wording intentionally avoids "quota" / "limit reached"
+// so magpie classifies it as failRate (short rest; scoped to the model's pool
+// since magpie v0.1.6746, yetone/magpie#10633) instead of a 15-minute
+// failQuota rest, and tags bare429 for the opt-in cross-account poison breaker.
+// Callers must never pass raw upstream detail text (which often includes
+// "(e.g. check quota)") into safeNote.
+function bareRateLimited(safeNote = "") {
+  const note = safeNote ? ` (${safeNote})` : ""
+  const err = failed(429, "rate_limit_error", `Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)${note}`)
+  err.bare429 = true
+  return err
+}
+
+function isBareResourceExhausted(text) {
+  const s = String(text ?? "")
+  return (/\bRESOURCE_EXHAUSTED\b/i.test(s) || /\bcode 429\b/i.test(s)) &&
+    !/\b(?:QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)\b/i.test(s) &&
+    !/\bexhausted\s+your\s+capacity\b/i.test(s) &&
+    !/\b(?:Individual|Third-party)\s+quota\b|\b(?:usage|quota)\s+limit\s+reached\b|\bswitch to gemini models\b/i.test(s) &&
+    !PLAN_BANNER.test(s)
 }
 
 // agy's eligibility notice (agy 1.5.29, char1es_lu on X): agy asks Google
@@ -2463,7 +2537,11 @@ export function noticeFailure(tail) {
   if (!status) return null
   // the status Google answered, as agy-cli's #statusError gives it
   const code = Number(status[2])
-  if (code === 429 || QUOTA_DETAIL.test(core)) return limited(`Antigravity quota or rate limit reached: ${core}`, core)
+  if (code === 429 || QUOTA_DETAIL.test(core)) {
+    const reset = resetSeconds(core)
+    if (!reset && isBareResourceExhausted(core)) return bareRateLimited()
+    return limited(`Antigravity quota or rate limit reached: ${core}`, core)
+  }
   if (code === 401) return failed(401, "authentication_error", `Antigravity authentication failed: ${core}`)
   if (code === 403) {
     const refusal = googleRefusal(core)
@@ -2494,8 +2572,10 @@ export function logQuotaFailure(tail, logText) {
   if (!text.startsWith("⚠")) return null
   const recent = String(logText ?? "").slice(-16 * 1024)
   if (!LOG_QUOTA_SIGNAL.test(recent)) return null
+  const combined = `${tail}\n${recent}`
+  if (!resetSeconds(combined) && isBareResourceExhausted(recent)) return bareRateLimited()
   const said = text.replace(/^⚠\s*/, "")
-  return limited(`Antigravity quota or rate limit reached: ${said}`, `${tail}\n${recent}`)
+  return limited(`Antigravity quota or rate limit reached: ${said}`, combined)
 }
 
 // agy's log line for a try of the model call that failed and that agy
@@ -2516,6 +2596,10 @@ const LOG_HEAD = /^[IWEF]\d{4} [\d:.]+ +\d+ [^\]]*\] /
 // for a model the account had no quota left for (CNYellowMaster on X,
 // Gemini through agy-tui 0.1.86: 499s, and a 504 after 248s). agy-cli
 // ends its turn on the same log line (#watchRetries). Or null.
+// For a bare 429 with no reset duration, route through bareRateLimited()
+// (without "quota" wording) so magpie classifies it as failRate (short rest,
+// scoped to the model's pool since magpie v0.1.6746) instead of a 15-minute
+// failQuota rest.
 export function retryQuotaFailure(logText, retrying = false) {
   const lines = String(logText ?? "").split("\n")
   let detail = ""
@@ -2525,7 +2609,174 @@ export function retryQuotaFailure(logText, retrying = false) {
   }
   if (!detail && retrying) detail = lines.findLast((line) => LOG_QUOTA_SIGNAL.test(line))?.replace(LOG_HEAD, "") ?? ""
   detail = detail.trim().slice(0, 1000)
-  return detail ? limited(`Antigravity quota or rate limit reached: ${detail}`, detail) : null
+  if (!detail) return null
+  if (!resetSeconds(detail) && isBareResourceExhausted(detail)) return bareRateLimited()
+  return limited(`Antigravity quota or rate limit reached: ${detail}`, detail)
+}
+
+// Classify an attempt aborted after agy spent retryTimeout() stuck in an
+// upstream retry countdown before first output without a 429 already caught
+// by retryQuotaFailure (e.g. 503 MODEL_CAPACITY_EXHAUSTED or an unrecognized
+// retry log line). Only inspect this step's incremental turn log and an
+// explicit ⚠ notice line (never arbitrary model output in screenTail).
+export function retryAbortFailure(tail, stepLog, secs) {
+  const recent = String(stepLog ?? "").slice(-16 * 1024)
+  const notice = noticeIn(tail)
+  const signalText = `${notice.startsWith("⚠") ? notice : ""}\n${recent}`
+  if (LOG_QUOTA_SIGNAL.test(recent) || QUOTA_DETAIL.test(signalText)) {
+    const reset = resetSeconds(signalText)
+    if (reset) {
+      return limited(`Antigravity quota or rate limit reached (aborted upstream retry after ${secs}s)`, signalText)
+    }
+    if (isBareResourceExhausted(signalText)) {
+      return bareRateLimited(`aborted upstream retry after ${secs}s`)
+    }
+    return limited(`Antigravity quota or rate limit reached (aborted upstream retry after ${secs}s)`, signalText)
+  }
+  return failed(503, "overloaded_error", `Antigravity upstream unavailable (aborted retry after ${secs}s)${tail ? `:\n${tail}` : ""}`)
+}
+
+const bare429Entries = new Map()
+// model -> latest turn start timestamp (ms) of a turn that completed cleanly
+const lastHealthyStartByModel = new Map()
+
+export function resetPoisonState() {
+  bare429Entries.clear()
+  lastHealthyStartByModel.clear()
+}
+
+// Stream the full text of system instructions and the opening user message into
+// sha256 (skipping binary/image payloads as "[type]" so multi-MB base64 images
+// are never hashed, while long boilerplate prefixes like Claude Code's
+// <system-reminder> never collide different sessions in the same project).
+function updateHashWithContent(hash, content) {
+  if (typeof content === "string") {
+    hash.update(content)
+    return content.length > 0
+  }
+  if (!Array.isArray(content)) return false
+  let wrote = false
+  for (const part of content) {
+    if (typeof part === "string") {
+      hash.update(part)
+      if (part.length) wrote = true
+    } else if (part && typeof part.text === "string") {
+      hash.update(part.text)
+      if (part.text.length) wrote = true
+    } else if (part && typeof part.type === "string") {
+      hash.update(`[${part.type}]`)
+      wrote = true
+    }
+    hash.update("\0")
+  }
+  return wrote
+}
+
+export function poisonKey(model, messages) {
+  if (!Array.isArray(messages) || !messages.length) return ""
+  const hash = createHash("sha256")
+  hash.update(String(model ?? ""))
+  hash.update("\x1e")
+  let hasAny = false
+  for (const m of messages) {
+    if (!m || typeof m !== "object") continue
+    if (m.role === "system" || m.role === "developer") {
+      hash.update("S:")
+      if (updateHashWithContent(hash, m.content)) hasAny = true
+      hash.update("\x1f")
+    } else if (m.role === "user") {
+      hash.update("U:")
+      if (updateHashWithContent(hash, m.content)) hasAny = true
+      hash.update("\x1f")
+      break
+    }
+  }
+  return hasAny ? hash.digest("hex") : ""
+}
+
+function prunePoisonEntries(now) {
+  const ttl = poisonTtl()
+  for (const [k, e] of bare429Entries) {
+    const ref = e.trippedAt || e.lastAt
+    if (now - ref > ttl) bare429Entries.delete(k)
+  }
+  while (bare429Entries.size > MAX_POISON_ENTRIES) {
+    const oldest = bare429Entries.keys().next().value
+    bare429Entries.delete(oldest)
+  }
+}
+
+// Return 400 prompt_turned_away whose wording avoids retryable/quota keywords
+// (magpie's fallback.go retryable(400) returns false and routing.go failure()
+// returns failOther, so magpie stops cross-account failover and rests zero
+// remaining accounts). x-should-retry: false tells downstream SDKs not to retry.
+export function poisonedRequestError(accounts) {
+  const error = failed(
+    400,
+    "prompt_turned_away",
+    `Antigravity turned this request away across ${accounts} different accounts; retrying unchanged will keep failing. Remove the triggering content or start a new conversation.`,
+  )
+  error.headers = { "x-should-retry": "false" }
+  error.noRetry = true
+  return error
+}
+
+export function recordHealthyTurn(model, startedAt, key = "") {
+  const m = String(model ?? "")
+  if (m && Number.isFinite(startedAt) && startedAt > 0) {
+    const prev = lastHealthyStartByModel.get(m) ?? 0
+    if (startedAt > prev) {
+      lastHealthyStartByModel.delete(m)
+      lastHealthyStartByModel.set(m, startedAt)
+      while (lastHealthyStartByModel.size > MAX_HEALTHY_MODELS) {
+        const oldest = lastHealthyStartByModel.keys().next().value
+        lastHealthyStartByModel.delete(oldest)
+      }
+    }
+  }
+  if (key && bare429Entries.size) bare429Entries.delete(key)
+}
+
+export function checkPoisonedRequest(model, messages, now = Date.now()) {
+  if (!bare429Entries.size || !poisonAccounts()) return null
+  const key = poisonKey(model, messages)
+  if (!key) return null
+  prunePoisonEntries(now)
+  const entry = bare429Entries.get(key)
+  if (!entry || !entry.trippedAt) return null
+  if (now - entry.trippedAt > poisonTtl()) {
+    bare429Entries.delete(key)
+    return null
+  }
+  return poisonedRequestError(entry.homes.size)
+}
+
+export function maybeTripPoisonedRequest(key, model, home, error, now = Date.now()) {
+  const threshold = poisonAccounts()
+  if (!key || !home || !threshold || !error || error.status !== 429 || !error.bare429 || error.retryAfter) return error
+  prunePoisonEntries(now)
+  let entry = bare429Entries.get(key)
+  if (!entry) {
+    entry = { homes: new Set(), firstAt: now, lastAt: now, trippedAt: 0 }
+  } else {
+    bare429Entries.delete(key)
+  }
+  bare429Entries.set(key, entry)
+  entry.homes.add(home)
+  entry.lastAt = now
+  if (entry.trippedAt) return poisonedRequestError(entry.homes.size)
+  if (entry.homes.size >= threshold) {
+    // Require positive same-model health evidence: another turn for the same
+    // model that STARTED after this conversation's first bare 429 must have
+    // completed cleanly. Without positive evidence (e.g. single-user server
+    // during a real global outage), keep returning 429 instead of 400.
+    const healthyStart = lastHealthyStartByModel.get(String(model ?? "")) ?? 0
+    if (healthyStart > entry.firstAt) {
+      entry.trippedAt = now
+      return poisonedRequestError(entry.homes.size)
+    }
+  }
+  return error
 }
 
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
@@ -2613,7 +2864,29 @@ const MODEL_FLAG_UNRESOLVED = new RegExp(`${LOG_HEAD.source}(Failed to resolve m
 // the model agy settles on, by its name, once it has the account's models
 // (agy 1.6.1, a known model and an unknown one alike)
 const MODEL_SETTLED = new RegExp(`${LOG_HEAD.source}Propagating selected model override to backend: label="([^"\\n]+)"`, "gm")
+// agy's fetch of the account's models (the loadCodeAssist call) and the
+// network trouble it ended in: agy has no models then, so it resolves no
+// model flag and says so as it starts (plugins#2926)
+const MODEL_FETCH_FAILED = new RegExp(`${LOG_HEAD.source}[^\\n]*loadCodeAssist[^\\n]*`, "gm")
+const NETWORK_FAILED = /(EOF|connection reset|connection refused|i\/o timeout|deadline exceeded|no such host|TLS handshake|UNAVAILABLE|50[234]\b)/i
 const sameName = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim().toLowerCase() === String(b ?? "").replace(/\s+/g, " ").trim().toLowerCase()
+
+// namesModel is whether agy's label for a model ("Gemini Neon (High)") can
+// be the model id asked for: every word of it is one of the id's. It is
+// asked only where the account's list isn't kept, so its name isn't known.
+export function namesModel(label, id) {
+  const words = (x) => String(x ?? "").toLowerCase().match(/[a-z0-9.]+/g) ?? []
+  const own = new Set([...words(id), ...words(String(id ?? "").replace(/(\d)-(?=\d)/g, "$1."))])
+  const said = words(label)
+  return said.length > 0 && said.every((w) => own.has(w))
+}
+
+// modelFetchFailed is whether agy's log says its fetch of the account's
+// models (the loadCodeAssist call) failed on the network: agy has no
+// models then, and resolves no model flag (plugins#2926)
+export function modelFetchFailed(log) {
+  return [...String(log ?? "").matchAll(MODEL_FETCH_FAILED)].some((m) => NETWORK_FAILED.test(m[0]))
+}
 
 // modelSwapOf is what agy, started on a model whose name (in the account's
 // list) is name, says it runs instead: { asked, used, said } or null. The
@@ -2621,14 +2894,24 @@ const sameName = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim().toLowerCa
 // go when agy's last word on the model, later in the log, is the model
 // asked for: what agy logs before it has the account's models is not
 // what it runs.
-export function modelSwapOf(screen, log, name = "") {
+//
+// A flag agy could not resolve, with no model it settled on after it, is
+// no swap but agy's own trouble at the start of a turn: it had not the
+// account's models (their fetch failed, plugins#2926). It is told apart
+// as transient, and the turn is worth retrying. listed says the
+// account's own list names the model: it does serve it, so a flag agy
+// could not resolve is not the account's answer either.
+export function modelSwapOf(screen, log, name = "", listed = false) {
   const drawn = MODEL_UNRECOGNIZED.exec(String(screen ?? "").replace(/\s+/g, " "))
   if (drawn) return { asked: drawn[1], used: drawn[2], said: drawn[0].slice(2) }
   const text = String(log ?? "")
-  const gone = MODEL_UNAVAILABLE.exec(text) ?? MODEL_FLAG_UNRESOLVED.exec(text)
+  const unavailable = MODEL_UNAVAILABLE.exec(text)
+  const flag = unavailable ? null : MODEL_FLAG_UNRESOLVED.exec(text)
+  const gone = unavailable ?? flag
   if (!gone) return null
   const settled = [...text.slice(gone.index).matchAll(MODEL_SETTLED)].at(-1)?.[1] ?? ""
-  if (settled && name && sameName(settled, name)) return null
+  if (settled && (name ? sameName(settled, name) : namesModel(settled, gone[2]))) return null
+  if (flag && !settled && (listed || modelFetchFailed(text))) return { asked: flag[2].trim(), used: "", said: flag[1].trim(), transient: true }
   return { asked: gone[2].trim(), used: (gone[3] ?? settled).trim(), said: gone[1].trim() }
 }
 
@@ -2636,6 +2919,28 @@ export function modelSwapOf(screen, log, name = "") {
 // what says so
 export function modelUnserved(model, why) {
   return Object.assign(new Failure(400, `agy-tui: model ${model} is not available to this agy account: ${why}`), { kind: "invalid_request_error" })
+}
+
+// modelUnresolved is the failure of a turn whose agy could not resolve the
+// model it was started on: agy's own trouble at the start of the turn (it
+// had not the account's models), not an account that cannot serve the
+// model. It is worth retrying, so magpie asks again instead of resting
+// this account for the model for a day (plugins#2926).
+export function modelUnresolved(model, why) {
+  return Object.assign(new Failure(503, `agy-tui: model ${model} could not be resolved by agy: ${why}; retry shortly.`), { kind: "api_error" })
+}
+
+// modelFailureOf is the failure of a turn whose agy did not run the model
+// asked (modelSwapOf): the 400 for a model this account doesn't serve, or
+// the retryable error for a model flag agy could not resolve (plugins#2926).
+// settling says agy hasn't named the model it runs yet: it may still
+// settle on the one asked.
+export function modelFailureOf(model, swap) {
+  if (!swap) return null
+  const failure = swap.transient
+    ? modelUnresolved(model, swap.said)
+    : modelUnserved(model, `agy runs ${swap.used ? `"${swap.used}"` : "its default model"} instead (agy: ${swap.said})`)
+  return Object.assign(failure, { settling: !swap.used })
 }
 
 // unlistedModel is why the account's kept list (cachedModels) rules out
@@ -2954,6 +3259,8 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   // between retry attempts cannot keep advancing drawnAt until real progress
   // arrives (onProgress / replyAll / turn end)
   let retryingScreen = false
+  let retryingSince = 0
+  let nonRetryBusySince = 0
   let eligibilitySince = 0
   let ended = null
   let errorLine = ""
@@ -3125,10 +3432,27 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
           // latch retryingScreen until real progress arrives so frames between
           // retries cannot keep pushing the stream idle deadline to turnTimeout.
           if (screen.includes(BUSY)) {
-            if (retryingDraw(screen)) retryingScreen = true
-            else if (!retryingScreen) drawnAt = Date.now()
+            if (retryingDraw(screen)) {
+              retryingScreen = true
+              retryingSince ||= Date.now()
+              nonRetryBusySince = 0
+            } else if (retryingScreen) {
+              nonRetryBusySince ||= Date.now()
+              const rMs = retryTimeout()
+              const recoverMs = rMs > 0 ? retryRecoverMs(rMs) : 3_000
+              if (Date.now() - nonRetryBusySince >= recoverMs) {
+                retryingScreen = false
+                retryingSince = 0
+                nonRetryBusySince = 0
+                drawnAt = Date.now()
+              }
+            } else {
+              drawnAt = Date.now()
+            }
           } else {
             retryingScreen = false
+            retryingSince = 0
+            nonRetryBusySince = 0
           }
         }
         // since when agy's eligibility notice has been drawn (ineligible)
@@ -3213,7 +3537,9 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       if (Date.now() > at) {
         const label = (typeof limit === "object" && limit.what) || what
         const secs = (typeof limit === "object" && limit.secs) || Math.round((typeof ms === "function" ? turnTimeout() : ms) / 1000)
-        return done(() => reject(new Failure(504, `agy: no ${label} in ${secs}s${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)))
+        const err = new Failure(504, `agy: no ${label} in ${secs}s${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+        if (typeof limit === "object" && limit.retryTimedOut) Object.assign(err, { retryTimedOut: true, retrySecs: secs })
+        return done(() => reject(err))
       }
     }
     const tick = setInterval(check, 250)
@@ -3311,13 +3637,30 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     // sooner waits for them about 3s and goes without: the model has
     // agy's own tools and not the caller's, no hook turns them away, and
     // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
-    // measured). An agy started for a carried-on chat is at its prompt in
-    // half a second, before them; its message waits, a bounded time, and
-    // goes on without them if they don't come or agy couldn't fetch them.
-    let fetched = false
-    await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
+    // measured). Without tools or staged PDFs, a turn still runs under
+    // permissions.deny and can go on once experiments fail or the bounded wait
+    // elapses. With tools or staged PDFs, going on without experiments silently
+    // drops the workspace's AGENTS.md, mcp_config.json (caller mcp_tools_*),
+    // and PreToolUse hooks and yields a 200 where the model believes no tools
+    // exist; keep waiting through transient fetch failures until "ready" or
+    // timeout, then fail with 503 so magpie retries or fails over.
+    let state = null
+    const needsWorkspace = withTools || readPdf
+    const timeoutMs = experimentsTimeout(needsWorkspace)
+    try {
+      await waitFor("experiments", () => {
+        state = experimentsState(home, ws, logsBefore)
+        return needsWorkspace ? state === "ready" : state !== null
+      }, timeoutMs)
+    } catch (error) {
       if (error.status !== 504) throw error
-    })
+      if (needsWorkspace) {
+        const waited = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`
+        const what = withTools ? "starting a tool turn" : "reading PDF attachments"
+        const why = state === "failed" ? "couldn't refresh its experiments" : `didn't refresh its experiments within ${waited}`
+        throw Object.assign(new Failure(503, `agy-tui: agy ${why} before ${what}; retry shortly.`), { kind: "api_error" })
+      }
+    }
   }
 
   // pick moves agy's highlight onto the choice `want` finds, of those
@@ -3379,9 +3722,13 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   // the message is typed (onScreen), when nothing on it is the chat's
   const swapped = (onScreen) => {
     if (!model) return null
-    const name = (modelLists.get(home) ?? readModelList(home))?.list?.find((m) => m.id === model)?.name ?? ""
-    const swap = modelSwapOf(onScreen ? screen : "", turnLog(home, ws, logsBefore), name)
-    return swap ? modelUnserved(model, `agy runs ${swap.used ? `"${swap.used}"` : "its default model"} instead (agy: ${swap.said})`) : null
+    const entry = (modelLists.get(home) ?? readModelList(home))?.list?.find((m) => m.id === model) ?? null
+    const swap = modelSwapOf(onScreen ? screen : "", turnLog(home, ws, logsBefore), entry?.name ?? "", Boolean(entry))
+    // a model flag agy could not resolve, with no model it settled on, is
+    // agy's own trouble at the start of the turn: the turn is worth
+    // retrying, and the account is not one that cannot serve the model
+    // (plugins#2926)
+    return modelFailureOf(model, swap)
   }
 
   // begin types a request into this agy, its files and then its message,
@@ -3460,9 +3807,9 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     }
     const noticeKey = (tail) => noticeIn(tail) || (ELIGIBILITY_NOTICE.test(tail.trimStart().split("\n")[0].trim()) ? eligibilityText(tail) : "")
     let warnBefore = noticeKey(screenTail(screen))
-    // how far agy's log reached before the message: what it logs past that
-    // is this turn's (retryQuotaFailure)
-    const logMark = logMarks(home, ws, logsBefore)
+    // how far agy's log reached before the message (and re-marked on replyAll):
+    // what it logs past that is this step's (retryQuotaFailure / retryAbortFailure / logQuotaFailure)
+    let logMark = logMarks(home, ws, logsBefore)
     try {
       // agy that Google's eligibility check refused as it started draws
       // the refusal above its prompt (eligibilityFailure) and takes no
@@ -3478,7 +3825,16 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       if (kept) throw kept
       // agy that runs another model than the one it was started on says so
       // as it starts: nothing is typed then (modelSwapOf)
-      const swappedFirst = swapped(!conversation)
+      let swappedFirst = swapped(!conversation)
+      // the flag it couldn't resolve it tries again once it has the
+      // account's models, 0.7 to 3.8 s later in plugins#2926's logs, and
+      // mostly settles on the model asked: that is waited for before the
+      // turn fails
+      if (swappedFirst?.settling) {
+        await waitFor("model", () => !(swappedFirst = swapped(!conversation))?.settling, KEY_MS, true).catch((error) => {
+          if (error.status === 499) throw error
+        })
+      }
       if (swappedFirst) throw swappedFirst
       let files
       try {
@@ -3539,15 +3895,20 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     }
 
     let until = Date.now() + turnTimeout()
+    let stepStartedAt = Date.now()
     let progressAt = Date.now()
     let stepStreamed = false
     retryingScreen = false
+    retryingSince = 0
+    nonRetryBusySince = 0
     let lastTranscript = ""
     let liveStat = ""
     let liveReadAt = 0
     onProgress = (streamed) => {
       progressAt = Date.now()
       retryingScreen = false
+      retryingSince = 0
+      nonRetryBusySince = 0
       if (streamed) stepStreamed = true
     }
     const liveSig = (id) => {
@@ -3637,6 +3998,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       }
       const usage = await spent()
       usageMissing = !usage
+      recordHealthyTurn(model, stepStartedAt, bare429Entries.size ? poisonKey(model, turn.messages) : "")
       return { calls: calls.map((call, idx) => clientCall(call, matchedArgs[idx])), usage: usage ?? { magpie_usage_state: "unavailable" } }
     }
     const turn = {
@@ -3675,8 +4037,12 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       replyAll: (replies) => {
         if (!replies.every(({ id }) => pending.has(id))) return false
         until = Date.now() + turnTimeout()
+        stepStartedAt = Date.now()
+        logMark = logMarks(home, ws, logsBefore)
         progressAt = Date.now()
         retryingScreen = false
+        retryingSince = 0
+        nonRetryBusySince = 0
         stepStreamed = false
         liveStat = ""
         liveReadAt = 0
@@ -3846,6 +4212,9 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
             if (pending.size) {
               until = Date.now() + turnTimeout()
               progressAt = Date.now()
+              retryingScreen = false
+              retryingSince = 0
+              nonRetryBusySince = 0
               idleSince = 0
               seen = null
               return false
@@ -3899,9 +4268,25 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
             // step with nothing in it at all is judged on the progress it
             // made, not on what agy draws.
             const since = stepStreamed ? Math.max(progressAt, drawnAt) : progressAt
+            let best = { at: until, what: "answer", secs: Math.round(turnTimeout() / 1000) }
             const idleAt = since + idleMs
-            if (idleAt < until) return { at: idleAt, what: stepStreamed ? "stream progress" : "progress", secs: Math.round(idleMs / 1000) }
-            return { at: until, what: "answer", secs: Math.round(turnTimeout() / 1000) }
+            if (idleAt < best.at) best = { at: idleAt, what: stepStreamed ? "stream progress" : "progress", secs: Math.round(idleMs / 1000) }
+            // Only apply fast retry abort before first output (!stepStreamed),
+            // when magpie can still fail over cleanly without truncating a reply.
+            // Acts as a fallback behind retryQuotaFailure for countdowns with no
+            // 429 in agy's log (e.g. 503 MODEL_CAPACITY_EXHAUSTED).
+            const retryMs = !stepStreamed && retryingSince ? retryTimeout() : 0
+            if (retryMs > 0) {
+              if (nonRetryBusySince && Date.now() - nonRetryBusySince >= retryRecoverMs(retryMs)) {
+                retryingScreen = false
+                retryingSince = 0
+                nonRetryBusySince = 0
+              } else if (retryingSince) {
+                const retryAt = retryingSince + retryMs
+                if (retryAt < best.at) best = { at: retryAt, what: "upstream retry", secs: Math.round(retryMs / 1000), retryTimedOut: true }
+              }
+            }
+            return best
           })
           break
         } catch (error) {
@@ -3909,7 +4294,16 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
             declined.push(await decline())
             until = Date.now() + turnTimeout()
             progressAt = Date.now()
+            retryingScreen = false
+            retryingSince = 0
+            nonRetryBusySince = 0
+            retryEnding = null
             continue
+          }
+          if (error.retryTimedOut) {
+            const tail = screenTail(screen)
+            const stepLog = turnLog(home, ws, logsBefore, 256 * 1024, logMark)
+            throw retryAbortFailure(tail, stepLog, error.retrySecs ?? Math.round(retryTimeout() / 1000))
           }
           if (error.asking !== "question") throw error
           asked = true
@@ -3923,8 +4317,9 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         if (swappedLate) throw swappedLate
         const tail = screenTail(screen)
         const needEnding = !found?.answer && !declined.length && !asked
+        const stepLog = needEnding ? turnLog(home, ws, logsBefore, 256 * 1024, logMark) : ""
         const logText = needEnding ? turnLog(home, ws, logsBefore) : ""
-        const ending = needEnding && (ineligible() || newNotice() || noticeFailure(tail) || logQuotaFailure(tail, logText))
+        const ending = needEnding && (ineligible() || newNotice() || noticeFailure(tail) || logQuotaFailure(tail, stepLog))
         if (ending) throw signInKept(ending, `${logText}\n${tail}`, home)
         if (needEnding) throw new Failure(502, `agy answered nothing${tail ? `:\n${tail}` : ""}`)
         // the whole of it, read before the conversation goes
@@ -3935,8 +4330,10 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
           : declined.length ? declinedNote(declined) : ""
         const base = found?.answer ?? ""
         last = { text: joined(base, more), base, more, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
+        recordHealthyTurn(model, stepStartedAt, bare429Entries.size ? poisonKey(model, turn.messages) : "")
       } catch (error) {
-        last = { error }
+        const key = error?.bare429 && !error.retryAfter ? poisonKey(model, turn.messages) : ""
+        last = { error: maybeTripPoisonedRequest(key, model, home, error) }
       } finally {
         // The client can finish while agy waits for another message or
         // shuts down. Keep the live terminal only for this conversation.
@@ -6166,6 +6563,8 @@ export async function handle(home, input, init = {}) {
   // now, so a list taken away is no reason to refuse
   const unlisted = kept && unlistedModel(agyModel, readModelList(home))
   if (unlisted) return failureResponse(modelUnserved(model, unlisted))
+  const poisoned = checkPoisonedRequest(agyModel, body.messages)
+  if (poisoned) return jsonError(poisoned.status, poisoned.message, poisoned.headers, poisoned.kind)
   // Chat translation can put a user message immediately after a tool result.
   let fallback = null
   const hasParked = (results, at) => {

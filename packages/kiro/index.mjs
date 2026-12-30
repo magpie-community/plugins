@@ -1232,41 +1232,56 @@ const MODELS = [{ id: "auto", name: "Auto" }]
 const FELL_BACK = Symbol.for("magpie.fellBack")
 const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
 
-// keyModels is an API key's list, asked as kiro-cli asks it: Kiro's
-// control plane's ListAvailableModels, with no profile, each page.
-async function keyModels(a) {
+// PAGES is how many pages of a model list are read at most.
+const PAGES = 20
+
+// pages reads a model list's pages, each with the nextToken of the one
+// before. A read that didn't finish is no list of the account's: the models
+// on the pages left out are the ones it still has, and handing back what
+// came before them would leave them out of magpie's list, and the picks on
+// them with it, for a read that never read them. So a read that didn't
+// finish is a failed one: the list magpie had stays, and the picks on it
+// (plugins#2924).
+async function pages(read) {
   const out = { models: [] }
   const seen = new Set()
   let next
-  for (let i = 0; i < 20; i++) {
-    const page = await controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
-      { origin: "KIRO_CLI", ...(next ? { nextToken: next } : {}) }, { origin: "KIRO_CLI" })
-    out.models.push(...(page?.models ?? []))
-    out.defaultModel ??= page?.defaultModel
-    next = page?.nextToken
-    if (!next || seen.has(next)) break
+  for (let i = 1; i <= PAGES; i++) {
+    const page = await read(next)
+    if (!Array.isArray(page?.models)) {
+      // the first page that isn't a page of models (an answer holding a
+      // message instead, a proxy's page read as JSON) is no list at all:
+      // the read hands back nothing, and magpie keeps the list it had
+      if (i === 1) return out
+      // a later page that isn't one ends the read with the models before
+      // it, and the ones it should have held are lost
+      throw new Error("the list's page " + i + " isn't a page of models")
+    }
+    out.models.push(...page.models)
+    out.defaultModel ??= page.defaultModel
+    next = page.nextToken
+    if (!next) return out
+    // the same token again: the pages go in a circle and the list never
+    // ends
+    if (seen.has(next)) throw new Error("the list pages in a circle")
     seen.add(next)
   }
-  return out
+  throw new Error("the list is longer than " + PAGES + " pages")
+}
+
+// keyModels is an API key's list, asked as kiro-cli asks it: Kiro's
+// control plane's ListAvailableModels, with no profile, each page.
+async function keyModels(a) {
+  return pages((next) => controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
+    { origin: "KIRO_CLI", ...(next ? { nextToken: next } : {}) }, { origin: "KIRO_CLI" }))
 }
 
 // oauthModels is an OAuth/Identity Center account's list, following
 // List-Available-Models pagination (nextToken) just like keyModels so
 // models on later pages (e.g. Enterprise Claude Fable 5.2) are never dropped.
 async function oauthModels(a) {
-  const out = { models: [] }
-  const seen = new Set()
-  let next
-  for (let i = 0; i < 20; i++) {
-    const page = await managementCall(a.region, a, "List-Available-Models",
-      { origin: "KIRO_CLI", profileArn: a.profile, ...(next ? { nextToken: next } : {}) })
-    out.models.push(...(page?.models ?? []))
-    out.defaultModel ??= page?.defaultModel
-    next = page?.nextToken
-    if (!next || seen.has(next)) break
-    seen.add(next)
-  }
-  return out
+  return pages((next) => managementCall(a.region, a, "List-Available-Models",
+    { origin: "KIRO_CLI", profileArn: a.profile, ...(next ? { nextToken: next } : {}) }))
 }
 
 // rateOf is the credits a model's request costs as a multiple, as Kiro's
@@ -2684,6 +2699,25 @@ async function* garMessages(body) {
   }
 }
 
+// RESTRICTED is how Kiro answers a model it has taken from the account: a
+// 200 whose whole text is this line ("… You can continue using other
+// available models. Contact support if you believe this is a mistake."),
+// ended CONTENT_FILTERED, up to an hour before ListAvailableModels leaves the
+// model out. The request isn't at fault: another account answers it. Said as
+// text, it was the agent's refusal, and the account went on being asked
+// (plugins#2881). The start of a reply that may be the line waits
+// (NOTICE_MAX characters at most) until the reply ends, so it can be an
+// error instead, in words magpie reads as this model alone refused to this
+// account (provider.ModelUnserved): the model rests there and the next
+// account is asked.
+const RESTRICTED = "Your access to this model is restricted"
+const NOTICE_MAX = 400
+const maybeRestricted = (text) => {
+  const t = text.trimStart()
+  return t.length <= NOTICE_MAX && RESTRICTED.startsWith(t.slice(0, RESTRICTED.length))
+}
+const restricted = (model, text) => `The model ${model} is not available on this Kiro account: ${text.trim()}`
+
 // events turns Kiro's reply into events: text, thinking, tool calls (the
 // arguments in pieces), then the usage and why it stopped — or an error.
 // prompt is the promptTokens of the request it answers.
@@ -2703,6 +2737,14 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reported: false, credits: undefined }
   let said = 0
   let failed = ""
+  let held = "" // the reply's start, while it may be the RESTRICTED line
+  let holding = true
+  const release = function* () {
+    const text = held
+    ;[held, holding] = ["", false]
+    if (budget) yield* think.feed(text)
+    else if (text) yield { kind: "text", text }
+  }
   try {
     for await (const ev of (sse ? crMessages : garMessages)(body)) {
       if (ev.failed) {
@@ -2713,9 +2755,13 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
       if (kind === "assistantResponseEvent") {
         const text = typeof m.content === "string" ? m.content : ""
         said += text.length
-        if (budget) yield* think.feed(text)
-        else if (text) yield { kind: "text", text }
-      } else if (kind === "reasoningContentEvent") {
+        held += text
+        if (!holding || !maybeRestricted(held)) yield* release()
+        continue
+      }
+      // reasoning or a call: a reply that is more than the line
+      if (holding && (kind === "reasoningContentEvent" || kind === "toolUseEvent")) yield* release()
+      if (kind === "reasoningContentEvent") {
         // one event may carry the reasoning and its signature together (auto,
         // called as the IDE): the signature goes on the block it ends
         if (m.text) {
@@ -2763,6 +2809,11 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
   } catch (e) {
     if (e?.name !== "AbortError") failed = "the reply broke off: " + e.message
   }
+  if (!failed && /^content_filtered$/i.test(stop) && held.trimStart().startsWith(RESTRICTED)) {
+    yield { kind: "error", status: 404, text: restricted(model, held) }
+    return
+  }
+  if (held) yield* release()
   yield* think.end()
   if (failed) {
     yield { kind: "error", text: failed }
@@ -2885,7 +2936,7 @@ async function reply(it, model, stream, names = new Map()) {
 
   // an error before any of the answer is a status, as the built-in's
   const head = await it.next()
-  if (head.value?.kind === "error") return failedBefore(head.value.text)
+  if (head.value?.kind === "error") return head.value.status ? errorResponse(head.value.status, head.value.text) : failedBefore(head.value.text)
   let pending = head
 
   const enc = new TextEncoder()
@@ -3361,7 +3412,7 @@ async function* searching(creds, auth, req, model, budget, signal, hosted, first
           // in a turn after a search, a status, not a finished answer
           // (reply): one past the window says so, as failedBefore does
           if (turn > 1 && tooLongSaid(e.text)) yield { ...e, status: 400, text: TOO_LONG + e.text }
-          else yield turn > 1 ? { ...e, status: 502 } : e
+          else yield turn > 1 ? { status: 502, ...e } : e
           return
         }
         yield e

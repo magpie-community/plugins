@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createCache, normalizeSiteUrl, startServer } from "../lib/server.mjs";
@@ -120,16 +121,28 @@ describe("page-contributors server", () => {
       expect(bootJsRes.status).toBe(200);
       const bootJs = await bootJsRes.text();
       expect(bootJs).toContain("../contributors/deck.json");
-      expect(bootJs).toContain("../magpie-small.svg");
       expect(bootJs).toContain("../api/prefs");
 
       const deckJsRes = await fetch(`${base}/cards/deck.js`, { headers: { origin: "null" } });
       expect(deckJsRes.status).toBe(200);
       expect(deckJsRes.headers.get("access-control-allow-origin")).toBe("*");
 
+      // The card's serif: every font card.js names is served, and a page of
+      // opaque origin may use it.
+      const cardJs = await (await fetch(`${base}/cards/card.js`)).text();
+      const fonts = [...new Set(cardJs.match(/newsreader[a-z-]*\.woff2/g))];
+      expect(fonts.sort()).toEqual(["newsreader-light.woff2", "newsreader.woff2"]);
+      for (const f of fonts) {
+        const r = await fetch(`${base}/cards/fonts/${f}`, { headers: { origin: "null" } });
+        expect(r.status).toBe(200);
+        expect(r.headers.get("content-type")).toBe("font/woff2");
+        expect(r.headers.get("access-control-allow-origin")).toBe("*");
+        expect(Buffer.from(await r.arrayBuffer()).subarray(0, 4).toString()).toBe("wOF2");
+      }
+
       // Persistent cross-version deck sound preference via /api/prefs (B21)
       const pref0 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();
-      expect(pref0).toEqual({ deckSound: false });
+      expect(pref0).toEqual({ deckSound: false, deckVolume: 0.5, wallSort: "count" });
       const prefSet = await fetch(`${base}/api/prefs`, {
         method: "POST",
         headers: { origin: "null", "content-type": "application/json" },
@@ -137,9 +150,19 @@ describe("page-contributors server", () => {
       });
       expect(prefSet.status).toBe(200);
       expect(prefSet.headers.get("access-control-allow-origin")).toBe("*");
-      expect(await prefSet.json()).toEqual({ deckSound: true });
+      expect(await prefSet.json()).toEqual({ deckSound: true, deckVolume: 0.5, wallSort: "count" });
       const pref1 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();
-      expect(pref1).toEqual({ deckSound: true });
+      expect(pref1).toEqual({ deckSound: true, deckVolume: 0.5, wallSort: "count" });
+      // so is how loud, and never as nothing, too much or a word
+      for (const [deckVolume, kept] of [[0.8, 0.8], [0, 0.8], [1.5, 0.8], ["1", 0.8], [null, 0.8], [0.35, 0.35]]) {
+        const r = await fetch(`${base}/api/prefs`, { method: "POST", body: JSON.stringify({ deckVolume }) });
+        expect(await r.json()).toEqual({ deckSound: true, deckVolume: kept, wallSort: "count" });
+      }
+      // the list's order is kept beside it, and only one the page knows
+      for (const [wallSort, kept] of [["time", "time"], ["sideways", "time"], [7, "time"], ["name", "name"]]) {
+        const r = await fetch(`${base}/api/prefs`, { method: "POST", body: JSON.stringify({ wallSort }) });
+        expect(await r.json()).toEqual({ deckSound: true, deckVolume: 0.35, wallSort: kept });
+      }
 
       // Contributor detail works with CORS for safe ID and rejects traversal
       const cOk = await fetch(`${base}/contributors/c/alice.json`, { headers: { origin: "null" } });
@@ -177,7 +200,7 @@ describe("page-contributors server", () => {
       const srv2 = await startServer({ cacheDir: tmp, options: { port: 0, siteUrl: "https://example.test" }, fetchImpl: fakeFetch });
       try {
         const prefAfterUpgrade = await (await fetch(`http://127.0.0.1:${srv2.port}/api/prefs`)).json();
-        expect(prefAfterUpgrade).toEqual({ deckSound: true });
+        expect(prefAfterUpgrade).toEqual({ deckSound: true, deckVolume: 0.35, wallSort: "name" });
       } finally {
         await srv2.close();
       }
@@ -185,5 +208,43 @@ describe("page-contributors server", () => {
       await srv.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  // magpie calls the plugin's server() once a host, so a service that stops
+  // trying for its port stays unanswered until the next restart.
+  test("takes its port however long the host before it holds it", async () => {
+    const holder = http.createServer((_req, res) => res.end("old host"));
+    await new Promise((r) => holder.listen(0, "127.0.0.1", r));
+    const { port } = holder.address();
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "contrib-busy-"));
+    const svc = await startServer({ cacheDir, options: { port }, retryMs: 5 });
+    let failed;
+    svc.ready.catch((e) => { failed = e; });
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      expect(svc.listening).toBe(false);
+      expect(failed).toBeUndefined();
+      await new Promise((r) => { holder.close(r); holder.closeAllConnections(); });
+      expect(await svc.ready).toBe(port);
+      expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    } finally {
+      await svc.close();
+      holder.close();
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  test("closed while its port is taken, it never takes it", async () => {
+    const holder = http.createServer();
+    await new Promise((r) => holder.listen(0, "127.0.0.1", r));
+    const { port } = holder.address();
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "contrib-busy-"));
+    const svc = await startServer({ cacheDir, options: { port }, retryMs: 5 });
+    await svc.close();
+    expect(await svc.ready).toBe(0);
+    await new Promise((r) => holder.close(r));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(svc.listening).toBe(false);
+    fs.rmSync(cacheDir, { recursive: true, force: true });
   });
 });

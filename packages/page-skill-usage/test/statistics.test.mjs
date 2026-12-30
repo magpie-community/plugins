@@ -118,3 +118,35 @@ test('Antigravity separates successful file reads carried by different user turn
   assert.equal(skill.name, 'release-notes');
   assert.equal(skill.inferred, 2);
 });
+
+test('Pi counts skill commands, reads and a script\'s own calls, and leaves out failures, lists of skills and forked copies', () => {
+  const path = (skill) => `/root/.pi/agent/skills/${skill}/SKILL.md`;
+  const message = (id, content, timestamp = second) => ({ type: 'message', id, timestamp, message: content });
+  const call = (id, tool, args) => ({ type: 'toolCall', id, name: tool, arguments: args });
+  const result = (toolCallId, extra = {}) => ({ role: 'toolResult', toolCallId, isError: false, content: [], ...extra });
+  const rows = [
+    { type: 'session', version: 3, id: 'pi-one', timestamp: second, cwd: '/root', parentSession: '/root/parent.jsonl' },
+    message('copied', { role: 'assistant', content: [call('c0', 'read', { path: path('from-parent') })] }, first),
+    message('system', { role: 'system', content: `Skills: ${path('listed')}` }),
+    message('u1', { role: 'user', content: [{ type: 'text',
+      text: `<skill name="${name}" location="${path(name)}">\nReferences are relative to it.\n</skill>\n\nlook here` }] }),
+    message('a1', { role: 'assistant', content: [call('c1', 'read', { path: path(name) }), call('c2', 'bash', { command: `cat ${path('unslop')}` })] }),
+    message('r2', result('c2')),
+    message('u2', { role: 'user', content: `what does <skill name="mentioned" location="x"> do in ${path('mentioned')}?` }),
+    message('a2', { role: 'assistant', content: [
+      call('c3', 'read', { path: path('missing') }), call('c4', 'edit', { path: path('edited') }),
+      call('c5', 'codemode', { code: `await tools.read({ path: '${path('in-script-text')}' })` }),
+      call('c6', 'read', { path: String.raw`C:\Users\me\skills\on-windows\SKILL.md` }),
+    ] }),
+    message('r3', result('c3', { isError: true })),
+    message('r5', result('c5', { nestedCalls: { complete: true, calls: [
+      { id: 'c5/1', name: 'read', status: 'ok', arguments: { path: path('from-script') } },
+      { id: 'c5/2', name: 'read', status: 'error', arguments: { path: path('failed-in-script') } },
+    ] } })),
+  ];
+  const log = readLog('pi', 'fallback', rows);
+  assert.equal(log.session, 'pi-one');
+  const counts = summarize([log, log], new Set()).rows.map(({ name, manual, invoked, inferred }) => [name, manual, invoked, inferred]);
+  assert.deepEqual(counts.sort(([a], [b]) => a.localeCompare(b)),
+    [[name, 1, 0, 0], ['from-script', 0, 0, 1], ['on-windows', 0, 0, 1], ['unslop', 0, 0, 1]]);
+});

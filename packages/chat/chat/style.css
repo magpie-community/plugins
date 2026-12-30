@@ -1524,6 +1524,16 @@ html[data-magpie-wall] :is(.sessions, .settings-panel) {
 html[data-magpie-wall] .main {
   background: color-mix(in srgb, var(--card) 84%, transparent);
 }
+/* 三块底色铺满整个框，直角压在背景图上很硬：四个外角按 magpie 卡片的圆角收，
+   列表和设置栏收起、展开都一样（chen on Discord, 2026-12-23）。 */
+html[data-magpie-wall] .app {
+  border-radius: 12px;
+  overflow: hidden;
+  overflow: clip;
+}
+/* 收起的列表和设置栏还留着 1px 透明边框，背景图会从那条缝漏出来 */
+html[data-magpie-wall] .app.side-off .sessions { border-right-width: 0; }
+html[data-magpie-wall] .app.set-off .settings-panel { border-left-width: 0; }
 html[data-magpie-wall] :is(.sessions-title, .empty-state, .empty-state p, .hint, .conv-title, .set-title, .sess-empty, .pill-k) {
   color: color-mix(in srgb, var(--fg) 74%, transparent);
 }

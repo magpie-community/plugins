@@ -284,6 +284,25 @@ test("concurrent search_web completions with identical queries claim distinct st
   }, { pluginInput: ASKED_ONLY })
 })
 
+test("a turn that searched and then ended with no words hands over the search's results, and is not asked again", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      const spawn = kit.acpSpawns.at(-1)
+      const dir = path.join(stepsOf(spawn, agent.sessionId), "3")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "output.txt"), OUTPUT)
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "s1", name: "search_web", title: "search_web", rawInput: { query: "opencode plugin hooks" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed" })
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "hooks" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(parsed.content.find((b) => b.type === "web_search_tool_result").content.length, 6)
+    assert.equal(kit.acpLog.filter((entry) => entry.method === "session/prompt").length, 1)
+  }, { pluginInput: ASKED_ONLY })
+})
+
 test("a single search_web whose step output normalizes the query still falls back immediately without losing sources", async () => {
   await withKit(async (kit) => {
     kit.defaultPrompt = async (agent) => {

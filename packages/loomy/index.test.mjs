@@ -253,7 +253,7 @@ describe("chat", () => {
     expect(a1["x-loomy-risk-authorized"]).toBeUndefined()
   })
 
-  test("the Loomy install's own device id is sent when this computer has one (#2779)", () => {
+  test("the Loomy install's own device id is never sent (#2779)", () => {
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs")
     const { tmpdir } = require("node:os")
     const { join } = require("node:path")
@@ -263,31 +263,25 @@ describe("chat", () => {
     process.env.HOME = home
     process.env.USERPROFILE = home
     try {
-      _internal.resetInstallDevice()
-      // none: one per account
-      const own = _internal.deviceId({ userId: "u-42" })
-      expect(own).toMatch(/^desktop-/)
+      const installs = "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"
+      const before = ["u-42", "u-43"].map((userId) => _internal.deviceId({ userId }))
       mkdirSync(join(home, ".loomy"))
-      for (const [file, sent] of [
-        ["desktop-0F8A6C1E-1B2C-4D3E-8F40-5A6B7C8D9E0F\n", "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"],
-        ["0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f", "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"],
-        ["not an id", own],
-        ["", own],
-      ]) {
-        writeFileSync(join(home, ".loomy", "device-id"), file)
-        _internal.resetInstallDevice()
-        expect(_internal.deviceId({ userId: "u-42" })).toBe(sent)
+      writeFileSync(join(home, ".loomy", "device-id"), installs)
+      const real = Date.now
+      Date.now = () => real() + 3600e3 // past whatever a reader may have kept
+      try {
+        // the same id as without a client here, and each account its own
+        expect(["u-42", "u-43"].map((userId) => _internal.deviceId({ userId }))).toEqual(before)
+        expect(before[0]).not.toBe(before[1])
+        expect(_internal.clientHeaders({ userId: "u-42" })["X-Loomy-Device-ID"]).toBe(before[0])
+        expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBeUndefined()
+      } finally {
+        Date.now = real
       }
-      // the install's id is every account's on this computer, as in the client
-      writeFileSync(join(home, ".loomy", "device-id"), "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
-      _internal.resetInstallDevice()
-      expect(_internal.deviceId({ userId: "u-43" })).toBe("desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
-      expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBe("desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
     } finally {
       process.env.HOME = was
       if (wasProfile === undefined) delete process.env.USERPROFILE
       else process.env.USERPROFILE = wasProfile
-      _internal.resetInstallDevice()
       rmSync(home, { recursive: true, force: true })
     }
   })

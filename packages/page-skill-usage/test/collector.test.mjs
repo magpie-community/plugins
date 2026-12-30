@@ -6,6 +6,10 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createCollector } from '../src/collector.mjs';
 import { createDirectories } from '../src/directories.mjs';
+import { cindyFolders } from '../src/sources.mjs';
+
+// The folders these name on the machine running the tests are not the tests' own.
+for (const name of ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR', 'XDG_CONFIG_HOME', 'APPDATA']) delete process.env[name];
 
 async function write(path, contents) {
   await mkdir(dirname(path), { recursive: true });
@@ -185,6 +189,149 @@ test('a custom agents directory is recognized, persisted, and can be removed wit
     await directories.change({ type: 'remove', id: entry.id });
     assert.deepEqual(await directories.read(), []);
     assert.match(await readFile(log, 'utf8'), /custom-claude/u);
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
+// A session that reads one skill in each of two turns.
+const piSession = (id, skill, timestamp) => [
+  { type: 'session', version: 3, id, timestamp, cwd: '/work' },
+  ...['one', 'two'].flatMap((turn) => [
+    { type: 'message', id: `${id}-${turn}`, timestamp, message: { role: 'user', content: 'go on' } },
+    { type: 'message', id: `${id}-${turn}-call`, timestamp, message: { role: 'assistant', content: [
+      { type: 'toolCall', id: `${id}-${turn}-read`, name: 'read', arguments: { path: `/skills/${skill}/SKILL.md` } },
+    ] } },
+  ]),
+].map(JSON.stringify).join('\n');
+
+test('Pi sessions are read from its agent folder and the folder its settings name', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-pi-test-'));
+  try {
+    const now = Date.now();
+    const timestamp = new Date(now - 1000).toISOString();
+    await Promise.all([
+      write(join(home, '.pi/agent/sessions/--work--/one.jsonl'), piSession('pi-one', 'in-agent-folder', timestamp)),
+      write(join(home, 'elsewhere/two.jsonl'), piSession('pi-two', 'in-chosen-folder', timestamp)),
+      write(join(home, '.pi/agent/settings.json'), JSON.stringify({ sessionDir: '~/elsewhere' })),
+    ]);
+    const snapshot = (allowed) => createCollector({ home, configDir: join(home, 'config'),
+      canRead: async () => new Set(allowed), clock: () => now })();
+    const { rows, coverage } = await snapshot(['pi']);
+    assert.deepEqual(rows.map((row) => row.name).sort(), ['in-agent-folder', 'in-chosen-folder']);
+    assert.deepEqual(rows.map((row) => row.inferred), [2, 2]);
+    assert.equal(coverage.find(({ agent }) => agent === 'pi').files, 2);
+    assert.deepEqual((await snapshot(['codex'])).rows, []);
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
+test('Cindy is found by itself, read with its own permission, and counted once beside its copies', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-cindy-test-'));
+  try {
+    const now = Date.now();
+    const timestamp = new Date(now - 1000).toISOString();
+    const rollout = (id, skill) => [
+      { type: 'session_meta', payload: { id }, timestamp },
+      { type: 'response_item', timestamp, payload: { type: 'function_call', name: 'skill', arguments: JSON.stringify({ name: skill }), call_id: `${id}-call` } },
+    ].map(JSON.stringify).join('\n');
+    const agy = JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: timestamp, step_index: 3,
+      tool_calls: [{ name: 'read_file', args: { Path: '/skills/cindy-agy/SKILL.md' } }] });
+    const [cindy, global] = cindyFolders(home);
+    const account = (owner, session) => join(cindy, 'owners', owner, 'plugin-engine-accounts/_root__cindy-antigravity-acp/agy', session,
+      '.gemini/antigravity-cli/brain/talk/.system_generated/logs/transcript_full.jsonl');
+    const snapshot = (allowed, readCustom) => createCollector({ home, configDir: join(home, 'config'), readCustom,
+      canRead: async () => new Set(allowed), clock: () => now })();
+    assert.equal((await snapshot(['cindy'])).origins.some(({ id }) => id === 'cindy'), false);
+
+    await Promise.all([
+      write(join(home, '.codex/sessions/own.jsonl'), rollout('own', 'own-codex')),
+      write(join(cindy, 'codex-home/sessions/2026/a.jsonl'), rollout('a', 'cindy-codex')),
+      write(join(cindy, 'codex-home/archived_sessions/b.jsonl'), rollout('b', 'cindy-archived')),
+      write(join(cindy, 'codex-accounts/openai/second/sessions/c.jsonl'), rollout('c', 'cindy-second-account')),
+      write(join(global, 'codex-home/sessions/d.jsonl'), rollout('d', 'cindy-global')),
+      write(join(cindy, 'pi-agent-home/sessions/--work--/e.jsonl'), piSession('e', 'cindy-pi', timestamp)),
+      write(join(cindy, 'pi-agent-home/sessions/imported/f.jsonl'), piSession('f', 'cindy-imported', timestamp)),
+      write(join(cindy, 'pi-agent-home/runtime/pi-subagent-runs/e/run/sessions/g.jsonl'), piSession('g', 'cindy-pi-subagent', timestamp)),
+      write(account('one', 's1'), agy),
+      write(account('two', 's2'), agy),
+    ]);
+    const all = ['cindy-agy', 'cindy-archived', 'cindy-codex', 'cindy-global', 'cindy-pi', 'cindy-pi-subagent', 'cindy-second-account'];
+    const granted = await snapshot(['cindy']);
+    assert.deepEqual(granted.rows.map((row) => row.name).sort(), all);
+    const [day] = Object.values(granted.rows.find((row) => row.name === 'cindy-agy').days);
+    assert.equal(day.agy.origins.cindy.inferred, 1);
+    const files = Object.fromEntries(granted.coverage.map(({ agent, enabled, origins }) => [agent, [enabled, origins.local.files, origins.cindy.files]]));
+    assert.deepEqual([files.codex, files.pi, files.agy, files.claude], [[true, 0, 4], [true, 0, 2], [true, 0, 2], [false, 0, 0]]);
+
+    const refused = await snapshot(['codex', 'pi', 'agy']);
+    assert.deepEqual(refused.rows.map((row) => row.name), ['own-codex']);
+    assert.equal(refused.origins.find(({ id }) => id === 'cindy').denied, true);
+    assert.equal(refused.coverage.reduce((sum, { origins }) => sum + origins.cindy.files, 0), 0);
+
+    const added = await snapshot(['codex', 'cindy'], async () => [{ id: 'custom-one', label: 'codex-home', path: join(cindy, 'codex-home') }]);
+    assert.deepEqual(Object.keys(Object.values(added.rows.find((row) => row.name === 'cindy-codex').days)[0].codex.origins), ['cindy']);
+    const directories = createDirectories({ home, file: join(home, 'config/sources.json') });
+    for (const path of [cindy, join(cindy, 'codex-home'), join(cindy, 'pi-agent-home')]) {
+      await assert.rejects(directories.change({ type: 'add', path }), /Cindy 已作为内置来源/u);
+    }
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
+test('Cindy keeps its data in the config folder of each system', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const on = (value) => {
+    Object.defineProperty(process, 'platform', { ...platform, value });
+    return cindyFolders('/me').map((path) => path.replaceAll('\\', '/'));
+  };
+  try {
+    assert.deepEqual(on('darwin'), ['/me/Library/Application Support/Cindy', '/me/Library/Application Support/CindyGlobal']);
+    assert.deepEqual(on('linux'), ['/me/.config/Cindy', '/me/.config/CindyGlobal']);
+    assert.deepEqual(on('win32'), ['/me/AppData/Roaming/Cindy', '/me/AppData/Roaming/CindyGlobal']);
+    process.env.APPDATA = '/roaming';
+    process.env.XDG_CONFIG_HOME = '/xdg';
+    assert.deepEqual([on('win32')[0], on('linux')[0]], ['/roaming/Cindy', '/xdg/Cindy']);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    delete process.env.APPDATA;
+    delete process.env.XDG_CONFIG_HOME;
+  }
+});
+
+test('a Pi agent folder added by hand is read as Pi, not as Codex', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-pi-custom-test-'));
+  try {
+    const now = Date.now();
+    const folder = join(home, 'other/.pi/agent');
+    await write(join(folder, 'sessions/--work--/one.jsonl'), piSession('added', 'added-pi', new Date(now - 1000).toISOString()));
+    const directories = createDirectories({ home, file: join(home, 'settings/sources.json') });
+    const [entry] = await directories.change({ type: 'add', path: folder });
+    const { rows, coverage } = await createCollector({ home, configDir: join(home, 'settings'), readCustom: directories.read,
+      canRead: async () => new Set(['pi', 'codex']), clock: () => now })();
+    assert.deepEqual(rows.map((row) => row.name), ['added-pi']);
+    assert.deepEqual(coverage.map(({ agent, origins }) => [agent, origins[entry.id].files]).filter(([, count]) => count), [['pi', 1]]);
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
+test('a line is read whole when its text holds a Unicode line separator', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-separator-test-'));
+  try {
+    const now = Date.now();
+    const call = (id, skill, text) => JSON.stringify({ type: 'assistant', timestamp: new Date(now - 1000).toISOString(), sessionId: 'one',
+      message: { content: [{ type: 'text', text }, { type: 'tool_use', id, name: 'Skill', input: { skill } }] } });
+    // The second line is longer than one chunk of the file, so it spans two.
+    const lines = [call('a', 'separated', 'one\u2028two\u2029three'), call('b', 'long-line', '长'.repeat(60_000)), call('c', 'last-line', '')];
+    assert.match(lines[0], /\u2028/u);
+    await write(join(home, '.claude/projects/work/one.jsonl'), lines.join('\r\n'));
+    const { rows, coverage } = await createCollector({ home, configDir: join(home, 'config'),
+      canRead: async () => new Set(['claude']), clock: () => now })();
+    assert.deepEqual(rows.map((row) => row.name).sort(), ['last-line', 'long-line', 'separated']);
+    assert.equal(coverage.find(({ agent }) => agent === 'claude').skipped, 0);
   } finally {
     await rm(home, { recursive: true });
   }

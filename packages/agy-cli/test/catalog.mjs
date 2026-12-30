@@ -209,6 +209,9 @@ test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TU
   const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
   const net = noFetch()
   try {
+    // agy's TUI is read in a terminal of Bun's (usage.mjs terminalSpawn):
+    // under node --test, and on Windows, no read goes on to it (plugins#2868)
+    const canFallBack = process.platform !== "win32" && typeof globalThis.Bun?.Terminal === "function"
     for (const printOnly of [true, false]) {
       const runs = []
       const options = { platform: "darwin", storedSignIn: keyring, modelsBehavior: DYNAMIC_OK }
@@ -224,7 +227,8 @@ test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TU
         assert.deepEqual(runs.filter(r => r !== "--help"), ["--version", "-p"])
         const acp = kit.acpSpawns.filter(s => !s.args.includes("--help")).length
         if (printOnly) assert.equal(acp, 0, "a printOnly read started agy acp")
-        else assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        else if (canFallBack) assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        else assert.equal(acp, 0, "agy acp started where agy's TUI can't be read")
         await settle(kit)
       })
     }
@@ -2127,6 +2131,21 @@ test("刷新时 agy models 答了、agy acp 还没答，只有 Gemini 的目录�
     const listed = await kit.models()
     assertClaudeListed(listed, "问过以后的 models()")
     assert.equal(listed[FELL_BACK], undefined)
+  })
+})
+
+test("the default home's sign-in reports only the tier observed by that authorization", async () => {
+  const value = "go-keyring-base64:" + Buffer.from(JSON.stringify(signInOf("me@example.com"))).toString("base64")
+  await withKit({ platform: "darwin", storedSignIn: value, modelsBehavior: DYNAMIC_OK,
+    sessionTier: { id: "g1-pro-tier", name: "Google AI Pro · Trial" } }, async (kit) => {
+    const method = kit.plugin.auth.methods[0]
+    const first = await method.authorize()
+    // agy models still verifies the login when the next ACP probe fails.
+    kit.sessionNewError = { code: -32000, message: "No session" }
+    const second = await method.authorize()
+    assert.equal((await second.callback()).metadata.plan, undefined)
+    assert.equal((await first.callback()).metadata.plan, "Google AI Pro · Trial")
+    await warmed(kit)
   })
 })
 

@@ -9,6 +9,9 @@ import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
 import { addEnvironment, environment, latestVersion, LIMIT_NOTE, projectID, spaced, statedDirectory, traceHeaders, userAgent, wireName } from "./provider.mjs";
 
+// literal(text): text as a RegExp matches it, a Windows path's backslashes too.
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const subject = import("./index.mjs").then((module) => ({
   default: { server: module.ZenFreePlugin },
 }));
@@ -237,7 +240,7 @@ test("names the project as OpenCode does: the stated folder, or its repository's
   assert.equal(projectID(join(bare, "sub")), sha1(`directory:${bare}`));
   const env = environment(join(bare, "sub"));
   assert.match(env, /Is directory a git repo: yes/);
-  assert.match(env, new RegExp(`Workspace root folder: ${bare}\\n`));
+  assert.ok(env.includes(`Workspace root folder: ${bare}\n`), env);
 });
 
 // A folder's name may hold a space (a Windows home "C:\Users\First Last").
@@ -1090,7 +1093,7 @@ test("the environment block names a real directory, never a fixed placeholder", 
   assert.equal(line(text), home);
   assert.doesNotMatch(text, /unknown/);
   assert.match(text, /^Here is some useful information about the environment you are running in:\n<env>\n/);
-  assert.match(text, new RegExp(`Workspace root folder: ${home}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${realpathSync(tmpdir())}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
+  assert.match(text, new RegExp(`Workspace root folder: ${literal(home)}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${literal(realpathSync(tmpdir()))}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
   // Codex's <cwd> in its first user message
   text = added("responses", {
     instructions: "You are Codex.",

@@ -40,7 +40,7 @@ test("a real GOAT reply: its month is 70 credits, the units its windows count in
   const sub = fixture("subscriptions-goat.json")
   const u = await usage(sub, credits)
   const month = u.windows.find((w) => w.name === "Credits")
-  expect(month).toEqual({ name: "Credits", used: (100 * (70 - 69.8033399)) / 70, display: "0.20 / 70.00 credits", amount: 0.2, limit: 70, unit: "credits", resetsAt: "2026-10-28T16:16:42.000Z" })
+  expect(month).toEqual({ name: "Credits", used: (100 * (70 - 69.8033399)) / 70, display: "0.20 / 70.00 credits", amount: 0.2, limit: 70, unit: "credits", startsAt: "2026-09-28T16:16:42.000Z", resetsAt: "2026-10-28T16:16:42.000Z" })
   // the docs' GOAT windows: 14 and 35 credits for up to $20 and $50, and
   // the month up to $100: 70 credits, the same units
   expect(credits.windowLimits.fiveHour.cap).toBe(14)

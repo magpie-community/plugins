@@ -1026,6 +1026,55 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
 })
 
+// A browser sign-in's refresh token is its access token, and /refresh answers
+// 200 with that same token, its end unmoved (chenjianli1994, plugins#2827).
+test("a refresh that hands the same token back is no renewal: used to its end, then sign in again", async () => {
+  const token = (left) => fakeJwt({ iss: "xiaohuanxiong.com/iam", name: "Mason", exp: Math.floor(Date.now() / 1000) + left })
+  let asked = 0
+  startServer({
+    "POST /api/web/auth/v1/refresh": async (req) => {
+      asked++
+      const { refresh_token } = await req.json()
+      return Response.json({ code: 0, data: { access_token: refresh_token, refresh_token } })
+    },
+    "GET /api/web/points/v1/balance": () => Response.json({ code: 0, data: { available_points: 300 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+  })
+  const saved = []
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async ({ body }) => saved.push(body) } } })
+  const signIn = (left) => {
+    const t = token(left)
+    return { type: "oauth", access: t, refresh: t, expires: jwtEnd(t) }
+  }
+  const jwtEnd = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString()).exp * 1000
+
+  // four minutes left, when magpie asks for a renewal: none to report
+  expect(await hooks.auth.refresh(signIn(240))).toBeUndefined()
+  expect(asked).toBe(1)
+
+  // half a minute left: still used, asked for once and not at each read
+  const late = signIn(30)
+  for (let i = 0; i < 3; i++) {
+    const u = await hooks.auth.usage(async () => late)
+    expect(u.error).toBeUndefined()
+    expect(u.balance).toBe("300 credits")
+  }
+  expect(asked).toBe(2)
+  expect(saved).toEqual([])
+
+  // over: said as a sign-in that ended, not renewed, by the renewal, the card
+  // and a request alike
+  const over = signIn(-5)
+  const why = await hooks.auth.refresh(over).then(() => null, (e) => e)
+  expect(why?.signIn).toBe("expired")
+  expect(why.message).toContain("请重新登录")
+  const u = await hooks.auth.usage(async () => over)
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("无法自动续期")
+  expect(saved).toEqual([])
+})
+
 test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (magpie#7668)", async () => {
   const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const model = "sn-sensenova-6-8-flash-p"
@@ -2289,6 +2338,35 @@ test("a model list the vendor refused is marked fallen back", async () => {
   expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
 })
 
+// plugins#2917: on 2026-12-23 Raccoon stopped serving the model list to six
+// accounts and to its own desktop client with 200114, HTTP 403, while the
+// balance, the sign-in and its other routes all answered 200. Bare "HTTP 403"
+// read as the plugin failing, and every listing asked again; the line now names
+// the code and Raccoon's own words, once.
+test("a 200114 refusal names the vendor code and its words, once", async () => {
+  startServer({
+    "/api/web/llm/v2/model_catalog": () =>
+      Response.json({ error: { code: 200114, message: "当前请求无权访问模型服务", type: "invalid_request_error" } }, { status: 403 }),
+  })
+  const said = []
+  const warn = console.warn
+  console.warn = (line) => said.push(String(line))
+  try {
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const given = { "sn-kimi-k3": { id: "sn-kimi-k3" } }
+    const tok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+    const auth = { type: "oauth", access: tok, refresh: "r", expires: Date.now() + 3_600_000 }
+    const got = await hooks.provider.models({ models: given }, { auth })
+    expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
+    await hooks.provider.models({ models: given }, { auth })
+  } finally {
+    console.warn = warn
+  }
+  expect(said.length).toBe(1)
+  expect(said[0]).toContain("200114")
+  expect(said[0]).toContain("当前请求无权访问模型服务")
+})
+
 test("a model list the vendor gave is the account's own", async () => {
   startServer({
     "/api/web/llm/v2/model_catalog": () =>
@@ -2963,9 +3041,40 @@ test("the onboarding grant on a day whose credits wait still says where to claim
   const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
   const hooks = await RaccoonAuthPlugin({ client: {} })
   const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
-  expect(r).toMatchObject({ outcome: "claimed", credit: 3000 })
+  // captcha, not claimed: a claimed row keeps the message in its tooltip (plugins #2226)
+  expect(r).toMatchObject({ outcome: "captcha", credit: 3000 })
   expect(r.message).toContain("待领取")
   expect(calls.claimAsked).toEqual([])
+})
+
+// plugins #2226 (yetone): a claimed check-in's daily-claim hint showed only
+// in a tooltip. magpie's card row puts a plugin's message beside a captcha
+// row, but a claimed row keeps the message in its tooltip alone, so a day
+// whose credits wait was read as "Checked in today +N" and the user was never
+// told the day's credits still wait for their captcha. The check-in reads
+// captcha while they wait (plugins #2211), with the credit it did claim, so
+// the row says where.
+test("a claimed check-in still reads captcha while the day's credits wait, so the hint reaches the row (plugins #2226)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  // captcha, not claimed: a claimed row keeps the message in its tooltip
+  expect(r.outcome).toBe("captcha")
+  // the onboarding grant was credited, and the day's credits still wait
+  expect(r.credit).toBe(3000)
+  expect(r.message).toContain("待领取")
+  expect(r.message).toContain("24:00")
+  expect(calls.claimAsked).toEqual([])
+  server.stop(true)
+
+  // the same when the bills can't be read: the day's grant is unknown, the
+  // onboarding grant came
+  const calls2 = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true, failBillsAfterOpen: true })
+  const r2 = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  expect(r2.outcome).toBe("captcha")
+  expect(r2.credit).toBe(3000)
+  expect(r2.message).toContain("待领取")
+  expect(calls2.claimAsked).toEqual([])
 })
 
 test("an account whose credits aren't claimed by hand reads the bills as before (plugins #2211)", async () => {

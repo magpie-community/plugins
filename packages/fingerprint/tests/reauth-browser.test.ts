@@ -5,10 +5,11 @@
 // Playwright is optional: the repo doesn't install it, a test machine gives
 // it through NODE_PATH or node_modules; without it these tests are skipped.
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/server';
+import { DEFAULT_PORT } from '../src/config';
 
 interface Locator {
   click(): Promise<void>;
@@ -103,6 +104,65 @@ async function until(check: () => boolean, ms: number) {
 
 for (const [name, engine] of engines) {
   browserTest(
+    `${name}: a blocked launcher reaches the fallback while a slow bridge keeps its own port`,
+    async () => {
+      // Use ephemeral loopback ports, never the user's installed service.
+      const endpoint = () =>
+        Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ready') });
+      const fallback = endpoint();
+      const custom = endpoint();
+      const dir = join(import.meta.dir, '..', 'page');
+      const html = (await readFile(join(dir, 'index.html'), 'utf8')).replaceAll(
+        `127.0.0.1:${DEFAULT_PORT}`,
+        `127.0.0.1:${fallback.port}`,
+      );
+      const js = await readFile(join(dir, 'boot.js'), 'utf8');
+      const launcher = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(req) {
+          const path = new URL(req.url).pathname;
+          if (path.endsWith('index.html'))
+            return new Response(html, { headers: { 'content-type': 'text/html' } });
+          if (path.startsWith('/blocked/')) return new Response('blocked', { status: 404 });
+          const bridge = `window.magpie = {
+            ready: new Promise(resolve => setTimeout(() => resolve({lang: 'en', wall: true}), 7500)),
+            options: { get: () => ({port: ${custom.port}}) }
+          }`;
+          return new Response(path.endsWith('boot.js') ? js : bridge, {
+            headers: { 'content-type': 'text/javascript' },
+          });
+        },
+      });
+      const hosts = ['blocked', 'slow'].map((mode) =>
+        hostPage(`http://127.0.0.1:${launcher.port}/${mode}/index.html`),
+      );
+      const browser = await engine.launch();
+      try {
+        const loads = await Promise.all(
+          hosts.map(async (host) => {
+            const page = await browser.newPage();
+            const urls = frameLoads(page);
+            await page.goto(`http://127.0.0.1:${host.port}/`);
+            await until(() => urls.length >= 2, 12_000);
+            return urls;
+          }),
+        );
+        const blocked = new URL(loads[0][1]);
+        expect(blocked.port).toBe(String(fallback.port));
+        expect(blocked.searchParams.get('uiOrigin')).toBe(blocked.origin);
+        const slow = new URL(loads[1][1]);
+        expect(slow.port).toBe(String(custom.port));
+        expect(slow.searchParams.get('wall')).toBe('1');
+      } finally {
+        await browser.close();
+        for (const server of [...hosts, launcher, fallback, custom]) server.stop(true);
+      }
+    },
+    30_000,
+  );
+
+  browserTest(
     `${name}: after each host swap the page loads itself again for the new token`,
     async () => {
       const dir = await mkdtemp(join(tmpdir(), 'fingerprint-reauth-'));
@@ -157,7 +217,11 @@ for (const [name, engine] of engines) {
         const page = await browser.newPage();
         const loads = frameLoads(page);
         await page.route('**/api/**', (r) =>
-          r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"Unauthorized"}' }),
+          r.fulfill({
+            status: 401,
+            contentType: 'application/json',
+            body: '{"error":"Unauthorized"}',
+          }),
         );
         await page.goto(`http://127.0.0.1:${host.port}/`);
         await until(() => loads.length >= 2, 15_000);

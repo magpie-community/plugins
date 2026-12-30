@@ -90,6 +90,12 @@ textarea:focus-visible {
   text-align: left;
   cursor: pointer;
 }
+.app-menu-trigger > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .app-menu-trigger:hover {
   background: var(--pill-hover);
 }
@@ -97,12 +103,12 @@ textarea:focus-visible {
   color: var(--muted);
   line-height: 1;
 }
-/* At the end of <body>, placed from its trigger (AppMenu.tsx, place): the
-   panels clip what overflows them, and the cards beside one draw over it. */
 .app-menu-list {
   position: fixed;
   z-index: 1000;
   max-height: 280px;
+  width: max-content;
+  box-sizing: border-box;
   overflow: auto;
   padding: 4px;
   border: 1px solid var(--line);
@@ -126,9 +132,7 @@ textarea:focus-visible {
 }
 .app-menu-list > button > span:first-child {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .app-menu-list > button:hover,
 .app-menu-list > button:focus-visible,
@@ -201,34 +205,20 @@ textarea:focus-visible {
 .main {
   min-width: 0;
 }
-.intro {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 14px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.intro p {
-  margin: 0;
-}
-.intro > span {
-  white-space: nowrap;
-  font-size: 11px;
-}
 .bank-tools {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 7px;
-  min-width: 0;
+  gap: 8px;
+  margin: 4px 0 12px;
+  color: var(--muted);
 }
 .bank-tools > span {
   white-space: nowrap;
   font-size: 11px;
+}
+.bank-tools > .bank-error {
+  white-space: normal;
 }
 .bank-download {
   white-space: nowrap;
@@ -425,14 +415,10 @@ select {
   min-height: 28px;
   font-size: 12px;
 }
-.two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
+.two-col,
 .three-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 .three-col > label:last-child {
@@ -449,12 +435,6 @@ select {
   font-size: 12px;
   font-weight: 400;
 }
-.switch-row small {
-  display: block;
-  font-size: 10.5px;
-  color: var(--muted);
-  margin-top: 3px;
-}
 .switch {
   flex: none;
 }
@@ -466,6 +446,17 @@ select {
   padding-top: 10px;
   display: grid;
   gap: 10px;
+}
+.advanced textarea {
+  resize: vertical;
+  min-height: 72px;
+  font: 11px/1.5 var(--code);
+}
+.header-forwarding-names {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .run-footer {
   display: flex;
@@ -487,9 +478,6 @@ select {
   font-weight: 600;
   color: var(--fg);
   font-variant-numeric: tabular-nums;
-}
-.run-footer small {
-  display: none;
 }
 .primary-button,
 .danger-button {
@@ -534,10 +522,6 @@ select {
   border: 0;
   background: none;
   display: inline-flex;
-}
-.notice.demo {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 .badge,
 .demo-chip {
@@ -690,16 +674,10 @@ summary {
   margin-top: 2px;
 }
 .result-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
   text-align: right;
   font-size: 12px;
-}
-.evidence-caveat {
-  flex: none;
-  max-width: 116px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.35;
-  text-align: right;
 }
 .result-summary > svg {
   color: var(--faint);
@@ -753,6 +731,7 @@ h3 {
   margin-bottom: 5px;
 }
 .candidate-label strong {
+  overflow-wrap: anywhere;
   font-weight: 500;
 }
 .candidate-label em {
@@ -837,14 +816,6 @@ pre {
   overflow-wrap: anywhere;
   font: 10.5px/1.6 var(--code);
 }
-.history-tools {
-  color: var(--muted);
-  font-size: 11.5px;
-  padding: 0 0 12px;
-}
-.history-tools p {
-  margin: 0;
-}
 .history-list {
   overflow: hidden;
 }
@@ -885,7 +856,8 @@ pre {
   margin: 0 0 4px;
 }
 .about-heading p {
-  margin: 0;
+  margin: 6px 0 0;
+  line-height: 1.6;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1031,6 +1003,9 @@ a.about-url:hover {
   font-size: 11px;
   color: var(--muted);
 }
+.muted-line {
+  margin: 0;
+}
 .muted,
 .muted-line {
   color: var(--muted);
@@ -1072,12 +1047,10 @@ a.about-url:hover {
   }
   .page-status {
     gap: 3px;
+    margin-left: auto;
   }
   .service-dot {
     font-size: 10px;
-  }
-  .intro {
-    font-size: 11px;
   }
   .sample-grid {
     grid-template-columns: 1fr;
@@ -1099,8 +1072,7 @@ a.about-url:hover {
     grid-column: 3;
     grid-row: 1;
   }
-  .result-label,
-  .evidence-caveat {
+  .result-label {
     grid-column: 2;
     text-align: left;
     max-width: none;
@@ -1136,14 +1108,8 @@ a.about-url:hover {
   }
 }
 
-.source-note {
-  margin: -2px 0 14px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
 .bank-error {
-  color: var(--danger);
+  color: var(--red);
   font-size: 11px;
   overflow-wrap: anywhere;
 }

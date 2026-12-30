@@ -36,7 +36,9 @@ same, works too:
    mode button to 本地运行 / 云端运行 and moved 推理强度 into a card shown
    when a model row is hovered; 0.1.30 opens that model menu and its card
    with trusted pointer input through DevTools, while older builds keep the
-   page-script path.
+   page-script path. A build with no mode button (Chromium 147) names the
+   device in the input itself; the request is refused before anything is
+   typed unless that is the cloud.
 3. It reads the reply from the message Doubao renders, as it streams: the
    raw markdown, and the thinking as `reasoning_content`.
 4. The client's tools are asked for as text, `<tool_call>{"name": …,

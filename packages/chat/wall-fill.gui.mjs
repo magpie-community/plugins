@@ -7,6 +7,8 @@
 // A frame can't blur the window's picture (backdrop-filter sees only the
 // frame), so it is the fill's opacity that does it. Chromium and WebKit,
 // dark and light, wide and narrow.
+// The fill's four outer corners are round, so the picture shows in them,
+// with the conversations list open and folded; square without a picture.
 // Run: NODE_PATH=<playwright's node_modules> node wall-fill.gui.mjs [shots-dir]
 import { createServer } from "node:http"
 import { readFileSync, existsSync, mkdirSync } from "node:fs"
@@ -69,6 +71,31 @@ const alpha = (c) => {
   return m[1].endsWith("%") ? parseFloat(m[1]) / 100 : parseFloat(m[1])
 }
 
+// where the page paints over the window's picture: each corner, 1px in, and
+// the outermost pixels 24px along both of its edges (a folded column left a
+// 1px seam there)
+const painted = async (page, w, h) => {
+  const shot = async () => (await page.screenshot({ animations: "disabled" })).toString("base64")
+  const there = await shot()
+  await page.evaluate(() => { document.querySelector("iframe").style.visibility = "hidden" })
+  const gone = await shot()
+  await page.evaluate(() => { document.querySelector("iframe").style.visibility = "" })
+  const at = { corners: [[1, 1], [w - 2, 1], [1, h - 2], [w - 2, h - 2]], edges: [[24, 0], [0, 24], [w - 25, 0], [w - 1, 24], [24, h - 1], [0, h - 25], [w - 25, h - 1], [w - 1, h - 25]] }
+  return page.evaluate(async ({ there, gone, at }) => {
+    const read = async (b64) => {
+      const i = new Image()
+      i.src = "data:image/png;base64," + b64
+      await i.decode()
+      const c = Object.assign(document.createElement("canvas"), { width: i.width, height: i.height }).getContext("2d")
+      c.drawImage(i, 0, 0)
+      return ([x, y]) => [...c.getImageData(x, y, 1, 1).data]
+    }
+    const [a, b] = [await read(there), await read(gone)]
+    const over = (p) => a(p).some((v, k) => Math.abs(v - b(p)[k]) > 3)
+    return { corners: at.corners.map(over), edges: at.edges.map(over) }
+  }, { there, gone, at })
+}
+
 for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
   const browser = await engine.launch()
   try {
@@ -88,6 +115,23 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         check(Math.abs(alpha(got.sessions) - 0.4) < 0.02, tag + " the conversations list keeps the pane", got)
       } else {
         check(alpha(got.main) === 0, tag + " no fill of its own without a picture", got)
+      }
+      for (const folded of [false, true]) {
+        await f.evaluate((folded) => {
+          const st = document.body.appendChild(document.createElement("style"))
+          st.textContent = "*{transition:none!important}"
+          document.getElementById("app").classList.toggle("side-off", folded)
+        }, folded)
+        await page.waitForTimeout(100)
+        const p = await painted(page, w, h)
+        const how = folded ? ", the list folded" : ""
+        if (wall) {
+          check(p.corners.every((x) => !x), tag + " the picture shows in the four corners" + how, p.corners)
+          check(p.edges.every((x) => x), tag + " and the fill reaches every edge" + how, p.edges)
+        } else {
+          check((await f.evaluate(() => getComputedStyle(document.getElementById("app")).borderTopLeftRadius)) === "0px", tag + " square without a picture" + how)
+        }
+        if (shots && wall && w > 400) await page.screenshot({ path: `${shots}/chat-corners-${name}-${dark ? "dark" : "light"}${folded ? "-folded" : ""}.png` })
       }
       if (shots && wall && w > 400) await page.screenshot({ path: `${shots}/chat-wall-${name}-${dark ? "dark" : "light"}.png` })
       await page.close()

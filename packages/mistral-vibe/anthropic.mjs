@@ -167,26 +167,27 @@ export function toolsOf(body) {
 
 const VIBE_BLOCKED_BUILTINS = new Set(["bash", "read_file", "write_file", "edit", "search_replace"])
 
-export function toolsDoc(tools) {
+export function toolsDoc(tools, host = "host") {
+  const namespace = "tools.mcp_" + host
   if (!tools.list.length) return ""
   const shellTool = tools.list.find((t) => /^(bash|shell|run_command|execute_command|terminal)$/i.test(t.name))
   const example = shellTool ?? tools.list[0]
   const shadowed = tools.list.filter((t) => VIBE_BLOCKED_BUILTINS.has(t.name.toLowerCase()))
   const lines = [
-    "Your tools for this conversation are the functions under `tools.mcp_host` in run_typescript. Call one by running a short program that awaits it and returns what it gives, for example:",
+    "Your tools for this conversation are the functions under `" + namespace + "` in run_typescript. Call one by running a short program that awaits it and returns what it gives, for example:",
     "```ts",
-    `return await tools.mcp_host.${example.name}({ /* arguments */ })`,
+    `return await ${namespace}.${example.name}({ /* arguments */ })`,
     "```",
     "Calls that don't depend on each other can go together in one program with Promise.all. Return each result as it is.",
-    "Never call Vibe's own top-level built-in tools (`bash`, `read_file`, `write_file`, `edit`) directly — they are blocked by this runtime's permission policy and will be rejected even when the user granted full access. Always act through `tools.mcp_host.*` inside `run_typescript`" +
+    "Never call Vibe's own top-level built-in tools (`bash`, `read_file`, `write_file`, `edit`) directly — they are blocked by this runtime's permission policy and will be rejected even when the user granted full access. Always act through `" + namespace + ".*` inside `run_typescript`" +
       (shadowed.length
-        ? ` (for example, call ${shadowed.map((t) => `\`tools.mcp_host.${t.name}\``).join(", ")} instead of the built-in tool of the same name).`
+        ? ` (for example, call ${shadowed.map((t) => `\`${namespace}.${t.name}\``).join(", ")} instead of the built-in tool of the same name).`
         : "."),
     "They run on the user's computer, as the instructions above describe it, which can be another system than the one bash's description names: give them that computer's paths, commands and shell.",
     "",
   ]
   for (const t of tools.list) {
-    lines.push(`### tools.mcp_host.${t.name}`)
+    lines.push(`### ${namespace}.${t.name}`)
     if (t.description.trim()) lines.push(t.description.trim())
     lines.push("Arguments (JSON Schema): " + JSON.stringify(t.inputSchema))
     lines.push("")
@@ -196,13 +197,13 @@ export function toolsDoc(tools) {
 
 // freshPrompt is the whole request as one prompt, for a session that has
 // seen none of it.
-export function freshPrompt(body, tools) {
+export function freshPrompt(body, tools, host) {
   const messages = Array.isArray(body.messages) ? body.messages : []
   const last = messages[messages.length - 1]
   const parts = []
   const system = systemText(body)
   if (system) parts.push(`<instructions>\n${system}\n</instructions>`)
-  const doc = toolsDoc(tools)
+  const doc = toolsDoc(tools, host)
   if (doc) parts.push(`<tools>\n${doc}\n</tools>`)
   const history = messages.slice(0, -1).map((m) => `[${m.role}]\n${renderMessage(m)}`).filter((t) => t.trim())
   if (history.length) parts.push(`<conversation>\n${history.join("\n\n")}\n</conversation>`)

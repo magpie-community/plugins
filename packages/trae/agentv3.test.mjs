@@ -5,7 +5,7 @@ import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
-import { flatten, seal, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { flatten, seal, toolNote, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -50,13 +50,42 @@ test("flatten: the system apart, the turns as the client writes them, a tool's c
   ])
   expect(flat.system).toBe("be brief\n\nand kind")
   expect(flat.prompt).toBe([
-    "User: look\n[历史图片（早前轮次已发过，本轮未重新附上）]",
+    "User: look\n[Image #1]",
     'Assistant:\n[Assistant called tool weather (call_id=c1) with arguments: {"city":"Rome"}]',
     "Tool result (call_id=c1, name=weather):\nsunny",
   ].join("\n\n"))
-  // an image in the turn being asked needs an upload, which isn't made here
-  expect(flatten([{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }])).toBeNull()
+  expect(flat.images).toEqual([{ data: Buffer.from("AA", "base64"), mime: "image/png" }])
   expect(flatten([])).toBeNull()
+})
+
+const picture = (b64, mime = "image/png") => ({ type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } })
+
+test("flatten: the user's newest images and those since the model last spoke go along, an earlier one as a placeholder", () => {
+  const OLD = "[历史图片（早前轮次已发过，本轮未重新附上）]"
+  const call = (id) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "shot", arguments: "{}" } }] })
+  const flat = flatten([
+    { role: "user", content: [{ type: "text", text: "first" }, picture("AAAA")] },
+    { role: "assistant", content: "seen" },
+    { role: "user", content: [picture("BBBB"), { type: "text", text: "fix this" }] },
+    call("c1"),
+    { role: "tool", tool_call_id: "c1", content: [picture("CCCC")] },
+    call("c2"),
+    { role: "tool", tool_call_id: "c2", content: [{ type: "text", text: "now" }, picture("DDDD", "image/jpeg")] },
+  ])
+  expect(flat.images.map((i) => [i.mime, i.data.toString("base64")])).toEqual([["image/png", "BBBB"], ["image/jpeg", "DDDD"]])
+  expect(flat.prompt).toContain("User: first\n" + OLD)
+  expect(flat.prompt).toContain("User: [Image #1]\nfix this")
+  expect(flat.prompt).toContain("(call_id=c1, name=shot):\n" + OLD)
+  expect(flat.prompt).toContain("(call_id=c2, name=shot):\nnow\n[Image #2]")
+  // a link isn't uploaded: asked about, it is the chat's to send; from
+  // before the model spoke, it is a placeholder
+  const link = { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }] }
+  expect(flatten([{ role: "user", content: "a" }, { role: "assistant", content: "b" }, link])).toBeNull()
+  expect(flatten([link, call("c1"), { role: "tool", tool_call_id: "c1", content: "ok" }]).prompt).toContain("User: " + OLD)
+  // a model that takes no images is told one was there
+  const blind = flatten([link], { sees: false })
+  expect(blind.prompt).toBe("User: [an image, which this model can't see]")
+  expect(blind.images).toEqual([])
 })
 
 test("v3Body asks the base model as a SOLO task, the tools as the client's MCP server", () => {
@@ -71,8 +100,10 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(b.user_id).toBe("u-1")
   expect(b.device_id).toBe("123456789012345")
   expect(b.extra).toEqual({ auth_token: "jwt", user_scope: "marscode" })
-  expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: "User: hi" } }])
-  expect(b.user_input.messages).toEqual([{ type: "text", text_content: "User: hi" }])
+  // the tools there are close the prompt (tasktool.test.mjs)
+  const prompt = "User: hi\n\n" + toolNote(["weather"])
+  expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: prompt } }])
+  expect(b.user_input.messages).toEqual([{ type: "text", text_content: prompt }])
   // a map: a list here is a 400
   expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
   expect(b.mcp_tool_list[0].server_name).toBe("client")
@@ -84,7 +115,7 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(vars.powered_by).toBe("glm-5")
   expect(vars.date).toBe("2026-12-22")
   expect(vars.current_time).toBe("20261222 00:00:00, Tuesday")
-  expect(vars.input).toBe("User: hi")
+  expect(vars.input).toBe(prompt)
   // tool_choice none sends no tools; a named one only that one
   expect(toolsOf({ tools: WEATHER, tool_choice: "none" })).toEqual({ list: [], names: {} })
   expect(toolsOf({ tools: [...WEATHER, { type: "function", function: { name: "calc" } }], tool_choice: { type: "function", function: { name: "calc" } } }).names).toEqual({ client: ["calc"] })
@@ -107,6 +138,33 @@ test("v3Parts: thought is the answer, reasoning_content the reasoning, the bookk
   expect(out.filter((p) => p.reasoning).map((p) => p.reasoning).join("")).toBe("think-1think-2")
   expect(out.some((p) => p.usage)).toBe(true)
   expect(out.at(-1)).toEqual({ finish: "stop" })
+})
+
+// the two token_usage events of one turn of plugins#2860
+const counted = (prompt, completion, reasoning, more = {}) => ["token_usage", {
+  name: "", prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion, cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0, reasoning_tokens: reasoning, prompt_tokens_total: 0, completion_tokens_total: 0, cluster: "normal_context", ...more,
+}]
+const usageOf = async (...counts) => (await read([["thought", { thought: "ok" }], ...counts, ["turn_completion", { task_completion: true }]])).find((p) => p.usage)?.usage
+
+test("v3Parts: a turn of several model calls counts what each of them wrote, on the first one's prompt", async () => {
+  expect(await usageOf(counted(198631, 5377, 5332), counted(204168, 10901, 9713))).toEqual({
+    prompt_tokens: 198631,
+    completion_tokens: 16278,
+    total_tokens: 214909,
+    completion_tokens_details: { reasoning_tokens: 15045 },
+    magpie_cache_unknown: true,
+  })
+  // what the cache read is said of the first prompt, so it's no more than it
+  const cached = await usageOf(counted(1000, 200, 0, { cache_read_input_tokens: 900 }), counted(1210, 50, 0, { cache_read_input_tokens: 1200 }))
+  expect(cached).toEqual({ prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250, cache_read_input_tokens: 900 })
+})
+
+test("v3Parts: one call's count, said once or again, is that call's", async () => {
+  const one = { prompt_tokens: 5480, completion_tokens: 44056, total_tokens: 49536, completion_tokens_details: { reasoning_tokens: 42350 }, magpie_cache_unknown: true }
+  expect(await usageOf(counted(5480, 44056, 42350))).toEqual(one)
+  expect(await usageOf(counted(5480, 100, 90), counted(5480, 44056, 42350))).toEqual(one)
+  expect(await usageOf()).toBeUndefined()
 })
 
 test("v3Parts: run_mcp's calls unwrapped, their pieces put together, in order", async () => {
@@ -284,14 +342,86 @@ test("the task answering 200 with a JSON error is a refusal, not an empty answer
   expect(res.status).toBe(429)
 })
 
-test("a task the client can't carry (an image in this turn) leaves the 4011 as it was", async () => {
-  f = fakeTrae()
+// where Trae takes a turn's images before the task is asked (plugins#2836)
+const PLACE = "/api/ide/v1/get_resource_upload_url"
+const THERE = "/api/ide/v1/commit_resource_upload_result"
+function takesImages(over = {}) {
+  let n = 0
+  f.route("POST " + PLACE, () => json({ session_key: "sk", store_infos: [{ auth: "key-" + ++n, store_uri: "store/" + n }], upload_hosts: [f.origin] }))
+  for (const i of [1, 2, 3]) f.route("PUT /store/" + i, over.put ?? (() => json({ code: 2000 })))
+  f.route("POST " + THERE, over.there ?? (() => json({ Result: { success_oids: [] } })))
+}
+const limitedChat = () => {
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
-  f.route(TASK, () => sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  f.route(TASK, () => sse([["thought", { thought: "blue" }], ["turn_completion", { task_completion: true }]]))
+}
+const seeing = (url) => ({ model: "doubao-seed-1.8", messages: [{ role: "user", content: [{ type: "text", text: "what colour?" }, { type: "image_url", image_url: { url } }] }] })
+const PIXEL = "data:image/png;base64,"
+const at = (path) => f.seen.filter((r) => r.path === path)
+
+test("an image in the turn is uploaded as the account, and the task asked with its id", async () => {
+  f = fakeTrae()
+  limitedChat()
+  takesImages()
   const send = await plugin()
-  const res = await send({ model: "glm-5", messages: [{ role: "user", content: [{ type: "text", text: "see" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] }] })
-  expect(res.status).not.toBe(200)
-  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+  const res = await send(seeing(PIXEL + "iVBORw0KGgox"))
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("blue")
+  const [place] = at(PLACE)
+  expect(place.json.biz_type).toBe("image")
+  expect(place.json.targets[0]).toMatch(/^[0-9a-f-]{36}\.png$/)
+  expect(place.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
+  expect(place.headers.get("x-request-pin")).toBeNull()
+  const [put] = at("/store/1")
+  expect(put.bytes.toString("base64")).toBe("iVBORw0KGgox")
+  expect(put.headers.get("authorization")).toBe("key-1")
+  expect(put.headers.get("content-type")).toBe("image/png")
+  expect(put.headers.get("content-crc32")).toBe("521d8f4f")
+  expect(put.headers.get("x-cloudide-token")).toBeNull()
+  expect(at(THERE)[0].json).toEqual({ oids: ["store/1"], success_oids: ["store/1"], session_key: "sk", biz_type: "image" })
+  const task = opened(at(V3_PATH)[0])
+  expect(task.user_input.messages[1]).toEqual({ type: "image", image_id: "store/1" })
+  expect(task.user_input.messages[0].text_content).toContain("what colour?\n[Image #1]")
+  expect(JSON.parse(task.user_input.query)[1]).toEqual({ type: "image", data: { image_id: "store/1" } })
+  // the same image again goes by the id it has
+  expect((await send(seeing(PIXEL + "iVBORw0KGgox"))).status).toBe(200)
+  expect(at(PLACE)).toHaveLength(1)
+  expect(at(V3_PATH)).toHaveLength(2)
+})
+
+test("an image Trae renames goes by its new name, and one it doesn't answer for by its place", async () => {
+  for (const [bytes, there, id] of [
+    ["iVBORw0KGgoy", () => json({ data: { results: [{ override_resource_id: "renamed" }] } }), "renamed"],
+    ["iVBORw0KGgoz", () => new Response("down", { status: 503 }), "store/1"],
+  ]) {
+    f?.close()
+    f = fakeTrae()
+    limitedChat()
+    takesImages({ there })
+    const send = await plugin()
+    expect((await send(seeing(PIXEL + bytes))).status).toBe(200)
+    expect(opened(at(V3_PATH)[0]).user_input.messages[1].image_id).toBe(id)
+  }
+})
+
+test("an image that can't be uploaded leaves the 4011 as it was, and the next words still go to the task first", async () => {
+  f = fakeTrae()
+  limitedChat()
+  takesImages({ put: () => new Response("no", { status: 403 }) })
+  const send = await plugin()
+  const words = { model: "doubao-seed-1.8", messages: [{ role: "user", content: "hi" }] }
+  expect((await send(words)).status).toBe(200)
+  const chats = at(CHAT.slice(5)).length
+  for (const url of [PIXEL + "iVBORw0KGgo0", "https://example.com/a.png"]) {
+    const res = await send(seeing(url))
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.message).toContain("limited (code 4011)")
+  }
+  expect(at(V3_PATH)).toHaveLength(1)
+  const after = at(CHAT.slice(5)).length
+  expect(after).toBeGreaterThan(chats)
+  expect((await send(words)).status).toBe(200)
+  expect(at(CHAT.slice(5))).toHaveLength(after)
 })
 
 test("Trae Global and an enterprise seat never ask the task", async () => {
@@ -305,4 +435,102 @@ test("Trae Global and an enterprise seat never ask the task", async () => {
     await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }) }).catch(() => null)
   }
   expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+})
+
+test("the agent task's answer is logged like a chat's, and its reply counts every model call", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "hi" }], counted(1000, 200, 150), counted(1210, 50, 10), ["turn_completion", { task_completion: true }]]))
+  const said = []
+  const was = console.error
+  const debug = process.env.MAGPIE_TRAE_DEBUG
+  process.env.MAGPIE_TRAE_DEBUG = "1"
+  console.error = (...a) => said.push(a.join(" "))
+  let body
+  try {
+    const send = await plugin()
+    body = await (await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })).json()
+  } finally {
+    console.error = was
+    if (debug === undefined) delete process.env.MAGPIE_TRAE_DEBUG
+    else process.env.MAGPIE_TRAE_DEBUG = debug
+  }
+  expect(body.usage).toMatchObject({ prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250, completion_tokens_details: { reasoning_tokens: 160 } })
+  const id = said.find((l) => l.includes("(agent task, glm-5) answered"))?.match(/request (\S+)/)?.[1]
+  expect(id).toBeTruthy()
+  const reply = said.find((l) => l.includes(`reply ${id} `))
+  expect(reply).toContain('"completion_tokens":250')
+  expect(reply).toContain("text_chars=2")
+})
+
+// plugins#2904: Trae CN's agent task settles its credits and cache_read_token
+// under task.session_id (not conversation_id); backfill both stream and body.
+for (const stream of [false, true]) {
+  test(`the agent task backfills credits and cache_read_token from task.session_id (${stream ? "streamed" : "one body"})`, async () => {
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    let taskSession = ""
+    f.route(TASK, (r) => {
+      taskSession = opened(r).session_id
+      return sse([["thought", { thought: "ok" }], counted(8092, 3, 0), ["turn_completion", { task_completion: true }]])
+    })
+    f.route("POST /api/v1/commercial/get_session_usage", (r) => {
+      expect(r.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
+      expect(r.json.session_id).toBe(taskSession)
+      return json({
+        user_usage_group_by_session: {
+          session_id: taskSession,
+          credits_float: 0.02,
+          credits_by_source: { trae: "0.02000" },
+          extra_info: { cache_read_token: 8064, input_token: 8092, output_token: 3 },
+        },
+      })
+    })
+    const send = await plugin()
+    const res = await send({ model: "deepseek-v4.1-flash", stream, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(200)
+    const raw = await res.text()
+    const usage = stream
+      ? raw.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).filter((x) => x.usage).at(-1)?.usage
+      : JSON.parse(raw).usage
+    expect(usage.credit).toBe(0.02)
+    expect(usage.credits).toBe(0.02)
+    expect(usage.prompt_tokens_details.cached_tokens).toBe(8064)
+    expect(usage.magpie_cache_unknown).toBeUndefined()
+  })
+}
+
+// A multi-call agent-v3 turn (plugins#2860) sums both calls in its commercial
+// record so record.input exceeds turnUsage's first prompt_tokens: fresh
+// single-turn billing must still wait past a half-settled read, report the
+// settled credits, and take cached_tokens at the first prompt's share.
+test("the agent task's multi-call turn waits for settlement and shares cached_tokens out", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "ok" }], counted(1000, 200, 150), counted(1210, 50, 10), ["turn_completion", { task_completion: true }]]))
+  let asks = 0
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    asks++
+    if (asks === 1) {
+      return json({
+        user_usage_group_by_session: {
+          credits_float: 0,
+          extra_info: { cache_read_token: 0, input_token: 2210, output_token: 250 },
+        },
+      })
+    }
+    return json({
+      user_usage_group_by_session: {
+        credits_by_source: { trae: "0.18000" },
+        extra_info: { cache_read_token: 1800, input_token: 2210, output_token: 250 },
+      },
+    })
+  })
+  const send = await plugin()
+  const body = await (await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).json()
+  expect(asks).toBe(2)
+  expect(body.usage.credit).toBe(0.18)
+  // 1800 of the 2210 both calls sent, at the first one's 1000
+  expect(body.usage.prompt_tokens_details.cached_tokens).toBe(814)
+  expect(body.usage.magpie_cache_unknown).toBeUndefined()
 })

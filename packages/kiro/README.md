@@ -318,6 +318,21 @@ object), the hook hands back the list it was given marked
 the picks on it, so Claude Code's dashed ids (`kiro/claude-opus-5-5`) are
 still mapped to the models Kiro serves, instead of reaching Kiro as they
 are and getting 404 `INVALID_MODEL_ID`.
+A read that didn't finish is such a read too: a page that isn't a page of
+models (the list pages in a circle, or a page answers with something else
+than models), and a list longer than 20 pages. The models of the pages
+left out are the ones the account still has, so handing back what came
+before them as the account's list would leave them out of magpie's list,
+and the picks on them with it, for a read that never read them.
+
+The list magpie shows is the account's own: what Kiro's
+`List-Available-Models` answers. A model it doesn't answer is not in
+magpie's list either, and magpie says so in its log (`kiro:
+[claude-opus-5.5] left its plugin's list, and its picks until it lists them
+again`): the picks are set aside, not forgotten, and come back when the
+list has the model again. Kiro can take a model from an account, and it
+answers a request for such a model with "Your access to this model is
+restricted" up to an hour before the list leaves the model out (#2881).
 
 ## Usage in magpie
 

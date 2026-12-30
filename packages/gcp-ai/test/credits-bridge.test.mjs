@@ -1,7 +1,7 @@
 import "./network.mjs"
 import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "./serial.mjs"
@@ -91,6 +91,23 @@ test("a bridge names the billing account when none is configured, and its curren
   assert.equal(credits.currency, "JPY")
   assert.equal(credits.remaining, 1200)
   assert.equal((await f.requests())[0].billingAccount, undefined)
+})
+
+test("a balance saved before the free trial's credit was left out is counted again (#2916)", async (t) => {
+  const f = await fixture(t)
+  await f.read({ ttl: 86400 })
+  const folder = join(f.root, "magpie", "gcp-ai")
+  const [name] = (await readdir(folder)).filter((file) => /^credits-[0-9a-f]+\.json$/.test(file))
+  const saved = JSON.parse(await readFile(join(folder, name), "utf8"))
+  const credit = (id, remaining, start, end) => ({ id, name: id, status: "Available", remaining, original: remaining, start, end, scope: "", eligible: true })
+  await writeFile(join(folder, name), JSON.stringify({
+    ...saved, remaining: 400, original: 400, used: 0, usedPercent: 0, runsOutAt: "2098-02-20T00:00:00.000Z", runsOut: 300,
+    credits: [credit("FreeTrial:0123", 300, "2026-11-22T00:00:00.000Z", "2098-02-20T00:00:00.000Z"), credit("developer", 100, "2026-12-01T00:00:00.000Z", "2099-12-01T00:00:00.000Z")],
+  }))
+  const credits = await f.read({ ttl: 86400 })
+  assert.equal(credits.cached, true)
+  assert.equal((await f.requests()).length, 1)
+  assert.deepEqual([credits.remaining, credits.original, credits.runsOut, credits.runsOutAt, credits.trialUnusable], [100, 100, 100, "2099-12-01T00:00:00.000Z", 300])
 })
 
 test("bridge failures and malformed replies are reported, never a balance", async (t) => {

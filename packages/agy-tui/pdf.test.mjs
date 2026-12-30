@@ -415,4 +415,26 @@ describe.skipIf(isWin)("handle() end-to-end PDF staging and least-privilege perm
       process.env.AGY_TUI_SPARES = prevSpares
     }
   }, 30_000)
+
+  test("inline PDF turn without function tools fails with 503 when experiments do not refresh", async () => {
+    const prevNoExp = process.env.FAKE_TUI_NO_EXPERIMENTS
+    const prevExpMs = process.env.AGY_TUI_EXPERIMENTS_MS
+    process.env.FAKE_TUI_NO_EXPERIMENTS = "1"
+    process.env.AGY_TUI_EXPERIMENTS_MS = "300"
+    try {
+      const m1 = [{ role: "user", content: [{ type: "text", text: "Read report." }, { type: "file", file: { filename: "r.pdf", file_data: `data:application/pdf;base64,${SAMPLE_B64}` } }] }]
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-4-neon", messages: m1 }),
+      })
+      expect(res.status).toBe(503)
+      expect((await res.json()).error?.message).toContain("before reading PDF attachments")
+    } finally {
+      await settled()
+      if (prevNoExp === undefined) delete process.env.FAKE_TUI_NO_EXPERIMENTS
+      else process.env.FAKE_TUI_NO_EXPERIMENTS = prevNoExp
+      if (prevExpMs === undefined) delete process.env.AGY_TUI_EXPERIMENTS_MS
+      else process.env.AGY_TUI_EXPERIMENTS_MS = prevExpMs
+    }
+  }, 30_000)
 })

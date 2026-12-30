@@ -489,6 +489,23 @@ MAGPIE=/path/to/magpie scripts/try.sh <name> [login <id> | provider test <id>-pl
 `try.sh` runs magpie in a sandbox HOME (`.sandbox/<name>`), so your own
 magpie, agents and sign-ins are left alone.
 
+The tests run on Bun, from a checkout of this repository: some use helpers in
+`scripts/`, so a package folder copied out on its own can't run all of its own.
+Several refuse to run in your real home folder, so give them a new one:
+
+```sh
+HOME=$(mktemp -d) bun test packages/<name>   # leave the folder out for every package
+```
+
+On Windows `USERPROFILE` names the home folder, so set both, in a PowerShell
+window you close afterwards:
+
+```powershell
+$tmp = Join-Path $env:TEMP ("hometest-" + (Get-Random)); New-Item -ItemType Directory $tmp
+$env:HOME = $tmp; $env:USERPROFILE = $tmp
+bun test packages/<name>
+```
+
 ## License
 
 MIT

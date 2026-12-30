@@ -12,7 +12,7 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { seal, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -241,7 +241,7 @@ const SITES = {
               aside: true,
             }
             if (c.until) w.resetsAt = new Date(c.until).toISOString()
-            if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+            if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing), ...(round(c.outlasts) > 0 ? { outlasts: round(c.outlasts) } : {}) })
             windows.push(w)
           }
           if (windows.length) out.windows = windows
@@ -263,7 +263,7 @@ const SITES = {
           // English balance line beside it (yetone/magpie#694)
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
-          if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing), ...(round(c.outlasts) > 0 ? { outlasts: round(c.outlasts) } : {}) })
           // no pack with credits left: they can come again with the next
           // day's check-in, so the window turns over then (OUT), and a
           // reading after a check-in or a pack bought, its reset later,
@@ -829,6 +829,9 @@ const taskRefusedRequest = (w, site) =>
 // whose agent task answered instead chats on the task before
 // llm_utils_chat is asked first again
 const V3_HOLD = 60 * 60 * 1000
+// UPLOAD_WAIT is how long the images of a turn have to go up before the
+// agent task is asked (agentv3.mjs)
+const UPLOAD_WAIT = 30_000
 const REFUSED_LONG = 30 * 60_000
 const REFUSED_REST = 30 * 60_000
 // span is a while as the error says it: minutes, then hours, then days
@@ -1152,7 +1155,10 @@ async function browserSignIn(site, { enterprise = false } = {}) {
   })
   const q = new URLSearchParams({
     login_version: "1",
-    auth_from: "solo",
+    // Enterprise seats on migrated DoubaoTeam (420) / DoubaoFlagship (430)
+    // plans are refused when auth_from is "solo" ("TraeWork 已升级为全新的
+    // TRAE", #2823); the IDE channel "trae" completes the console callback.
+    auth_from: enterprise ? "trae" : "solo",
     login_channel: "native_ide",
     plugin_version: site.pluginVersion,
     auth_type: "local",
@@ -1182,6 +1188,299 @@ async function browserSignIn(site, { enterprise = false } = {}) {
     method: "auto",
     callback: () => done,
   }
+}
+
+// ---- accounts from a file (magpie's auth.import) -----------------------------
+//
+// The browser sign-in is not the only way in: a JSON export of Trae accounts
+// can be brought in too, through the auth.import hook magpie's plugin host
+// calls (host.js: importFiles → auth.import(texts, { signal })), as
+// `magpie accounts import trae-cn <file>` or "Import accounts from a file…".
+
+// IMPORT_FROM is what magpie's "Import accounts from a file…" says to pick
+// for the site: a Trae account export (a JSON of accounts, each with a
+// Cloud-IDE-JWT and a refresh token), a list of accounts, one account
+// object, or magpie's own plugin-auth.json entries for the provider.
+const IMPORT_FROM = {
+  "trae-cn": {
+    en: "Choose a Trae CN account export (a JSON with accounts: each has name, token and refreshToken), a single account or a list of them. A token that has run out is renewed with its refresh token, and a fresh device is bound to it, as a browser sign-in does.",
+    froms: {
+      zh: "选择 Trae CN 账号导出的 JSON（accounts 里每项含 name、token、refreshToken），单个账号或账号列表均可。访问令牌已过期的会用 refreshToken 续期，并像浏览器登录一样绑定一个新设备。",
+      "zh-TW": "選擇 Trae CN 帳號匯出的 JSON（accounts 內每項含 name、token、refreshToken），單一帳號或帳號清單皆可。存取權杖已過期的會用 refreshToken 續期，並像瀏覽器登入一樣綁定一個新裝置。",
+      ja: "Trae CN アカウントのエクスポート（accounts 内の各項目に name・token・refreshToken を持つ JSON）、単一アカウント、またはその一覧を選んでください。期限切れのトークンは refreshToken で更新され、ブラウザーサインインと同様に新しいデバイスが紐付けられます。",
+      de: "Wähle einen Trae-CN-Kontoexport (JSON mit accounts: jeweils name, token und refreshToken), ein einzelnes Konto oder eine Liste. Ein abgelaufenes Token wird mit seinem Refresh-Token erneuert und wie bei der Browser-Anmeldung an ein neues Gerät gebunden.",
+    },
+  },
+  "trae-global": {
+    en: "Choose a Trae Global account export (a JSON with accounts: each has name, token and refreshToken), a single account or a list of them. A token that has run out is renewed with its refresh token, and a fresh device is bound to it, as a browser sign-in does.",
+    froms: {
+      zh: "选择 Trae Global 账号导出的 JSON（accounts 里每项含 name、token、refreshToken），单个账号或账号列表均可。访问令牌已过期的会用 refreshToken 续期，并像浏览器登录一样绑定一个新设备。",
+      "zh-TW": "選擇 Trae Global 帳號匯出的 JSON（accounts 內每項含 name、token、refreshToken），單一帳號或帳號清單皆可。存取權杖已過期的會用 refreshToken 續期，並像瀏覽器登入一樣綁定一個新裝置。",
+      ja: "Trae Global アカウントのエクスポート（accounts 内の各項目に name・token・refreshToken を持つ JSON）、単一アカウント、またはその一覧を選んでください。期限切れのトークンは refreshToken で更新され、ブラウザーサインインと同様に新しいデバイスが紐付けられます。",
+      de: "Wähle einen Trae-Global-Kontoexport (JSON mit accounts: jeweils name, token und refreshToken), ein einzelnes Konto oder eine Liste. Ein abgelaufenes Token wird mit seinem Refresh-Token erneuert und wie bei der Browser-Anmeldung an ein neues Gerät gebunden.",
+    },
+  },
+}
+
+// jwtClaims is a JWT's claims, {} when it isn't one
+function jwtClaims(token) {
+  try {
+    const p = JSON.parse(Buffer.from(String(token).split(".")[1], "base64url").toString("utf8"))
+    return p && typeof p === "object" ? p : {}
+  } catch {
+    return {}
+  }
+}
+
+const importStr = (v) => (typeof v === "string" ? v.trim() : "")
+// pem keeps a key as the export wrote it (its trailing newline with it): the
+// line breaks and end are the PEM's own, only an empty value is none
+const pemStr = (v) => (typeof v === "string" && v.trim() ? v : "")
+
+// importEntryOf reads one account object of a file as the fields an import
+// uses: the Cloud-IDE-JWT and refresh token under their several names (a
+// Trae export's token/refreshToken, OpenCode's access/refresh, magpie's
+// plugin-auth.json entry with its device, keys and account), and the label.
+// null when it names no token at all.
+function importEntryOf(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null
+  const access = importStr(o.token) || importStr(o.access) || importStr(o.accessToken) || importStr(o.access_token) || importStr(o.jwt) || importStr(o.userJwt)
+  const refresh = importStr(o.refreshToken) || importStr(o.refresh) || importStr(o.refresh_token)
+  if (!access && !refresh) return null
+  return {
+    access,
+    refresh,
+    name: importStr(o.name) || importStr(o.accountId) || importStr(o.screenName) || importStr(o.nickname) || importStr(o.label) || importStr(o.email),
+    uid: importStr(o.uid) || importStr(o.userId),
+    deviceId: importStr(o.deviceId) || importStr(o.device_id),
+    machineId: importStr(o.machineId) || importStr(o.machine_id),
+    devicePublicKey: pemStr(o.devicePublicKey),
+    devicePrivateKey: pemStr(o.devicePrivateKey),
+    clientId: importStr(o.clientId),
+    api: importStr(o.api),
+    host: importStr(o.host),
+    authHost: importStr(o.authHost),
+    region: importStr(o.region) || importStr(o.aiRegion) || importStr(o.AIRegion),
+    refreshLead: Number(o.refreshLead) || 0,
+    refreshEndSettled: o.refreshEndSettled === true,
+    ...(o.consoleChat === false ? { consoleChat: false } : {}),
+    ...(o.account && typeof o.account === "object" && !Array.isArray(o.account) ? { account: accountOf(o.account) } : {}),
+    expires: whenOf(o.expires ?? o.expiresAt ?? o.expires_at),
+    refreshExpiresAt: whenOf(o.refreshExpiresAt ?? o.refresh_expires_at),
+    // false when the tool the file came from had the account switched off
+    disabled: o.enabled === false,
+    cookies: Array.isArray(o.cookies) ? o.cookies : [],
+  }
+}
+
+// cookiesRealm is which realm a file's cookies were kept for: "trae-cn" for
+// trae.cn, "trae-global" for trae.ai, "" when it names neither. An account
+// of one realm cannot sign in to the other (trae.cn's are not trae.ai's), so
+// a file brought in under the other provider says so rather than failing
+// later with Trae's words.
+function cookiesRealm(cookies) {
+  for (const c of cookies) {
+    const h = String(c?.host_key ?? c?.domain ?? c?.host ?? "").toLowerCase().replace(/^\.+/, "")
+    if (h === "trae.cn" || h.endsWith(".trae.cn")) return "trae-cn"
+    if (h === "trae.ai" || h.endsWith(".trae.ai")) return "trae-global"
+  }
+  return ""
+}
+
+// importEntriesIn reads the accounts a file's text holds, as found: a list,
+// an object with accounts (or bundle.accounts), one account object, or
+// magpie's own plugin-auth.json map (the entries kept under site's id, or
+// "id#…"). Accounts are in file order.
+function importEntriesIn(text, site) {
+  let doc
+  try {
+    doc = JSON.parse(String(text ?? "").replace(/^\uFEFF/, ""))
+  } catch (e) {
+    return { error: `not JSON: ${e?.message ?? e}` }
+  }
+  const out = []
+  const seen = new Set()
+  const add = (e) => {
+    if (e && !seen.has(e)) {
+      seen.add(e)
+      out.push(e)
+    }
+  }
+  const walk = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 5) return
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x, depth + 1)
+      return
+    }
+    if (Array.isArray(node.accounts)) {
+      for (const x of node.accounts) walk(x, depth + 1)
+      return
+    }
+    if (node.bundle && typeof node.bundle === "object") return walk(node.bundle, depth + 1)
+    const one = importEntryOf(node)
+    if (one) return add(one)
+    // magpie's plugin-auth.json: its other providers' entries aren't ours
+    const keys = Object.keys(node).filter((k) => k === site.id || k.startsWith(site.id + "#"))
+    if (keys.length) {
+      for (const k of keys) add(importEntryOf(node[k]))
+      return
+    }
+    for (const v of Object.values(node)) walk(v, depth + 1)
+  }
+  walk(doc, 0)
+  if (!out.length) return { error: `no ${site.name} account in it (nothing with a token or refreshToken)` }
+  return { entries: out }
+}
+
+// tenantOf is the enterprise tenant a sign-in's token names, "" for a
+// personal account's
+function tenantOf(token) {
+  if (!saasToken(token)) return ""
+  const c = jwtClaims(token)
+  return "saas:" + String(c.tenant_id ?? c.data?.tenant_id ?? "")
+}
+
+const IMPORT_MOST = 100 // what magpie keeps of one import
+const IMPORT_AT_ONCE = 6
+// magpie's window waits three minutes for an import and then keeps nothing
+// of it, while Trae has already spent the refresh tokens that were renewed:
+// no account is begun after this long, and the ones done are kept
+const IMPORT_MS = 100_000
+
+// importOne brings one account of a file in as a browser sign-in saves it
+// (toAuth): { type: "success", ...auth }, or { type: "failed", error,
+// accountId }. It gets a fresh device and its ECDSA P-256 key pair, as a
+// sign-in makes them, unless the entry is a magpie export that carries its
+// own. The sign-in is checked with Trae:
+//   - a token that has run out (or nearly) is renewed with its refresh
+//     token (renewal: bound to its device where the site can, else at
+//     /cloudide/…), so a dead refresh token is a failed result with Trae's
+//     words;
+//   - a token that still lives is bound to the fresh device as signedIn
+//     does (boundExchange); when Trae won't take that, it is kept as it is
+//     and its next renewal tries again.
+async function importOne(e, site) {
+  const label = e.name || e.uid
+  const failed = (error) => ({ type: "failed", error, ...(label ? { accountId: label } : {}) })
+  if (e.disabled) return failed("the file marks this account disabled (enabled: false)")
+  // an account of the other realm (its cookies say so) never signs in here
+  const realm = cookiesRealm(e.cookies)
+  if (realm && realm !== site.id) {
+    return failed(`this is a ${SITES[realm].name} account (its cookies are for ${realm === "trae-cn" ? "trae.cn" : "trae.ai"}); import it under ${SITES[realm].name}`)
+  }
+  // a magpie export carries the device its refresh token is bound to and
+  // the key that signs its renewals: kept as they are, not replaced
+  const ownDevice = !!(e.deviceId && e.machineId && e.devicePublicKey && e.devicePrivateKey)
+  const device = ownDevice
+    ? { deviceId: e.deviceId, machineId: e.machineId, devicePublicKey: e.devicePublicKey, devicePrivateKey: e.devicePrivateKey }
+    : newDevice(site)
+  const refreshEnd = e.refreshExpiresAt > Date.now() ? e.refreshExpiresAt : 0
+  let s = {
+    token: e.access,
+    refresh: e.refresh,
+    // the token's own end, not the file's word for it: a wrong one would keep
+    // a dead token as a live one
+    expires: jwtExp(e.access) || e.expires || 0,
+    refreshExpiresAt: e.refreshExpiresAt || 0,
+    refreshLead: e.refreshLead || (refreshEnd ? leadFromLife(refreshEnd - Date.now()) : 0),
+    refreshEndSettled: e.refreshEndSettled,
+    uid: String(jwtClaims(e.access).data?.id ?? "") || e.uid,
+    name: e.name, // none: Trae's screen name when it says one, else the uid (toAuth)
+    clientId: e.clientId || site.clientId,
+    api: e.api,
+    host: e.host,
+    authHost: authHostOf(e.authHost, site),
+    region: e.region,
+    ...(e.account ? { account: e.account } : {}),
+    ...(e.consoleChat === false ? { consoleChat: false } : {}),
+    ...device,
+  }
+  try {
+    if (!s.token || !(s.expires > Date.now() + EARLY_MS)) {
+      if (!s.refresh) throw new Error(`${site.realm}: the access token has ended and the file has no refresh token; sign in again`)
+      // a refresh token alone is exchanged for a pair, as an older sign-in
+      // page's was; an access token that has run out (or is about to) is
+      // renewed now, which checks its refresh token with Trae too
+      const x = s.token ? await renewal(s, site) : await exchange(s.refresh, s.clientId, site, s.authHost || site.hosts.auth)
+      s = {
+        ...s,
+        token: x.token,
+        refresh: x.refresh,
+        expires: x.expires || jwtExp(x.token) || 0,
+        // a new refresh token with no end named has an unknown one, never the
+        // old token's (as boundExchange has it)
+        refreshExpiresAt: x.refreshExpiresAt || (x.refresh === s.refresh ? s.refreshExpiresAt : 0),
+        refreshLead: x.refreshLead || (x.refresh === s.refresh ? s.refreshLead : 0),
+        refreshEndSettled: x.refresh === s.refresh ? s.refreshEndSettled : false,
+        clientId: x.clientId || s.clientId,
+        uid: x.uid || s.uid,
+        name: s.name || x.name,
+        api: s.api || x.api,
+        region: s.region || x.region,
+        account: { ...(x.account ?? {}), ...(s.account ?? {}) },
+        ...(x.devicePrivateKey ? { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey } : {}),
+      }
+    } else if (site.deviceExchange && s.refresh) {
+      // the token still lives: bound to the fresh device, as signedIn does;
+      // when Trae won't, it is kept as it is
+      try {
+        const x = await boundExchange(s, site, s.authHost || site.hosts.auth)
+        s = {
+          ...s,
+          token: x.token,
+          refresh: x.refresh,
+          expires: x.expires || jwtExp(x.token) || 0,
+          refreshExpiresAt: x.refreshExpiresAt,
+          refreshLead: x.refreshLead,
+          refreshEndSettled: x.refresh === s.refresh ? s.refreshEndSettled : false,
+        }
+      } catch {}
+    }
+  } catch (err) {
+    return failed(String(err?.message ?? err))
+  }
+  if (!s.uid) s.uid = String(jwtClaims(s.token).data?.id ?? "")
+  return { ...toAuth(s, site), type: "success" }
+}
+
+// importTraeAccounts is magpie's auth.import for the site: bring the
+// accounts the files' texts hold in as sign-ins, one result for each, in
+// file order. The same account twice is imported once: asking Trae twice
+// would spend its refresh token. What isn't begun, because there are more
+// than magpie keeps or no time is left, is never asked of Trae, so its
+// tokens in the file stay good for another import.
+async function importTraeAccounts(site, texts, { signal, ms = IMPORT_MS } = {}) {
+  const until = Date.now() + ms
+  const list = []
+  const seen = new Set()
+  for (const text of Array.isArray(texts) ? texts : [texts]) {
+    const got = importEntriesIn(text, site)
+    if (got.error) list.push({ error: got.error })
+    for (const e of got.entries ?? []) {
+      const secret = e.refresh || e.access
+      if (seen.has(secret)) continue
+      seen.add(secret)
+      list.push(e)
+    }
+  }
+  const left = list.length > IMPORT_MOST ? list.splice(IMPORT_MOST - 1).length : 0
+  const results = []
+  let next = 0
+  const work = async () => {
+    while (next < list.length && !signal?.aborted && Date.now() < until) {
+      const i = next++
+      results[i] = list[i].error ? { type: "failed", error: list[i].error } : await importOne(list[i], site)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(IMPORT_AT_ONCE, list.length) }, work))
+  if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError")
+  const late = list.length - next
+  if (late + left) {
+    const n = late + left
+    const why = late ? "Trae took too long to answer" : `at most ${IMPORT_MOST} are taken at a time`
+    results.push({ type: "failed", error: `${n} more account${n === 1 ? " wasn't" : "s weren't"} imported: ${why}; import the rest on their own` })
+  }
+  return results
 }
 
 // ---- requests ---------------------------------------------------------------------
@@ -2730,10 +3029,10 @@ function ownCharge(record, usage) {
 // is asked again within the wait, and a turn that never moved reports nothing
 // rather than a false 0: its share is then taken with the next turn's, which
 // is what keeps a real cache hit from reading as a 0% miss.
-async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body } = {}) {
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false } = {}) {
   if (!session) return null
   const key = (a.uid || a.accountId || "") + "|" + session
-  const before = readings.get(key) ?? null
+  const before = fresh ? null : (readings.get(key) ?? null)
   const saw = before ? total(before) : null
   // Trae's commercial record updates fields asynchronously: input_token can
   // grow before cache_read_token and credits land (plugins#2565). Accepting
@@ -2741,11 +3040,14 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
   // so require cacheRead or credits to have moved before calling it settled.
   // With no baseline, a record that isn't this turn's own charge (a
   // conversation this plugin hasn't read) reports nothing either way: it is
-  // only the baseline, and is taken at once rather than waited on.
+  // only the baseline, and is taken at once rather than waited on. A fresh
+  // single-turn session (askV3's random task.session_id) has no prior turns
+  // in it, so it always waits for cacheRead or credits and never needs the
+  // readings baseline map.
   const settled = (r) =>
     before
       ? (r.cacheRead ?? 0) > (before.cacheRead ?? 0) || (r.credits ?? 0) > (before.credits ?? 0)
-      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0 || !ownCharge(r, usage)
+      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0 || (!fresh && !ownCharge(r, usage))
   const moved = (r) => r && (saw === null || total(r) > saw)
   const deadline = Date.now() + wait
   let record = null
@@ -2772,10 +3074,10 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // half-written becomes the baseline, so the next turn has one to take
     // its share from (what is still to come of this turn goes into it), and
     // this turn reports nothing.
-    if (saw === null && moved(record)) remember(key, record)
+    if (!fresh && saw === null && moved(record)) remember(key, record)
     return null
   }
-  remember(key, record)
+  if (!fresh) remember(key, record)
   const asked = Number(usage?.prompt_tokens) || 0
   const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
@@ -2784,7 +3086,12 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // has not read before, or one whose session names the turn (a caller that
     // names no conversation) - and is reported as it is. One that holds more
     // is the conversation's, and is only the baseline of the turns after it.
-    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
+    // A fresh session's turn of several calls is booked with every call's
+    // prompt together, while its usage has the first one's (turnUsage), so
+    // its cache is taken at that share: clamped alone, it would read as a
+    // prompt that came from the cache whole.
+    if (fresh && record.cacheRead != null && asked > 0 && record.input > asked) return { credits: record.credits, cacheRead: clampCache(Math.round((record.cacheRead * asked) / record.input)) }
+    return fresh || ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
   const cacheRead = record.cacheRead == null ? null : clampCache(share(record.cacheRead, before.cacheRead))
@@ -4738,12 +5045,19 @@ const effortOf = (levels, effort) => {
 // paid plan's own pack (plans: the realm's [product_type, identity] table,
 // identity 0 being Free). A paid plan's pack is never counted free, so an
 // answer that left charge_amount at 0 on one can't make a paid account free.
+//
+// outlasts is the credits left in packs that end after until, at most all
+// that is left. The window's reset is until, and magpie takes everything
+// left as lost at a window's reset unless told what outlasts it, so 2.51
+// credits ending first made it hurry the other 300 too (#2910). A pack
+// naming no end it can read isn't counted, as in the WorkBuddy plugin.
 function credits(v, now = Date.now(), plans = []) {
   let limit = 0
   let used = 0
   let unlimited = false
   let soonest = 0
   let lapsing = 0
+  let dated = 0 // left in every live pack that names its end
   let free = false
   // a pack with credits left that hasn't ended (one naming no end counts)
   let live = false
@@ -4766,10 +5080,12 @@ function credits(v, now = Date.now(), plans = []) {
     // (#718: a TraeCode CN account's sign-in rewards are 31-day packs of
     // 100, one a day)
     const rest = l === -1 ? 0 : Math.max(0, l - Math.max(0, u))
+    dated += rest
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing, free, live }
+  const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
+  return { limit, used, unlimited, until: soonest, lapsing, outlasts, free, live }
 }
 
 // drainedOf is whether a credits page has packs and none with credits left
@@ -6184,21 +6500,39 @@ const makePlugin = (site) => async ({ client }) => {
             // that was about this request (taskRefusedRequest) and not the
             // account, so the chat's 4011 isn't what goes out for it
             let v3Why = null
+            // v3Asked: whether the task was asked at all; an image that
+            // didn't go up leaves it unasked, which says nothing of whether
+            // it answers the account
+            let v3Asked = false
             const askV3 = async () => {
               triedV3 = true
               v3Why = null
               const dev = chatDevice(a, site)
-              const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "" })
-              if (!task) return null
-              const sealed = seal(JSON.stringify(task))
               const rid = randomUUID()
               const url = site.hosts.billing + V3_PATH
               const say = (what) => {
                 if (traeDebug()) console.error(`trae debug: request ${rid} (agent task, ${v3Model}) ${what}`)
               }
+              const flat = flatten(req.messages, { sees })
+              if (!flat) return null
+              // its images go up first, together: one that doesn't leaves
+              // the request to the chat, which takes them in the message
+              const up = AbortSignal.any([ac.signal, AbortSignal.timeout(UPLOAD_WAIT)])
+              let imageIds
+              try {
+                imageIds = await Promise.all(flat.images.map((image) => uploadImage(dev, site, image, { signal: up })))
+              } catch (e) {
+                if (ac.signal.aborted) throw e
+                say(`not asked, an image wasn't uploaded (${e?.message ?? e})`)
+                return null
+              }
+              const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", flat, imageIds })
+              if (!task) return null
+              const sealed = seal(JSON.stringify(task))
+              v3Asked = true
               let ask
               try {
-                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId }) })
+                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId, offered: offeredOf(req) }) })
               } catch (e) {
                 if (ac.signal.aborted) throw e
                 say(`not answered (${e?.message ?? e})`)
@@ -6221,7 +6555,12 @@ const makePlugin = (site) => async ({ client }) => {
                 return null
               }
               say("answered")
-              const out = await openai(req, ask.done ? ask.held : chain(ask.held, ask.it), () => ac.abort(), site)
+              const answer = ask.done ? ask.held : chain(ask.held, ask.it)
+              // Trae books each agent-v3 turn under its own fresh task.session_id
+              // rather than conversation_id (plugins#2904): read its settled charge
+              // and cache_read_token the same way llm_utils_chat does.
+              const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }
@@ -6230,7 +6569,7 @@ const makePlugin = (site) => async ({ client }) => {
               if (out?.ok) return out
               // the task refusing this request (a model it doesn't have)
               // says nothing of the account: it still goes to the task first
-              if (!taskRefusedRequest(v3Why, site)) onV3.delete(who)
+              if (v3Asked && !taskRefusedRequest(v3Why, site)) onV3.delete(who)
             }
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
@@ -6460,6 +6799,23 @@ const makePlugin = (site) => async ({ client }) => {
         { type: "oauth", label: `${site.name} account (browser)`, authorize: () => browserSignIn(site) },
         { type: "oauth", label: `${site.name} enterprise account (browser)`, authorize: () => browserSignIn(site, { enterprise: true }) },
       ],
+      // two sign-ins are one account when they name the same Trae user id
+      // (uid): a file's label and a browser sign-in's name for one account
+      // differ, the id doesn't. A personal account and an enterprise seat, or
+      // two tenants' seats, of one id are left to magpie's own rules
+      // (undefined), as sign-ins that name no id are.
+      same: (a, b) => {
+        const ua = typeof a?.uid === "string" ? a.uid : ""
+        const ub = typeof b?.uid === "string" ? b.uid : ""
+        if (!ua || !ub) return undefined
+        if (ua !== ub) return false
+        return tenantOf(a.access) === tenantOf(b.access) ? true : undefined
+      },
+      // accounts from a file (magpie's "Import accounts from a file…",
+      // `magpie accounts import <provider> <file>`)
+      importFrom: IMPORT_FROM[site.id].en,
+      importFroms: IMPORT_FROM[site.id].froms,
+      import: (texts, opts) => importTraeAccounts(site, texts, opts),
     },
   }
 }
@@ -6475,4 +6831,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, tokensOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, tokensOf, importEntriesIn, importTraeAccounts, IMPORT_FROM, jwtClaims }

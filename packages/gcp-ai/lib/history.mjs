@@ -18,6 +18,7 @@
 //   request_environment_input): see lib/ref-loops.mjs (#2183).
 
 import { breakToolRefLoops } from "./ref-loops.mjs"
+import { prepareThinking } from "./thinking.mjs"
 
 // What the user turn put after the model's last says: the summary the
 // compaction asked for, or to go on.
@@ -99,18 +100,30 @@ function hardenContents(body) {
 // these rules are for.
 export const CONVERSATION_ROUTE = /:(?:generateContent|streamGenerateContent)$/
 
-// hardenRequest is the request to send. `body` is set only when this had to
-// build a new one: that string is already in memory, so a 401 retry can send
-// it again. Otherwise `request` is the one that came in, body untouched.
+// The model a request is for, as its path names it: the segment after the
+// publisher's "models/", without the ":generateContent" the route ends in.
+function modelOf(pathname) {
+  const at = pathname.lastIndexOf("/models/")
+  if (at < 0) return ""
+  const id = pathname.slice(at + "/models/".length).split(":")[0]
+  try { return decodeURIComponent(id) } catch { return id }
+}
+
+// hardenRequest is the request to send: the conversation in the shape
+// Vertex takes, and the thinking configuration the model in the path takes
+// (lib/thinking.mjs). `body` is set only when this had to build a new one:
+// that string is already in memory, so a 401 retry can send it again.
+// Otherwise `request` is the one that came in, body untouched.
 export async function hardenRequest(request) {
   if (request.method !== "POST" || !CONVERSATION_ROUTE.test(new URL(request.url).pathname)) return { request }
   const text = await request.clone().text()
   let parsed
   try { parsed = JSON.parse(text) } catch { return { request } }
   const hardened = harden(parsed)
-  if (!hardened.changed) return { request }
+  const thinking = prepareThinking(hardened.body, modelOf(new URL(request.url).pathname))
+  if (!hardened.changed && !thinking.changed) return { request }
   const headers = new Headers(request.headers)
   headers.delete("content-length")
-  const body = JSON.stringify(hardened.body)
+  const body = JSON.stringify(thinking.body)
   return { request: new Request(request, { body, headers }), body }
 }

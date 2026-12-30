@@ -110,6 +110,8 @@ SOFTWARE.
 
 The page bridge and selected UI styles are vendored from [yetone/magpie](https://github.com/yetone/magpie/tree/d80d75f300274fe13866d4fbf5599c13870b43ac), revision `d80d75f300274fe13866d4fbf5599c13870b43ac`.
 
+The bridge includes wallpaper support from [magpie-community/plugins@8303a05](https://github.com/magpie-community/plugins/commit/8303a05e871b1c7300c5ba676526ee1feae15c4a).
+
 Sources: `internal/gui/pagebridge.js`, `internal/gui/assets/app.css`, and `internal/gui/assets/plugins/library/library.css`.
 
 ```text
@@ -144,6 +146,6 @@ are copied unchanged from the npm `lmfpd-sdk@0.2.0` package, published from
 `1e58ed83c1cde17f88cba89560ad4d083042ae92`. `index.d.ts` is a local re-export
 of the upstream declarations. Its runtime bundle includes `fzstd`; both MIT
 notices are preserved above. The SDK is vendored so repository tests and plugin
-installation require no dependency installation. The reference bank is fetched
-only on explicit download, or on a run with no snapshot or one last checked over a
-day ago, or supplied locally with `bankSource`.
+installation require no dependency installation. Reference data can be checked
+on demand, before a run or in the background with `autoCheckBank`. A local
+`bankSource` keeps reference reads offline.

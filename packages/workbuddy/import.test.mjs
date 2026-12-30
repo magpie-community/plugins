@@ -54,6 +54,25 @@ test("desktop's sign-in file comes in renewed and named by its account", async (
   expect(asked[0].refresh).toBe("r-1")
 })
 
+// plugins#2879 (songzhiqiao520): the file's times in seconds were read as
+// milliseconds, 1970, and both tokens as ended weeks before they do
+test("a sign-in whose times are in seconds comes in, whichever shape the file has", async () => {
+  const s = Math.floor(Date.now() / 1000)
+  const ends = { expiresIn: undefined, refreshExpiresIn: undefined, expiresAt: s + 30 * 86400, refreshExpiresAt: s + 45 * 86400 }
+  const flat = (k) => JSON.stringify({ accessToken: "a-1", refreshToken: "r-1", uid: "u-1", nickname: "Ann", expiresAt: ends.expiresAt * k, refreshExpiresAt: ends.refreshExpiresAt * k })
+  for (const text of [desktop(ends), flat(1), flat(1000)]) {
+    globalThis.fetch = vendor([])
+    const [r] = await _internal.importSignIns(cn, [text])
+    expect(r.error).toBeUndefined()
+    expect(r.type).toBe("success")
+    expect(r.access).toBe("a2-r-1")
+  }
+  // and one that ended, in seconds, is still ended
+  const [old] = await _internal.importSignIns(cn, [desktop({ ...ends, expiresAt: s - 90, refreshExpiresAt: s - 60 })])
+  expect(old.type).toBe("failed")
+  expect(old.error).toContain("ended")
+})
+
 test("a copy of a sign-in with no account named is looked up in the account list", async () => {
   const asked = []
   globalThis.fetch = vendor(asked, [{ uid: "u-9", nickname: "Bob", type: "personal", lastLogin: true }, { uid: "u-9", nickname: "Bob", type: "team", enterpriseId: "e-1" }])

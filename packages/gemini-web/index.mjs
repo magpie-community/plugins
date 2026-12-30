@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, cdpConfig, findBrowser, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
+import { attachments } from "./files.mjs"
 import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, flatten, toolsOn } from "./prompt.mjs"
 import { brokenToolRetryMessage, claimsToolLimit, hasToolCall, heldFrom, parse } from "./tool-calls.mjs"
@@ -34,15 +35,26 @@ async function askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, sig
   if (text.length <= HOLD_LONG && claimsToolLimit(text)) {
     return ask(prompt + "\n\n" + TOOL_LIMIT_CORRECTION, { onUpdate, signal })
   }
-  if (parsed.broken) {
+  // A turn that ran out of its time would only run out of it again.
+  if (parsed.broken && !first.partial) {
     return ask(prompt + "\n\n" + brokenToolRetryMessage(toolChoice, toolList), { onUpdate, signal })
   }
   return first
 }
 
 const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
-// Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
-const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { context: 128000, output: 32768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
+// The web app publishes no token limits. Consumer accounts and visitors keep what always held for them.
+export const WEB_LIMITS = { context: 128_000, output: 32_768 }
+// Measured on a Workspace account (see README): 1,520,000 characters were read in full as 317,960
+// prompt tokens, and a 40,000-word answer reached 43,255 completion tokens in 854 s. These keep
+// headroom: about 80% of the context, and an output that ends well inside the 1200 s deadline.
+export const ENTERPRISE_LIMITS = { context: 262_144, output: 40_000 }
+// Without modalities of its own a model gets those of a similarly named Google API model on models.dev.
+// workspace(id) says the model is served by the Workspace agent, which reads attached images and files.
+const models = (table, workspace = () => false) => Object.fromEntries(Object.entries(table).map(([id, m]) => {
+  const files = workspace(id)
+  return [id, { name: m.name, limit: { ...(files ? ENTERPRISE_LIMITS : WEB_LIMITS) }, tool_call: true, reasoning: false, attachment: files, modalities: { input: files ? ["text", "image", "pdf"] : ["text"], output: ["text"] } }]
+}))
 
 export function cookiesOf(auth) {
   if (!auth?.access || auth.access === ANONYMOUS) return null
@@ -150,6 +162,9 @@ export function createPlugin({
   }
 
   const enterpriseFor = (auth, signal) => ({ account: auth.accountId, profile: auth.refresh, browser: auth.metadata?.browser || defaultBrowser || findBrowser(), signal })
+  // 4 Neon can be served through the consumer page of a browser instead, which takes text only.
+  const neonByPage = (id) => id === "gemini-neon" && Boolean(neonCdpURL)
+  const enterprises = new Set()
   const ENTERPRISE_FALLBACK = { "gemini-auto": MODELS["gemini-auto"] }
 
   const listFor = async (auth) => {
@@ -160,6 +175,7 @@ export function createPlugin({
         let enterpriseAccount = false
         try {
           enterpriseAccount = await s.isEnterprise({ signal: AbortSignal.timeout(20000) })
+          if (enterpriseAccount) enterprises.add(key); else enterprises.delete(key)
           // Workspace accounts carry their model list in the Enterprise page HTML (resolvedModels);
           // the picker menu is the fallback. There is no otAQ7b list to read for them.
           let read
@@ -167,10 +183,10 @@ export function createPlugin({
             const t = await s.tokens({ signal: AbortSignal.timeout(20000) }).catch(() => null)
             read = t?.models ?? await workspace.models(enterpriseFor(auth, AbortSignal.timeout(120_000)))
           } else read = await s.models({ signal: AbortSignal.timeout(20000) })
-          tables.set(key, read); unread.delete(key); return { table: read, read: true }
+          tables.set(key, read); unread.delete(key); return { table: read, read: true, enterprise: enterpriseAccount }
         }
         catch (e) { if (!tables.has(key)) unread.set(key, String(e?.message ?? e)) }
-        return { table: tables.get(key) ?? (enterpriseAccount ? ENTERPRISE_FALLBACK : MODELS), read: tables.has(key) }
+        return { table: tables.get(key) ?? (enterpriseAccount ? ENTERPRISE_FALLBACK : MODELS), read: tables.has(key), enterprise: enterprises.has(key) }
       })().finally(() => listing.delete(key)))
     }
     return listing.get(key)
@@ -189,7 +205,7 @@ export function createPlugin({
     provider: {
       id: ID,
       async models(_given, { auth } = {}) {
-        const { table, read } = await listFor(auth), out = models(table)
+        const { table, read, enterprise } = await listFor(auth), out = models(table, (id) => Boolean(enterprise) && !neonByPage(id))
         if (!read) out[Symbol.for("magpie.fellBack")] = true
         return out
       },
@@ -259,14 +275,17 @@ export function createPlugin({
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
-          const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
+          const page = s.signedIn && neonByPage(model)
+          const attached = enterprise && !page ? attachments() : null
+          const prompt = flatten(body, { fileText: attached?.fileText }), files = attached?.files ?? []
+          const id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
           const tools = toolsOn(body)
-          const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
+          const ask = page
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
             : enterprise
               ? async (text, o) => {
                 s.rotateIfDue?.()
-                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
+                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, files, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
                 try { return await call() }
                 catch (err) {
                   if (!err?.signIn || o.signal?.aborted) throw err

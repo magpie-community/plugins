@@ -34,7 +34,7 @@ export const freshSigninProfile = () => join(profilesRoot(), `signin-${Date.now(
 
 export { browserCandidatePaths as browserCandidates }
 
-const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium / Brave。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome、Microsoft Edge 或 Brave，或设置 MCLAW_CHROME_PATH=/path/to/browser 指向可执行文件。'
+const noBrowserMessage = '找不到可用的 Chrome / Edge / Chromium / Brave / Thorium。MClaw 的浏览器登录需要本机安装 Chromium 内核浏览器，且 magpie 运行在有图形界面的本地会话里（远程 / SSH / 容器 / 无头环境不支持弹窗）。请安装 Google Chrome、Microsoft Edge 或 Brave，或设置 MCLAW_CHROME_PATH=/path/to/browser 指向可执行文件。'
 
 export { isExecutableFile }
 
@@ -57,7 +57,7 @@ export async function requireBrowser({ platform = process.platform, env = proces
       await validateBrowserExecutable(path, platform)
       return path
     } catch (error) {
-      throw Object.assign(new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或设置 MCLAW_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件。`), { code: 'browser_missing' })
+      throw Object.assign(new Error(`你选择的浏览器不存在或不可执行：${path}。请换一个，或设置 MCLAW_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave / Thorium 的可执行文件。`), { code: 'browser_missing' })
     }
   }
   const override = env.MCLAW_CHROME_PATH

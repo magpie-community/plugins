@@ -174,7 +174,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   run as a request runs it (telemetry off, no default customizations). Until
   agy has said, only Gemini is listed. What agy listed and offered, and the
   account's tier, are kept in `models.json` beside the session state file and
-  served as they are after a restart, without asking agy again.
+  served as they are after a restart, without asking agy again. Magpie hosts
+  supporting local relisting recompute model metadata (context limits and
+  input capabilities) from that cache after a plugin update, without
+  starting agy, reading the keyring, renewing or copying a sign-in. A missing
+  or invalid cache, or an ambiguous native account, keeps the host's prior
+  list. An explicit refresh still asks agy.
   Models and thinking levels can be switched mid-conversation without losing
   history.
   `agy models` runs with `--settings '{"modelProvider":""}'`, so a
@@ -316,6 +321,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   suffix, such as a trial or promotional account's "Google AI Pro · Trial", which
   it keeps; any other tier has the name agy acp gives it), so an account that changed plan shows its new one. A tier with
   no name shows no plan.
+- **Plan at sign-in**: Google sign-in and account file imports include
+  `metadata.plan` when the account's tier is known. They use the existing
+  ACP model check and make no extra usage request. If the tier is missing
+  or arrives after sign-in, the field is omitted. A later usage read can
+  report the plan once the tier is available.
 
 ## Assistant prefill
 
@@ -783,6 +793,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   reported by yowynn). Its window may change, so it is matched by its shape,
   "⚠ N-hour … usage limit reached", as a line of its own that nothing
   follows; the model's own words about a usage limit are not.
+  A Google Workspace seat's (Gemini Teams Premium), "⚠ Your usage limit has
+  been reached. Contact your administrator to enable overages.", ends the
+  turn the same way (0.1.281, plugins#2857, reported by eveccc2010tw). It
+  names no reset, so the error has none.
   The "⚠ Our servers are experiencing high traffic right now …" ending
   (Google has no capacity for the model now, and agy's own retries met the
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
@@ -816,8 +830,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   finished. The plugin doesn't hand such an ending over as the reply: it asks
   once more in the same session, where the model still has the whole context.
   Still empty, the turn ends with an error, so magpie asks the next account,
-  and the client sending the request again continues in that session. An
-  empty ending with no thinking either is returned as it is.
+  and the client sending the request again continues in that session. A turn
+  that ends with nothing at all (no text, thinking, tool call, or search or
+  fetch result) is handled the same way. A silent ending after the client was
+  given a tool call, or a search's or fetch's results, is returned as it is.
 - **HTTP 409 saying tool results do not match the history**: usually the client
   rewrote the history or tool IDs mid-conversation. When the plugin can work out
   the correct match it rebuilds the session; when it cannot, it refuses rather

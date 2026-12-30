@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { addressesOf, createAvatars, imageType } from "./avatars.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "../ui");
@@ -26,6 +27,7 @@ const MIME = {
   ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
+  ".woff2": "font/woff2",
 };
 
 const STATIC_FILES = new Set([
@@ -41,7 +43,12 @@ const STATIC_FILES = new Set([
   "cards/deck.css",
   "cards/deck.js",
   "cards/card.js",
+  "cards/fonts/newsreader.woff2",
+  "cards/fonts/newsreader-light.woff2",
 ]);
+
+// How the contributors' list can be ordered (ui/wall.js SORTS)
+const WALL_SORTS = ["count", "time", "name"];
 
 function defaultCacheDir() {
   if (process.env.MAGPIE_CONTRIBUTORS_CACHE) return process.env.MAGPIE_CONTRIBUTORS_CACHE;
@@ -181,21 +188,44 @@ export function createCache({ cacheDir, siteUrl, fetchImpl = fetch, ttlMs = CACH
 export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_SITE_URL, fetchImpl = fetch, uiDir = UI_DIR } = {}) {
   const origin = normalizeSiteUrl(siteUrl);
   const cache = createCache({ cacheDir, siteUrl: origin, fetchImpl });
+  const avatars = createAvatars({ cacheDir, fetchImpl });
   const prefsFile = path.join(cacheDir, "prefs.json");
 
-  function readPrefs() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
-      return { deckSound: !!raw?.deckSound };
-    } catch {
-      return { deckSound: false };
+  // The addresses of the replay's people: only these are ever fetched, so the
+  // server can't be made to ask for anything else.
+  let known = { body: null, list: [], set: new Set() };
+  async function faces() {
+    const { body } = await cache.get("replay", "/contributors/replay.json");
+    if (known.body !== body) {
+      const list = addressesOf(JSON.parse(body.toString("utf8")));
+      known = { body, list, set: new Set(list.map((x) => x.address)) };
     }
+    return known;
+  }
+  let pruned = false;
+
+  // The cards' volume is a share of the slider, above 0: at 0 the sound is off,
+  // and the level it had is what turning it on again brings back.
+  const isVolume = (v) => typeof v === "number" && v > 0 && v <= 1;
+
+  function readPrefs() {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
+    } catch { /* none kept yet */ }
+    return {
+      deckSound: !!raw?.deckSound,
+      deckVolume: isVolume(raw?.deckVolume) ? raw.deckVolume : 0.5,
+      wallSort: WALL_SORTS.includes(raw?.wallSort) ? raw.wallSort : "count",
+    };
   }
 
   function writePrefs(patch) {
     const cur = readPrefs();
     const next = { ...cur };
     if (typeof patch?.deckSound === "boolean") next.deckSound = patch.deckSound;
+    if (isVolume(patch?.deckVolume)) next.deckVolume = patch.deckVolume;
+    if (WALL_SORTS.includes(patch?.wallSort)) next.wallSort = patch.wallSort;
     writeAtomic(prefsFile, JSON.stringify(next));
     return next;
   }
@@ -301,6 +331,50 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
       return;
     }
 
+    if (pathname === "/api/avatars" || pathname === "/api/avatars/hd") {
+      let who;
+      try {
+        who = await faces();
+      } catch (err) {
+        res.writeHead(502, { "content-type": MIME[".json"], "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: err?.message || "failed to fetch contributors data" }));
+        return;
+      }
+      if (pathname === "/api/avatars/hd") {
+        const address = u.searchParams.get("u") || "";
+        const body = who.set.has(address) ? await avatars.get(address, "hd") : null;
+        if (!body) {
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          res.end("not found");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": imageType(body),
+          "content-length": body.length,
+          "cache-control": "private, max-age=86400",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(req.method === "HEAD" ? undefined : body);
+        return;
+      }
+      // a proxy in front (nginx) must not hold it back until it is whole
+      res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+      if (req.method === "HEAD") { res.end(); return; }
+      let gone = false, full = null, go = () => {};
+      const free = () => { full = null; go(); };
+      res.on("drain", free);
+      res.on("close", () => { gone = true; free(); });
+      res.flushHeaders();
+      await avatars.all(who.list, (rec) => {
+        if (gone) return undefined;
+        if (!res.write(rec) && !full) full = new Promise((ok) => { go = ok; });
+        return full;
+      }, () => gone);
+      if (!gone) res.end();
+      if (!pruned) { pruned = true; avatars.prune(who.list).catch(() => {}); }
+      return;
+    }
+
     if (pathname.startsWith("/contributors/c/") && pathname.endsWith(".json")) {
       const rawId = pathname.slice("/contributors/c/".length, -".json".length);
       let id = "";
@@ -357,7 +431,7 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
   };
 }
 
-export async function startServer({ cacheDir = defaultCacheDir(), options = {}, fetchImpl = fetch, uiDir = UI_DIR } = {}) {
+export async function startServer({ cacheDir = defaultCacheDir(), options = {}, fetchImpl = fetch, uiDir = UI_DIR, retryMs = 1000 } = {}) {
   const port = Number.isFinite(Number(options.port)) && Number(options.port) >= 0 ? Number(options.port) : DEFAULT_PORT;
   const siteUrl = normalizeSiteUrl(options.siteUrl || DEFAULT_SITE_URL);
   const server = http.createServer(createHandler({ cacheDir, siteUrl, fetchImpl, uiDir }));
@@ -386,10 +460,15 @@ export async function startServer({ cacheDir = defaultCacheDir(), options = {}, 
       rejectReady(err);
       throw err;
     }
-    // Port held briefly by a restarting plugin host: retry every second.
+    // The port is held by the plugin host this one replaces. That host leaves
+    // once its last request is done, which can take minutes, and this function
+    // is asked only once: keep trying every second until the port is free.
+    // Giving up after 30 of them left the wall unanswered until the next
+    // restart (chen on Discord).
     const retry = async () => {
-      for (let i = 0; i < 30 && !closed; i++) {
-        await new Promise((r) => setTimeout(r, 1000));
+      for (let i = 0; !closed; i++) {
+        if (i === 30) console.warn(`[page-contributors] port ${port} is still taken, waiting for it`);
+        await new Promise((r) => setTimeout(r, retryMs));
         if (closed) break;
         try {
           await tryListen();
@@ -401,7 +480,7 @@ export async function startServer({ cacheDir = defaultCacheDir(), options = {}, 
           if (e?.code !== "EADDRINUSE") { rejectReady(e); return; }
         }
       }
-      if (!listening && !closed) rejectReady(err);
+      if (!listening) resolveReady(0); // closed before the port was free
     };
     retry();
   }

@@ -6,11 +6,11 @@
 
 ## 用法
 
-1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`），需要 1.5.19 或更新；更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。
+1. [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`）需要 1.5.19 或更新。机器上没有时（比如 Magpie 的 Docker 容器里），登录时会替你装一份：从 Google 官方安装脚本用的同一个地址下载、校验 sha512，放在数据目录里（`$XDG_DATA_HOME/magpie-agy-cli/agy`，没设时是 `~/.local/share/magpie-agy-cli/agy`；Windows 是 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`），容器重启后还在。你自己装的 agy 优先。更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。
 2. 在 magpie 的插件页安装本插件，然后在 Providers 里添加 **Antigravity (agy TUI)**，选「使用 Google 登录」：magpie 打开 agy 的登录链接，把页面上显示的代码粘贴回来即可。
 3. 模型列表来自 `agy models`：登录时问一次，存在账号目录里，之后只在你刷新列表时再问；同时会向 `agy acp` 询问该账号的套餐等级（`Google AI Pro`、`Google AI Ultra` 等），一并存进账号目录并写入账号元数据与额度结果（0.1.83 起；此前登录的老账号在首次手动刷新额度或重新获取模型时自动补齐）。插件声明 `provider.localModels: true`（0.1.88 起）：支持离线重算的 magpie 在插件更新后以 `ctx.local: true` 调用 `models` 时，仅读取本地 `magpie-models.json` 重新映射模型能力与窗口，不启动 `agy`、不请求 Google；无本地缓存时返回 `magpie.fellBack`。
 4. `agy models` 里按思考档位分成几个的模型（`claude-opus-5-5-low`、`-medium`、`-high`）只列一次，即 `claude-opus-5-5`，档位作为它的 variants。请求按 agent 要的档位（reasoning effort 或 thinking level；模型没有这一档时取最接近的，一样近取高的）运行 agy；没说档位时用 `high`，这是 Antigravity 自己默认的档位（没有 `high` 的模型用最高档）。以前选过、或在 agent、路由组里写的带档位 id 依然可用，跑的还是那一档。只有一个档位的模型和 Orchestrator 照 agy 列出的样子列。下次登录或刷新列表时才会合并。
-   账号自己的列表里没有的模型，在启动 agy 之前就拒绝（400，"model X is not available to this agy account"），magpie 只在这个账号上停用这个模型，换别的账号来答。agy 说它改用了别的模型（agy 1.6.1 会显示并记下 "model X is not recognized … Using \"Y\" instead."，然后由 Y 来答）的那一轮也同样失败，不再由别的模型答出 200（0.1.100；以前在这种账号上测试模型会是绿的，答的却是 Gemini）。还没有保存列表时照旧交给 agy。
+   账号自己的列表里没有的模型，在启动 agy 之前就拒绝（400，"model X is not available to this agy account"），magpie 只在这个账号上停用这个模型，换别的账号来答。agy 说它改用了别的模型（agy 1.6.1 会显示并记下 "model X is not recognized … Using \"Y\" instead."，然后由 Y 来答）的那一轮也同样失败，不再由别的模型答出 200（0.1.100；以前在这种账号上测试模型会是绿的，答的却是 Gemini）。还没有保存列表时照旧交给 agy。agy 启动时没拿到这个账号的模型（取模型的请求出错，比如 EOF），于是解析不出模型标志（"Failed to resolve model flag X"）：这是 agy 自己的问题。agy 往往几秒后就会定到要的模型，所以这一轮先等最多 5 秒，等到了就照常运行；等不到才以可重试的错误（503）结束，不算“这个账号不能跑这个模型”，magpie 也就不会为这个模型把这个账号停用一天（0.1.111，plugins#2926；以前这样的 400 会让账号在别的账号的额度用完时也不再被问）。
 5. 额度：在 magpie 里刷新这个账号的额度卡片或行时，插件用 agy 自己的 `agy usage --output-format json`（agy 1.5.22 起有）用账号的登录读出额度，读取时用一个单独的、不含该账号任何会话的目录（读不到或登录快要续期时改回 agy 自己的目录；0.1.48，plugins#2252），和 agy-cli 插件读法相同：每个池子（Gemini、Claude & GPT）的 5 小时和 7 天窗口，以及各模型对应的池子。agy 列出、但没有哪个池子点名的模型（Gemini 4 Neon：agy 的「Gemini Models」只写了 Gemini 4 Hydrogen 和 Gemini 3.8 Flash）算进列出同一家模型的那个池子，路由按这个池子的剩余额度给它排账号，不再当作未知（0.1.95）。读取成功时，magpie 之前给这个账号打的「已退出登录」标记会去掉（比如续期时遇到网络错误之后），和 agy-cli 一样（0.1.96；之前额度读得出来，账号在 magpie 里却一直显示已退出登录）。magpie 不会自己去读。读取超过 magpie 等待的时间（20 秒）时会继续读完，下次刷新就能看到，不会再启动一个 agy（0.1.60；之前会被一起停掉，多个账号时较慢那个的额度常常显示不出来）。更旧的 agy 会提示更新（`agy update`），不会改用打印模式。
 
 每个账号都有自己的 home（`~/.local/state/agy-tui/accounts/<id>`；0.1.69 之前是 `magpie-agy-tui`，第一次用到时会搬过来），agy 的登录信息以文件形式存在那里：agy 带着 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 和 `SSH_CONNECTION` 运行，不用系统钥匙串，所以你自己的 agy 和 Antigravity 应用的登录不会被改动。账号名取自 agy 自己写进该令牌文件的 Google 邮箱（`id_token_email`，缺失时读 `id_token` 中的 `email`；纯本地读取，不请求 Google），0.1.72 之前登录的老账号在首次使用时会自动补写邮箱。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。mise、asdf、volta、rustup/cargo、pyenv、rbenv、nodenv 这些工具管理器的目录仍指向你真正的 home（或你设的 `XDG_*_HOME`），所以用 mise 等装的 agy 和它运行的这类工具照常找得到（0.1.43 起；之前会报 `mise ERROR agy is not a valid shim`，#2164）；你自己设过的 `MISE_DATA_DIR` 等变量原样保留。
@@ -62,6 +62,8 @@ agy 一步里的多个调用是一个一个执行的，所以客户端拿到一�
 - `AGY_TUI_TURN_TIMEOUT_MS`：每次模型生成的时间上限，默认 15 分钟。
 - `AGY_TUI_IDLE_TIMEOUT_MS`：某一步长时间没有任何模型进展（无文本、无思考输出、无 transcript 增长或工具调用）时的超时上限，默认 4 分钟（超时返回 504）。
 - `AGY_TUI_STREAM_IDLE_TIMEOUT_MS`：当前步骤已开始流式输出文本或思考后，流中途停滞的超时上限，默认 4 分钟（超时返回 504）；活跃重绘可延长等待，但上游重试倒计时（如 `Model unavailable ... retrying in ...`）不计为模型进展（0.1.86 起）。
+- `AGY_TUI_RETRY_TIMEOUT_MS`：首包输出前，agy 持续处于上游重试倒计时（`retrying in ...`）且日志里没有可即时判定的 429（如 503 容量不足）时的兜底等待上限，默认 20 秒（0.1.109 起，设为 `0` 关闭）；若重试恢复为正常静默思考会自动清零，已开始流式输出后不触发，超时按当步增量日志归类为 429（无重置时间的裸 429 不带 quota 字样，仅短冷却）或 503。
+- `AGY_TUI_POISON_ACCOUNTS` / `AGY_TUI_POISON_TTL_MS`：同一会话在多个不同账号上连续触发无重置时间的裸 429（`RESOURCE_EXHAUSTED`）时的跨账号熔断阈值与冷却时长，默认关闭（设为 `>=2` 的账号数才开启；裸 429 也可能只是单个账号自己的限速，账号多、请求密时可能误拦正常对话）、冷却 `5` 分钟（0.1.109 起）；开启后仅在同模型存在正面健康证据（首次裸 429 之后有新发起的同模型请求成功）时才返回 `400 prompt_turned_away`，避免误伤全局故障或单人低流量场景。
 - `AGY_TUI_PARK_TIMEOUT_MS`：等待工具调用结果的时间上限，默认 1 小时。
 - `AGY_TUI_FINAL_GRACE_MS`：一轮停下时的调用全是 `StructuredOutput` 时的等待时间，默认 30 秒（0.1.91 起；plugins#2690）。Claude Code 的子 agent 调用 `StructuredOutput` 且通过 schema 校验后就直接结束，不会回传结果，以前这样的一轮会让闲置的 agy 白占一整个小时；没通过校验时结果会马上回来，仍在同一个 agy 里继续。不会超过 `AGY_TUI_PARK_TIMEOUT_MS`。
 - `AGY_TUI_PAUSE_AFTER_MS`：等待工具结果的一轮，agy 运行多久后被暂停，默认 5 秒；设为 `0` 则从不暂停（0.1.101 起）。agy 等结果时一直在重画转圈动画，约占 2% 的 CPU 核心，magpie 的终端读它又占约 0.6%；暂停后（macOS 和 Linux，magpie v0.1.6947 起）两者都不再占 CPU，结果、新消息或停止送到之前 agy 会先恢复运行。
@@ -69,7 +71,7 @@ agy 一步里的多个调用是一个一个执行的，所以客户端拿到一�
 - `AGY_TUI_TRACE_RESUME=1`：记录请求 ID、续接结果，以及 agy 会话 ID 或回放原因。
 - `AGY_TUI_REQUIRE_CALLER=1`：共享服务要求 Magpie 网关提供已认证的调用者 ID。每个用户使用独立的网关密钥，每个会话使用独立且稳定的 `X-Magpie-Session`。已认证请求未提供会话标识时，使用网关根据开场消息生成的对话 ID。网关版本须支持从认证身份生成 `X-Magpie-Caller-ID`；目前还没有 Magpie 版本发送这个请求头，开启后每个请求都会被拒绝。
 - `AGY_TUI_ATTACH_TIMEOUT_MS`：agy 附加一批（最多 20 个）图片和视频的最长等待时间，默认 15 秒。
-- `AGY_TUI_EXPERIMENTS_MS`：输入消息前等待 agy 加载实验配置的最长时间，默认 10 秒。agy 在发送第一条消息时，根据这些配置决定是否加载工作区的 AGENTS.md 规则、MCP 工具和 hook。agy 日志说拉取失败时不再等待。
+- `AGY_TUI_EXPERIMENTS_MS`：输入消息前等待 agy 加载实验配置的最长时间，带工具或内联 PDF 附件的请求默认 20 秒，普通请求默认 10 秒。agy 在发送第一条消息时，根据这些配置决定是否加载工作区的 AGENTS.md 规则、MCP 工具和 hook。带工具或内联 PDF 附件的请求会一直等到实验配置就绪（包括拉取失败后的重试恢复），超时仍未就绪则以 503 失败（供网关重试或切号），不再静默丢工具继续（0.1.105 起）；普通无工具请求在日志说拉取失败或超时后照旧继续。
 - `AGY_TUI_SPARES=0`：不为下一个请求预先启动 agy。
 - `AGY_TUI_CARRY=0`：每个请求都开新的 agy 会话、整段粘贴对话，不保留会话。
 - `AGY_TUI_STRIP_REPLY_TAGS`：客户端在把模型的回答发回之前会从结尾去掉的标签名，逗号分隔（比如 `alma_notification`）。回答结尾这些标签的闭合块被去掉后，仍然接着原来的会话。默认没有。重启之后也一样，只要设置的标签名和保留那一轮时相同（0.1.50 起）。

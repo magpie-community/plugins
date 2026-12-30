@@ -10,7 +10,7 @@ import { realpathSync } from "node:fs"
 
 let mod
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   mod = await import("./index.mjs")
 })
 const real = globalThis.fetch
@@ -250,4 +250,27 @@ test("the package's callbackPort option is the first port tried; host options ne
   const done = a.callback()
   await paste([String(free)], `${redirect}?error=access_denied&state=${new URL(a.url).searchParams.get("state")}`)
   expect((await done).type).toBe("failed")
+})
+
+test("API key sign-in validates the key against /v1/models before saving", async () => {
+  const okPlugin = await mod.createPlugin({ client: {} }, {
+    request: async (url, init) => {
+      expect(String(url)).toBe("https://cloud.stencil.so/v1/models")
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer sk-omp-synthetic")
+      return json({ data: [{ id: "deepseek/deepseek-v4.1-flash" }] })
+    },
+  })
+  const apiMethod = okPlugin.auth.methods[1]
+  expect(apiMethod.type).toBe("api")
+  expect(apiMethod.prompts[0].validate("")).toBe("API key is required")
+  expect(apiMethod.prompts[0].validate("sk-omp-x")).toBeUndefined()
+  expect(await apiMethod.authorize({ apiKey: "  sk-omp-synthetic  " })).toEqual({ type: "success", key: "sk-omp-synthetic" })
+
+  const badPlugin = await mod.createPlugin({ client: {} }, { request: async () => json({ error: "unauthenticated" }, 401) })
+  const failed = await badPlugin.auth.methods[1].authorize({ apiKey: "sk-omp-bad" })
+  expect(failed.type).toBe("failed")
+  expect(failed.error).toContain("401")
+
+  const emptyPlugin = await mod.createPlugin({ client: {} }, { request: async () => json({ data: [] }) })
+  expect((await emptyPlugin.auth.methods[1].authorize({ apiKey: "sk-omp-empty" })).type).toBe("failed")
 })

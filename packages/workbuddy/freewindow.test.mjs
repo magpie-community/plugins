@@ -15,7 +15,7 @@ let routingReads
 let routingParsed
 beforeAll(async () => {
   // as usage.test.mjs: run with HOME=$(mktemp -d) bun test
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ _internal } = await import("./index.mjs"))
   ;({ routingReads, routingParsed } = _internal)
 })
@@ -74,15 +74,27 @@ test("a window counts in + cache_read + out", async () => {
   const rows = [row("2026-10-20T19:53:48+08:00", { in: 1_000_000, cache: 4_000_000, out: 100_000 }), row("2026-10-20T20:00:00+08:00", { in: 500_000, cache: 2_000_000 })]
   const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-10-20T21:00:00+08:00"))
   expect(w.amount).toBe(7_600_000)
-  expect(w.used).toBeCloseTo(7.6, 6)
+  expect(w.used).toBeCloseTo(15.2, 6)
   expect(w.resetsAt).toBe(iso("2026-10-21T19:53:48+08:00"))
   expect(w.span).toBe(86400)
-  expect(w.limit).toBe(1e8)
+  expect(w.limit).toBe(5e7)
   // no unit: the name says tokens (as the China card's), and the cap is
   // an estimate (plugins#1567)
   expect(w.unit).toBe("")
-  expect(w.display).toBe("7.6M / ~100M")
+  expect(w.display).toBe("7.6M / ~50M")
   expect(w.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
+})
+
+// what four Free accounts had spent at the first refusal of 26 windows, from
+// 2026-12-15 to 12-23 (feixueck, plugins#2877): the smallest, the first and
+// the largest. The card said about 50% there while the cap was still 1e8.
+test("WorkBuddy AI's estimate is nearly full where accounts are refused", async () => {
+  for (const n of [48_704_640, 49_311_179, 50_457_810]) {
+    const w = _internal.freeWindowOf([row("2026-12-22T14:20:08+08:00", { in: 1_000_000, cache: n - 1_000_000 })], "me@example.com", at("2026-12-22T16:53:54+08:00"))
+    expect(w.amount).toBe(n)
+    expect(w.used).toBeGreaterThan(97)
+    expect(w.used).toBeLessThanOrEqual(100)
+  }
 })
 
 // reading in + out alone is 20x too small and never reaches a cap, so a
@@ -232,7 +244,7 @@ test("the two builds' rows stay apart over one account", async () => {
   ]
   const ai = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"))
   expect(ai.amount).toBe(40_000_000)
-  expect(ai.limit).toBe(1e8)
+  expect(ai.limit).toBe(5e7)
   const cn = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), cnCounted())
   expect(cn.amount).toBe(98_000_000)
   expect(cn.limit).toBe(2e8)
@@ -1172,9 +1184,9 @@ test("a window the vendor hasn't refused is set aside on WorkBuddy AI, and no ca
     _internal.CN_WINDOWS[0],
   )
   expect(cn).toBeNull()
-  const ai = _internal.freeWindowOf([row("2026-11-02T11:08:53+08:00", { in: 87_701_367 })], "me@example.com", now)
-  expect(ai.amount).toBe(87_701_367)
-  expect(ai.display).toBe("87.7M / ~100M")
+  const ai = _internal.freeWindowOf([row("2026-11-02T11:08:53+08:00", { in: 47_701_367 })], "me@example.com", now)
+  expect(ai.amount).toBe(47_701_367)
+  expect(ai.display).toBe("47.7M / ~50M")
   expect(ai.aside).toBe(true)
   expect(ai.refused).toBeUndefined()
   // a sum over the cap is still only the sum

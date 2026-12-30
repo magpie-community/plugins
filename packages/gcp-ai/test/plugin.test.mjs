@@ -150,6 +150,44 @@ test("a credit whose end date has passed is not spendable whatever its status sa
   assert.equal(result.remaining, 0)
 })
 
+// Google's own words: the $300 can't pay for Gemini platform (Vertex AI) for a
+// trial signed up for, or an account upgraded, on or after November 16, 2026.
+test("a free trial credit from November 16, 2026 on isn't money for Gemini, and the row says so (#2916)", () => {
+  const later = Date.parse("2026-12-24T00:00:00Z")
+  const trial = (id, start, remaining = "$300.00", scope = "Certain usage; see the terms for free trial.") =>
+    ["Welcome credit", "Available", "100%", remaining, "$300.00", "One-time", id, scope, start, "February 20, 2027"]
+  const developer = row("developer", "$100.00", "$100.00", "Available", "December 1, 2026", "December 1, 2027")
+  const read = (...rows) => parseCreditTables([{ headers, rows }], { now: later })
+
+  const both = read(trial("FreeTrial:0123", "November 22, 2026"), developer)
+  assert.equal(both.remaining, 100)
+  assert.equal(both.original, 100)
+  assert.equal(both.used, 0)
+  assert.equal(both.runsOutAt, "2027-12-01T00:00:00.000Z")
+  assert.equal(both.runsOut, 100)
+  assert.equal(both.trialUnusable, 300)
+  assert.deepEqual(both.credits.map((credit) => [credit.id, credit.eligible, credit.remaining]), [["FreeTrial:0123", false, 300], ["developer", true, 100]])
+  assert.equal(usageOf(both).windows[0].display, "$100.00 remaining / $100.00 USD, $300.00 free trial credit can't pay for Gemini")
+
+  // An upgraded account's row, the day itself, and a row told by its scope.
+  for (const only of [trial("FreeTrialUpgrade:0123", "December 2, 2026"), trial("FreeTrial:0123", "November 16, 2026"), trial("other", "November 22, 2026")]) {
+    const result = read(only)
+    assert.equal(result.remaining, 0)
+    assert.equal(result.usedPercent, 100)
+    assert.equal(result.runsOutAt, undefined)
+    assert.equal(result.trialUnusable, 300)
+  }
+  // A trial from before that day pays as it did, and so does another credit.
+  for (const pays of [trial("FreeTrial:0123", "November 15, 2026"), trial("promo", "November 22, 2026", "$300.00", "All Google Cloud services")]) {
+    const result = read(pays)
+    assert.equal(result.remaining, 300)
+    assert.equal(result.trialUnusable, undefined)
+    assert.equal(usageOf(result).windows[0].display, "$300.00 remaining / $300.00 USD")
+  }
+  // One that is spent or over has nothing to leave out.
+  assert.equal(read(trial("FreeTrial:0123", "November 22, 2026", "$0.00"), developer).trialUnusable, undefined)
+})
+
 test("the Windows command line quotes the program and every argument", () => {
   const program = "C:\\Program Files\\Google\\Cloud SDK\\google-cloud-sdk\\bin\\gcloud.cmd"
   assert.deepEqual(windowsCommand(program, ["auth", "application-default", "login"]), ["/d", "/s", "/c", `""${program}" "auth" "application-default" "login""`])

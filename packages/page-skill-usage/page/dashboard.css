@@ -103,6 +103,7 @@ button:hover:not(:disabled) { background: var(--card-2); }
 .agent-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--agent-color, var(--accent)); }
 .agent-dot[data-agent="codex"] { --agent-color: #5e65d1; }
 .agent-dot[data-agent="claude"] { --agent-color: #cf8363; }
+.agent-dot[data-agent="pi"] { --agent-color: #4c9a83; }
 .agent-dot[data-agent="opencode"] { --agent-color: #858997; }
 .agent-dot[data-agent="agy"], .agent-dot[data-agent="antigravity"] { --agent-color: #458ecb; }
 .legend { gap: 12px; color: var(--muted); font-size: 11px; }

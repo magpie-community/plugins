@@ -105,7 +105,7 @@ test("handleChatCompletions joins native UseMcpTool params streamed in fragments
           ["FUNCTION_CALL_PARAMS_APPEND", { server_name: "" }],
           ["FUNCTION_CALL_PARAMS_APPEND", { tool_name: "get" }],
           ["FUNCTION_CALL_PARAMS_APPEND", { tool_name: "_weather" }],
-          ["FUNCTION_CALL_END", {}],
+          ["FUNCTION_CALL_END", { arguments: "" }],
         ].map(([type, input]) => ({ content: { type, detail: toolUse(input) } })),
       )
     }
@@ -275,6 +275,66 @@ test("handleChatCompletions uploads inline images and bridges MCP native calls",
   assert.equal(json.choices[0].finish_reason, "tool_calls")
   assert.equal(json.choices[0].message.tool_calls[0].function.name, "read_file")
   assert.deepEqual(JSON.parse(json.choices[0].message.tool_calls[0].function.arguments), { path: "README.md" })
+})
+
+test("handleChatCompletions answers native Skill with the MCP tool list", async () => {
+  const execBodies = []
+  const fakeFetch = async (url, init) => {
+    const u = String(url)
+    if (u.endsWith("/v2/conversation")) {
+      return Response.json({ code: 200, data: { id: "c1" } })
+    }
+    if (u.endsWith("/v2/task")) {
+      return Response.json({ code: 200, data: { taskId: "t1" } })
+    }
+    if (u.endsWith("/v2/execute")) {
+      execBodies.push(JSON.parse(init.body))
+      if (execBodies.length === 1) {
+        return sseStream([
+          {
+            content: {
+              type: "FUNCTION_CALL_END",
+              detail: {
+                toolUse: [
+                  {
+                    id: "skill-1",
+                    name: "Skill",
+                    params: { name: "client_tools" },
+                  },
+                ],
+              },
+            },
+          },
+        ])
+      }
+      return sseStream([
+        { content: { type: "ANSWER", detail: { delta: "done" } } },
+      ])
+    }
+    throw new Error(`Unexpected url: ${u}`)
+  }
+
+  const res = await handleChatCompletions({
+    body: {
+      model: "glm-5.3",
+      messages: [{ role: "user", content: "find tools" }],
+      tools: [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }],
+    },
+    license: "lic-1234",
+    options: { toolMode: "mcp" },
+    fetchImpl: fakeFetch,
+  })
+
+  assert.equal(res.status, 200)
+  const json = await res.json()
+  assert.equal(execBodies.length, 2)
+  const results = execBodies[1].toolUseResults
+  assert.equal(results.length, 1)
+  assert.equal(results[0].id, "skill-1")
+  assert.equal(results[0].success, true)
+  assert.match(results[0].message, /<server name="client_tools">/)
+  assert.match(results[0].message, /<server_tool name="get_weather">/)
+  assert.equal(json.choices[0].message.content, "done")
 })
 
 test("handleChatCompletions returns HTTP 503 on zulu.service.model.unavailable even when stream=true", async () => {

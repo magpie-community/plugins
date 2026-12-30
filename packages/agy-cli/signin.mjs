@@ -534,10 +534,11 @@ export async function storedSignIn({ read = readStoredSignIn, fresh = false } = 
 
 // storedSignInNow is the last read without waiting for one (null before
 // the first), starting a new read when it is old: a request isn't held up
-// by a keyring read (on Windows, PowerShell).
-export function storedSignInNow({ read = readStoredSignIn } = {}) {
+// by a keyring read (on Windows, PowerShell). A local model relist reads
+// only what is already known, without starting even that background read.
+export function storedSignInNow({ read = readStoredSignIn, local = false } = {}) {
   const r = readsOf(currentHome())
-  if (!r.cached || Date.now() - r.cached.at >= CACHE_MS) storedSignIn({ read }).catch(() => {})
+  if (!local && (!r.cached || Date.now() - r.cached.at >= CACHE_MS)) storedSignIn({ read }).catch(() => {})
   return r.cached?.value ?? null
 }
 

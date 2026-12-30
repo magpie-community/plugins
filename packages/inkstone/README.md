@@ -27,12 +27,12 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（每个平台都轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行；Windows 还读窗口标题，窗口先到过登录/认证页、又回到控制台才算登录完成）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave、Thorium，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（每个平台都轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行；Windows 还读窗口标题，窗口先到过登录/认证页、又回到控制台才算登录完成）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
 | **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
 
-> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium 或 Brave（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
+> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium、Brave 或 Thorium（标准安装位置：Windows 上是 Edge、Chrome、Brave、Thorium；macOS / Linux 上是 Edge、Chrome、Chromium、Brave、Thorium；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
 
@@ -155,7 +155,8 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 控制台首页加载时会 `POST /users/free-grant` 领当月免费墨点（幂等，没有按钮）。
 本插件**不再自动调用这个接口**；改由 magpie 的 `auth.checkin` 钩子承接：
 只有你在 magpie 里为该供应商的「签到」开启时，magpie 才会每天执行一次（幂等，
-已领取返回 `done`）。未绑定手机号返回 `ineligible`，卡片不会因此报错。
+已领取返回 `done`）。未绑定手机号，或平台没有给这个账号发放（`has_received` 为
+`false`，原因取自 `grant_check.reason`）时返回 `ineligible`，第二天再问，卡片不会因此报错。
 
 ## 安装
 
@@ -214,7 +215,7 @@ Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 
 Four sign-in methods produce the same `intern-inkstone` account: a **browser
 sign-in that asks which installed browser to open when two or more of Edge,
-Chrome, Chromium and Brave are present** (one click opens the plugin's own browser profile; the plugin
+Chrome, Chromium, Brave and Thorium are present** (one click opens the plugin's own browser profile; the plugin
 watches for the console session — the profile's cookie store, where the browser
 flushes cookies on a timer, so the window closes within about half a minute, and on
 Windows also the window title, back on the console after the sign-in page — and
@@ -291,7 +292,9 @@ holds a price, so before the page is first read a model has neither.
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a
-bound phone number reports `ineligible`.
+bound phone number, or one the platform grants nothing (`has_received: false`,
+with `grant_check.reason` as why), reports `ineligible` and is asked again the
+next day.
 
 ## License
 

@@ -5,7 +5,7 @@
 // request into the input, and reads the reply as Doubao renders it. The
 // client's tools are asked for as <tool_call> text blocks and given back
 // as OpenAI tool_calls. See README.md for what that costs.
-import { Doubao, DoubaoError, EFFORTS, MODELS, choose, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
+import { Doubao, DoubaoError, MODELS, choose, effortOf, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
 import { completion, errorOf, sse } from "./openai.mjs"
 import { brokenToolRetryMessage, flatten, heldFrom, parse, toolsOn } from "./prompt.mjs"
 
@@ -57,12 +57,13 @@ const spent = (e) => {
 }
 
 // variantsOf offers a model's 推理强度 levels as reasoning efforts
-// (低 low, 中 medium, 高 high, 极高 xhigh, 最高 max).
+// (低 low, 中 medium, 高 high, 极高 xhigh, 最高 max). A build of Doubao that
+// renamed them (较快, 均衡, 深度) offers the same levels (#2618).
 function variantsOf(m) {
   const out = {}
   for (const name of m?.efforts ?? []) {
-    const e = EFFORTS.find(([n]) => n === name)
-    if (e) out[e[1]] = { reasoningEffort: e[1] }
+    const e = effortOf(name)
+    if (e) out[e] = { reasoningEffort: e }
   }
   return Object.keys(out).length ? out : null
 }

@@ -480,3 +480,29 @@ test("credits given for nothing mark the window free, a paid plan's never", asyn
   const again = await (await TraeCNAuthPlugin({ client: {} })).auth.usage(async () => signedIn())
   expect(again.windows[0].free).toBeUndefined()
 })
+
+// plugins#2910 (Zey0829): 302.51 credits left, 2.51 of them in the pack that
+// ends first. The window's reset is that pack's end, and magpie took all
+// 302.51 as lost there until told what outlasts it.
+test("the credits window says how many credits are in packs that end after its reset", async () => {
+  const pack = (limit, used, end) => ({ entitlement_base_info: { quota: { credits_limit: limit }, ...(end ? { end_time: end } : {}) }, usage: { credits_amount: used } })
+  const read = async (...packs) => {
+    f?.close()
+    f = fakeTrae()
+    f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: packs }))
+    const hooks = await TraeCNAuthPlugin({ client: {} })
+    return (await hooks.auth.usage(async () => signedIn())).windows[0]
+  }
+  const first = 4102444800
+  const w = await read(pack(2700, 2697.49, first), pack(100, 0, first + 86400), pack(200, 0, first + 2 * 86400))
+  expect(w.resetsAt).toBe(new Date(first * 1000).toISOString())
+  expect(w.runsOut).toBe(2.51)
+  expect(w.outlasts).toBe(300)
+  // the order the packs come in changes nothing
+  expect((await read(pack(200, 0, first + 2 * 86400), pack(2700, 2697.49, first), pack(100, 0, first + 86400))).outlasts).toBe(300)
+  // packs ending together, one that ended, one spent and one naming no end
+  // add nothing
+  const none = await read(pack(100, 40, first), pack(100, 0, first), pack(500, 0, 1700000000), pack(50, 50, first + 86400), pack(80, 0))
+  expect(none.runsOut).toBe(160)
+  expect(none.outlasts).toBeUndefined()
+})
