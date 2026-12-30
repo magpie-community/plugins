@@ -144,6 +144,12 @@ const rules: Rule[] = [
   [/^Could not save task history: ([\s\S]*)$/, '无法保存检测历史：$1', '無法儲存檢測歷史：$1'],
   [/^A detection batch is already running\.$/, '已有一批检测正在运行。', '已有一批檢測正在執行。'],
   [
+    /^History changed or a batch is running\. Refresh and try again\.$/,
+    '历史已变更，或有一批检测正在运行。请刷新后再试。',
+    '歷史已變更，或有一批檢測正在執行。請重新整理後再試。',
+  ],
+  [/^Expected a list of batch IDs\.$/, '需要一份批次 ID 列表。', '需要一份批次 ID 清單。'],
+  [
     /^Cancel the running batch before deleting it\.$/,
     '这批检测还在运行，先取消再删除。',
     '這批檢測還在執行，先取消再刪除。',
