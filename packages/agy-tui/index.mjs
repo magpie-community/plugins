@@ -5852,10 +5852,109 @@ export const changedInstructions = (changes) =>
 const CLEARED_SHARE = 0.25
 const CLEARED_NOTE = /^\[\p{L}[^\n[\]]{0,200}\]$/u
 const rowSize = (row) => JSON.stringify(row).length
+// Hermes Agent takes the images out of older tool results once a chat has many
+// (agent/compaction/media.py _strip_images_from_tool_msg). An image in a list
+// becomes HERMES_IMAGE_REMOVED. A result of its own multimodal kind
+// (vision_analyze) becomes one string whole, its texts gone with the image:
+// HERMES_FLATTENED and up to 200 characters of the tool's summary (plugins#3108, #3114).
+const HERMES_IMAGE_REMOVED = "[screenshot removed to save context]"
+const HERMES_FLATTENED = "[screenshot removed] "
+const HERMES_SUMMARY_MAX = 200
+const GATEWAY_IMAGE_NOTE = /(?:^|\n+)\[The tool returned (?:an image; it follows|(\d+) images; they follow) in the next message\.\]$/
+const RESULT_IMAGE_HEADER = /^\[From the result of (?:[^\n\[\]]*? \(tool call ([^\s()\[\]]+)\)|tool call ([^\s()\[\]]+)):\]$/
+
+const isImagePart = (p) => p != null && typeof p === "object" && ("image_url" in p || "input_image" in p || "image" in p)
+
+function isHermesFlattened(text) {
+  return typeof text === "string" && text.startsWith(HERMES_FLATTENED) &&
+    [...text.slice(HERMES_FLATTENED.length)].length <= HERMES_SUMMARY_MAX
+}
+
+// the images of a user message that holds nothing else, each tool's after
+// the gateway's heading: [{ id, parts, count }] in order, id null for ones
+// under no heading, or null
+function resultImages(row) {
+  if (row?.[0] !== "user" || row[2]?.length || row[3] || !Array.isArray(row[1])) return null
+  const groups = []
+  for (const part of row[1]) {
+    const m = typeof part === "string" ? part.match(RESULT_IMAGE_HEADER) : null
+    if (m) {
+      groups.push({ id: m[1] ?? m[2], parts: [part], count: 0 })
+      continue
+    }
+    if (!isImagePart(part)) return null
+    if (!groups.length) groups.push({ id: null, parts: [], count: 0 })
+    groups.at(-1).parts.push(part)
+    groups.at(-1).count++
+  }
+  return groups
+}
+
+function matchesHermesRemovedText(prefix, count, now) {
+  if (typeof now !== "string" || count <= 0) return false
+  let removed = 0
+  const kept = []
+  for (const line of now.split("\n")) {
+    if (line === HERMES_IMAGE_REMOVED) removed++
+    else kept.push(line)
+  }
+  if (removed !== count) return false
+  const rest = kept.join("\n").trim()
+  return rest === prefix || sameTextUpToMasking(prefix, rest)
+}
+
+// the kept rows from `i` and the request's from `k` that are one step the
+// client took images out of, as [kept, request's] counts, or null. An image
+// in its result is one row for one. The gateway puts a chat model's images
+// in one user message after all of a step's results, each saying one
+// follows: that message goes once every image in it is taken out, and holds
+// the others' until then.
+function hermesRemoved(texts, i, rows, k, limit, same) {
+  if (texts?.[i]?.[0] !== "tool" || !rows[k]) return null
+  if (inlineImagesRemoved(texts[i], rows[k])) return [1, 1]
+  let end = i
+  while (end < limit && texts[end]?.[0] === "tool") end++
+  const groups = end < limit ? resultImages(texts[end]) : null
+  if (!groups) return null
+  const n = end - i
+  const gone = new Set()
+  for (let j = 0; j < n; j++) {
+    const was = texts[i + j]
+    const now = rows[k + j]
+    if (!now) return null
+    if (same(i + j, k + j)) continue
+    const m = typeof was[1] === "string" && sameFrame(was, now) ? was[1].match(GATEWAY_IMAGE_NOTE) : null
+    if (!m) return null
+    const count = m[1] ? Number(m[1]) : 1
+    const group = groups.find((g) => g.id === was[3]) ?? (n === 1 && groups.length === 1 && groups[0].id == null ? groups[0] : null)
+    if (group?.count !== count || gone.has(group)) return null
+    if (!isHermesFlattened(now[1]) && !matchesHermesRemovedText(was[1].slice(0, m.index).trim(), count, now[1])) return null
+    gone.add(group)
+  }
+  if (!gone.size) return null
+  const left = groups.filter((g) => !gone.has(g)).flatMap((g) => g.parts)
+  if (!left.length) return [n + 1, n]
+  const now = rows[k + n]
+  return now && sameFrame(texts[end], now) && sameContentUpToMasking(left, now[1]) ? [n + 1, n + 1] : null
+}
+
+function inlineImagesRemoved(was, now) {
+  if (!Array.isArray(was[1]) || !was[1].some(isImagePart) || !sameFrame(was, now)) return false
+  if (isHermesFlattened(now[1])) return true
+  if (typeof now[1] === "string") {
+    if (!was[1].every((p) => typeof p === "string" || isImagePart(p))) return false
+    const expected = was[1].map((p) => isImagePart(p) ? HERMES_IMAGE_REMOVED : p).join("\n").trim()
+    return now[1] === expected || sameTextUpToMasking(expected, now[1])
+  }
+  return Array.isArray(now[1]) && now[1].length === was[1].length && was[1].every((p, j) => isImagePart(p)
+    ? now[1][j] === HERMES_IMAGE_REMOVED
+    : sameContentUpToMasking(p, now[1][j]))
+}
+
 // how much a tool's result is less for the note now in its place, 0 when
-// that isn't what changed
+// that isn't what changed; Hermes' line for an image is hermesRemoved's
 function clearedBy(was, now) {
-  if (was?.[0] !== "tool" || typeof now[1] !== "string" || !CLEARED_NOTE.test(now[1]) || !sameFrame(was, now)) return 0
+  if (was?.[0] !== "tool" || typeof now[1] !== "string" || now[1] === HERMES_IMAGE_REMOVED || !CLEARED_NOTE.test(now[1]) || !sameFrame(was, now)) return 0
   return Math.max(0, rowSize(was) - rowSize(now))
 }
 
@@ -5953,7 +6052,7 @@ export function matchesRows(kept, messages, changes = [], { inserted = false } =
 // was or a little changed. Anything else put there (an answer, a call, a
 // tool's result, a system message), or one before the last turn, isn't.
 function rowsMatched({ hashes, roles, texts, turn, bare, hosted, cleared: before = 0 }, rows, rowHashes, changes = [], inserted = false) {
-  if ((!inserted && rows.length > hashes.length) || rows.length < turn) return null
+  if (!inserted && rows.length > hashes.length) return null
   const same = (i, k) => hashes[i] === rowHashes[k] || (texts?.[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
   const changed = (i, k) => {
     const e = texts?.[i]
@@ -5966,16 +6065,36 @@ function rowsMatched({ hashes, roles, texts, turn, bare, hosted, cleared: before
     cleared += n
     return n > 0
   }
-  for (let i = 0; i < turn; i++) if (!same(i, i) && !changed(i, i) && !taken(i, i)) return null
+  let k = 0
+  for (let i = 0; i < turn;) {
+    if (k >= rows.length) return null
+    if (same(i, k) || changed(i, k) || taken(i, k)) {
+      i++
+      k++
+      continue
+    }
+    const step = hermesRemoved(texts, i, rows, k, turn, same)
+    if (step) {
+      i += step[0]
+      k += step[1]
+      continue
+    }
+    return null
+  }
   const put = []
   // a user's message new to the conversation
   const user = (k) => inserted && k < rows.length && rows[k][0] === "user" && put.push(k) > 0
-  let k = turn
   for (let i = turn; i < hashes.length;) {
     const e = texts?.[i]
     if (k < rows.length && (same(i, k) || changed(i, k) || taken(i, k) || (bare?.[i] != null && bare[i] === rowHashes[k]) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1], e[0])))) {
       i++
       k++
+      continue
+    }
+    const step = hermesRemoved(texts, i, rows, k, hashes.length, same)
+    if (step) {
+      i += step[0]
+      k += step[1]
       continue
     }
     // a note after a tool's results, of blocks that close themselves alone
@@ -6443,6 +6562,15 @@ function traceCarry(fields) {
   if (process.env.AGY_TUI_TRACE_CARRY === "1") console.error(JSON.stringify({ plugin: PROVIDER_ID, event: "carry", ...fields }))
 }
 
+const imageRowsOf = new WeakMap()
+// how many messages before a kept chat's last turn a request may be without
+// (hermesRemoved): the user's right after a tool's result, at most
+function resultImageRows({ roles, turn }) {
+  if (!roles) return 0
+  if (!imageRowsOf.has(roles)) imageRowsOf.set(roles, roles.filter((r, i) => i < turn && r === "user" && roles[i - 1] === "tool").length)
+  return imageRowsOf.get(roles)
+}
+
 // anchored is the kept conversation a chat carries on from an answer of
 // its, the j-th message: [key, kept, changes, put, cleared] or null. The chat up
 // to it is one a turn answered, as it was or a little changed
@@ -6459,7 +6587,7 @@ function anchored(list, scope, messages, views, j, older, search = false) {
   const answer = messages[j]
   // one without hashes (read back from an older list) only as it was, at
   // the newest answer; native search_web capability must match the session
-  const fits = (o) => Boolean(o.search) === Boolean(search) && (!older || !o.lent) && (o.hashes ? o.turn <= j : !older)
+  const fits = (o) => Boolean(o.search) === Boolean(search) && (!older || !o.lent) && (o.hashes ? o.turn - resultImageRows(o) <= j : !older)
   const entries = [...list].filter(([, o]) => !o.claiming && fits(o))
   if (!entries.length) return null
   // the chat's key, only when one could be kept under it: a long chat's

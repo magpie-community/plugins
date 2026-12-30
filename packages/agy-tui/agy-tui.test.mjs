@@ -6316,6 +6316,31 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       await settled()
     })
 
+    // plugins#3114: Hermes takes the older images out of several steps at
+    // once, and the chat comes back with fewer messages than the kept one's
+    // last turn started at
+    test("plugins#3114: a chat back without three older tool images goes on in the conversation agy kept", async () => {
+      const step = (n) => [
+        { role: "assistant", content: "", tool_calls: [{ id: `shot-${n}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path: `${n}.png` }) } }] },
+        { role: "tool", tool_call_id: `shot-${n}`, content: `picture ${n}\n\n[The tool returned an image; it follows in the next message.]` },
+        { role: "user", content: [{ type: "text", text: `[From the result of read (tool call shot-${n}):]` }, { type: "image_url", image_url: { url: `data:image/png;base64,${"iVBORw0KGgo=".repeat(n)}` } }] },
+        { role: "assistant", content: `saw picture ${n}` },
+      ]
+      const steps = [1, 2, 3].map(step)
+      const asked = { role: "user", content: "look at the three pictures" }
+      const next = { role: "user", content: "which one is best?" }
+      expect((await say("the second one", [asked, ...steps.flat(), next])).content).toBe("the second one")
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+
+      const cut = steps.map(([call, result, , answer], i) => [call, { ...result, content: [{ type: "text", text: `picture ${i + 1}` }, { type: "text", text: "[screenshot removed to save context]" }] }, answer])
+      await say("because it is sharp", [asked, ...cut.flat(), next, { role: "assistant", content: "the second one" }, { role: "user", content: "why that one?" }])
+      const args = startRec().args
+      expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe("why that one?")
+      await settled()
+    }, 60_000)
+
     test("the next request types in only the new message, into the conversation agy kept; the list keeps no words", async () => {
       const m1 = [{ role: "system", content: "Be brief." }, { role: "user", content: "the first question" }]
       const a1 = await say("the first answer", m1)
