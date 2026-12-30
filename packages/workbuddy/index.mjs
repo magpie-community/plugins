@@ -4540,8 +4540,12 @@ const atMs = (at, inSec, now) => (Number(at) > 0 ? (Number(at) < 1e11 ? Number(a
 // itself, in a map or a list), or tokens named as OAuth names them
 // (accessToken/refreshToken, access_token/refresh_token). Each is
 // { a, who, sealed? }: a the sign-in, who the account the file names (or
-// null). Nothing is asked of WorkBuddy here.
-function signInsIn(text) {
+// null). Nothing is asked of WorkBuddy here. In a map that names builds
+// (workbuddy, workbuddy-ai, numbered copies), only site's are given: asking
+// one build about the other's sign-in can spend it, and another provider's
+// is none of WorkBuddy's business. A sign-in's own domain says its build
+// before the name it is filed under.
+function signInsIn(text, site) {
   let v
   try {
     v = JSON.parse(text)
@@ -4551,16 +4555,18 @@ function signInsIn(text) {
   const out = []
   const now = Date.now()
   const seen = new Set()
-  const walk = (o, depth) => {
+  let named = false
+  const walk = (o, depth, build = "") => {
     if (!o || typeof o !== "object" || depth > 4 || seen.has(o)) return
     seen.add(o)
-    if (Array.isArray(o)) return o.forEach((x) => walk(x, depth + 1))
+    if (Array.isArray(o)) return o.forEach((x) => walk(x, depth + 1, build))
     // the desktop app's file: its tokens under auth, the account beside
     if (o.auth && typeof o.auth === "object" && ("accessToken" in o.auth || "refreshToken" in o.auth)) {
       const t = o.auth
-      if (sealed(t.accessToken) || sealed(t.refreshToken)) return out.push({ sealed: true })
+      if (sealed(t.accessToken) || sealed(t.refreshToken)) return out.push({ build, sealed: true })
       const acct = o.account && typeof o.account === "object" ? o.account : null
       return out.push({
+        build,
         a: {
           access: str(t.accessToken), refresh: str(t.refreshToken),
           expires: atMs(t.expiresAt, t.expiresIn, now), refreshExpiresAt: atMs(t.refreshExpiresAt, t.refreshExpiresIn, now),
@@ -4572,10 +4578,11 @@ function signInsIn(text) {
     }
     const access = o.access ?? o.accessToken ?? o.access_token
     const refresh = o.refresh ?? o.refreshToken ?? o.refresh_token
-    if (sealed(access) || sealed(refresh)) return out.push({ sealed: true })
+    if (sealed(access) || sealed(refresh)) return out.push({ build, sealed: true })
     if (str(access) || str(refresh)) {
       const uid = str(o.uid)
       return out.push({
+        build,
         a: {
           access: str(access), refresh: str(refresh),
           expires: atMs(o.expires ?? o.expiresAt, o.expiresIn ?? o.expires_in, now),
@@ -4586,22 +4593,32 @@ function signInsIn(text) {
         who: uid ? { uid, nickname: str(o.nickname) || str(o.accountId) } : null,
       })
     }
-    for (const x of Object.values(o)) walk(x, depth + 1)
+    for (const [key, x] of Object.entries(o)) {
+      const name = /^(workbuddy(?:-ai)?)(?:-\d+)?$/.exec(key)?.[1] ?? ""
+      if (name) named = true
+      walk(x, depth + 1, name || build)
+    }
   }
   walk(v, 0)
-  return out.length ? out : [{ error: "no WorkBuddy sign-in in it" }]
+  const builds = out.map((x) => domainBuild(x.a?.domain) || x.build)
+  const mine = named ? out.filter((_, i) => builds[i] === site.id) : out
+  if (mine.length) return mine
+  const other = named && builds.find(Boolean)
+  return [{ error: other ? `this is a ${SITES[other].name} sign-in; import it under ${SITES[other].name}` : "no WorkBuddy sign-in in it" }]
+}
+
+// domainBuild is the build a sign-in's domain belongs to, "" when it doesn't say.
+function domainBuild(domain) {
+  const d = str(domain).toLowerCase()
+  if (/(^|\.)(workbuddy\.cn|codebuddy\.cn|tencent\.com|qq\.com)$/.test(d)) return "workbuddy"
+  return /(^|\.)workbuddy\.ai$/.test(d) ? "workbuddy-ai" : ""
 }
 
 // otherSite says the site a sign-in's domain belongs to when it isn't
 // site: a China build's sign-in brought into WorkBuddy AI, or the other way.
 function otherSite(site, a) {
-  const d = str(a.domain).toLowerCase()
-  if (!d) return ""
-  const cn = /(^|\.)(codebuddy\.cn|tencent\.com|qq\.com)$/.test(d)
-  const ai = /(^|\.)workbuddy\.ai$/.test(d)
-  if (site.ai && cn) return SITES.workbuddy.name
-  if (!site.ai && ai) return SITES["workbuddy-ai"].name
-  return ""
+  const build = domainBuild(a.domain)
+  return build && build !== site.id ? SITES[build].name : ""
 }
 
 // importSignIns checks each sign-in texts hold with WorkBuddy, as signing
@@ -4612,7 +4629,7 @@ function otherSite(site, a) {
 async function importSignIns(site, texts) {
   const results = []
   for (const text of texts) {
-    for (const got of signInsIn(text)) {
+    for (const got of signInsIn(text, site)) {
       if (got.error) { results.push({ type: "failed", error: got.error }); continue }
       if (got.sealed) {
         results.push({ type: "failed", error: `${site.name} desktop keeps this sign-in encrypted (WorkBuddy 5.6 and later), which magpie can't read; sign in with "${site.name} account (browser)" instead` })
