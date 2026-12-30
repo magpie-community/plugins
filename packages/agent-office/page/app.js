@@ -1574,10 +1574,81 @@
   select("dims", "dim", view.dim)
   words()
   setMode(view.mode)
+  // ---- long-run auto reload fallback ----
+  // Safety net for long-lived pages: after 6h continuous uptime, reload this frame
+  // once it is quiet (no settings/today menu, picker or agent panel open, no text input focused,
+  // and no pointer/key/wheel input in the last 30s). Uses only in-memory state and monotonic
+  // performance.now() (never touches storage in the opaque sandbox), and never throws to window
+  // (bridge.js forwards uncaught window errors to magpie's "page stopped working" error card).
+  const AUTO_RELOAD_UPTIME_MS = 6 * 60 * 60 * 1000
+  const AUTO_RELOAD_INPUT_QUIET_MS = 30 * 1000
+  // Hard ceiling (default 7h, always >= soft threshold): no avoidance condition applies past it.
+  const AUTO_RELOAD_HARD_MAX_MS = 7 * 60 * 60 * 1000
+  const optUptimeMs = Number(globalThis.__AgentOfficeAutoReloadMs)
+  const optQuietMs = Number(globalThis.__AgentOfficeAutoReloadQuietMs)
+  const maxUptimeMs = Number.isFinite(optUptimeMs) && optUptimeMs > 0 ? optUptimeMs : AUTO_RELOAD_UPTIME_MS
+  const inputQuietMs = Number.isFinite(optQuietMs) && optQuietMs >= 0 ? optQuietMs : AUTO_RELOAD_INPUT_QUIET_MS
+  const optHardMs = Number(globalThis.__AgentOfficeAutoReloadHardMs)
+  // hardMaxMs is always finite and >= maxUptimeMs so soft threshold never exceeds hard ceiling
+  const hardMaxMs = Number.isFinite(optHardMs) && optHardMs >= maxUptimeMs ? optHardMs : Math.max(AUTO_RELOAD_HARD_MAX_MS, maxUptimeMs)
+  const bootPerfMs = performance.now()
+  let lastInputPerfMs = bootPerfMs
+  const maintenance = {
+    maxUptimeMs, hardMaxMs, inputQuietMs, reloadAttempts: 0, lastUptimeMs: 0, lastCheckAtMs: 0, lastDeferReason: null, reloaded: false,
+    checkNow: null, getDeferReason: null,
+  }
+  for (const ev of ["pointerdown", "keydown", "wheel"]) addEventListener(ev, () => { lastInputPerfMs = performance.now() }, { passive: true, capture: true })
+  function autoReloadDeferReason() {
+    const nowPerf = performance.now()
+    const upMs = nowPerf - bootPerfMs
+    maintenance.lastUptimeMs = Math.round(upMs)
+    maintenance.lastCheckAtMs = Date.now()
+    // Beyond hardMaxMs no avoidance condition (menu-open, input, panel, etc.) may defer
+    if (upMs >= hardMaxMs) return null
+    if (upMs < maxUptimeMs) return "below-threshold"
+    if (nowPerf - lastInputPerfMs < inputQuietMs) return "recent-user-input"
+    const ae = document.activeElement
+    if (ae) {
+      const tag = String(ae.tagName || "").toUpperCase()
+      if (tag === "TEXTAREA" || tag === "SELECT" || ae.isContentEditable) return "input-focused"
+      if (tag === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(String(ae.type || "").toLowerCase())) return "input-focused"
+    }
+    if (($("settings") && !$("settings").hidden) || ($("todayMenu") && !$("todayMenu").hidden)) return "menu-open"
+    if (openPicker) return "picker-open"
+    if (state.open) return "agent-panel-open"
+    return null
+  }
+  function checkAutoReload() {
+    try {
+      if (maintenance.reloaded) return false
+      const defer = autoReloadDeferReason()
+      maintenance.lastDeferReason = defer
+      if (defer) return false
+      maintenance.reloadAttempts += 1
+      maintenance.reloaded = true
+      try {
+        globalThis.location.reload()
+      } catch (err) {
+        maintenance.reloadError = String(err && err.message || err)
+        maintenance.reloaded = false
+      }
+      return true
+    } catch (err) {
+      maintenance.checkError = String(err && err.message || err)
+      return false
+    }
+  }
+  maintenance.checkNow = checkAutoReload
+  maintenance.getDeferReason = () => { try { return autoReloadDeferReason() } catch (e) { return "error:" + String(e && e.message || e) } }
+  try { Object.defineProperty(globalThis, "__AgentOfficeMaintenance", { value: maintenance, configurable: true }) } catch {}
+  const autoReloadTickMs = Math.max(250, Math.min(30000, Math.floor(maxUptimeMs / 6)))
+
   void load()
   // the host writes live.js within about a second and a half of a change;
   // poll its bytes over the bridge asset channel at that cadence (no script compile)
   setInterval(() => { void load() }, LIVE_POLL_MS)
   // Time-based states must move even when a stalled file never changes.
   setInterval(() => { if (looking()) refresh() }, 1000)
+  // Long-run self-heal timer (soft threshold defers on activity; hard ceiling never defers).
+  setInterval(checkAutoReload, autoReloadTickMs)
 })()
