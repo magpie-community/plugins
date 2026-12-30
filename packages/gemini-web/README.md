@@ -82,6 +82,12 @@ model is refused with why the list wasn't read. A visitor gets
 Google decides what is served: on a free account Auto was served as
 "4 Hydrogen" whichever model was asked for.
 
+A model the picker gives more than one thinking level has them as its
+efforts: `low`, `medium` and `high`. `none` and `minimal` are asked as `low`,
+`xhigh` and `max` as `high`. A request that names no level, or one the model
+doesn't list, goes out as `low`, as every request did before 0.2.24. Neon asked
+through `GEMINI_WEB_NEON_CDP` isn't given a level: the page sends the request.
+
 ## Workspace accounts (enterprise.gemini.google.com)
 
 A Google Workspace account is not served by `gemini.google.com/app`: after

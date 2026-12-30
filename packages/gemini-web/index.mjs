@@ -53,7 +53,10 @@ export const ENTERPRISE_LIMITS = { context: 262_144, output: 40_000 }
 // workspace(id) says the model is served by the Workspace agent, which reads attached images and files.
 const models = (table, workspace = () => false) => Object.fromEntries(Object.entries(table).map(([id, m]) => {
   const files = workspace(id)
-  return [id, { name: m.name, limit: { ...(files ? ENTERPRISE_LIMITS : WEB_LIMITS) }, tool_call: true, reasoning: false, attachment: files, modalities: { input: files ? ["text", "image", "pdf"] : ["text"], output: ["text"] } }]
+  const levelKey = (code) => code === 1 ? "low" : code === 4 ? "medium" : code === 2 ? "high" : null
+  const variants = m.thinking?.levels ? Object.fromEntries(Object.keys(m.thinking.levels).map(Number).map(levelKey).filter(Boolean).map((k) => [k, {}])) : null
+  const hasVariants = variants && Object.keys(variants).length > 1
+  return [id, { name: m.name, limit: { ...(files ? ENTERPRISE_LIMITS : WEB_LIMITS) }, tool_call: true, reasoning: Boolean(hasVariants), ...(hasVariants ? { variants } : {}), attachment: files, modalities: { input: files ? ["text", "image", "pdf"] : ["text"], output: ["text"] } }]
 }))
 
 export function cookiesOf(auth) {
@@ -275,6 +278,15 @@ export function createPlugin({
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
+          let effective = m
+          if (m.thinking?.levels) {
+            const rawEffort = body.reasoning_effort ?? body.reasoning?.effort ?? body.thinking_level ?? body.thinkingLevel
+            const effort = typeof rawEffort === "string" ? rawEffort.trim().toLowerCase() : ""
+            const wire = effort === "high" || effort === "xhigh" || effort === "max" ? 2
+              : ["none", "minimal", "low"].includes(effort) ? 1
+              : effort === "medium" ? 4 : null
+            if (wire !== null && m.thinking.levels[String(wire)]) effective = { ...m, think: wire }
+          }
           const page = s.signedIn && neonByPage(model)
           const attached = enterprise && !page ? attachments() : null
           const prompt = flatten(body, { fileText: attached?.fileText }), files = attached?.files ?? []
@@ -295,7 +307,7 @@ export function createPlugin({
                   return await call()
                 }
               }
-              : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
+              : (text, o) => s.ask(text, { ...o, model: s.signedIn ? effective : {} })
           const toolList = tools ? body.tools : undefined
           const toolChoice = tools ? body.tool_choice : undefined
           try {

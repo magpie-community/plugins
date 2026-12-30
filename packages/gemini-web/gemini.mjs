@@ -177,14 +177,14 @@ const reqId = () => String(10000 + Math.floor(Math.random() * 90000))
 
 export function innerRequest(prompt, model = {}, slot49 = false) {
   const inner = Object.assign(new Array(99).fill(null), BASE_SLOTS, { 0: [prompt, 0, null, null, null, null, 0], 59: uuid() })
-  if (model.hex) { inner[79] = model.mode ?? 1; inner[80] = 1 }
+  if (model.hex) { inner[79] = model.mode ?? 1; inner[80] = model.think ?? 1 }
   if (slot49) inner[49] = 40
   if (model.hex === CARBON) Object.assign(inner, CARBON_SLOTS)
   return inner
 }
 
 export const modelHeader = (model = {}) =>
-  model.hex ? JSON.stringify([1, null, null, null, model.hex, null, null, 0, [4, 5, 6, 8], null, null, 1, null, null, model.mode ?? 1, 1, uuid()]) : null
+  model.hex ? JSON.stringify([1, null, null, null, model.hex, null, null, 0, [4, 5, 6, 8], null, null, 1, null, null, model.mode ?? 1, model.think ?? 1, uuid()]) : null
 
 // Canned failure replies Gemini returns with HTTP 200 and no error frame (#1968).
 export const FAILURE_TEXTS = [
@@ -608,10 +608,26 @@ export function noModels(raw) {
 export function parseModels(raw) {
   const out = {}
   for (const { payload: b } of wrbEntries(raw, "otAQ7b")) {
+    const levelsByName = new Map()
+    for (const item of Array.isArray(b?.[24]?.[1]) ? b[24][1] : []) {
+      const info = Array.isArray(item) ? item[0] : null
+      const name = info?.[4]
+      const opts = Array.isArray(item?.[1]) ? item[1] : null
+      if (typeof name !== "string" || !name || !opts || !opts.length) continue
+      const levels = {}
+      for (const o of opts) {
+        const code = Number(o?.[0]), label = typeof o?.[1] === "string" ? o[1] : ""
+        if (Number.isInteger(code) && label) levels[code] = label
+      }
+      if (Object.keys(levels).length > 1) levelsByName.set(name, levels)
+    }
     for (const m of Array.isArray(b?.[15]) ? b[15] : []) {
       const [hex, name] = Array.isArray(m) ? m : []
-      if (typeof hex === "string" && /^[0-9a-f]{16}$/.test(hex) && typeof name === "string" && name)
-        out[slug(name)] = { name, hex, mode: Number.isInteger(m[17]) ? m[17] : 1 }
+      if (!(typeof hex === "string" && /^[0-9a-f]{16}$/.test(hex) && typeof name === "string" && name)) continue
+      const levels = levelsByName.get(name)
+      const entry = { name, hex, mode: Number.isInteger(m[17]) ? m[17] : 1 }
+      if (levels) entry.thinking = { levels }
+      out[slug(name)] = entry
     }
   }
   return out
