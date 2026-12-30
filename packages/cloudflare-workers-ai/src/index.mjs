@@ -52,7 +52,7 @@ async function fetchModelsDev({ fetchImpl = fetch } = {}) {
   return resp.json();
 }
 
-function buildModels(catalog, baseURL) {
+function buildModels(catalog, baseURL, toggleModels) {
   const cfSection = catalog["cloudflare-workers-ai"]?.models;
   if (!cfSection || typeof cfSection !== "object") {
     throw new Error("cloudflare-workers-ai section not found in models.dev catalog");
@@ -61,6 +61,15 @@ function buildModels(catalog, baseURL) {
   for (const [modelId, meta] of Object.entries(cfSection)) {
     const limit = meta.limit ?? {};
     const cost = meta.cost ?? {};
+    const options = meta.reasoning_options ?? [];
+    const hasToggle = options.some((o) => o?.type === "toggle");
+    const efforts = [...new Set(options
+      .filter((o) => o?.type === "effort")
+      .flatMap((o) => o.values ?? [])
+      .filter((value) => typeof value === "string"))];
+    // A bare toggle needs both an off and an on choice in the effort picker.
+    if (hasToggle && !efforts.length) efforts.push("high");
+    if (hasToggle && !efforts.includes("none")) efforts.unshift("none");
     result[modelId] = {
       id: modelId,
       providerID: CF_WORKERS_AI_ID,
@@ -84,19 +93,34 @@ function buildModels(catalog, baseURL) {
         output: cost.output ?? 0,
         cache: { read: cost.cache_read ?? 0, write: cost.cache_write ?? 0 },
       },
-      variants: meta.reasoning_options
-        ? Object.fromEntries(
-            meta.reasoning_options
-              .filter((o) => o.type === "effort")
-              .flatMap((o) => o.values ?? [])
-              .map((effort) => [effort, { reasoningEffort: effort }])
-          )
-        : {},
+      variants: Object.fromEntries(efforts.map((effort) => [effort, { reasoningEffort: effort }])),
       status: "active",
       release_date: meta.release_date ?? "",
     };
+    if (hasToggle) toggleModels.add(result[modelId]);
   }
   return result;
+}
+
+function isJsonObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function disableThinking(body) {
+  const effort = body.reasoning_effort ?? body.reasoning?.effort;
+  if (effort !== "none" && body.thinking?.type !== "disabled" && body.enable_thinking !== false) return false;
+
+  const kwargs = body.chat_template_kwargs;
+  body.chat_template_kwargs = {
+    ...(isJsonObject(kwargs) ? kwargs : {}),
+    enable_thinking: false,
+  };
+  delete body.reasoning_effort;
+  delete body.thinking;
+  delete body.enable_thinking;
+  if (isJsonObject(body.reasoning)) delete body.reasoning.effort;
+  if (!isJsonObject(body.reasoning) || !Object.keys(body.reasoning).length) delete body.reasoning;
+  return true;
 }
 
 function createDiscovery({ load, initial = {}, ttlMs = DEFAULT_DISCOVERY_TTL_MS, now = Date.now }) {
@@ -166,6 +190,9 @@ export async function CloudflareWorkersAIPlugin(_input, options = {}) {
     : baseTemplate; // placeholder left intact until sign-in provides the id
   checkedURL(baseURL);
 
+  // Key by catalog row so a refresh replaces the toggle information with the models.
+  const toggleModels = new WeakSet();
+
   // No models.dev fetch at plugin load: config()/provider.models() discover
   // lazily via discovery.forDisplay(), so host startup never waits on a
   // third-party site.
@@ -174,7 +201,7 @@ export async function CloudflareWorkersAIPlugin(_input, options = {}) {
     ttlMs: discoveryTTL,
     load: async () => {
       const catalog = await fetchModelsDev({ fetchImpl });
-      return buildModels(catalog, baseURL);
+      return buildModels(catalog, baseURL, toggleModels);
     },
   });
 
@@ -302,43 +329,41 @@ export async function CloudflareWorkersAIPlugin(_input, options = {}) {
               if (v) headers.set(h, v);
             }
 
+            const chatPath = /\/chat\/completions\/?$/.test(parsed.pathname);
+            const embeddingPath = /\/embeddings\/?$/.test(parsed.pathname);
+            const inspectBody = chatPath || embeddingPath;
             let body = init?.body;
-            if (req.method === "POST" && !body && req.body) {
-              body = await req.json().catch(() => null);
-              if (body) {
-                body = JSON.stringify(body);
-                if (!headers.get("content-type")) headers.set("content-type", "application/json");
-              }
-            }
-
             let parsedBody = null;
-            if (body && typeof body === "string") {
+            // Keep the original bytes when inspecting a Request that may not contain JSON.
+            if (req.body && typeof body !== "string" && (inspectBody || body == null)) {
+              body = await req.arrayBuffer();
+            }
+            if (inspectBody && body != null) {
               try {
-                parsedBody = JSON.parse(body);
+                parsedBody = JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
               } catch {
                 /* non-JSON body: forward as-is */
               }
             }
 
             // models.dev only catalogs chat models; Cloudflare decides all other requests.
-            const chatPath = /\/chat\/completions\/?$/.test(parsed.pathname);
-            if (
-              chatPath &&
-              parsedBody &&
-              typeof parsedBody === "object" &&
-              parsedBody.model
-            ) {
+            if (chatPath && isJsonObject(parsedBody) && parsedBody.model) {
               const known = discovery.current;
               const catalogPrimed = known && Object.keys(known).length;
               if (catalogPrimed && !Object.hasOwn(known, parsedBody.model)) {
                 throw new Error(`Model ${JSON.stringify(parsedBody.model)} is absent from the last known Workers AI catalog`);
+              }
+              // Effort-only models may accept "none" directly. Only translate confirmed toggles.
+              if (toggleModels.has(known[parsedBody.model]) && disableThinking(parsedBody)) {
+                body = JSON.stringify(parsedBody);
+                headers.set("content-type", "application/json");
               }
             }
 
             // Cloudflare's OpenAI endpoint rejects this model; /ai/run wraps the same payload in result.
             const embeddingGemma2 =
               effectiveBaseURL.endsWith("/ai/v1") &&
-              /\/embeddings\/?$/.test(parsed.pathname) &&
+              embeddingPath &&
               parsedBody?.model === "@cf/google/embeddinggemma-2";
             if (embeddingGemma2) {
               targetURL = effectiveBaseURL.replace(/\/v1$/, "") + "/run/" + parsedBody.model + parsed.search;
