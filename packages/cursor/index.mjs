@@ -594,14 +594,26 @@ async function whoIs(tok) {
 const plans = new Map()
 const PLAN_TTL = 3600_000
 const PERIODS = { INCLUDED_USAGE_PERIOD_WEEKLY: "weekly", INCLUDED_USAGE_PERIOD_MONTHLY: "monthly", 1: "monthly", 2: "weekly" }
+// billingCycleEnd is epoch ms (or an ISO date in a reply that names one):
+// the end of the plan's billing cycle, not the weekly included-usage reset
+// in GetCurrentPeriodUsage. Cursor's CLI API doesn't say whether the plan
+// renews at its end, so until is all the card can say.
+const untilOf = (v) => {
+  const ms = /^[+-]?\d+$/.test(String(v ?? "")) ? Number(v) : Date.parse(v ?? "")
+  if (!Number.isFinite(ms) || ms <= 0 || ms > 8.64e15) return ""
+  const date = new Date(ms)
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString()
+}
 async function planOf(tok) {
   const had = plans.get(tok)
   if (had && Date.now() - had.at < PLAN_TTL) return had
   try {
     const info = await unary(API, "aiserver.v1.DashboardService/GetPlanInfo", tok)
     const plan = String(info?.planInfo?.planName ?? "").trim()
-    const got = { plan: plan || had?.plan || "", merged: info?.isMerged === true, period: PERIODS[info?.planInfo?.includedUsagePeriod] ?? "", at: Date.now() }
-    if (plan || got.merged) plans.set(tok, got)
+    // a Free plan doesn't end: its cycle's end isn't said as a date of its own
+    const until = /^(free|hobby)\b/i.test(plan) ? "" : untilOf(info?.planInfo?.billingCycleEnd)
+    const got = { plan: plan || had?.plan || "", merged: info?.isMerged === true, period: PERIODS[info?.planInfo?.includedUsagePeriod] ?? "", ...(until ? { until } : {}), at: Date.now() }
+    if (plan || got.merged || until) plans.set(tok, got)
     return got
   } catch {
     return had ?? { plan: "" }
@@ -4286,12 +4298,13 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
           case 2: {
             // exec_server_message: the server asks the client to run something
             const sw = search ? step.searchWrite(m.data) : null
-            if (!sw) step.exec(m.data)
+            const ms = !sw && step.mcpState(m.data)
+            if (!sw && !ms) step.exec(m.data)
             const call = exec(m.data, tools, send, closeExec, seen.refused, false, sw)
             if (call) {
               said += call.args.length
               yield { tool: { index: calls++, ...call } }
-            } else if (!sw && !fields(m.data).some((e) => e.num === 10)) answered++
+            } else if (!sw && !ms && !fields(m.data).some((e) => e.num === 10)) answered++
             // every call made: the caller runs them
             if (stepDone()) handing = true
             break
@@ -4850,7 +4863,7 @@ export async function CursorAuthPlugin(input) {
           return { error: e.message, windows: [], signIn: signInOf(e) }
         }
         const info = planOf(tok)
-        const [u, { plan }, bot] = await Promise.all([usage(tok, Object.keys(provider?.models ?? {}), includedOnly(), info), info, botUsage(tok)])
+        const [u, { plan, until }, bot] = await Promise.all([usage(tok, Object.keys(provider?.models ?? {}), includedOnly(), info), info, botUsage(tok)])
         // Bot goes among magpie's three menu-bar rings: before Total, and
         // before an On-demand with no limit, which is only a dollar figure on
         // a ring that never fills (magpie #2213, Morganwan90). An On-demand
@@ -4859,7 +4872,7 @@ export async function CursorAuthPlugin(input) {
         const last = (w) => w.name === "Total" || (w.name === "On-demand" && w.aside)
         const { credits: free = [], ...read } = u
         const windows = [...read.windows.filter((w) => !last(w)), ...bot, ...free, ...read.windows.filter(last)]
-        return { ...read, windows, ...(plan ? { plan } : {}), signIn: read.error ? "kept" : "renewed" }
+        return { ...read, windows, ...(plan ? { plan } : {}), ...(until ? { until } : {}), signIn: read.error ? "kept" : "renewed" }
       },
       // magpie's: the account's calls from since (ms) on that didn't go
       // through magpie, for its Usage page (callsOf), and with own those
