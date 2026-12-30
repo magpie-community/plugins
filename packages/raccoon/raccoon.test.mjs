@@ -415,6 +415,69 @@ test("usage reports Credits window when unexpired bills account for total grante
   expect(u.windows[1].aside).toBeUndefined()
 })
 
+test("usage gives a reward grant without expire_at an expiry from its subtitle", async () => {
+  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const now = Date.now()
+  const day = 86_400_000
+  const bj = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10)
+  const hhmm = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(11, 16)
+  startServer({
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({
+        code: 0,
+        data: { available_points: 4000, daily_points: 300, reward_points: 3700, monthly_points: 0, topup_points: 0 },
+      }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v2/bills": () =>
+      Response.json({
+        code: 0,
+        data: {
+          items: [
+            // daily grant: 7 days, expire_at present
+            {
+              bill_id: "d1",
+              biz_type: "daily_grant",
+              points: 300,
+              expire_at: new Date(now + 2 * day).toISOString(),
+              subtitle: `${bj(now)} ${hhmm(now)} · 有效期 7 天`,
+            },
+            // reward grants: no expire_at, only a subtitle saying 1 year
+            {
+              bill_id: "r1",
+              biz_type: "reward_grant",
+              points: 3000,
+              subtitle: `${bj(now - day)} 20:18 · 有效期 1 年`,
+            },
+            {
+              bill_id: "r2",
+              biz_type: "reward_grant",
+              points: 1000,
+              subtitle: `${bj(now - 2 * day)} 09:03 · 有效期 1 年`,
+            },
+          ],
+          has_more: false,
+          next_cursor: "",
+        },
+      }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: validTok,
+    refresh: "rt1",
+    expires: Date.now() + 3600_000,
+  }))
+  // the daily grant still lapses first; the reward grants now carry a known
+  // expiry instead of none, so the Credits window has a runsOutAt
+  expect(u.windows[1].name).toBe("Credits")
+  expect(u.windows[1].limit).toBe(4300)
+  // the reward grants (1000 of 4000) now carry an expiry a year from their
+  // subtitle's date, so the Credits window has a runsOutAt and the soonest
+  // is the daily grant's slice, which holds 300 of daily_points
+  expect(u.windows[1].runsOutAt).toBeTruthy()
+  expect(u.windows[1].runsOut).toBeGreaterThan(0)
+})
+
 test("usage asks for income bills so a busy account keeps its Credits window", async () => {
   const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   // A page holds the newest 100 rows: 1200 spends push every grant out of it
