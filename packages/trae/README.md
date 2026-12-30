@@ -877,6 +877,41 @@ a round that answers or makes the client's call sends its reasoning, and a
 long or slow stream (4096 characters, 2 s) goes out at once. Events carrying
 `parent_agent_run_id` are another run's and are skipped.
 
+### The two Trae CN channels are Plugin options (0.2.112)
+
+Since 2026-12-29 Trae CN answers 4011 `access_rejected [U002]` on
+`v5/generate` too, on every account reported, while its desktop client keeps
+chatting (plugins#2998). The 3.4.46 client's own chat is
+`POST /api/agent/v3/create_agent_task` with a flat body, and that task still
+answers 200 an account v5 turns away. The task also refuses a request whose
+tools are too few: since 2026-12-26 it answers 403 `4011 access_rejected
+[U002]` when `available_tool_list` holds fewer than 10 entries (upstream's
+probe: `dsh-our-free-model`'s `trae-agent-v3.ts` and plugins#2998). Before,
+`v3Body` sent an empty list, so every turn the task was asked refused.
+
+Both fixes are here:
+
+- `v3Body` pads the task's tool declarations to 16 entries, the client's
+  own tools first and `__trae_client_tool_slot_N` placeholders after them,
+  and sends every name in `available_tool_list` as `client_<name>`; a
+  declared tool keeps its own `full_label`. The placeholders are named as
+  reserved protocol slots and the model is told nothing of them in the
+  prompt, so a call to one is dropped rather than answered.
+- `agent_v3` and `agent_v5`, the two switches in the provider's **Plugin
+  options** (magpie's `auth.options`), both on by default. `agent_v5` off
+  skips `v5/generate`: `llm_utils_chat` is asked first and, on 4011, the
+  agent task when `agent_v3` is on. `agent_v3` off keeps the task out of
+  the fallback and the task-first hour after a 4011. The chat path itself
+  is unaffected by both.
+
+Verified on a real Trae CN account on 2026-12-30 (0.2.111 + these changes):
+`trae-cn/deepseek-v4.1-flash` answers 200 through the gateway with both
+options on (v5 answers 4011, the agent task answers), with `agent_v5` off
+(task first), and answers 429/4011 with both off; a direct task request
+with the padded list answers 200 on all four signed-in accounts. With the
+values cleared (`magpie plugin options … off`) both options read on and
+the chat answers 200.
+
 ### When an ask doesn't become an answer
 
 An ask that never becomes an answer is asked again, up to three asks

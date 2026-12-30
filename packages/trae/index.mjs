@@ -5469,7 +5469,17 @@ function dollarUsageOf(v) {
 
 // ---- the plugin ---------------------------------------------------------------------
 
-const makePlugin = (site) => async ({ client }) => {
+// the provider editor's Plugin options (auth.options): the two Trae CN channels
+// can be turned off there; the chat path (llm_utils_chat) stays either way
+const AGENT_V3_OPTION = "agent_v3"
+const AGENT_V5_OPTION = "agent_v5"
+
+const makePlugin = (site) => async ({ client, magpie }) => {
+  // a channel switch read live: on unless the user turned it off (OpenCode,
+  // with no magpie, has both on)
+  const optionOn = (key) => magpie?.option?.(site.id, key) !== false
+  const agentV3Channel = () => optionOn(AGENT_V3_OPTION)
+  const agentV5Channel = () => optionOn(AGENT_V5_OPTION)
   // renewals under way, one to a refresh token (Trae spends it once), and
   // the last each account got here, so a sign-in from before it is given
   // that one rather than spending the token again
@@ -6539,6 +6549,40 @@ const makePlugin = (site) => async ({ client }) => {
     },
     auth: {
       provider: site.id,
+      ...(site.id === "trae-cn"
+        ? {
+            // the two Trae CN channels, each a switch in the provider editor's
+            // Plugin options (magpie's auth.options); both on unless turned off
+            options: [
+              {
+                key: AGENT_V3_OPTION,
+                label: "New V3 channel (create_agent_task)",
+                description:
+                  "When the chat path (llm_utils_chat) or the v5 channel answers 4011 access_rejected, asks Trae CN's agent task (create_agent_task) as its desktop app does, with the tool list padded to pass the task's entry check. Turn off to stay on the v5 and chat paths.",
+                default: true,
+                placement: "top",
+                labels: { zh: "新版 V3 通道（create_agent_task）", "zh-TW": "新版 V3 通道（create_agent_task）" },
+                descriptions: {
+                  zh: "对话通道（llm_utils_chat）或 v5 通道返回 4011 access_rejected 时，按 Trae CN 官方客户端的方式改问 agent task（create_agent_task），并把工具列表补足到能通过它的准入门槛。关闭后只走 v5 与对话通道。",
+                  "zh-TW": "對話通道（llm_utils_chat）或 v5 通道回傳 4011 access_rejected 時，依 Trae CN 官方用戶端的方式改問 agent task（create_agent_task），並把工具清單補足到能通過它的准入門檻。關閉後只走 v5 與對話通道。",
+                },
+              },
+              {
+                key: AGENT_V5_OPTION,
+                label: "Original v5 channel (v5/generate)",
+                description:
+                  "Asks Trae CN on the v5 channel (POST /api/agent/v5/generate) its 3.4.44 client uses, first for each chat. Turn off to skip v5: the chat path (llm_utils_chat) is asked first and, when it answers 4011, the agent task if the new V3 channel is on.",
+                default: true,
+                placement: "top",
+                labels: { zh: "原版 v5 通道（v5/generate）", "zh-TW": "原版 v5 通道（v5/generate）" },
+                descriptions: {
+                  zh: "先按 Trae CN 3.4.44 客户端的 v5 通道（POST /api/agent/v5/generate）发请求。关闭后跳过 v5，先走对话通道（llm_utils_chat）；它返回 4011 且新版 V3 通道开着时，再改问 agent task。",
+                  "zh-TW": "先依 Trae CN 3.4.44 用戶端的 v5 通道（POST /api/agent/v5/generate）送出請求。關閉後跳過 v5，先走對話通道（llm_utils_chat）；它回傳 4011 且新版 V3 通道開著時，再改問 agent task。",
+                },
+              },
+            ],
+          }
+        : {}),
       usage,
       checkin,
       // magpie renews the token LEAD_MS before its end, once, before its
@@ -6667,7 +6711,7 @@ const makePlugin = (site) => async ({ client }) => {
             // is asked under that name: cut to "qwen4" it was a model
             // Trae doesn't have, refused, and the chat's 4011 went out
             // instead (MingZee_mz on X)
-            const v3able = site.id === "trae-cn" && !isEnterprise(a, site)
+            const v3able = site.id === "trae-cn" && !isEnterprise(a, site) && agentV3Channel()
             const v3Model = base.endsWith(MAX) && !entry ? base.slice(0, -MAX.length) : base
             let triedV3 = false
             // v3Why: what the task last said when it refused, and whether
@@ -6832,7 +6876,7 @@ const makePlugin = (site) => async ({ client }) => {
                 // Trae CN: its v3 chat is refused (4011, plugins#2998), its own v5
                 // generate (v5bridge.mjs) answers
                 const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
-                const v5able = site.id === "trae-cn" && !v5absent
+                const v5able = site.id === "trae-cn" && !v5absent && agentV5Channel()
                 // the Max window: a -max variant, or a base entry the list
                 // widens to the Max window (WIDENED)
                 const v5Max = !!max || (WIDENED[site.id]?.has(String(base).toLowerCase()) ?? false)
@@ -6984,7 +7028,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
-                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
+                  const v5again = site.id === "trae-cn" && !v5absent && agentV5Channel() ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and

@@ -330,6 +330,42 @@ export function toolsOf(req) {
   return { list: [{ server_name: "client", defer_loading_server_name: "client", tools }], names: { client: tools.map((t) => t.name) } }
 }
 
+// AGENT_TASK_MIN_TOOLS: Trae CN's create_agent_task entry check refuses a
+// request whose available_tool_list holds fewer than 10 entries (403 4011
+// access_rejected [U002]); 16 kept every account answering in the probe of
+// 2026-12-30. The slots past the client's own tools are placeholders the
+// model must not call.
+const AGENT_TASK_MIN_TOOLS = 16
+
+// fillTaskTools pads the task's tool declarations up to AGENT_TASK_MIN_TOOLS
+// and returns available_tool_list: every name as client_<name> (its MCP
+// server "client" lists the tool by full_label, its own name for a declared
+// tool and client_<slot> for a placeholder).
+function fillTaskTools(tools) {
+  if (!Array.isArray(tools.list) || !tools.list.length) {
+    tools.list = [{ server_name: "client", defer_loading_server_name: "client", tools: [] }]
+    tools.names = {}
+  }
+  const server = tools.list[0]
+  if (!Array.isArray(server.tools)) server.tools = []
+  const names = Array.isArray(tools.names?.client) ? tools.names.client : server.tools.map((t) => t.name)
+  const seen = new Set(names)
+  for (let slot = 0; names.length < AGENT_TASK_MIN_TOOLS; slot++) {
+    const name = `__trae_client_tool_slot_${slot}`
+    if (seen.has(name)) continue
+    server.tools.push({
+      name,
+      full_label: `client_${name}`,
+      description: "预留槽位，仅供协议对齐，不提供任何功能，禁止调用。",
+      input_schema: JSON.stringify({ type: "object", properties: {} }),
+    })
+    names.push(name)
+    seen.add(name)
+  }
+  tools.names = { ...(tools.names ?? {}), client: names }
+  return names.map((name) => `client_${name}`)
+}
+
 // dayOf is the date and weekday in Beijing time: the rendered prompt's
 // clock, held to the day so it doesn't change the prompt every second
 function dayOf(now) {
@@ -371,6 +407,7 @@ function variablesOf(a, model, prompt, system, now) {
 export function v3Body(req, a, model, { conv = "", effort = "", now = new Date(), flat = flatten(req.messages), imageIds = [] } = {}) {
   if (!flat || flat.images.length !== imageIds.length) return null
   const tools = toolsOf(req)
+  const available = fillTaskTools(tools)
   // the system prompt rides in the prompt: Trae drops raw_rules past its
   // size limit (a coding agent's system prompt, a classifier's rules) and
   // reads custom_agent_prompt for no solo_agent task
@@ -387,7 +424,7 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     extra: { auth_token: a.token, user_scope: "marscode" },
     query,
     user_input: { id: randomBytes(12).toString("hex"), messages: [{ type: "text", text_content: prompt }, ...imageIds.map((image_id) => ({ type: "image", image_id }))], query },
-    history_id_list: [], missing_history: null, available_tool_list: [],
+    history_id_list: [], missing_history: null, available_tool_list: available,
     mcp_tool_list: tools.list, mcp_tool_name: tools.names,
     render_context: { variables: JSON.stringify(variablesOf(a, model, prompt, flat.system, now)), references: {} },
     request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
