@@ -81,3 +81,45 @@ test("a refused line quoted back into an assistant message is reworded there too
   expect(b.messages[2].content).toBe(fixed)
   expect(b.messages[3].content[0].text).toBe(fixed)
 })
+
+test("DSH path-preface lead and bare error code are reworded narrowly and idempotently", () => {
+  const fromLead = "Tokens prefixed with @"
+  const toLead = "Tokens prefixed by @"
+  const bareCode = "11128"
+  const hyphenCode = "11-128"
+
+  const line = fromLead + " are paths the user explicitly referenced."
+  const want = toLead + " are paths the user explicitly referenced."
+  expect(unflagged(line)).toBe(want)
+  expect(unflagged(want)).toBe(want)
+
+  const codeText = "it failed with code " + bareCode + " and again"
+  expect(unflagged(codeText)).toBe("it failed with code " + hyphenCode + " and again")
+  for (const lead of ['{"code":', '{"code": ', "code: ", "(code=", "错误码 ", "错误码：", "Code ", '"error_code": ', "errorCode="])
+    expect(unflagged(lead + bareCode + ",")).toBe(lead + hyphenCode + ",")
+  // the user's own number stays the user's
+  for (const own of ["listen on port " + bareCode, "id=" + bareCode, "barcode " + bareCode, "http://127.0.0.1:" + bareCode + "/", "code " + bareCode + "8"])
+    expect(unflagged(own)).toBe(own)
+  expect(unflagged(unflagged(codeText))).toBe(unflagged(codeText))
+  expect(unflagged("order " + bareCode + "8")).toBe("order " + bareCode + "8")
+  expect(unflagged("error " + hyphenCode)).toBe("error " + hyphenCode)
+})
+
+test("a refused line quoted back in reasoning or reasoning_content is reworded", () => {
+  const quoted = "Tokens prefixed with @" + " ... code " + "11128"
+  const cleanQuoted = "Tokens prefixed by @" + " ... code " + "11-128"
+  const body = JSON.stringify({
+    model: "deepseek-v4.1-flash",
+    messages: [
+      { role: "system", content: "be brief" },
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "answer", reasoning_content: quoted, reasoning: quoted },
+      { role: "user", content: "next" },
+    ],
+  })
+  const out = JSON.parse(withSystem(body))
+  const assistant = out.messages.find((m) => m.role === "assistant")
+  expect(assistant.reasoning).toBe(cleanQuoted)
+  expect(assistant.reasoning_content).toBeUndefined()
+  expect(assistant.content).toBe("answer")
+})
