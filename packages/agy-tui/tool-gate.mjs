@@ -289,11 +289,30 @@ function imageToolAllowed(imageDirs, name, input) {
   return false
 }
 
+// ACP combines hooks across workspace folders. Use one gate per host and
+// select only the policy belonging to the actual calling conversation.
+function acpAllowed(dir, input, name) {
+  const id = input?.conversationId
+  if (!dir || typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return false
+  try {
+    const policy = JSON.parse(fs.readFileSync(path.join(dir, id + ".json"), "utf8"))
+    if (name === "search_web") return policy.search === true
+    if (name === "call_mcp_tool") {
+      const args = input.toolCall.args
+      return !!policy.server && args?.ServerName === policy.server && args?.ToolName === "invoke"
+    }
+    return !!policy.pdfDir && pdfReadAllowed([policy.pdfDir], name, input)
+  } catch { return false }
+}
+
+let acpDir
 const allowed = []
 const pdfDirs = []
 const imageDirs = []
 for (const arg of process.argv.slice(2)) {
-  if (arg.startsWith("--pdf-dir=")) {
+  if (arg.startsWith("--acp-dir=")) {
+    acpDir = arg.slice("--acp-dir=".length)
+  } else if (arg.startsWith("--pdf-dir=")) {
     const dir = arg.slice("--pdf-dir=".length)
     if (dir && path.isAbsolute(dir) && !/[\0\r\n]/.test(dir)) pdfDirs.push(dir)
   } else if (arg.startsWith("--image-dir=")) {
@@ -313,6 +332,7 @@ try {
 
 const ok = !!name && (
   allowed.some((pattern) => pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern) ||
+  acpAllowed(acpDir, input, name) ||
   pdfReadAllowed(pdfDirs, name, input) ||
   imageToolAllowed(imageDirs, name, input)
 )

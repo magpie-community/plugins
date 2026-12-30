@@ -1,3 +1,4 @@
+import { sharedTurn } from "./shared-acp.mjs"
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
@@ -5048,7 +5049,7 @@ export function findParkedByCall(home, scope, messages, results, at = -1) {
   let hit = null
   for (const [k, entry] of parked.entries()) {
     const turn = entry?.turn
-    if (!turn || turn.ended || turn.home !== home || turn.scope !== scope) continue
+    if (!turn || turn.acp || turn.ended || turn.home !== home || turn.scope !== scope) continue
     if (!Array.isArray(entry.calls) || entry.calls.length !== asked.length) continue
     // the same names and arguments in order, a free object's JSON text as
     // agy wrote it the object the client was given (sameArgs)
@@ -7238,7 +7239,9 @@ function respond(id, model, turn, body, searchCards = false) {
   )
 }
 
-export async function handle(home, input, init = {}, { chatSearches = false, searchCards = false } = {}) {
+const useSharedAcp = (env = process.env) => env.AGY_TUI_ACP === "1"
+
+export async function handle(home, input, init = {}, { chatSearches = false, searchCards = false, sharedAcp = useSharedAcp() } = {}) {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url || ""
   const imgKind = imageRoute(url)
   if (!imgKind && !/\/chat\/completions(?:$|[?#])/.test(url)) return jsonError(404, `agy-tui serves chat completions and images, not ${url}`)
@@ -7472,6 +7475,31 @@ export async function handle(home, input, init = {}, { chatSearches = false, sea
   try {
     const tools = mcpToolsOf(body, { nativeSearch })
     messages = continued(body.messages)
+    if (sharedAcp) {
+      if (signal?.aborted) return jsonError(499, "the request was cancelled")
+      const help = await acpHelp(agy)
+      if (!help.includes("--process-per-session") || !help.includes("--include-default-customizations")) {
+        return jsonError(503, "Update agy: shared ACP needs --process-per-session=false and --include-default-customizations=false")
+      }
+      // ACP takes structured blocks, not terminal pastes. Never silently
+      // truncate the history of a request that moved between workers.
+      const input = turnOf(messages, 16 * 1024 * 1024)
+      if (input.cut) throw unfit("Conversation too large for ACP; compact it first")
+      if (input.media.some(m => kindOf(m.type) === "video")) throw unfit("For video input use the TUI transport")
+      if (input.pdfs?.length && !/^gemini-/.test(model)) throw unfit("Only Gemini takes PDF or Office documents")
+      const args = ["acp", "--process-per-session=false", "--include-default-customizations=false", ...await telemetryArgs(agy)]
+      settleHome(home)
+      if (signal?.aborted) return jsonError(499, "the request was cancelled")
+      const active = sharedTurn({
+        ...input, agy, args, home, env: agyEnv(home), scope, signal, messages, model: agyModel,
+        tools, search: nativeSearch, fit: fitOf(agyModel, tools, nativeSearch),
+        clientInfo: ACP_CLIENT_INFO, timeout: turnTimeout(), idleTimeout: idleTimeout(),
+        instructions: sessionInstructions, stagePdfs, classify: classifyAgyFailure,
+        onEnd: t => { if (parked.get(t.parkedKey)?.turn === t) takeParked(t.parkedKey) },
+        forget: cid => forget(brainOf(home), cid),
+      })
+      return respond(id, model, await raceAbort(active, signal), body, searchCards)
+    }
     const trust = trustedNext(home, scope, messages)
     if (trust && !trust.yes) {
       trust.terminal.close()
@@ -7550,7 +7578,7 @@ export async function handle(home, input, init = {}, { chatSearches = false, sea
 // (former), so magpie keeps a pick, group or agent setting of one as the
 // model's and still sends it here under that id. A variant sends its level
 // as reasoning_effort, for OpenCode, which says no X-Magpie-Effort.
-export function modelEntry(m, env = process.env) {
+export function modelEntry(m, env = process.env, acp = useSharedAcp(env)) {
   const caps = {
     // a model with levels says it thinks in its capabilities, where the
     // host reads a models hook's: reasoning beside the variants alone read
@@ -7559,7 +7587,7 @@ export function modelEntry(m, env = process.env) {
     ...(m.variants?.length ? { reasoning: true } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
     // and Gemini's the videos and staged PDF/Office documents too
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: m.id.startsWith("gemini-"), office: m.id.startsWith("gemini-") }, output: { text: true } } : {}),
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: !acp && m.id.startsWith("gemini-"), audio: false, pdf: m.id.startsWith("gemini-"), office: m.id.startsWith("gemini-") }, output: { text: true } } : {}),
   }
   return {
     id: m.id,
@@ -7613,6 +7641,7 @@ function signIn(agy) {
 
 export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
   const chatSearches = () => magpie?.askedOnlySearches === true && magpie?.chatSearches === true && nativeSearchOn()
+  const sharedAcp = () => useSharedAcp() || magpie?.option?.(PROVIDER_ID, "shared_acp") === true
   const searchCards = magpie?.searchCards === true
   // the copy of agy the plugin installed (agyOrInstall, auth.cli) stays at
   // the version Antigravity's manifest names, as agy-cli's does
@@ -7640,6 +7669,12 @@ export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
   return {
     auth: {
       provider: PROVIDER_ID,
+      options: [{
+        key: "shared_acp", default: false,
+        label: "Share an ACP process across chats",
+        labels: { zh: "多会话共享 ACP 进程" },
+        description: "One agy acp process per account and plugin host, with isolated chat and tool sessions. Requires a recent CLI. Video input needs TUI mode.",
+      }],
       // magpie's settle() hook (OpenCode ignores it): two sign-ins for the
       // same Google email are one account, case-insensitively, including
       // older sign-ins whose email is only in tokenFile(home) yet.
@@ -7731,7 +7766,7 @@ export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
         return {
           baseURL: "agy-tui://local",
           apiKey: "agy-tui",
-          fetch: (input, init) => handle(home, input, init, { chatSearches: chatSearches(), searchCards }),
+          fetch: (input, init) => handle(home, input, init, { chatSearches: chatSearches(), searchCards, sharedAcp: sharedAcp() }),
         }
       },
     },
@@ -7761,7 +7796,7 @@ export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
           const list = await cachedModels(agy, home, { refresh: !local && ctx?.refresh === true, local })
           if (!list) return fellBack()
           const out = {}
-          for (const m of foldModels(list.filter((m) => m.id !== IMAGE_MODEL_ID)).models) out[m.id] = modelEntry(m)
+          for (const m of foldModels(list.filter((m) => m.id !== IMAGE_MODEL_ID)).models) out[m.id] = modelEntry(m, process.env, sharedAcp())
           out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
           return out
         } finally {

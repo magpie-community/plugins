@@ -4,6 +4,25 @@
 
 **[English → README.en.md](README.en.md)**
 
+## 并行任务共享 ACP 进程（可选）
+
+在供应商编辑页打开「多会话共享 ACP 进程」，或执行
+`magpie plugin options agy-tui '{"shared_acp":true}'`。在 Magpie 以外，可给插件宿主设置
+`AGY_TUI_ACP=1`。建议使用 agy 1.6.5 或更新版本。关闭开关并取消环境变量即可恢复默认 TUI。
+
+同一插件宿主内，每个活跃账号的聊天共用一个 `agy acp --process-per-session=false`。
+每个独立请求创建单独的 ACP 会话；工具结果按调用者、会话、子代理、调用 ID、历史、模型和工具匹配后续接。
+最终回答后关闭会话，下一轮从请求历史重建，请保留完整历史和调用 ID。所有会话结束后，进程空闲 60 秒退出。
+等待工具时只保留回调，不挂起整个进程，也不启动备用终端。等待队列上限和超时仍有效；CLI 自身的 MCP 请求可能更早超时。
+
+工具通过仅监听本机的 HTTP MCP 服务回传。每个会话有独立随机密钥；公共列表只有通用入口，实际工具定义随会话传入。
+钩子按真实会话 ID 核验服务器，权限请求只放行对应会话提供的工具。ACP 出错不会自动切回 TUI。
+视频输入需用 TUI；生图、账号管理和额度检查不属于聊天进程池。进程崩溃会中断该进程的在途会话，新请求会重建进程。
+
+真实验证（消耗订阅额度）：在已登录的独立本机网关上启用共享模式，运行
+`MAGPIE_E2E_URL=http://127.0.0.1:3425 node test/swarm.e2e.mjs 32`。
+可用 `MAGPIE_E2E_MODEL` 指定供应商/模型。每路调用一次客户端工具，客户端生成随机标记并按逆序提交结果。该脚本不加入离线测试。
+
 ## 用法
 
 1. [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`）需要 1.5.19 或更新。机器上没有时（比如 Magpie 的 Docker 容器里），登录时会替你装一份：从 Google 官方安装脚本用的同一个地址下载、校验 sha512，放在数据目录里（`$XDG_DATA_HOME/magpie-agy-cli/agy`，没设时是 `~/.local/share/magpie-agy-cli/agy`；Windows 是 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`），容器重启后还在。你自己装的 agy 优先。更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。

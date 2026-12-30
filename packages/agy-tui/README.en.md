@@ -4,6 +4,37 @@ Antigravity's models through agy's own interactive mode (its TUI). Each request 
 
 **[中文 → README.md](README.md)**
 
+## Shared ACP for parallel agents (opt-in)
+
+In the provider editor enable **Share an ACP process across chats**, or run
+`magpie plugin options agy-tui '{"shared_acp":true}'`. Outside Magpie, set
+`AGY_TUI_ACP=1` in the plugin host environment. Use agy 1.6.5 or newer.
+Disable the switch and unset the variable to return to the default TUI path.
+
+In this mode a plugin host starts one `agy acp --process-per-session=false`
+per active account for chat. Each independent request gets its own ACP session.
+Tool results with matching caller/session/subagent, call ID, history, model and
+tools continue the same session. The last answer closes it; subsequent turns
+replay the supplied history. Send the full conversation and preserve tool IDs.
+The server exits after 60 idle seconds. Never pause the shared process: a parked
+session holds a callback, not a terminal. The existing parked limit and wait
+still apply; the CLI can time out an MCP request earlier.
+
+A loopback-only HTTP MCP bridge gives each session its own random key. Only
+the generic invoke tool is advertised; the catalog is supplied in the session.
+The hook checks the actual conversation ID, and permissions are limited to the
+session's server and offered tools. No fallback to per-turn TUI on ACP errors.
+Video input requires TUI. Image generation, account management, and quota checks
+are separate from the chat pool. A process crash interrupts its active sessions;
+the next request starts a new process.
+
+Live check (uses subscription quota): with a dedicated loopback gateway and
+a signed-in account, run
+`MAGPIE_E2E_URL=http://127.0.0.1:3425 node test/swarm.e2e.mjs 32`.
+Set `MAGPIE_E2E_MODEL` to another provider/model if needed. Each task calls
+a client tool; the client issues a unique random marker and submits results
+in reverse order. This is outside the offline test suite.
+
 ## Use
 
 1. The [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`), version 1.5.19 or newer. Where the machine has none (magpie's Docker container, say), signing in installs one for you: downloaded from where Google's install script gets it, checked against its sha512, and kept in the data folder (`$XDG_DATA_HOME/magpie-agy-cli/agy`, else `~/.local/share/magpie-agy-cli/agy`; `%LOCALAPPDATA%\magpie-agy-cli\agy.exe` on Windows), so it is still there after the container restarts. An agy you installed yourself comes first. An older agy is refused with "Update agy", and its sign-in says to run `agy update` (one before 1.5.0 has no `agy acp --login`).
