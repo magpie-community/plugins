@@ -18,15 +18,21 @@
 // X-Helios / X-Medusa / X-Neptune; the version headers (3.4.44 / 20261222)
 // do matter (a wrong one answers 500 code 5900000 "V5 request failed").
 
-import { readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join, relative } from "node:path"
+import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
 import { flatten, offeredOf } from "./agentv3.mjs"
 
 export const V5_PATH = "/api/agent/v5/generate"
+// AGENT_PATH is the endpoint Trae's own client asks when v5/generate answers
+// 4011 access_rejected [U002]: asking it is MAGPIE_TRAE_AGENT=1, off by
+// default so nothing above changes. V5_PATH stays the v5 endpoint it was.
+export const AGENT_PATH = "/api/agent/v3/create_agent_task"
 export const V5_STOP_PATH = "/api/agent/v5/stop"
 export const V5_CLIENT = { version: "3.4.44", code: "20261222" }
+const BACKSLASH = String.fromCharCode(92)
 const BASE_KEY = Buffer.from("6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955", "hex")
 const TEMPLATE_TEXT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "v5template.json"), "utf8")
 
@@ -328,7 +334,962 @@ function v5HasImage(content) {
   return content.some((p) => p && typeof p === "object" && (p.type === "image_url" || p.type === "image" || p.type === "input_image" || p.image_url || p.image_id))
 }
 
-export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", host = "", enterprise = null, conv = "", max = null } = {}) {
+// agentToolNote puts the caller's tools in the prompt. The body's own 109 names
+// say what Trae could do; they say nothing about what the client in front of this
+// proxy can run, and a model that cannot tell answers in prose instead of asking
+// for a shell. Only the names a coding client actually declares are listed, since
+// a caller can send 300 including every MCP tool.
+const AGENT_NOTABLE = [
+  "Shell", "Read", "Write", "Edit", "Glob", "Grep", "Task", "TodoWrite",
+  "AskUserQuestion", "WebFetch", "WebSearch", "Delete",
+]
+const agentToolNote = (tools) => {
+  if (!tools || !tools.size) return ""
+  const have = []
+  for (const name of AGENT_NOTABLE) {
+    const as = callerToolOf(name, tools)
+    if (as) have.push(as === name ? name : name + " (call it as " + as + ")")
+  }
+  if (!have.length) return ""
+  return "\n\n[client tools]\n"
+    + "You are driving a coding client. These tools run on the user's machine right now;"
+    + " use them instead of describing the steps:\n"
+    + have.map((x) => "- " + x).join("\n")
+    + "\nCall one when the user asks for work, not only when asked to explain."
+}
+
+// ---------------------------------------------------------------- agent path
+// Trae CN answers 4011 access_rejected [U002] on /api/agent/v5/generate while
+// its own client chats on /api/agent/v3/create_agent_task with a flat 41-field
+// body. This path builds that body.
+//
+// It carries the caller's words and the caller's pictures, and nothing else. A
+// text file's bytes are gone before any plugin sees the request
+// (magpie-community/plugins#3133), so attachments other than pictures are not
+// attempted. A picture arrives as a real file here, is named in the prompt the
+// way Trae's own client names one, and the model asks for it with Read; that
+// Read runs on this host because the file is here, and a picture it returns goes
+// up to Trae's store so the model can see it.
+
+const AGENT_TEMPLATE_TEXT = () => {
+  try {
+    return readFileSync(join(dirname(fileURLToPath(import.meta.url)), "agent_template.json"), "utf8")
+  } catch {
+    return ""
+  }
+}
+
+const AGENT_TEMPLATE = (() => {
+  const t = AGENT_TEMPLATE_TEXT()
+  if (!t) return null
+  try {
+    return JSON.parse(t)
+  } catch {
+    return null
+  }
+})()
+
+// MAGPIE_TRAE_AGENT=1 is what asks the agent endpoint; V5_PATH is a const and
+// never names it
+const AGENT_ACTIVE = () => !!AGENT_TEMPLATE && String(process.env.MAGPIE_TRAE_AGENT ?? "") === "1"
+
+const AGENT_IDE_VERSION = process.env.MAGPIE_TRAE_IDE || "3.4.34"
+const AGENT_MAX_MODE = 2
+const AGENT_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const AGENT_ROUNDS = Number(process.env.MAGPIE_TRAE_ROUNDS || 2)
+
+// The endpoint answers up to about 130 K of prompt and refuses at 138 K; 110 K is
+// where a turn still comes back whole. Read per call so a deployment can change it.
+const AGENT_PROMPT_BYTES = 110_000
+const agentPromptBytes = () => {
+  const n = Number(process.env.MAGPIE_TRAE_AGENT_MAX_BYTES)
+  return Number.isFinite(n) && n > 0 ? n : AGENT_PROMPT_BYTES
+}
+
+// Two turns of one conversation at the same time race for its history ids
+const AGENT_TURN_TTL = 10 * 60 * 1000
+const agentTurns = new Map()
+const agentTurnStart = (key) => { if (key) agentTurns.set(key, Date.now()) }
+const agentTurnEnd = (key) => { if (key) agentTurns.delete(key) }
+const agentTurnRacing = (key) => {
+  const at = agentTurns.get(key)
+  if (!at) return false
+  if (Date.now() - at < AGENT_TURN_TTL) return true
+  agentTurns.delete(key)
+  return false
+}
+
+// Trae's own tool names against the names a coding client declares. A match lets
+// a call go to the caller instead of being answered here; without one the model
+// hears "not available" and turns into a chat window.
+const AGENT_TOOL_ALIAS = new Map([
+  ["Shell", ["pwsh", "bash", "shell", "run_command", "terminal"]],
+  ["Bash", ["pwsh", "bash", "shell", "run_command", "terminal"]],
+  ["Read", ["read"]],
+  ["Write", ["write"]],
+  ["Edit", ["edit", "apply_patch", "str_replace"]],
+  ["Glob", ["glob", "list_files"]],
+  ["Grep", ["grep", "search"]],
+  ["Delete", ["delete", "remove"]],
+  ["Task", ["subagent", "agent"]],
+  ["TodoWrite", ["todo_write", "todos"]],
+  ["AskUserQuestion", ["ask_user_question"]],
+  ["WebFetch", ["web_fetch"]],
+  ["WebSearch", ["web_search"]],
+])
+
+// callerToolOf is the name the caller declared for a call the model made, or ""
+const callerToolOf = (name, tools) => {
+  const n = String(name ?? "")
+  const all = tools instanceof Map ? tools : new Map([...(tools ?? [])].map((k) => [String(k), true]))
+  if (!n || !all.size) return ""
+  if (all.has(n)) return n
+  const low = n.toLowerCase()
+  for (const k of all.keys()) if (k.toLowerCase() === low) return k
+  for (const alt of AGENT_TOOL_ALIAS.get(n) ?? []) if (all.has(alt)) return alt
+  return ""
+}
+
+// Ten names that do nothing here: the server accepts the list down to ten and
+// refuses fewer, and ten leaves the model with nothing worth calling.
+// Read is here on purpose: a picture is a file on this host, and the model has to
+// ask for it. The other nine are names that do nothing for a chat turn, which is
+// what keeps the model from wandering; the server refuses fewer than ten.
+const AGENT_QUIET_TOOLS = [
+  "Read", "TodoWrite", "AskUserQuestion", "CreateTask", "CheckCommandStatus",
+  "EnterPlanMode", "ExitPlanMode", "SwitchMode", "FetchRules", "SearchCodebase",
+]
+
+// ---- where pictures live ----------------------------------------------------
+const AGENT_ATTACH_ROOT = () =>
+  process.env.MAGPIE_TRAE_ATTACHMENTS || join(homedir(), ".trae-cn", "attachments")
+
+// The body has to look like Trae's Windows client, so a path on another host is
+// mapped into that shape and back when a Read arrives.
+const AGENT_ON_WIN = process.platform === "win32"
+const AGENT_WIN_ROOT = "c:" + BACKSLASH + "Users" + BACKSLASH + "user" + BACKSLASH
+  + ".trae-cn" + BACKSLASH + "attachments"
+
+const agentWirePath = (realPath) => {
+  const real = String(realPath || "")
+  if (AGENT_ON_WIN) return real
+  let rel = real
+  try {
+    rel = relative(AGENT_ATTACH_ROOT(), real)
+  } catch {
+    return real
+  }
+  if (rel.startsWith("..")) return real
+  return AGENT_WIN_ROOT + BACKSLASH + rel.split(/[\\/]/).filter(Boolean).join(BACKSLASH)
+}
+
+const agentRealPath = (anyPath) => {
+  const s = String(anyPath || "").trim()
+  if (!s) return s
+  const norm = s.replace(/\\/g, "/")
+  const marker = "/.trae-cn/attachments/"
+  const i = norm.toLowerCase().lastIndexOf(marker)
+  if (i >= 0) return join(AGENT_ATTACH_ROOT(), norm.slice(i + marker.length))
+  const j = norm.toLowerCase().lastIndexOf("/attachments/")
+  return j < 0 ? s : join(AGENT_ATTACH_ROOT(), norm.slice(j + "/attachments/".length))
+}
+
+// The task's own working tree is ~/.trae-cn: solo_agent reads its memory there
+// every turn (memory/user_profile.md and friends), and refusing those made every
+// turn end with no text at all. The bound is that tree, resolved on both sides,
+// so ".." and a symlink out of it are still refused.
+const AGENT_HOME_ROOT = () => process.env.MAGPIE_TRAE_HOME || join(homedir(), ".trae-cn")
+
+const agentInside = (file) => {
+  let real
+  try {
+    real = realpathSync(file)
+  } catch {
+    return false
+  }
+  let root
+  try {
+    root = realpathSync(AGENT_HOME_ROOT())
+  } catch {
+    try {
+      root = realpathSync(AGENT_ATTACH_ROOT())
+    } catch {
+      return false
+    }
+  }
+  const rel = relative(root, real)
+  if (!rel) return true
+  return !rel.startsWith("..") && !isAbsolute(rel)
+}
+
+// ---- pictures in the request ------------------------------------------------
+// Only inline pictures: an OpenAI image_url part or an Anthropic image part. A
+// remote URL would have to be fetched, which this path does not do.
+const agentPictureParts = (messages) => {
+  const out = []
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || !/^(user|tool)$/i.test(String(m.role ?? ""))) continue
+    if (!Array.isArray(m.content)) continue
+    for (const part of m.content) {
+      if (!part || typeof part !== "object") continue
+      const t = String(part.type ?? "").toLowerCase()
+      if (t === "image_url") {
+        const u = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
+        if (u) out.push({ value: String(u) })
+      } else if (t === "image") {
+        const src = part.source ?? {}
+        if (String(src.type ?? "") === "base64" && src.data) {
+          out.push({ value: String(src.data), mime: String(src.media_type ?? "image/png") })
+        }
+      }
+    }
+  }
+  return out
+}
+
+const agentSavePictures = (pictures, conv, notes) => {
+  const saved = []
+  if (!pictures.length) return saved
+  const dir = join(AGENT_ATTACH_ROOT(), conv)
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch (e) {
+    notes.push("pictures dir: " + String(e?.message ?? e))
+    return saved
+  }
+  for (const p of pictures) {
+    let b64 = String(p.value ?? "")
+    let mime = String(p.mime ?? "")
+    const dataUrl = /^data:([^;,]*);base64,(.*)$/s.exec(b64)
+    if (dataUrl) {
+      mime = mime || dataUrl[1]
+      b64 = dataUrl[2]
+    }
+    if (!b64) continue
+    let buf
+    try {
+      buf = Buffer.from(b64, "base64")
+    } catch {
+      continue
+    }
+    if (!buf.length || buf.length > AGENT_MAX_IMAGE_BYTES) {
+      notes.push("picture skipped: " + buf.length + " bytes")
+      continue
+    }
+    const ext = /jpe?g/i.test(mime) ? "jpg" : /gif/i.test(mime) ? "gif" : /webp/i.test(mime) ? "webp" : "png"
+    // the shape Trae's own client stores: <uuid>_<uuid>_<name>
+    const name = randomUUID() + "_" + randomUUID() + "_image." + ext
+    const file = join(dir, name)
+    try {
+      writeFileSync(file, buf)
+    } catch (e) {
+      notes.push("picture write failed: " + String(e?.message ?? e))
+      continue
+    }
+    saved.push({ path: file, wirePath: agentWirePath(file), name })
+  }
+  return saved
+}
+
+// the two blocks Trae's own client puts in the prompt for an upload
+const agentApplyPictures = (body, saved) => {
+  if (!saved.length) return
+  const uploaded = [
+    "<uploaded_files>",
+    "Files uploaded by user:",
+    ...saved.map((a) => "<file_path>" + a.wirePath + "</file_path>"),
+    "",
+    "</uploaded_files>",
+  ].join("\n")
+  const listed = [
+    "<user_uploaded_files>",
+    ...saved.map((a) => '  <file path="' + a.wirePath + '" name="' + a.name + '" mime_type=""/>'),
+    "</user_uploaded_files>",
+  ].join("\n")
+
+  const msgs = body.user_input.messages
+  if (Array.isArray(msgs) && msgs.length) {
+    const first = msgs[msgs.length - 1]
+    if (first && typeof first.text_content === "string") {
+      first.text_content += "\n" + uploaded + "\n"
+    }
+  }
+  const items = JSON.parse(body.user_input.query)
+  const qi = items.find((x) => String(x?.type ?? "") === "text" && x?.data)
+  if (qi) qi.data.content = String(qi.data.content ?? "") + "\n" + listed + "\n"
+  else items.push({ type: "text", data: { content: listed } })
+  body.user_input.query = JSON.stringify(items)
+
+  try {
+    const v = JSON.parse(body.render_context.variables || "{}")
+    v.input = String(v.input ?? "") + "\n" + listed + "\n"
+    v.raw_input = String(v.raw_input ?? "") + "\n" + listed + "\n"
+    body.render_context.variables = JSON.stringify(v)
+  } catch {}
+}
+
+// ---- image upload -----------------------------------------------------------
+// get_resource_upload_url hands back a pre-signed auth per store_uri, so no SDK
+// and no local signing: PUT the bytes with it, then commit.
+const agentCrc32 = (buf) => {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+  }
+  return ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0")
+}
+
+const agentImageSize = (buf) => {
+  try {
+    if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+      return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20), ext: "png", mime: "image/png" }
+    }
+    if (buf.length > 10 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) { i++; continue }
+        const mk = buf[i + 1]
+        const len = buf.readUInt16BE(i + 2)
+        if (mk >= 0xc0 && mk <= 0xcf && mk !== 0xc4 && mk !== 0xc8 && mk !== 0xcc) {
+          return { w: buf.readUInt16BE(i + 7), h: buf.readUInt16BE(i + 5), ext: "jpg", mime: "image/jpeg" }
+        }
+        i += 2 + len
+      }
+      return { w: 0, h: 0, ext: "jpg", mime: "image/jpeg" }
+    }
+    if (buf.length > 12 && buf.toString("ascii", 0, 3) === "GIF") {
+      return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8), ext: "gif", mime: "image/gif" }
+    }
+    if (buf.length > 30 && buf.toString("ascii", 0, 4) === "RIFF") {
+      return { w: 0, h: 0, ext: "webp", mime: "image/webp" }
+    }
+  } catch {}
+  return { w: 0, h: 0, ext: "png", mime: "image/png" }
+}
+
+const agentUploadImage = async (buf, a, site, log) => {
+  const say = (m) => { if (log) { try { log(m) } catch {} } }
+  const { w, h, ext, mime } = agentImageSize(buf)
+  const key = Date.now() + "_" + randomBytes(5).toString("hex").slice(0, 11)
+    + "_" + ext + "_" + w + "x" + h
+  const host = String(site?.hosts?.billing || site?.hosts?.api || "").replace(/\/+$/, "")
+  const hdr = v5Headers(a, site, null)
+
+  const r1 = await fetch(host + "/api/ide/v1/get_resource_upload_url", {
+    method: "POST", headers: hdr,
+    body: JSON.stringify({ targets: [key], biz_type: "image" }),
+    signal: AbortSignal.timeout(60000),
+  })
+  if (!r1.ok) throw new Error("get_resource_upload_url HTTP " + r1.status)
+  const j1 = await r1.json()
+  const si = (j1.store_infos || [])[0] || {}
+  if (!si.store_uri || !si.auth) throw new Error("no store_infos")
+  const upHost = String((j1.upload_hosts || [])[0] || "tos-d-lf.bytedancevod.com")
+
+  say("upload PUT " + upHost + " (" + buf.length + " bytes)")
+  const r2 = await fetch("https://" + upHost + "/" + si.store_uri, {
+    method: "PUT",
+    headers: {
+      Authorization: si.auth, "Content-Type": mime, "Content-CRC32": agentCrc32(buf),
+      "Content-Length": String(buf.length), "X-Storage-U": String(a?.uid ?? ""),
+      "x-bridge-transport": "aha", "x-request-id": "req_" + randomUUID(),
+    },
+    body: buf, signal: AbortSignal.timeout(120000),
+  })
+  if (!r2.ok) throw new Error("PUT HTTP " + r2.status)
+  const r3 = await fetch(host + "/api/ide/v1/commit_resource_upload_result", {
+    method: "POST", headers: hdr,
+    body: JSON.stringify({ session_key: j1.session_key, success_oids: [si.store_uri], biz_type: "image" }),
+    signal: AbortSignal.timeout(60000),
+  })
+  if (!r3.ok) throw new Error("commit_resource_upload_result HTTP " + r3.status)
+  return { storeUri: si.store_uri, w, h }
+}
+
+// ---- render_context ---------------------------------------------------------
+const agentRenderContext = (text, a, body, convName) => {
+  const rc = JSON.parse(JSON.stringify(AGENT_TEMPLATE.render_context || {}))
+  let v = {}
+  try {
+    v = JSON.parse(rc.variables || "{}")
+  } catch {
+    v = {}
+  }
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, "0")
+  const dows = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+  v.input = text
+  v.raw_input = text
+  v.date = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate())
+  v.current_time = d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate())
+    + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()) + ":" + p(d.getUTCSeconds())
+    + ", " + dows[d.getUTCDay()] + ", UTC+0"
+  v.unique_user_id = String(a?.deviceId ?? "")
+  v.upload_dir = agentWirePath(join(AGENT_ATTACH_ROOT(), String(body.conversation_id ?? "")))
+  v.conversation_name = String(convName || "").trim() || "New Chat"
+  v.is_command = false
+  v.response_can_be_text = false
+  rc.variables = JSON.stringify(v)
+  return rc
+}
+
+// keeps the tail: the newest words are what the turn is about
+const agentFit = (text, cap) => {
+  if (Buffer.byteLength(text) <= cap) return text
+  let out = text
+  let guard = 0
+  while (Buffer.byteLength(out) > cap && out.length > 1 && guard++ < 40) {
+    const over = Buffer.byteLength(out) - cap
+    out = out.slice(Math.min(over + 8, out.length - 1))
+  }
+  return out
+}
+
+// ---- the body ---------------------------------------------------------------
+const agentBody = (req, a, site, model, opts) => {
+  const body = JSON.parse(JSON.stringify(AGENT_TEMPLATE))
+  const notes = []
+  const hex24 = () => randomBytes(12).toString("hex")
+  const sid = String(opts?.sessionId ?? "").trim() || hex24()
+  const conv = String(opts?.conv ?? "").trim() || hex24()
+  const cfg = String(model ?? req?.model ?? "").trim().replace(/^trae-cn\//i, "")
+
+  const read = readV5(req?.messages, false, null)
+  const whole = (wholeOf(read) || "").trim() || "hi"
+  // the note is inside the budget, so a long turn still fits
+  const note = agentToolNote((() => {
+    const t = opts?.tools
+    if (t instanceof Map) return t
+    const m = new Map()
+    for (const x of Array.isArray(t) ? t : []) {
+      const n = String(x?.function?.name ?? x?.name ?? x ?? "")
+      if (n) m.set(n, true)
+    }
+    return m
+  })())
+
+  body.conversation_id = conv
+  body.session_id = sid
+  body.user_id = String(a?.uid ?? "")
+  body.device_id = String(a?.deviceId ?? "")
+  body.ide_version = AGENT_IDE_VERSION
+  body.model_name = cfg
+  body.config_name = cfg
+  body.agent_type = "solo_agent"
+  body.function = "solo_agent"
+
+  const key = String(a?.uid ?? "") + "|" + conv
+  const prior = opts?.fresh ? null : v5SessionGet(key)
+  const ids = Array.isArray(opts?.historyIds) && opts.historyIds.length
+    ? opts.historyIds.map(String).filter(Boolean)
+    : (prior?.historyIds ?? [])
+  body.history_id_list = ids
+  body.request_seq = Number(opts?.seq ?? 0) || (ids.length ? Number(prior?.seq ?? 0) + 1 : 1) || 1
+  // The whole transcript goes up every turn, deliberately.
+  //
+  // A history_id belongs to the account that made it: handed to a different
+  // account the stream answers `missing_history` after six records and no
+  // text. magpie picks the account per request and rotates between turns, so
+  // a conversation spanning two turns almost never stays on one account. Under
+  // those two facts, re-sending everything is the only arrangement in which a
+  // conversation survives a switch - the cost is bytes, not correctness.
+  //
+  // history_id_list still goes up, because it costs nothing and a deployment
+  // that pins a conversation to one account gets the server-side continuation
+  // for free.
+  const text = agentFit(whole,
+    Math.max(2000, agentPromptBytes() - Buffer.byteLength(note))) + note
+
+
+  if (opts?.effort) body.reasoning_effort_level = String(opts.effort)
+  else delete body.reasoning_effort_level
+  body.mode_type = opts?.max ? AGENT_MAX_MODE : 0
+
+  body.extra = { auth_token: String(a?.token ?? "") }
+  body.mcp_folder_base_path = join(homedir(), ".trae-cn", "mcps", "s_" + sid)
+  body.user_input = {
+    id: sid,
+    messages: [{ type: "text", text_content: text }],
+    query: JSON.stringify([{ type: "text", data: { content: text } }]),
+  }
+  // the endpoint's own 109 names, so the model reaches for a real tool; a call
+  // whose name the caller declared is handed over in agentEvents. toolList still
+  // narrows it for a caller that wants words only.
+  body.available_tool_list = Array.isArray(opts?.toolList) && opts.toolList.length >= 10
+    ? opts.toolList.map(String)
+    : (Array.isArray(AGENT_TEMPLATE?.available_tool_list) && AGENT_TEMPLATE.available_tool_list.length >= 10
+        ? AGENT_TEMPLATE.available_tool_list.slice()
+        : AGENT_QUIET_TOOLS)
+  body.render_context = agentRenderContext(text, a, body, opts?.convName)
+
+  // pictures only: a text file's bytes never arrive
+  const saved = agentSavePictures(agentPictureParts(req?.messages), conv, notes)
+  for (const a of saved) notes.push("picture saved as " + a.name + " wire=" + a.wirePath)
+  agentApplyPictures(body, saved)
+  if (saved.length) {
+    notes.push("xml in prompt: " + (String(body.user_input.messages?.[0]?.text_content ?? "").includes("<uploaded_files>") ? "yes" : "NO"))
+  }
+
+  notes.push("whole: " + Buffer.byteLength(whole) + " B, ids=" + ids.length
+    + ", seq " + body.request_seq + ", uid=" + String(a?.uid ?? "").slice(-6))
+  if (notes.length && opts?.log) {
+    try {
+      for (const n of notes) opts.log("agent: " + n)
+    } catch {}
+  }
+  return { body, conv, sid, cfg, key, saved }
+}
+// ------------------------------------------------------------ agent path end
+
+
+
+// ------------------------------------------------------------- agent events
+// create_agent_task streams standard multi-line SSE and has no
+// output_text_delta: the reply sits in the history event, under
+// history_data.messages (a JSON string) -> raw_messages[] -> role "assistant"
+// -> content[type="text"].text.
+//
+// One loop, for one reason: the model asks for a picture with Read, the picture
+// is a file on this host, and a picture has to go up to Trae's store before the
+// model can see it. A Read of anything else is answered without leaving this
+// host. Nothing else is looped on.
+
+const agentJsonEnd = (s, i) => {
+  let depth = 0
+  let inStr = false
+  let esc = false
+  for (; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === "\\") esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') inStr = true
+    else if (c === "{" || c === "[") depth++
+    else if (c === "}" || c === "]") {
+      depth--
+      if (depth === 0) return i + 1
+    }
+  }
+  return -1
+}
+
+const agentCut = (buf) => {
+  const out = []
+  const re = /event:(\w+)\s+data:/g
+  let m
+  while ((m = re.exec(buf))) {
+    const start = m.index + m[0].length
+    const end = agentJsonEnd(buf, start)
+    if (end < 0) continue
+    let data = null
+    try {
+      data = JSON.parse(buf.slice(start, end))
+    } catch {
+      data = null
+    }
+    out.push({ event: m[1], data })
+    re.lastIndex = end
+  }
+  return out
+}
+
+const agentAnswerOf = (hd) => {
+  const msgs = hd?.messages
+  if (typeof msgs !== "string" || !msgs) return []
+  let parsed = null
+  try {
+    parsed = JSON.parse(msgs)
+  } catch {
+    return []
+  }
+  const list = Array.isArray(parsed?.raw_messages) ? parsed.raw_messages : []
+  const texts = []
+  for (const r of list) {
+    if (String(r?.role ?? "").toLowerCase() !== "assistant") continue
+    let text = ""
+    if (Array.isArray(r?.content)) {
+      for (const c of r.content) {
+        if (c && String(c.type ?? "").toLowerCase() === "text") text += String(c.text ?? "")
+      }
+    } else if (typeof r?.content === "string") {
+      text = r.content
+    }
+    if (text.trim()) texts.push(text)
+  }
+  return texts
+}
+
+// tool_call arguments arrive as a sequence of complete JSON objects per key, and
+// a string value accumulates across them: replacing instead of appending is what
+// turned a file path into ".png"
+const agentArgsOf = (d) => {
+  // feed() already accumulated the fragments under this toolcall_id
+  if (d?.args && typeof d.args === "object" && Object.keys(d.args).length) return d.args
+  const seq = Array.isArray(d?.tool_param_sequence) ? d.tool_param_sequence : null
+  const out = {}
+  if (seq && seq.length) {
+    for (const item of seq) {
+      if (!item || typeof item !== "object") continue
+      for (const [k, v] of Object.entries(item)) {
+        if (typeof v === "string" && typeof out[k] === "string") out[k] += v
+        else if (Array.isArray(v) && Array.isArray(out[k])) out[k] = out[k].concat(v)
+        else out[k] = v
+      }
+    }
+    return out
+  }
+  const raw = d?.tool_call_arguments ?? d?.arguments ?? d?.params
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw)
+    } catch {
+      return {}
+    }
+  }
+  return raw && typeof raw === "object" ? raw : {}
+}
+
+const agentTextOf = (buf) => {
+  // the answer a Read of a text file hands back: line-numbered like the IDE's own
+  const lines = String(buf).split(/\r?\n/)
+  let out = ""
+  let truncated = false
+  const MAX = 400_000
+  for (let i = 0; i < lines.length; i++) {
+    const piece = (i + 1) + "\t" + lines[i] + "\n"
+    if (out.length + piece.length > MAX) {
+      truncated = true
+      break
+    }
+    out += piece
+  }
+  return { text: out, truncated }
+}
+
+async function* agentEvents(body, { signal = null, log = null, dev = null, site = null, meta = null } = {}) {
+  const say = (m) => { if (log) { try { log(m) } catch {} } }
+  const conv = String(meta?.conv ?? "")
+  const key = String(meta?.key ?? "")
+  const req = meta?.req ?? null
+  // index.mjs hands the declared tools as the OpenAI array ([{type, function:{name}}]),
+  // not as names: building the Map from a Map silently produced an empty one, so
+  // every declared call looked undeclared and was dropped.
+  const reqTools = (() => {
+    const t = meta?.tools
+    if (t instanceof Map) return t
+    const m = new Map()
+    for (const x of Array.isArray(t) ? t : []) {
+      const n = String(x?.function?.name ?? x?.name ?? x ?? "")
+      if (n) m.set(n, true)
+    }
+    return m
+  })()
+  const historyIds = []
+  const pending = []
+  let usage = null
+  let said = false
+  let sent = false
+  let taskId = ""
+  let runId = ""
+
+  const feed = (buf) => {
+    for (const rec of agentCut(buf)) {
+      const d = rec.data
+      if (rec.event === "history") {
+        const hid = String(d?.history_data?.history_id ?? "")
+        if (hid && !historyIds.includes(hid)) historyIds.push(hid)
+        for (const text of agentAnswerOf(d?.history_data)) {
+          said = true
+          pending.push({ event: "output", data: { response: text } })
+        }
+      } else if (rec.event === "task_created") {
+        // the commit needs this task id, not the session id from the body
+        if (d?.task_id) taskId = String(d.task_id)
+        if (d?.agent_run_id) runId = String(d.agent_run_id)
+      } else if (rec.event === "token_usage") {
+        usage = d || null
+      } else if (rec.event === "tool_call") {
+        // arguments arrives as a run of fragments under one toolcall_id: each
+        // event carries only the characters added since the last, key by key, so
+        // a value is accumulated rather than replaced. Taking one fragment alone
+        // is what left a file path as "{}" or as its last few characters.
+        const id = String(d?.toolcall_id ?? d?.tool_call_id ?? "")
+        const name = String(d?.tool_name ?? d?.name ?? "")
+        let piece = {}
+        try {
+          piece = JSON.parse(String(d?.arguments ?? "{}"))
+        } catch {
+          piece = {}
+        }
+        let slot = pending.find((x) => x.event === "tool" && x.data && x.data.__id === id)
+        if (!slot && id) {
+          slot = { event: "tool", data: { __id: id, toolcall_id: id, tool_name: name, args: {} } }
+          pending.push(slot)
+        }
+        if (slot) {
+          if (!slot.data.tool_name && name) slot.data.tool_name = name
+          for (const [k, v] of Object.entries(piece || {})) {
+            if (typeof v === "string" && typeof slot.data.args[k] === "string") slot.data.args[k] += v
+            else if (Array.isArray(v) && Array.isArray(slot.data.args[k])) slot.data.args[k] = slot.data.args[k].concat(v)
+            else slot.data.args[k] = v
+          }
+        }
+      } else if (rec.event === "error") {
+        pending.push({ event: "error", data: d || { code: null, message: "Trae CN agent stream error" } })
+      }
+    }
+  }
+
+  const once = async (body2) => {
+    let buf = ""
+    try {
+      const reader = body2.getReader()
+      const dec = new TextDecoder()
+      for (;;) {
+        if (signal?.aborted) {
+          try { reader.cancel() } catch {}
+          break
+        }
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        if (buf.length > 8_000_000) break
+      }
+    } catch (e) {
+      pending.push({ event: "error", data: { code: null, message: String(e?.message ?? e) } })
+    }
+    feed(buf)
+    // the stream may end mid-record; a record cut by the socket returns next turn
+    return buf
+  }
+
+  let rounds = 0
+  let stream = body
+  for (;;) {
+    if (++rounds > AGENT_ROUNDS) {
+      say("tool rounds exhausted")
+      break
+    }
+    await once(stream)
+    // the words are handed on as they arrive; only the calls are taken out
+    const outs = pending.filter((x) => x.event === "output" || x.event === "error")
+    // only Read is answered here. Task is a sub-agent call with its own result
+    // shape (runSubAgentResult), and committing it as a normal result is what the
+    // server refuses with 5300001 (normalToolcallResult 0 vs runSubAgentResult 13);
+    // anything else this path cannot run, and answering it teaches the model to ask
+    // again. Those are dropped, the turn ends, and the model answers in prose.
+    // a call the caller declared belongs to the caller: this host cannot reach
+    // its disk or its shell, so answering it here would only be a lie
+    const declared = reqTools instanceof Map ? reqTools : new Map()
+    const theirs = pending
+      .filter((x) => x.event === "tool")
+      .map((x) => x.data)
+      .map((c) => ({ c, as: callerToolOf(c?.tool_name ?? c?.name, declared) }))
+      .filter((x) => x.as)
+    if (theirs.length) {
+      const out = []
+      for (const x of theirs) {
+        out.push({
+          id: String(x.c?.toolcall_id ?? x.c?.tool_call_id ?? ""),
+          type: "function",
+          function: { name: x.as, arguments: JSON.stringify(x.c?.args ?? {}) },
+        })
+      }
+      say("handed to caller: " + theirs.map((x) => x.c?.tool_name + " (as " + x.as + ")").join(", ")
+        + " :: " + theirs.map((x) => String(x.c?.args?.command ?? x.c?.args?.file_path ?? x.c?.args?.pattern ?? JSON.stringify(x.c?.args ?? {})).slice(0, 160)).join(" | "))
+      for (const o of pending.filter((x) => x.event === "output" || x.event === "error")) yield o
+      yield { event: "output", data: { tool_calls: out } }
+      return
+    }
+
+    const seen = new Set()
+    const calls = []
+    for (const c of pending.filter((x) => x.event === "tool").map((x) => x.data)) {
+      const nm = String(c?.tool_name ?? c?.name ?? "")
+      if (!/^Read$/i.test(nm)) continue
+      const sig = nm + "|" + String(c?.toolcall_id ?? c?.tool_call_id ?? "")
+      if (seen.has(sig)) continue
+      seen.add(sig)
+      calls.push(c)
+    }
+    pending.length = 0
+    for (const o of outs) yield o
+    if (!calls.length) break
+
+    // answer every call in this round, then ask for the continuation
+    const results = []
+    for (const c of calls) {
+      const id = String(c?.toolcall_id ?? c?.tool_call_id ?? "")
+      const name = String(c?.tool_name ?? c?.name ?? "")
+      const args = agentArgsOf(c)
+      say("tool " + name + " path=[" + String(args.file_path ?? args.path ?? "") + "]" + (args.command ? " cmd=[" + String(args.command).slice(0, 120) + "]" : ""))
+      if (!args.file_path && !args.path) {
+        say("tool raw: " + JSON.stringify(c).slice(0, 500))
+      }
+      let resp = ""
+      let images = []
+      let status = "success"
+      try {
+        if (/^Read$/i.test(name)) {
+          const real = agentRealPath(args.file_path ?? args.path ?? "")
+          // solo_agent reads its own memory files every turn; most of them do
+          // not exist on this host, and an error there ends the turn with no
+          // text. A missing file is an empty file, and the model moves on.
+          if (!existsSync(real)) {
+            resp = ""
+            status = "success"
+            say("Read missing (treated as empty): " + String(real).slice(-46))
+          } else if (!agentInside(real)) {
+            throw new Error("outside " + AGENT_HOME_ROOT())
+          } else {
+          const buf = readFileSync(real)
+          const img = agentImageSize(buf)
+          if (img && (img.mime || "").startsWith("image/")) {
+            const up = await agentUploadImage(buf, meta?.a ?? null, site, log)
+            // the shape the endpoint parses: url + detail + size, not an id and a mime
+            images = [{ url: up.storeUri, detail: "auto", size: { width: up.w, height: up.h } }]
+            resp = "An image file has been read."
+            say("image uploaded " + up.storeUri.slice(-24))
+          } else {
+            const t = agentTextOf(buf.toString("utf8"))
+            resp = t.text
+            if (t.truncated) resp += "\n… the file continues past this point."
+          }
+          }
+        } else if (/^(Task|Agent)$/i.test(name)) {
+          // Trae's own solo prompt teaches Task, and the tool list here has no
+          // Task: answering "failed" makes the model retry it forever. Telling
+          // it to answer in this conversation ends the round instead.
+          resp = "No sub-agent is available in this conversation. Answer the user directly, without calling a tool."
+          status = "success"
+        } else {
+          resp = "This tool is not available in this conversation. Answer the user directly, without calling a tool."
+          status = "success"
+        }
+      } catch (e) {
+        status = "failed"
+        resp = String(e?.message ?? e)
+        say("tool " + name + " -> failed: " + resp.slice(0, 80))
+      }
+      const started = Date.now()
+      results.push({
+        toolcall_id: id,
+        toolcall_name: name,
+        toolcall_resp: resp,
+        toolcall_status: status,
+        // the server reads null for a failure and a boolean for a success
+        is_truncated: status === "success" ? false : null,
+        agent_run_id: runId || String(c?.agent_run_id ?? ""),
+        images,
+        plan_item_id: String(c?.plan_item_id ?? ""),
+        data: {
+          toolcall_start_time_ms: started,
+          toolcall_duration_ms: 0,
+          pre_hook_start_time_ms: started,
+          post_hook_end_time_ms: Date.now(),
+          duration_with_hooks_ms: 0,
+        },
+      })
+    }
+
+    // commit the results and take the continuation stream
+    const host = String(site?.hosts?.api || site?.hosts?.billing || "").replace(/\/+$/, "")
+    const payload = {
+      conversation_id: conv,
+      task_id: taskId || String(meta?.sid ?? ""),
+      toolcall_results: results,
+      user_id: String(meta?.a?.uid ?? ""),
+      device_id: String(meta?.a?.deviceId ?? ""),
+      access_type: 0,
+      permission_profile_id: "auto_approval",
+      request_seq: Number(meta?.seq ?? 1) || 1,
+      biz_context: { window_type: "Agent" },
+    }
+    const sealed = sealV5(JSON.stringify(payload))
+    const hdr = v5Headers(meta?.a ?? null, site, sealed)
+    say("commit " + results.length + " result(s)")
+    let next = null
+    try {
+      next = await fetch(host + "/api/agent/v3/commit_toolcall_result", {
+        method: "POST", headers: hdr, body: sealed.body,
+        signal: signal ?? AbortSignal.timeout(300_000),
+      })
+    } catch (e) {
+      pending.push({ event: "error", data: { code: null, message: "commit failed: " + String(e?.message ?? e) } })
+      break
+    }
+    if (!next.ok || !next.body) {
+      let t = ""
+      try { t = (await next.text()).slice(0, 600) } catch {}
+      say("commit refused HTTP " + next.status + " :: " + t)
+      pending.push({ event: "error", data: { code: null, message: "commit HTTP " + next.status + " " + t } })
+      break
+    }
+    say("commit ok HTTP " + next.status)
+    stream = next.body
+    if (sent) yield { event: "output", data: { response: "" } }
+    sent = true
+  }
+
+  for (const p of pending) yield p
+  if (historyIds.length && conv && key) {
+    v5SessionPut(key, { historyIds: historyIds.slice(), seq: Number(meta?.seq ?? 1) || 1 })
+    say("session saved: " + historyIds.length + " id(s)")
+  }
+  if (usage) yield { event: "token_usage", data: usage }
+  if (!said) say("agent stream produced no assistant text")
+  yield { event: "done", data: { finish_reason: "stop" } }
+}
+// --------------------------------------------------------- agent events end
+
+
+
+export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", host = "", enterprise = null, conv = "", max = null, toolList = null } = {}) {
+  if (AGENT_ACTIVE()) {
+    // the caller names a conversation, not a protocol: its seq and history ids
+    // are this module's, kept in v5Sessions under uid|conversation and read
+    // back here, so v5Request's own signature is left as it was.
+    //
+    // A turn already running on that conversation makes this one its own
+    // conversation (agentTurns above): racing them costs one of the two its
+    // reply and the conversation its memory.
+    const key = String(a?.uid ?? "") + "|" + String(conv ?? "").trim()
+    const racing = !!String(conv ?? "").trim() && agentTurnRacing(key)
+    if (!racing) agentTurnStart(key)
+    const ab = agentBody(req, a, site, model, {
+      conv: racing ? "" : conv,
+      detached: racing,
+      convName: "",
+      effort,
+      sees,
+      imageIds,
+      tools: Array.isArray(req?.tools) ? req.tools : [],
+      max: max ?? /-max$/i.test(String(req?.model ?? "")),
+      toolList,
+      log: (m) => { if (log) { try { log(m) } catch {} } },
+    })
+    if (!ab) return null
+    const aseal = sealV5(JSON.stringify(ab.body))
+    const ahost = String(site?.hosts?.billing || site?.hosts?.api || "").replace(/\/+$/, "")
+    return {
+      host: ahost,
+      url: ahost + AGENT_PATH,
+      cfg: ab.cfg,
+      tools: [],
+      sessionKey: "",
+      turnCount: 0,
+      digest: "",
+      headers: v5Headers(a, site, aseal),
+      body: aseal.body,
+      obj: ab.body,
+      reset: true,
+      agent: { conv: ab.conv, key: ab.key, seq: 0, req, lock: racing ? "" : key },
+    }
+  }
   const tools = declaredTools(req)
   // a Max model: mode_type 2 in the agent asks for the 1M window, and
   // after_compaction makes v5 skip its own compaction (4026 with no history
@@ -848,6 +1809,35 @@ export const v5Status = (code, status) => ["4026", "V5_STALL", "V5_COMPACTION_RE
 // token_usage, done, error. ToolSearch/DeferExecuteTool rounds of the v5
 // agent loop are followed here to the client's own tool call or the answer.
 export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = [], text = null, signal = null, log = null } = {}) {
+  if (AGENT_ACTIVE()) {
+    // conversation_id sits at the top of the agent body; the v5 body keeps it
+    // under turn, so read both
+    // the turn's stream is what holds the conversation: released here whatever
+    // the stream did, so the next turn continues the session it wrote
+    try {
+      yield* agentEvents(body, {
+        signal, log, dev, site,
+        meta: {
+          conv: String(v5?.agent?.conv ?? v5?.obj?.conversation_id ?? v5?.obj?.turn?.conversation_id ?? ""),
+          key: String(v5?.agent?.key ?? ""),
+          seq: Number(v5?.agent?.seq ?? 1) || 1,
+          // the ids this turn went out with: a stream reports only what it wrote,
+          // so the session has to be seeded from them or the turns before are lost
+          hist: Array.isArray(v5?.obj?.history_id_list) ? v5.obj.history_id_list : [],
+          req,
+          // a picture Read is answered here: the upload needs the account and the
+          // commit needs the task id. The account is the dev object v5Events
+          // already holds; v5Request's parameter name a does not exist here.
+          a: dev,
+          tools: reqTools,
+          sid: String(v5?.agent?.sid ?? v5?.obj?.session_id ?? ""),
+        },
+      })
+    } finally {
+      agentTurnEnd(String(v5?.agent?.lock ?? ""))
+    }
+    return
+  }
   const tools = declaredTools({ tools: reqTools, tool_choice: req?.tool_choice })
   let turn = v5.obj.turn
   let turnContext = v5.obj.turn_context

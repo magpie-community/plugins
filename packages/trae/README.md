@@ -1315,3 +1315,22 @@ answered it 9074 even with the client's headers.
 
 Only `api.trae.cn`'s `/trae/api/` pages are sent this way; any other URL
 that isn't a chat request is still refused (400). Needs 0.1.4 or later.
+
+### The task as a model-only proxy
+
+This path answers the model's words and nothing else: no call is handed back to
+the caller. vailable_tool_list is filled with ten names that are useless for
+a shell or file task, because the server accepts that list down to ten and
+refuses fewer, and ten leaves the model nothing worth reaching for. A caller
+that wants its own tools instead passes 	oolList (ten names or more) and gets
+the handoff behaviour, or an empty array to keep the recorded 109.
+
+Picture reading still works without a caller tool: the body names the image and
+the task's own Read fetches it. A text attachment cannot arrive at all - its
+bytes are gone before any plugin sees the request
+(magpie-community/plugins#3133) - and the model says so in one round.
+
+	ool_choice: none is accepted by the body and changes nothing on this
+endpoint; the model kept calling Shell, 
+un_mcp and TodoWrite with it set.
+The tool list is what actually narrows.
