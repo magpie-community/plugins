@@ -10,10 +10,10 @@
 //   config()         → the provider, its package, base URL and models
 //   provider.models  → the signed-in account's own model list
 //   auth.loader      → each request's base URL, key, headers and fetch
+//   chat.headers     → each request's own headers (the session's id)
 //
-// What 2.x has no place for is left out: chat.headers and chat.params
-// (2.x's sdk hook doesn't carry the session), magpie's usage and checkin,
-// tools and events.
+// What 2.x has no place for is left out: chat.params, magpie's usage and
+// checkin, tools and events.
 //
 // scripts/opencode2.mjs is the one copy that is edited. Every package that
 // has it carries the same bytes as packages/<name>/opencode2.mjs, and
@@ -500,6 +500,35 @@ async function setupPlugin(ctx, fn, live) {
       { providerID: id },
     )
   }
+
+  // chat.headers: a request's own headers, the session's id among them.
+  // They go in 2.x's model.request hook, which runs before the SDK is
+  // called, so wrapFetch hands them to the plugin's fetch as 1.x does. The
+  // http.request hook sits below that fetch: a plugin with a fetch of its
+  // own never reaches it. The hook's headers are a plain object, so a name
+  // already there in another case goes first.
+  if (typeof hooks["chat.headers"] === "function" && typeof ctx.session?.hook === "function")
+    for (const id of new Set([...listed, ...own]))
+      await ctx.session.hook(
+        "model.request",
+        async (evt) => {
+          const output = { headers: {} }
+          await hooks["chat.headers"](
+            {
+              sessionID: evt.sessionID,
+              agent: evt.agent,
+              model: { ...(evt.model ?? {}), providerID: evt.model?.providerID ?? id },
+              provider: { info: { id } },
+            },
+            output,
+          )
+          for (const [k, v] of Object.entries(strings(output.headers))) {
+            for (const old of Object.keys(evt.headers)) if (old.toLowerCase() === k.toLowerCase()) delete evt.headers[old]
+            evt.headers[k] = v
+          }
+        },
+        { providerID: id },
+      )
 
   // refresh reads the account's own list after a sign-in or a switch
   const listID = hooks.provider?.id ? String(hooks.provider.id) : undefined
