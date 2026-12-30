@@ -26,7 +26,7 @@ const plugin = await import("./index.mjs")
 const { Bridge, hooksToml } = await import("./relay.mjs")
 const { readUsage, budgetWindow } = await import("./usage.mjs")
 const { startSignIn, under } = await import("./signin.mjs")
-const { ensureVibeAcp, installVibeAcp, assetFor, noteVibeVersion, resolveVibeAcp, olderOwnCopies, upgradeOwnCopy } = await import("./install.mjs")
+const { ensureVibeAcp, installVibeAcp, assetFor, noteVibeVersion, resolveVibeAcp, olderOwnCopies, upgradeOwnCopy, dropLeftovers } = await import("./install.mjs")
 const { findVibeAcp, dataDir, ownVibeAcpPath, vibeTooOld, VIBE_VERSION } = await import("./platform.mjs")
 const { Writer, toolsOf, freshPrompt, hashMessages } = await import("./anthropic.mjs")
 
@@ -1735,6 +1735,62 @@ test("a plugin update that pins a newer vibe-acp installs it in the background a
   // Afterwards nothing older is left, so a load starts nothing
   expect(await upgradeOwnCopy({ env, home: root, install })).toBe(false)
   expect(installs).toBe(1)
+})
+
+test("an install stopped part way leaves no archive or half-unpacked folder for good", async () => {
+  const root = fs.mkdtempSync(path.join(tmp, "leftovers-"))
+  const env = { PATH: "", VIBE_ACP_PATH: "", XDG_DATA_HOME: path.join(root, "xdg") }
+  const data = dataDir(env, root)
+  fs.mkdirSync(data, { recursive: true })
+  const asset = `vibe-acp-linux-aarch64-${VIBE_VERSION}.tar.gz`
+  const leave = (name, { dir = false, hoursAgo = 0 } = {}) => {
+    const p = path.join(data, name)
+    if (dir) {
+      fs.mkdirSync(path.join(p, "_internal"), { recursive: true })
+      fs.writeFileSync(path.join(p, "_internal", "lib"), "x")
+    } else fs.writeFileSync(p, "x")
+    const t = new Date(Date.now() - hoursAgo * 3_600_000)
+    fs.utimesSync(p, t, t)
+  }
+  // the installer's own (this process) and another live one, just made
+  leave(`.download-${process.pid}-aaaaaaaaaaaa-${asset}`)
+  leave(`.unpack-${process.pid}-aaaaaaaaaaaa`, { dir: true })
+  leave(`.unpack-4242-bbbbbbbbbbbb`, { dir: true })
+  // a process that is gone
+  leave(`.download-4343-cccccccccccc-${asset}`)
+  leave(`.unpack-4343-cccccccccccc`, { dir: true })
+  // a live pid an hour old: no install runs that long
+  leave(`.unpack-4242-dddddddddddd`, { dir: true, hoursAgo: 2 })
+  // named before the pid: kept while it could still be running, dropped after an hour
+  leave(`.download-34ee6f29df6c-${asset}`, { hoursAgo: 2 })
+  leave(`.unpack-34ee6f29df6c`, { dir: true, hoursAgo: 2 })
+  leave(`.unpack-0123456789ab`, { dir: true })
+  // what isn't a leftover stays, however old
+  for (const name of [`vibe-${VIBE_VERSION}`, "home", ".unpack-notours", ".download-note.txt"]) leave(name, { dir: true, hoursAgo: 5 })
+  fs.writeFileSync(path.join(data, "models.json"), "{}")
+
+  dropLeftovers(env, root, { alive: (pid) => pid === process.pid || pid === 4242 })
+  expect(fs.readdirSync(data).sort()).toEqual([
+    `.download-${process.pid}-aaaaaaaaaaaa-${asset}`,
+    ".download-note.txt",
+    `.unpack-${process.pid}-aaaaaaaaaaaa`,
+    ".unpack-0123456789ab",
+    ".unpack-4242-bbbbbbbbbbbb",
+    ".unpack-notours",
+    "home",
+    "models.json",
+    `vibe-${VIBE_VERSION}`,
+  ].sort())
+
+  // a real process that has ended, found by its pid alone, when the plugin loads
+  const { spawnSync } = await import("node:child_process")
+  const gone = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" }).stdout
+  expect(Number(gone)).toBeGreaterThan(0)
+  leave(`.unpack-${gone}-eeeeeeeeeeee`, { dir: true })
+  leave(`.download-${gone}-eeeeeeeeeeee-${asset}`)
+  expect(await upgradeOwnCopy({ env, home: root, install: async () => { throw new Error("not asked") } })).toBe(false)
+  expect(fs.readdirSync(data).filter((n) => n.includes(gone))).toEqual([])
+  expect(fs.existsSync(path.join(data, `.unpack-${process.pid}-aaaaaaaaaaaa`))).toBe(true)
 })
 
 test("an explicit VIBE_ACP_PATH that is too old is refused rather than silently swapped", async () => {
