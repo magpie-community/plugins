@@ -123,6 +123,35 @@ test("a failed request ends the turn with a failure push after the hold, unless 
   expect(calls).toHaveLength(0)
 })
 
+test("done: false sends no push for a turn that ends well", async () => {
+  await exchange("anthropic", aUser, aToolUse, { options: { done: false } })
+  minutes(5)
+  await exchange("anthropic", aResult, aFinal, { options: { done: false } })
+  expect(calls).toHaveLength(0)
+  // the turn is closed all the same: the next one pushes on its own terms
+  await exchange("anthropic", aUser, aToolUse)
+  minutes(5)
+  await exchange("anthropic", aResult, aFinal)
+  expect(calls).toHaveLength(1)
+})
+
+test("done and errors are independent: each switch mutes only its own push", async () => {
+  // done off, errors on: the failure push still comes
+  await exchange("anthropic", aUser, aToolUse, { options: { done: false } })
+  minutes(5)
+  await exchange("anthropic", aResult, null, { success: false, options: { done: false } })
+  await wait(60_000)
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0].body).title).toStartWith("❌")
+  calls = []
+  // errors off, done on: the success push still comes
+  await exchange("anthropic", aUser, aToolUse, { options: { errors: false } })
+  minutes(5)
+  await exchange("anthropic", aResult, aFinal, { options: { errors: false } })
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0].body).title).toStartWith("✅")
+})
+
 test("a failure the agent retries sends no ❌, and the turn's clock keeps running", async () => {
   await exchange("anthropic", aUser, aToolUse)
   minutes(4)
@@ -1051,6 +1080,13 @@ test("accounts: false sends no sign-in push", async () => {
   onSignIn(signedOut, signInCtx({ accounts: false }))
   await settled()
   expect(calls.length).toBe(0)
+})
+
+test("done: false doesn't touch account pushes", async () => {
+  onSignIn(signedOut, signInCtx({ done: false }))
+  await settled()
+  expect(calls.length).toBe(1)
+  expect(JSON.parse(calls[0].body).title).toStartWith("⚠️")
 })
 
 test("one account's sign-in push waits out its cooldown", async () => {

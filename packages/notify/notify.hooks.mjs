@@ -55,6 +55,7 @@ export const defaults = {
   channels: [],
   minMinutes: 3,
   cooldownSeconds: 30,
+  done: true,
   errors: true,
   failureHoldSeconds: 60,
   agents: [],
@@ -243,7 +244,9 @@ export function onResponse(reply, ctx) {
     // conversation will be resumed when they stop, and that is the end
     if (!failed && turn.background.size > 0) return
     const o = options(ctx.options)
-    if (turn.nested || (failed && !o.errors)) { forget(key); return }
+    // done and errors are the turn's two push switches, each on its own:
+    // one off mutes its kind and closes the turn the same way the other did
+    if (turn.nested || (failed ? !o.errors : !o.done)) { forget(key); return }
     const model = ctx.model ?? turn.model
     if (!failed) { forget(key); notify(key, { ...turn, model }, now(), true, end.text, o); return }
     // agents retry 429s and 5xx on their own, and Esc arrives as a failure
