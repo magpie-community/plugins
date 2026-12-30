@@ -46,6 +46,8 @@ afterEach(() => {
   _internal.agedTurns.clear()
   _internal.desktopHeld.clear()
   _internal.unsavedSignIns.clear()
+  for (const p of desktopFiles) rmSync(p, { force: true })
+  desktopFiles.clear()
 })
 
 const REFRESH = "/v2/plugin/auth/token/refresh"
@@ -86,6 +88,9 @@ const signedIn = (uid, over = {}) => ({
   type: "oauth", access: `access-${uid}`, refresh: `refresh-${uid}`, expires: later(), refreshExpiresAt: later(), uid, ...over,
 })
 
+// the app's sign-in files a test wrote: taken away after it, or the next test
+// file in this process (usage.test.mjs) finds the app signed in
+const desktopFiles = new Set()
 const writeDesktop = (siteId, token, uid) => {
   const site = _internal.SITES[siteId]
   const base = process.platform === "darwin" ? join(homedir(), "Library", "Application Support", "CodeBuddyExtension")
@@ -93,6 +98,7 @@ const writeDesktop = (siteId, token, uid) => {
     : join(homedir(), ".local", "share", "CodeBuddyExtension")
   const p = join(base, "Data", "Public", "auth", site.authID + ".info")
   mkdirSync(join(p, ".."), { recursive: true })
+  desktopFiles.add(p)
   writeFileSync(p, JSON.stringify({ auth: { accessToken: token, refreshToken: "desk-r-" + token, expiresAt: later(), domain: "" }, account: { uid, nickname: "D" } }))
 }
 
