@@ -401,6 +401,16 @@ function variablesOf(a, model, prompt, system, now) {
   }
 }
 
+// V3_INPUT_MAX is the most the task takes as user_input, in bytes of its
+// JSON: measured on a Trae CN account by changing nothing but user_input,
+// 262,143 bytes were answered and 262,147 came back 403 with a 4011, the
+// words it has for an account it turns away (plugins#3142). The prompt is in
+// it twice (text_content, and query, where it is JSON inside JSON), so a
+// conversation of about 120 KB already reaches it.
+export const V3_INPUT_MAX = 256 * 1024
+// v3InputSize is how much of that a task's user_input takes
+export const v3InputSize = (task) => Buffer.byteLength(JSON.stringify(task.user_input))
+
 // v3Body is the task for the chat req, asked of model (the base model,
 // never a -max id) by the account a in the conversation conv; effort the
 // level its list spells, or "". flat is flatten's reading of it and

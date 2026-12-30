@@ -632,6 +632,14 @@ server error, the 4011 goes out as before. If it refuses the request itself
 refusal goes out instead, with its code, as a 502 or Trae's own status and
 not a 429, and the account's chats still go to the task first (0.2.85).
 
+The task takes at most 256 KiB of `user_input`, and answers a larger one with
+the same 403 and 4011 as an account it turns away: a contributor measured
+262,143 bytes answered and 262,147 refused (plugins#3142). The conversation is
+in it twice, so about 120 KB of text reaches it. Since 0.2.114 such a request
+isn't sent to the task. `llm_utils_chat` is still asked, and when that answers
+4011 too, the reply is a 400 `context_length_exceeded` that says the prompt is
+too long, which agents compact on, not a 429 that rests the account.
+
 A host still on 0.2.82 or older answers the same 4011: it needs this
 release or newer. Magpie holds a plugin's automatic update while requests
 keep going through the plugins (up to 12 hours); Update on the Plugins page

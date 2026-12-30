@@ -493,6 +493,53 @@ test("the task refusing the request, not the account: its own refusal goes out, 
   expect(chats()).toBe(after)
 })
 
+test("a conversation over what the task takes isn't sent to it: too long, no rate limit, and the task stays first (#3142)", async () => {
+  // the task as measured: over 256 KiB of user_input it answers the 4011 it
+  // has for an account it turns away
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => Buffer.byteLength(JSON.stringify(opened(r).user_input)) > 262144
+    ? json({ code: 4011, message: "access_rejected [U002]" }, 403)
+    : sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  const send = await plugin()
+  const ask = (n) => send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(n) }] })
+  const tasks = () => f.seen.filter((r) => "POST " + r.path === TASK)
+  const sizeOf = (r) => Buffer.byteLength(JSON.stringify(opened(r).user_input))
+
+  // from an account not yet known to go through the task, and from one that is
+  for (const known of [false, true]) {
+    if (known) expect((await ask(10)).status).toBe(200)
+    const before = tasks().length
+    const res = await ask(140_000)
+    expect(res.status).toBe(400)
+    expect(res.headers.get("retry-after")).toBeNull()
+    const { error } = await res.json()
+    expect(error.code).toBe("context_length_exceeded")
+    expect(error.message).toContain("prompt is too long")
+    expect(error.message).toContain("256 KiB")
+    expect(tasks().length).toBe(before)
+  }
+
+  // the account still goes to the task first, up to the last byte it takes
+  const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
+  const after = chats()
+  expect((await ask(10)).status).toBe(200)
+  const room = 262144 - (sizeOf(tasks().at(-1)) - 20)
+  expect((await ask(room / 2)).status).toBe(200)
+  expect(sizeOf(tasks().at(-1))).toBe(262144)
+  expect(chats()).toBe(after)
+  expect((await ask(room / 2 + 1)).status).toBe(400)
+})
+
+test("a conversation over what the task takes is still answered by llm_utils_chat where that answers", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["output", { response: "ok" }], ["done", { finish_reason: "stop" }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(200_000) }] })
+  expect(res.status).toBe(200)
+  expect(f.seen.some((r) => "POST " + r.path === TASK)).toBe(false)
+})
+
 test("the task's 4011 or a server error is not taken for a refusal of the request: the 4011 goes out as before", async () => {
   for (const task of [
     () => sse([["error", { code: 4011, message: "task limited" }]]),
