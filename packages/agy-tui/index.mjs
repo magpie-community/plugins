@@ -5854,8 +5854,89 @@ const CLEARED_NOTE = /^\[\p{L}[^\n[\]]{0,200}\]$/u
 const rowSize = (row) => JSON.stringify(row).length
 // how much a tool's result is less for the note now in its place, 0 when
 // that isn't what changed
+// Hermes Agent takes the images out of older tool results once a chat has many
+// (agent/compaction/media.py _strip_images_from_tool_msg). An image in a list
+// becomes HERMES_IMAGE_REMOVED. A result of its own multimodal kind
+// (vision_analyze) becomes one string whole, its texts gone with the image:
+// HERMES_FLATTENED and up to 200 characters of the tool's summary (plugins#3108, #3114).
+const HERMES_IMAGE_REMOVED = "[screenshot removed to save context]"
+const HERMES_FLATTENED = "[screenshot removed] "
+const HERMES_SUMMARY_MAX = 200
+const GATEWAY_IMAGE_NOTE = /(?:^|\n+)\[The tool returned (?:an image; it follows|(\d+) images; they follow) in the next message\.\]$/
+const RESULT_IMAGE_HEADER = /^\[From the result of (?:[^\n\[\]]*? \(tool call ([^\s()\[\]]+)\)|tool call ([^\s()\[\]]+)):\]$/
+
+const isImagePart = (p) => p != null && typeof p === "object" && ("image_url" in p || "input_image" in p || "image" in p)
+
+function isHermesFlattened(text) {
+  return typeof text === "string" && text.startsWith(HERMES_FLATTENED) &&
+    [...text.slice(HERMES_FLATTENED.length)].length <= HERMES_SUMMARY_MAX
+}
+
+function imageOnlyUserCount(row, callId) {
+  if (row?.[0] !== "user" || row[2]?.length || row[3] || !Array.isArray(row[1])) return 0
+  let images = 0
+  for (const part of row[1]) {
+    if (isImagePart(part)) {
+      images++
+      continue
+    }
+    if (typeof part === "string") {
+      const m = part.match(RESULT_IMAGE_HEADER)
+      if (m && (m[1] ?? m[2]) === callId) continue
+    }
+    return 0
+  }
+  return images
+}
+
+function matchesHermesRemovedText(prefix, count, now) {
+  if (typeof now !== "string" || count <= 0) return false
+  let removed = 0
+  const kept = []
+  for (const line of now.split("\n")) {
+    if (line === HERMES_IMAGE_REMOVED) removed++
+    else kept.push(line)
+  }
+  if (removed !== count) return false
+  const rest = kept.join("\n").trim()
+  return rest === prefix || sameTextUpToMasking(prefix, rest)
+}
+
+// How many kept rows at `i` (1 for inline tool image, 2 for tool row +
+// image-only user row after it) match `now` after Hermes stripped the image(s);
+// 0 otherwise.
+function hermesRemoved(texts, i, now, limit) {
+  const was = texts?.[i]
+  if (was?.[0] !== "tool" || !sameFrame(was, now)) return 0
+  if (i + 1 < limit && typeof was[1] === "string") {
+    const m = was[1].match(GATEWAY_IMAGE_NOTE)
+    if (m) {
+      const count = m[1] ? Number(m[1]) : 1
+      if (imageOnlyUserCount(texts?.[i + 1], was[3]) === count) {
+        if (isHermesFlattened(now[1])) return 2
+        if (matchesHermesRemovedText(was[1].slice(0, m.index).trim(), count, now[1])) return 2
+      }
+    }
+  }
+  if (Array.isArray(was[1]) && was[1].some(isImagePart)) {
+    if (isHermesFlattened(now[1])) return 1
+    if (typeof now[1] === "string") {
+      if (was[1].every((p) => typeof p === "string" || isImagePart(p))) {
+        const expected = was[1].map((p) => isImagePart(p) ? HERMES_IMAGE_REMOVED : p).join("\n").trim()
+        if (now[1] === expected || sameTextUpToMasking(expected, now[1])) return 1
+      }
+    } else if (Array.isArray(now[1]) && now[1].length === was[1].length) {
+      const ok = was[1].every((p, j) => isImagePart(p)
+        ? now[1][j] === HERMES_IMAGE_REMOVED
+        : sameContentUpToMasking(p, now[1][j]))
+      if (ok) return 1
+    }
+  }
+  return 0
+}
+
 function clearedBy(was, now) {
-  if (was?.[0] !== "tool" || typeof now[1] !== "string" || !CLEARED_NOTE.test(now[1]) || !sameFrame(was, now)) return 0
+  if (was?.[0] !== "tool" || typeof now[1] !== "string" || now[1] === HERMES_IMAGE_REMOVED || !CLEARED_NOTE.test(now[1]) || !sameFrame(was, now)) return 0
   return Math.max(0, rowSize(was) - rowSize(now))
 }
 
@@ -5953,7 +6034,7 @@ export function matchesRows(kept, messages, changes = [], { inserted = false } =
 // was or a little changed. Anything else put there (an answer, a call, a
 // tool's result, a system message), or one before the last turn, isn't.
 function rowsMatched({ hashes, roles, texts, turn, bare, hosted, cleared: before = 0 }, rows, rowHashes, changes = [], inserted = false) {
-  if ((!inserted && rows.length > hashes.length) || rows.length < turn) return null
+  if (!inserted && rows.length > hashes.length) return null
   const same = (i, k) => hashes[i] === rowHashes[k] || (texts?.[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
   const changed = (i, k) => {
     const e = texts?.[i]
@@ -5966,15 +6047,35 @@ function rowsMatched({ hashes, roles, texts, turn, bare, hosted, cleared: before
     cleared += n
     return n > 0
   }
-  for (let i = 0; i < turn; i++) if (!same(i, i) && !changed(i, i) && !taken(i, i)) return null
+  let k = 0
+  for (let i = 0; i < turn;) {
+    if (k >= rows.length) return null
+    if (same(i, k) || changed(i, k) || taken(i, k)) {
+      i++
+      k++
+      continue
+    }
+    const step = hermesRemoved(texts, i, rows[k], turn)
+    if (step) {
+      i += step
+      k++
+      continue
+    }
+    return null
+  }
   const put = []
   // a user's message new to the conversation
   const user = (k) => inserted && k < rows.length && rows[k][0] === "user" && put.push(k) > 0
-  let k = turn
   for (let i = turn; i < hashes.length;) {
     const e = texts?.[i]
     if (k < rows.length && (same(i, k) || changed(i, k) || taken(i, k) || (bare?.[i] != null && bare[i] === rowHashes[k]) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1], e[0])))) {
       i++
+      k++
+      continue
+    }
+    const step = k < rows.length ? hermesRemoved(texts, i, rows[k], hashes.length) : 0
+    if (step) {
+      i += step
       k++
       continue
     }
