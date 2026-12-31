@@ -881,6 +881,14 @@ cache read and credits are — v5's `token_usage` answers
 the hit rate and the credits a v5 turn reports come from the record, as
 v3's do (0.2.99).
 
+A v5 user turn's first request (`user_message`) and its continuations on the
+same server context (`tool_results`, `user_followup`, 0.2.106) reuse one
+`user_message_id`, and Trae's record for it accumulates over the turn. Since
+0.2.124 the bridge tracks that record's baseline from the first request on
+(reported whole) and reports each continuation's delta (`turnBilling`'s
+`track`), so summing a turn's steps matches the turn's settled total instead of
+repeating its running total on every step.
+
 A model the plugin's list gives the Max window — a `-max` variant, or a base
 entry measured serving it (`WIDENED`) — is asked in it: the agent's
 `mode_type` 2, and `after_compaction: true` so v5 doesn't compact a
