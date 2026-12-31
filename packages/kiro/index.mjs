@@ -1445,6 +1445,49 @@ const sayImages = (r, said) => {
 // one of Kiro's own, the same each time.
 const toolID = (id) => (TOOL_ID.test(id ?? "") ? id : "t_" + createHash("sha256").update(String(id ?? "")).digest("base64url").slice(0, 32))
 
+// orderToolIds: Kiro shows one turn's tool uses sorted by id, and leaves
+// that turn's images in the order they were issued. An id that sorts
+// elsewhere pairs an image with the wrong call (#3179). Text results are
+// paired by id, so a turn with no images is left as sent, as is a turn
+// whose ids already sort in issue order.
+function orderToolIds(entries) {
+  const turns = []
+  for (let i = 0; i < entries.length; i++) {
+    const uses = entries[i].assistantResponseMessage?.toolUses
+    if (!uses?.length) continue
+    const ids = uses.map((c) => c.toolUseId)
+    const sorted = [...ids].sort()
+    if (ids.every((id, n) => id === sorted[n])) continue
+    const answeredBy = entries.slice(i + 1).find((e) => e.userInputMessage)?.userInputMessage
+    if (!answeredBy?.images?.length) continue
+    turns.push(uses)
+  }
+  if (!turns.length) return
+  const taken = new Set()
+  for (const e of entries)
+    for (const c of e.assistantResponseMessage?.toolUses ?? [])
+      if (!turns.some((u) => u.includes(c))) taken.add(c.toolUseId)
+  const width = Math.max(4, String(turns.reduce((n, u) => n + u.length, 0) + taken.size).length)
+  let seq = 0
+  const next = () => {
+    let id
+    do { id = "call_" + String(seq++).padStart(width, "0") } while (taken.has(id))
+    taken.add(id)
+    return id
+  }
+  for (const uses of turns) {
+    const local = new Map()
+    for (const c of uses) {
+      const id = next()
+      local.set(c.toolUseId, id)
+      c.toolUseId = id
+    }
+    for (const e of entries)
+      for (const r of e.userInputMessage?.userInputMessageContext?.toolResults ?? [])
+        if (local.has(r.toolUseId)) r.toolUseId = local.get(r.toolUseId)
+  }
+}
+
 // Kiro answers a tool named past 64 characters, or outside these, "Invalid
 // tool use format." and won't raise the limit (kirodotdev/Kiro#7684), while
 // MCP tools in Claude Code are named mcp__plugin_<plugin>_<server>__<tool>
@@ -1963,6 +2006,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     if (kept.length) u.userInputMessageContext = { toolResults: kept }
     if (!u.content && !u.userInputMessageContext) u.content = PROCEED
   })
+  orderToolIds(entries)
   // only the latest images are sent again, as Kiro's own agent does
   let latest = -1
   for (let i = entries.length - 1; i >= 0; i--)

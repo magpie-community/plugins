@@ -283,3 +283,32 @@ test("what a dropped image leaves is said in full once (#3138)", () => {
   expect(s.split("open all of them in the same step").length).toBe(2)
   expect(s.split("no longer attached").length).toBe(5)
 })
+
+// #3179: Kiro shows a turn's tool uses sorted by id and leaves the images in
+// issue order, so call_f, call_c, call_a pairs each image with the wrong file.
+// Ids that already sort in issue order are not renamed.
+test("parallel image reads whose ids sort the other way are renamed into issue order (#3179)", () => {
+  const read = (id) => ({ type: "tool_use", id, name: "Read", input: { file_path: `/${id}.png` } })
+  const got = (id) => ({ type: "tool_result", tool_use_id: id, content: [imageOf(id.replace("call_", ""))] })
+  const turn = (ids) => [
+    { role: "assistant", content: ids.map(read) },
+    { role: "user", content: ids.map(got) },
+  ]
+  const r = {
+    model: "claude-sonnet-5.6",
+    tools: openCodeRead().tools,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "read" }] },
+      ...turn(["call_p", "call_q"]),
+      ...turn(["call_f", "call_c", "call_a"]),
+    ],
+  }
+  const s = sent(r)
+  const uses = s.history.filter((e) => e.assistantResponseMessage?.toolUses).map((e) => e.assistantResponseMessage.toolUses.map((c) => c.toolUseId))
+  expect(uses[0]).toEqual(["call_p", "call_q"])
+  expect(uses[1]).toEqual(["call_0000", "call_0001", "call_0002"])
+  expect([...uses[1]].sort()).toEqual(uses[1])
+  const u = s.currentMessage.userInputMessage
+  expect(u.userInputMessageContext.toolResults.map((x) => x.toolUseId)).toEqual(uses[1])
+  expect(u.images.map((i) => Buffer.from(i.source.bytes, "base64").toString().slice(6)).join("")).toBe("fca")
+})
