@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -7,7 +7,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { test } from 'node:test'
-import { browserArgs, browserCandidates, browserName, connectCDP, edgeCompatArgs, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
+import { pathToFileURL } from 'node:url'
+import { browserArgs, browserCandidates, browserName, connectCDP, edgeCompatArgs, guardWithParent, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
 
 const browser = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== '1'
   ? process.env.BROWSER_TEST : browserCandidates()[0]
@@ -91,13 +92,99 @@ test('the compatibility switch reaches the actual spawn call for pipe, port and 
     writeFileSync(edge, '')
     const calls = []
     const profile = join(dir, 'profile')
-    const handle = await openBrowser({ browser: edge, profile, transport, spawnProcess: recordingSpawn(calls) }).catch(() => undefined)
+    const handle = await openBrowser({ browser: edge, profile, transport, spawnProcess: recordingSpawn(calls), guardProcess: null }).catch(() => undefined)
     await handle?.close().catch(() => {})
     assert.equal(calls.length, 1, transport)
     assert.equal(calls[0].executable, edge, transport)
     assert.ok(calls[0].args.includes('--edge-skip-compat-layer-relaunch'), transport)
     assert.ok(calls[0].args.includes(`--user-data-dir=${join(dir, 'profile')}`), transport)
   }
+})
+
+test('the guard is a detached watcher whose pipe only the host holds', () => {
+  const calls = []
+  const fakeSpawn = (executable, args, options) => {
+    const stdin = Object.assign(new EventEmitter(), { written: '', write(text) { this.written += text }, destroy() { this.destroyed = true }, unref() {} })
+    calls.push({ executable, args, options, stdin })
+    return Object.assign(new EventEmitter(), { stdin, unref() {}, kill() { this.killed = true } })
+  }
+  const guard = guardWithParent(4242, { platform: 'linux', spawnProcess: fakeSpawn })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].executable, '/bin/sh')
+  assert.deepEqual(calls[0].options, { stdio: ['pipe', 'ignore', 'ignore'], detached: true })
+  assert.equal(calls[0].args.at(-1), '4242')
+  guard.stop()
+  assert.equal(calls[0].stdin.written, 'stop\n')
+  assert.ok(calls[0].stdin.destroyed)
+  // Nothing to watch: a fake/absent spawn must not throw.
+  assert.equal(typeof guardWithParent(4242, { spawnProcess: null }).stop, 'function')
+})
+
+test('on Windows the same guard watches through a detached PowerShell and taskkill', () => {
+  const calls = []
+  const guard = guardWithParent(4242, {
+    platform: 'win32',
+    spawnProcess: (executable, args, options) => {
+      calls.push({ executable, args, options })
+      return Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write() {}, destroy() {}, unref() {} }), unref() {}, kill() {} })
+    },
+  })
+  guard.stop()
+  assert.equal(calls[0].executable, 'powershell.exe')
+  assert.match(calls[0].args.at(-1), /taskkill\.exe \/PID 4242 \/T \/F/)
+  assert.deepEqual(calls[0].options, { stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true })
+})
+
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true } catch { return false }
+}
+const until = async (check, timeout = 10000) => {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (check()) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return false
+}
+// The host runs in a process of its own so the test can kill it the way an
+// upgrade or a crash does: SIGKILL runs no handler, no finally and no close.
+async function hostWithBrowser(t, mode) {
+  const folder = mkdtempSync(join(tmpdir(), 'browser-guard-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const host = join(folder, 'host.mjs')
+  writeFileSync(host, `
+    import { spawn } from 'node:child_process'
+    import { guardWithParent } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'browser.mjs')).href)}
+    const browserProcess = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
+    browserProcess.unref()
+    const guard = guardWithParent(browserProcess.pid)
+    if (${JSON.stringify(mode)} === 'stop') guard.stop()
+    process.stdout.write(browserProcess.pid + '\\n')
+    setInterval(() => {}, 1000)
+  `)
+  const hostProcess = spawn(process.execPath, [host], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => hostProcess.kill('SIGKILL'))
+  let out = ''
+  hostProcess.stdout.on('data', (chunk) => { out += chunk })
+  assert.ok(await until(() => out.includes('\n')), 'the host did not report its browser')
+  const pid = Number(out.split('\n')[0])
+  assert.ok(Number.isSafeInteger(pid) && pid > 0)
+  assert.ok(alive(pid))
+  t.after(() => { try { process.kill(-pid, 'SIGKILL') } catch {} })
+  return { hostProcess, pid }
+}
+
+test('a browser outlives its host only until the host is killed', { skip: process.platform === 'win32' }, async (t) => {
+  const { hostProcess, pid } = await hostWithBrowser(t, 'kill')
+  hostProcess.kill('SIGKILL')
+  assert.ok(await until(() => !alive(pid)), 'the browser was still running after the host was killed')
+})
+
+test('a browser the host closed from itself is not killed later', { skip: process.platform === 'win32' }, async (t) => {
+  const { hostProcess, pid } = await hostWithBrowser(t, 'stop')
+  hostProcess.kill('SIGKILL')
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.ok(alive(pid), 'stopping the guard must not kill a browser that was already closed')
 })
 
 test('a Windows default-browser command is read only when it is Chromium', () => {

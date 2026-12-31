@@ -476,15 +476,68 @@ async function stopTree(child, done, cdp, transport) {
   throw fail('browser_close_failed', 'Chromium did not exit')
 }
 
-export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn, env }) {
+// A browser started here must not outlive the process that started it. On
+// macOS and Linux nothing reaps a child when its parent dies, so a plugin host
+// that is upgraded, crashes or is killed while a sign-in is open leaves the
+// browser orphaned: close() and every finally are gone with the parent, and
+// the temporary profile stays behind. Parent-side handlers cannot cover
+// SIGKILL, so a tiny detached shell holds the read end of a pipe whose write
+// end only the host has: whenever the host goes, the pipe reads EOF and the
+// shell kills the browser's process group (its process tree on Windows).
+const GUARD_SHELL = 'read -r line\n[ "$line" = stop ] && exit 0\nkill -9 -"$1" 2>/dev/null || kill -9 "$1" 2>/dev/null\n'
+const GUARD_POWERSHELL = (pid) => `if ([Console]::In.ReadLine() -eq 'stop') { exit 0 }; taskkill.exe /PID ${pid} /T /F 2>$null; exit 0`
+
+/**
+ * Ties a launched browser to this process's lifetime.
+ *
+ * stop() is for a browser that already exited (or was closed from here): it
+ * ends the shell instead of leaving it waiting, and kills nothing.
+ *
+ * @param {number} pid the browser's pid, its process group when spawned detached
+ * @param {object} [o]
+ * @param {string} [o.platform] process.platform by default
+ * @param {Function|null} [o.spawnProcess] spawn by default; null disables the guard
+ * @returns {{stop: () => void}}
+ */
+export function guardWithParent(pid, { platform = process.platform, spawnProcess = spawn } = {}) {
+  if (!spawnProcess || !Number.isSafeInteger(pid) || pid <= 0) return { stop() {} }
+  let guard
+  try {
+    guard = platform === 'win32'
+      ? spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', GUARD_POWERSHELL(pid)],
+          { stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true })
+      : spawnProcess('/bin/sh', ['-c', GUARD_SHELL, 'magpie-browser-guard', String(pid)],
+          { stdio: ['pipe', 'ignore', 'ignore'], detached: true })
+    guard.on('error', () => {})
+    guard.stdin?.on('error', () => {})
+    guard.unref()
+    guard.stdin?.unref?.()
+  } catch {
+    return { stop() {} }
+  }
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    // "stop" tells the shell this is not the host going away; it kills nothing.
+    try { guard.stdin?.write('stop\n') } catch {}
+    try { guard.stdin?.destroy() } catch {}
+    try { guard.kill() } catch {}
+  }
+  return { stop }
+}
+
+export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn, guardProcess = spawn, env }) {
   if (!browser) throw fail('browser_missing', 'No Chromium executable configured')
   if (!isFile(browser)) throw fail('browser_launch_failed', 'Chromium executable not found')
   const command = browserArgs({ browser, profile, transport, headless, url, args })
   await mkdir(profile, { recursive: true, mode: 0o700 })
   const release = await lockProfile(profile, { timeout: lockTimeout, root: lockRoot })
-  let child, done, cdp, closing, startupError
+  let child, guard, done, cdp, closing, startupError
   const close = () => closing ??= (async () => {
+    // A failed stop keeps the guard armed: the browser is still running.
     const forced = child ? await stopTree(child, done, cdp, transport) : false
+    guard?.stop()
     // A failed stop must not let another launch write to a still-open profile.
     await release()
     return { forced }
@@ -503,6 +556,9 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     })
     done = new Promise(resolve => { child.once('exit', resolve); child.once('error', resolve) })
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
+    guard = guardWithParent(child.pid, { spawnProcess: guardProcess })
+    if (child.exitCode !== null || child.signalCode !== null) guard.stop()
+    else child.once('exit', () => guard.stop())
     if (transport === 'pipe') cdp = pipeClient(child, timeout)
     if (transport === 'port') cdp = await portClient(file, child, timeout)
     if (cdp) await cdp.send('Browser.getVersion')
