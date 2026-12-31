@@ -5,6 +5,13 @@
 // request into the input, and reads the reply as Doubao renders it. The
 // client's tools are asked for as <tool_call> text blocks and given back
 // as OpenAI tool_calls. See README.md for what that costs.
+//
+// An account can be signed in through ByteDance's own Doubao CLI instead:
+// its requests go through that (cli.mjs), asked and answered the same way.
+// Each account goes only the way it was signed in.
+import fs from "node:fs"
+import { DoubaoCli } from "./cli.mjs"
+import { CLI_ACCOUNT, cliSignIn } from "./cli-login.mjs"
 import { Doubao, DoubaoError, MODELS, choose, effortOf, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
 import { completion, errorOf, sse } from "./openai.mjs"
 import { brokenToolRetryMessage, flatten, heldFrom, parse, toolsOn } from "./prompt.mjs"
@@ -108,8 +115,50 @@ function models(table = MODELS) {
 const modelTable = (doubao) => (typeof doubao?.modelList === "function" ? doubao.modelList() : MODELS)
 
 // pick says which app the plugin drives (doubao.mjs choose): its name goes
-// in the messages, and no binary at all means Linux.
-export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {}) {
+// in the messages, and no binary at all means Linux. cli is the Doubao CLI
+// (cli.mjs), which serves the accounts signed in through it and is asked
+// nothing for the others.
+export function createPlugin({ doubao = new Doubao(), cli = null, newId, pick = choose, exists = fs.existsSync } = {}) {
+  // isCli tells an account signed in through the CLI from one of the app's.
+  const isCli = (auth) => !!cli && auth?.access === CLI_ACCOUNT
+
+  const windowSignIn = {
+    type: "oauth",
+    label: "在豆包窗口中登录",
+    authorize: async () => ({
+      url: "",
+      method: "auto",
+      instructions:
+        "将打开一个单独的豆包工作窗口（不影响你平时用的豆包工作或豆包）。请在其中登录，登录后回到这里。" +
+        (cli?.file ? "也可以不用窗口，改选“用豆包 CLI 扫码登录”。" : ""),
+      callback: async () => {
+        const { app, binary } = pick()
+        if (!binary)
+          return {
+            type: "failed",
+            error: "豆包工作插件只支持 macOS 和 Windows：豆包工作和豆包都没有 Linux 版。" + (cli ? "Linux 上请安装豆包 CLI（doubao 命令），再到这里扫码登录。" : ""),
+          }
+        let s
+        try {
+          s = await doubao.waitSignedIn()
+        } catch (e) {
+          if (e?.code === "app_missing") return { type: "failed", error: `没有找到${app.name}，请先安装：${app.download}` }
+          if (e?.code === "app_busy") return { type: "failed", error: BUSY(app.name) }
+          if (e?.code === "app_stale") return { type: "failed", error: STALE(app.name) }
+          return { type: "failed", error: "打开豆包失败：" + String(e?.message ?? e) }
+        }
+        if (!s) return { type: "failed", error: "五分钟内没有在豆包窗口里登录，请再试一次。" }
+        // read the model menu now that the window is open and signed
+        // in, so the models it shows are listed at once
+        if (typeof doubao.discover === "function") {
+          try { await doubao.discover({ signal: AbortSignal.timeout(20000) }) } catch {}
+        }
+        return { type: "success", access: "doubao-desktop", refresh: "", expires: 0, accountId: "豆包工作 · " + s.name, name: s.name }
+      },
+    }),
+  }
+  const qrSignIn = { type: "oauth", label: "用豆包 CLI 扫码登录", authorize: (_, { signal } = {}) => cliSignIn(cli, { signal }) }
+
   const failed = (e) => {
     if (e?.signIn) throw e
     if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
@@ -130,7 +179,14 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
     // discover() writes; no app is opened from here)
     provider: {
       id: ID,
-      async models() {
+      async models(_, { auth, refresh } = {}) {
+        if (isCli(auth)) {
+          await cli.ensure({ force: !!refresh, signal: AbortSignal.timeout(25000) }).catch(() => {})
+          const out = models(cli.table() ?? MODELS)
+          delete out[IMAGE] // drawn by the app only
+          if (!cli.table()) out[Symbol.for("magpie.fellBack")] = true
+          return out
+        }
         // a list never read from the menu is read now, so an account that
         // signed in before the plugin read menus isn't left with three
         if (typeof doubao?.ensureList === "function") await doubao.ensureList({ signal: AbortSignal.timeout(25000) })
@@ -146,8 +202,9 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
       provider: ID,
       maxConcurrency: 1,
       // the plan's allowance, read through the app's own page
-      usage: async () => {
+      usage: async (getAuth) => {
         const fail = (error) => ({ plan: "", windows: [], error, signIn: "kept" })
+        if (isCli(await getAuth?.())) return fail("豆包 CLI 不提供额度数据，请在豆包里看。")
         let read
         try {
           read = await doubao.quota({ signal: AbortSignal.timeout(25000) })
@@ -165,7 +222,8 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
       // checkinOf) once a day by magpie, or by Check in now. A closed
       // window is not opened for it (#1117): it fails, and magpie asks
       // again later.
-      checkin: async () => {
+      checkin: async (getAuth) => {
+        if (isCli(await getAuth?.())) return { outcome: "ineligible", message: "签到只在用豆包工作窗口登录的账号上进行。" }
         try {
           return await doubao.checkin({ signal: AbortSignal.timeout(25000) })
         } catch (e) {
@@ -178,38 +236,13 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           throw e
         }
       },
-      methods: [
-        {
-          type: "oauth",
-          label: "在豆包窗口中登录",
-          authorize: async () => ({
-            url: "",
-            method: "auto",
-            instructions: "将打开一个单独的豆包工作窗口（不影响你平时用的豆包工作或豆包）。请在其中登录，登录后回到这里。",
-            callback: async () => {
-              const { app, binary } = pick()
-              if (!binary) return { type: "failed", error: "豆包工作插件只支持 macOS 和 Windows：豆包工作和豆包都没有 Linux 版。" }
-              let s
-              try {
-                s = await doubao.waitSignedIn()
-              } catch (e) {
-                if (e?.code === "app_missing") return { type: "failed", error: `没有找到${app.name}，请先安装：${app.download}` }
-                if (e?.code === "app_busy") return { type: "failed", error: BUSY(app.name) }
-                if (e?.code === "app_stale") return { type: "failed", error: STALE(app.name) }
-                return { type: "failed", error: "打开豆包失败：" + String(e?.message ?? e) }
-              }
-              if (!s) return { type: "failed", error: "五分钟内没有在豆包窗口里登录，请再试一次。" }
-              // read the model menu now that the window is open and signed
-              // in, so the models it shows are listed at once
-              if (typeof doubao.discover === "function") {
-                try { await doubao.discover({ signal: AbortSignal.timeout(20000) }) } catch {}
-              }
-              return { type: "success", access: "doubao-desktop", refresh: "", expires: 0, accountId: "豆包工作 · " + s.name, name: s.name }
-            },
-          }),
-        },
-      ],
-      loader: async () => ({
+      // the app's window, and the CLI's QR code when that is installed; with
+      // the CLI and no app, only the latter
+      get methods() {
+        if (!cli?.file) return [windowSignIn]
+        return doubao?.app?.binary && exists(doubao.app.binary) ? [windowSignIn, qrSignIn] : [qrSignIn]
+      },
+      loader: async (getAuth) => ({
         baseURL: BASE,
         apiKey: "doubao-desktop",
         async fetch(input, init = {}) {
@@ -230,7 +263,9 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
             return json(400, "请求不是 JSON。", "invalid_request_error")
           }
           const model = String(body.model ?? (drawing ? IMAGE : "auto")).replace(/^doubao-work\//, "")
+          const own = isCli(await getAuth?.())
           if (drawing) {
+            if (own) return json(400, "豆包 CLI 的账号不能生图：请用豆包工作窗口登录的账号。", "invalid_request_error")
             if (model !== IMAGE) return json(404, `没有生图模型 ${model}。豆包工作生图用 ${IMAGE}。`, "model_not_found")
             if (!String(body.prompt ?? "").trim()) return json(400, "生图要有描述（prompt）。", "invalid_request_error")
             try {
@@ -241,7 +276,11 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
             }
           }
           if (model === IMAGE) return json(400, `${IMAGE} 是生图模型，只在 images/generations 上用。`, "invalid_request_error")
-          const known = lookup(modelTable(doubao), model) || (typeof doubao?.known === "function" && (await doubao.known(model, { signal })))
+          let row
+          if (own) {
+            try { row = await cli.model(model, { signal }) } catch (e) { return failed(e) }
+          }
+          const known = row || lookup(modelTable(doubao), model) || (typeof doubao?.known === "function" && (await doubao.known(model, { signal })))
           if (!known) return json(404, `没有模型 ${model}。豆包工作的模型有：${Object.keys(modelTable(doubao)).join("、")}。`, "model_not_found")
           // the client's reasoning effort, as OpenAI's chat completions or
           // the Responses API write it
@@ -252,7 +291,7 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           const tools = toolsOn(body)
           const toolList = tools ? body.tools : undefined
           const toolChoice = tools ? body.tool_choice : undefined
-          const ask = (p, o) => doubao.ask(p, { model, effort, signal: o?.signal, onUpdate: o?.onUpdate })
+          const ask = (p, o) => (own ? cli : doubao).ask(p, { model: row ?? model, effort, signal: o?.signal, onUpdate: o?.onUpdate })
           try {
             if (body.stream)
               return await sse({ id, model, signal, newId, promptTokens, hold: maySpend, tools: toolList, toolChoice, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal: sig }) })
@@ -268,7 +307,7 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
 }
 
 export default async function DoubaoWorkProvider() {
-  return createPlugin()
+  return createPlugin({ cli: new DoubaoCli() })
 }
 
 export const _internal = { createPlugin, models, BASE, ID, IMAGE, DoubaoError }
