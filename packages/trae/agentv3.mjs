@@ -376,7 +376,7 @@ function dayOf(now) {
   return { date: `${p.year}-${p.month}-${p.day}`, stamp: `${p.year}${p.month}${p.day} 00:00:00, ${p.weekday}` }
 }
 
-function variablesOf(a, model, prompt, system, now) {
+function variablesOf(a, model, prompt, system, now, raw = prompt) {
   const d = dayOf(now)
   return {
     agent_name: "Agent", agent_type: "solo_agent", is_solo_mode: true, is_in_chat_mode: false, is_in_plan_v2: true,
@@ -395,7 +395,7 @@ function variablesOf(a, model, prompt, system, now) {
     is_command: false, identifier: "", is_inline_chat: false, badge_clickable: true, workspace_path: "", file_path: null,
     is_workspace_folder_changed: false, is_worktree: false, home_dir: "", unique_user_id: String(a.deviceId || a.uid || ""),
     workspace_id: "", user_data_dir: "", skills_dir: null, vm_session_base_dir: null, work_dir: null, upload_dir: null,
-    design_libraries_dir: null, enable_terminal_tool: null, enable_plan_mode: null, language: "", raw_input: prompt,
+    design_libraries_dir: null, enable_terminal_tool: null, enable_plan_mode: null, language: "", raw_input: raw,
     input: prompt, doc_type: "", sandbox_mode_enabled: "true", sandbox_filesystem_config: "", sandbox_network_config: null,
     ralph_loop_context: null, is_scheduled_task: null,
   }
@@ -406,8 +406,17 @@ function variablesOf(a, model, prompt, system, now) {
 // 262,143 bytes were answered and 262,147 came back 403 with a 4011, the
 // words it has for an account it turns away (plugins#3142). The prompt is in
 // it twice (text_content, and query, where it is JSON inside JSON), so a
-// conversation of about 120 KB already reaches it.
+// conversation of about 120 KB already reaches it. The model reads none of
+// it: it reads render_context's variables.input alone, which isn't held to
+// that. With user_input short, 600,000 characters there were answered and
+// read to their end. So a task over it carries the end of the prompt in
+// user_input (shortOf) and the whole of it in variables.input.
 export const V3_INPUT_MAX = 256 * 1024
+// V3_PROMPT_SEEN is the longest prompt the task is known to answer, in
+// characters. Where it stops isn't known.
+export const V3_PROMPT_SEEN = 600_000
+// shortOf is the end of the prompt, never from the middle of a character
+const shortOf = (prompt) => prompt.slice(-1000).replace(/^[\udc00-\udfff]/, "")
 // v3InputSize is how much of that a task's user_input takes
 export const v3InputSize = (task) => Buffer.byteLength(JSON.stringify(task.user_input))
 
@@ -424,7 +433,8 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
   // size limit (a coding agent's system prompt, a classifier's rules) and
   // reads custom_agent_prompt for no solo_agent task
   const prompt = flat.system ? `${flat.system}\n\n${flat.prompt ?? ""}` : String(flat.prompt ?? "")
-  const query = JSON.stringify([{ type: "text", data: { content: prompt } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
+  const queryOf = (text) => JSON.stringify([{ type: "text", data: { content: text } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
+  const query = queryOf(prompt)
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
     conversation_id: conv || randomUUID(),
@@ -451,6 +461,12 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     raw_rules: [],
   }
   if (effort) body.reasoning_effort_level = String(effort)
+  if (v3InputSize(body) > V3_INPUT_MAX) {
+    const short = shortOf(prompt)
+    body.user_input.messages[0].text_content = short
+    body.query = body.user_input.query = queryOf(short)
+    body.render_context.variables = JSON.stringify(variablesOf(a, model, prompt, flat.system, now, short))
+  }
   return body
 }
 

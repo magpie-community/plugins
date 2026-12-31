@@ -635,10 +635,15 @@ not a 429, and the account's chats still go to the task first (0.2.85).
 The task takes at most 256 KiB of `user_input`, and answers a larger one with
 the same 403 and 4011 as an account it turns away: a contributor measured
 262,143 bytes answered and 262,147 refused (plugins#3142). The conversation is
-in it twice, so about 120 KB of text reaches it. Since 0.2.114 such a request
-isn't sent to the task. `llm_utils_chat` is still asked, and when that answers
-4011 too, the reply is a 400 `context_length_exceeded` that says the prompt is
-too long, which agents compact on, not a 429 that rests the account.
+in it twice, so about 120 KB of text reaches it. The model reads neither copy,
+only the task's `render_context.variables.input`, which isn't held to 256 KiB:
+another contributor had 600,000 characters there answered and read to the end.
+So since 0.2.115 a longer conversation goes with its last 1,000 characters in
+`user_input` and the whole of it in `variables.input`. Where that ends isn't
+known. When the task and `llm_utils_chat` both answer 4011 to a prompt of more
+than 600,000 characters, the reply is a 400 `context_length_exceeded` that says
+the prompt is too long, which agents compact on, not a 429 that rests the
+account.
 
 A host still on 0.2.82 or older answers the same 4011: it needs this
 release or newer. Magpie holds a plugin's automatic update while requests

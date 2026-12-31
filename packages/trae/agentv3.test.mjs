@@ -132,7 +132,7 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   // rules) is past Trae's raw_rules size limit: it goes in the prompt itself
   const long = "r".repeat(150000)
   const big = v3Body({ model: "glm-5", messages: [{ role: "system", content: long }, { role: "user", content: "hi" }] }, { uid: "u" }, "glm-5")
-  expect(JSON.parse(big.query)[0].data.content).toBe(`${long}\n\nUser: hi`)
+  expect(JSON.parse(big.render_context.variables).input).toBe(`${long}\n\nUser: hi`)
   expect(big.raw_rules).toEqual([])
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").reasoning_effort_level).toBeUndefined()
 })
@@ -493,42 +493,93 @@ test("the task refusing the request, not the account: its own refusal goes out, 
   expect(chats()).toBe(after)
 })
 
-test("a conversation over what the task takes isn't sent to it: too long, no rate limit, and the task stays first (#3142)", async () => {
-  // the task as measured: over 256 KiB of user_input it answers the 4011 it
-  // has for an account it turns away
+// the task as measured: a user_input over 256 KiB gets the 4011 it has for an
+// account it turns away, whatever the prompt's length elsewhere (#3142)
+const measured = (over = Infinity) => (r) => {
+  const b = opened(r)
+  return Buffer.byteLength(JSON.stringify(b.user_input)) > 262144 || JSON.parse(b.render_context.variables).input.length > over
+    ? json({ code: 4011, message: "access_rejected [U002]" }, 403)
+    : sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]])
+}
+
+test("a conversation over what the task takes as user_input is asked with the whole of it in variables.input (#3142)", async () => {
   f = fakeTrae()
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
-  f.route(TASK, (r) => Buffer.byteLength(JSON.stringify(opened(r).user_input)) > 262144
-    ? json({ code: 4011, message: "access_rejected [U002]" }, 403)
-    : sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  f.route(TASK, measured())
+  const send = await plugin()
+  const ask = (content) => send({ model: "glm-5", messages: [{ role: "system", content: "RULES" }, { role: "user", content }] })
+  const last = () => opened(f.seen.filter((r) => "POST " + r.path === TASK).at(-1))
+  const sizeOf = (b) => Buffer.byteLength(JSON.stringify(b.user_input))
+  const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
+
+  // one that fits says it in all four places, up to the last byte
+  expect((await ask("x".repeat(10))).status).toBe(200)
+  const room = 262144 - (sizeOf(last()) - 20)
+  const after = chats()
+  expect((await ask("x".repeat(room / 2))).status).toBe(200)
+  expect(sizeOf(last())).toBe(262144)
+  expect(last().user_input.messages[0].text_content).toBe(JSON.parse(last().render_context.variables).input)
+
+  // one byte more, and a long one: short there, whole where the model reads
+  for (const n of [room / 2 + 1, 600_000]) {
+    const said = "x".repeat(n - 12) + "SECRET_CODE!"
+    expect((await ask(said)).status).toBe(200)
+    const b = last()
+    const vars = JSON.parse(b.render_context.variables)
+    expect(vars.input).toContain("RULES")
+    expect(vars.input.endsWith(said)).toBe(true)
+    expect(sizeOf(b)).toBeLessThan(4096)
+    for (const short of [b.user_input.messages[0].text_content, JSON.parse(b.query)[0].data.content, JSON.parse(b.user_input.query)[0].data.content, vars.raw_input]) {
+      expect(short.length).toBe(1000)
+      expect(short.endsWith("SECRET_CODE!")).toBe(true)
+    }
+  }
+  // the account stayed with the task throughout
+  expect(chats()).toBe(after)
+})
+
+test("a long task keeps its images, and its short text starts at a whole character", () => {
+  const messages = [{ role: "user", content: [{ type: "text", text: "\u{1f600}".repeat(80_000) + "z" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] }]
+  const b = v3Body({ model: "glm-5", messages }, { uid: "u" }, "glm-5", { imageIds: ["img-1"] })
+  expect(b.user_input.messages[1]).toEqual({ type: "image", image_id: "img-1" })
+  expect(JSON.parse(b.query)[1]).toEqual({ type: "image", data: { image_id: "img-1" } })
+  const short = b.user_input.messages[0].text_content
+  expect(short.length).toBeLessThan(1001)
+  expect(short.isWellFormed()).toBe(true)
+  expect(JSON.parse(b.render_context.variables).input.length).toBeGreaterThan(160_000)
+})
+
+test("a 4011 to a prompt longer than any the task is known to answer is told as too long, and the task stays first (#3142)", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, measured(600_000))
   const send = await plugin()
   const ask = (n) => send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(n) }] })
-  const tasks = () => f.seen.filter((r) => "POST " + r.path === TASK)
-  const sizeOf = (r) => Buffer.byteLength(JSON.stringify(opened(r).user_input))
-
   // from an account not yet known to go through the task, and from one that is
   for (const known of [false, true]) {
     if (known) expect((await ask(10)).status).toBe(200)
-    const before = tasks().length
-    const res = await ask(140_000)
+    const res = await ask(700_000)
     expect(res.status).toBe(400)
     expect(res.headers.get("retry-after")).toBeNull()
     const { error } = await res.json()
     expect(error.code).toBe("context_length_exceeded")
     expect(error.message).toContain("prompt is too long")
-    expect(error.message).toContain("256 KiB")
-    expect(tasks().length).toBe(before)
+    expect(error.message).toMatch(/of 700\d\d\d characters/)
   }
-
-  // the account still goes to the task first, up to the last byte it takes
   const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
   const after = chats()
   expect((await ask(10)).status).toBe(200)
-  const room = 262144 - (sizeOf(tasks().at(-1)) - 20)
-  expect((await ask(room / 2)).status).toBe(200)
-  expect(sizeOf(tasks().at(-1))).toBe(262144)
   expect(chats()).toBe(after)
-  expect((await ask(room / 2 + 1)).status).toBe(400)
+})
+
+test("a 4011 to a prompt the task is known to take is still the account's, however long", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => json({ code: 4011, message: "access_rejected [U002]" }, 403))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(300_000) }] })
+  expect(res.status).toBe(429)
+  expect((await res.json()).error.message).toContain("limited (code 4011)")
 })
 
 test("a conversation over what the task takes is still answered by llm_utils_chat where that answers", async () => {
