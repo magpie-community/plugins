@@ -45,6 +45,15 @@ let chats
 let refreshed
 let answer // the vendor's answer to a chat other than the refusal, null for its own
 
+// forget drops what the plugin keeps between requests. The renewals are kept by
+// refresh token, and other files of this package sign in with "r1" too: left
+// behind, they were sent this file's "renewed" when it ran first (CI runs the
+// files in no set order).
+const forget = () => {
+  const { catalogs, catalogPending, catalogWarm, kinds, renewed, renewing, unsaved } = _internal
+  for (const m of [catalogs, catalogPending, catalogWarm, kinds, renewed, renewing, unsaved]) m.clear()
+}
+
 // The fake vendor refuses a body with a tool whose pointers lead back, as
 // SenseTime does, and takes every other.
 beforeEach(() => {
@@ -52,7 +61,7 @@ beforeEach(() => {
   refreshed = 0
   answer = () => null
   CYCLELESS.clear()
-  for (const m of [_internal.catalogs, _internal.catalogPending, _internal.catalogWarm, _internal.kinds]) m.clear()
+  forget()
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -83,7 +92,7 @@ beforeEach(() => {
 afterEach(() => {
   server.stop(true)
   delete process.env.RACCOON_MAIN_SITE_URL
-  for (const m of [_internal.catalogs, _internal.catalogPending, _internal.catalogWarm, _internal.kinds]) m.clear()
+  forget()
 })
 
 async function chat(body) {
