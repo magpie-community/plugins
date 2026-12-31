@@ -391,7 +391,7 @@ describe("access control, configDir isolation, and ephemeral port binding", () =
 
       // UI state reports the bound port and gateway A
       const page = await fetch(`http://127.0.0.1:${started.port}/`);
-      expect(page.headers.get("content-security-policy")).toEndWith("frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:");
+      expect(page.headers.get("content-security-policy")).toEndWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
       const html = await page.text();
       const tokenMatch = html.match(/name="magpie-page-token"\s+content="([a-f0-9]+)"/);
       expect(tokenMatch).not.toBeNull();

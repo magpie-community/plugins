@@ -376,7 +376,7 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
       "x-content-type-options": "nosniff",
       "content-security-policy":
         `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` +
-        "connect-src 'self' http: https:; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:",
+        `connect-src 'self' http: https:; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
     };
     // HEAD 只给头不带体（安全头与 GET 一致），语义上不把整页带上
     return new Response(req.method === "HEAD" ? null : html, { headers });

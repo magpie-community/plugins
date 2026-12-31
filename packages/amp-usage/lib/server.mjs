@@ -136,7 +136,7 @@ export async function startServer({
       // website that could lay it over its own could have it clicked
       res.setHeader(
         "Content-Security-Policy",
-        `default-src 'none'; script-src 'self' ${self}; style-src 'self' ${self}; connect-src 'self' ${self}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:`,
+        `default-src 'none'; script-src 'self' ${self}; style-src 'self' ${self}; connect-src 'self' ${self}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
       );
       return send(res, 200, text, file[1]);
     } catch {

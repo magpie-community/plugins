@@ -131,7 +131,7 @@ async function handle(req) {
     if (url.pathname === "/test" && req.method === "GET")
         return new Response(page(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
                 // only magpie's window may frame it: the page carries the token
-                "content-security-policy": "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:" } });
+                "content-security-policy": `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}` } });
     if (url.pathname === "/api/test" && req.method === "POST") {
         if (!originOK(req) || !tokenOK(req))
             return new Response("Forbidden", { status: 403 });

@@ -197,7 +197,7 @@ function buildCspHeader(boundPort) {
     `font-src 'self' data: ${loop}`,
     "object-src 'none'",
     "base-uri 'none'",
-    "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:",
+    `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
   ]
     .map((s) => s.trim())
     .join("; ");

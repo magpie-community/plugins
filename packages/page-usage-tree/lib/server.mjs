@@ -443,7 +443,7 @@ export async function startServer(options = {}) {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
           "Content-Security-Policy":
-            `default-src 'self' ${own}; script-src 'self' ${own}; style-src 'self' 'unsafe-inline' ${own}; img-src 'self' data: ${own}; connect-src 'self' ${own}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:`,
+            `default-src 'self' ${own}; script-src 'self' ${own}; style-src 'self' 'unsafe-inline' ${own}; img-src 'self' data: ${own}; connect-src 'self' ${own}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
         });

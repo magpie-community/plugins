@@ -93,7 +93,7 @@ test("service serves the shared module as JavaScript and marks the page language
     assert.equal(mod.status, 200)
     assert.match(mod.headers.get("content-type"), /^text\/javascript/)
     const page = await fetch(`http://127.0.0.1:${s.port}/?lang=en-US`)
-    assert.equal(page.headers.get("content-security-policy"), "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:")
+    assert.equal(page.headers.get("content-security-policy"), `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
     const en = await page.text()
     assert.match(en, /<html lang="en">/)
     const zh = await (await fetch(`http://127.0.0.1:${s.port}/?lang=zh-CN`)).text()

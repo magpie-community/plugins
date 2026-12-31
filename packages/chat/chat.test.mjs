@@ -1836,7 +1836,7 @@ test("after a host swap the page loads itself again once for the new token", asy
     if (token === undefined) {
       const page = await fetch(url)
       // 只有 magpie 的窗口能把这页放进框架
-      expect(page.headers.get("content-security-policy")).toBe("frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:")
+      expect(page.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
       const html = await page.text()
       token = /name="magpie-chat-token" content="([0-9a-f]+)"/.exec(html)?.[1]
     }

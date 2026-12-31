@@ -242,8 +242,14 @@ test("a page's service names who may frame it, and never every website", () => {
   expect(line).toStartWith("p serves its page from server.mjs with no frame-ancestors")
   for (const every of ["*", "* wails:", "'self' http: https:", "https://*", "http://*:* wails:"])
     expect(framingProblems(page, serve(`csp: "default-src 'self'; frame-ancestors ${every}; base-uri 'none'"`)), every).toHaveLength(1)
-  for (const own of [FRAMED_BY, "frame-ancestors 'none'", "frame-ancestors 'self' wails:"])
-    expect(framingProblems(page, serve(`csp: "default-src 'self'; ${own}"`)), own).toEqual([])
+  for (const own of [FRAMED_BY, "\"frame-ancestors 'none'\"", "\"default-src 'self'; frame-ancestors 'self' wails:\""])
+    expect(framingProblems(page, serve(`csp: ${own}`)), own).toEqual([])
+  // wails.localhost is magpie's window on Windows alone (plugins#3210)
+  for (const all of ["\"frame-ancestors 'self' http://wails.localhost:* wails:\"", "\"frame-ancestors 'self' https://wails.localhost\"", "`frame-ancestors 'self' ${process.platform !== \"win32\" ? \"http://wails.localhost:*\" : \"wails:\"}`", "`frame-ancestors ${mine()}`, mine: () => [\"http://wails.localhost\"]"]) {
+    const said = framingProblems(page, serve(`csp: ${all}`))
+    expect(said, all).toHaveLength(1)
+    expect(said[0]).toStartWith("p lets http://wails.localhost put its page in a frame on every system (server.mjs)")
+  }
   // a sign-in's callback page is no page of the plugin's, and a page with
   // no service has magpie's own policy
   expect(framingProblems({ name: "p", magpie: {} }, serve(""))).toEqual([])

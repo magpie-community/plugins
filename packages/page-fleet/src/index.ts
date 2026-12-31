@@ -436,7 +436,7 @@ export function createFleetApp(opts?: {
       // website could lay it over its own and have its buttons clicked
       headers["Content-Security-Policy"] =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; " +
-        "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:";
+        `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`;
       return new Response(html, { status: 200, headers });
     }
     return new Response(fs.readFileSync(filePath), { status: 200, headers });

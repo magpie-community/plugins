@@ -102,7 +102,7 @@ function pagePolicy(port, nonce) {
     `img-src 'self' ${loopback}`,
     `connect-src 'self' ${loopback}`,
     "base-uri 'none'",
-    "frame-ancestors 'self' wails://localhost http://wails.localhost",
+    `frame-ancestors 'self' ${process.platform === "win32" ? "http://wails.localhost" : "wails://localhost"}`,
     "form-action 'none'",
   ].join("; ");
 }

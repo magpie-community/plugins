@@ -119,7 +119,7 @@ test("首页注入 nonce boot JSON（含 token）并带 CSP", async () => {
     .split(";")
     .map((part) => part.trim())
     .find((part) => part.startsWith("frame-ancestors "));
-  expect(ancestors?.split(/\s+/)).toEqual(["frame-ancestors", "'self'", "http://127.0.0.1:*", "http://localhost:*", "http://wails.localhost:*", "wails:"]);
+  expect(ancestors?.split(/\s+/)).toEqual(["frame-ancestors", "'self'", "http://127.0.0.1:*", "http://localhost:*", process.platform === "win32" ? "http://wails.localhost:*" : "wails:"]);
   expect(csp).toContain(`nonce-${nonce}`);
   expect(token).toMatch(/^[0-9a-f]{64}$/); // 32 字节 hex
   expect(token).not.toContain("<");

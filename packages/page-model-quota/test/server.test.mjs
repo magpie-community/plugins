@@ -16,7 +16,7 @@ test("only magpie's window may frame the page", async () => {
     assert.match(page.headers.get("content-type"), /^text\/html/);
     assert.equal(
       page.headers.get("content-security-policy"),
-      "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:",
+      `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
     );
   } finally {
     await s.close();

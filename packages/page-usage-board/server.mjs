@@ -895,7 +895,7 @@ async function handleRequest(req, res, url) {
       // 窗口是 wails://localhost（写 * 也匹配不上它，得单独写 wails:），Windows 是
       // http://wails.localhost，浏览器里是回环地址；从别的机器打开 magpie web 时由 magpie 转发，
       // 'self' 就是它的地址。写 * 的话任何网站都能把看板透明地盖在自己页面上骗人点击。
-      'Content-Security-Policy': `default-src 'self' data:; script-src 'self' 'unsafe-inline' ${loop}; style-src 'self' 'unsafe-inline' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:`,
+      'Content-Security-Policy': `default-src 'self' data:; script-src 'self' 'unsafe-inline' ${loop}; style-src 'self' 'unsafe-inline' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
     });
     return res.end(html);
   }

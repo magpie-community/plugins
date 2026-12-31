@@ -32,7 +32,7 @@ beforeAll(async () => {
   const page = await fetch(base);
   // only magpie's window may put the page, token and all, in a frame
   expect(page.headers.get('content-security-policy')).toEndWith(
-    "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:",
+    `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
   );
   const html = await page.text();
   token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;

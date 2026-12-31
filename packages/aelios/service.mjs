@@ -105,7 +105,7 @@ function cors(req) {
 // The page carries the token, so a click in it counts. Only magpie's window
 // may frame it (wails: on macOS and Linux, http://wails.localhost on Windows,
 // loopback for `magpie web`): any website could lay it over its own otherwise.
-const FRAMED_BY = "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:"
+const FRAMED_BY = `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`
 async function handle(req) {
   if (!hostOK(req)) return new Response("Forbidden", { status: 403 })
   const url = new URL(req.url)

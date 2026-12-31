@@ -956,7 +956,7 @@ export async function startServer({ configDir: dirArg, options = {}, bindTries =
         // 只有 magpie 的窗口能把这页放进框架：页面自带口令，别的网站要是能把它
         // 透明地盖在自己页面上，就能骗人点到里面的按钮（发消息、删对话）。
         // macOS / Linux 的窗口是 wails:，Windows 是 http://wails.localhost。
-        res.setHeader("content-security-policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:");
+        res.setHeader("content-security-policy", `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
         return send(res, 200, html, MIME[".html"], false);
       }
       return send(res, 200, data, MIME[extname(file).toLowerCase()] || "application/octet-stream");

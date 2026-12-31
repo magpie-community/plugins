@@ -67,7 +67,7 @@ function securityHeaders(res, port) {
     `connect-src 'self' ${origin}`,
     "base-uri 'none'",
     "form-action 'none'",
-    "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:"
+    `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`
   ].join('; '))
   res.setHeader('referrer-policy', 'no-referrer')
   res.setHeader('x-content-type-options', 'nosniff')

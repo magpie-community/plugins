@@ -423,7 +423,7 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
         "content-type": MIME[ext] || "application/octet-stream",
         "cache-control": "no-cache",
         // only magpie's window may put the page in a frame, not any website
-        ...(ext === ".html" ? { "content-security-policy": "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:" } : {}),
+        ...(ext === ".html" ? { "content-security-policy": `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}` } : {}),
       });
       res.end(req.method === "HEAD" ? undefined : data);
     } catch {

@@ -41,7 +41,7 @@ async function fakeGateway(items) {
 async function pageKeyOf(base) {
   const page = await fetch(`${base}/`);
   // only magpie's window may put the ledger in a frame
-  assert.ok(page.headers.get("content-security-policy").includes("frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:"));
+  assert.ok(page.headers.get("content-security-policy").includes(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`));
   const html = await page.text();
   return JSON.parse(html.match(/=("[0-9a-f]{48}")/)[1]);
 }

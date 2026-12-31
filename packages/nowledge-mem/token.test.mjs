@@ -42,7 +42,7 @@ test("a page served by a copy that went away loads itself again for the new toke
   const open = async (url, token) => {
     const answer = await fetchPage(url)
     // only magpie's window may put the page, token and all, in a frame
-    expect(answer.headers.get("content-security-policy")).toBe("frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:")
+    expect(answer.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
     const html = await answer.text()
     const script = /<script>([\s\S]*)<\/script>/.exec(html)[1]
     token ??= /name="nm-token" content="([0-9a-f]{64})"/.exec(html)[1]

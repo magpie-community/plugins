@@ -106,7 +106,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
       "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; " +
         "script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce + "'; connect-src 'self' http://127.0.0.1:* http://localhost:*; " +
         // only magpie's window: any website could lay the page, token and all, over its own otherwise
-        "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://wails.localhost:* wails:"
+        `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`
     } });
   }
 
