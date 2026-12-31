@@ -14,6 +14,8 @@
 //   {"trimAnthropicSystem": false}   fold/dedupe Anthropic top-level body.system
 //   {"trimResponses": false}         also trim OpenAI Responses body.input
 //   {"trimGemini": false}            also trim Gemini body.contents
+//   {"codeAware": true}              leave fenced code blocks verbatim
+//   {"keepHardBreaks": true}         keep two trailing spaces as a Markdown hard break
 //
 // By default only body.messages is read (Chat / Anthropic); Responses and
 // Gemini requests pass unchanged unless opted in.
@@ -59,6 +61,8 @@ function resolveOptions(o) {
     trimAnthropicSystem: o.trimAnthropicSystem === true,
     trimResponses: o.trimResponses === true,
     trimGemini: o.trimGemini === true,
+    codeAware: o.codeAware !== false,
+    keepHardBreaks: o.keepHardBreaks !== false,
   }
 }
 
@@ -91,7 +95,7 @@ function isSystemRole(role, trimDeveloper) {
 // Trailing spaces and tabs go before every line end that /[ \t]+$/gm sees:
 // \n, \r, U+2028, U+2029 and the end of the text. One pass, so a long run of
 // spaces costs its length, not its square.
-function trimLineEnds(text) {
+function trimLineEnds(text, keepHardBreaks = false) {
   let out = "", start = 0
   for (let i = 0; i <= text.length; i++) {
     const c = i < text.length ? text.charCodeAt(i) : -1
@@ -99,6 +103,11 @@ function trimLineEnds(text) {
       let end = i
       while (end > start && (text.charCodeAt(end - 1) === 32 || text.charCodeAt(end - 1) === 9)) end--
       out += text.slice(start, end)
+      if (keepHardBreaks && end > start) {
+        let spaces = 0
+        while (i - spaces > end && text.charCodeAt(i - 1 - spaces) === 32) spaces++
+        if (spaces >= 2) out += "  "
+      }
       if (c !== -1) out += text[i]
       start = i + 1
     }
@@ -106,15 +115,82 @@ function trimLineEnds(text) {
   return out
 }
 
-function foldText(text) {
-  return trimLineEnds(text.replace(/\n{3,}/g, "\n\n"))
+function fenceOpen(line) {
+  const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+  if (!m) return null
+  const ch = m[1][0]
+  if (ch === "`" && m[2].includes("`")) return null
+  return { ch, len: m[1].length }
 }
 
-function foldTextArray(blocks, blockPredicate) {
+function fenceClose(line, fence) {
+  let i = 0
+  while (i < line.length && i < 3 && line.charCodeAt(i) === 32) i++
+  let run = 0
+  while (i + run < line.length && line[i + run] === fence.ch) run++
+  if (run < fence.len) return false
+  for (let j = i + run; j < line.length; j++) {
+    const c = line.charCodeAt(j)
+    if (c !== 32 && c !== 9) return false
+  }
+  return true
+}
+
+function foldOutside(segment, keepHardBreaks) {
+  return segment ? trimLineEnds(segment.replace(/\n{3,}/g, "\n\n"), keepHardBreaks) : ""
+}
+
+function foldText(text, opts) {
+  const codeAware = !opts || opts.codeAware !== false
+  const keepHardBreaks = !opts || opts.keepHardBreaks !== false
+  if (!codeAware) return foldOutside(text, keepHardBreaks)
+
+  let out = "", outside = "", inside = "", fence = null
+  for (let i = 0; i < text.length; ) {
+    let eol = i
+    while (eol < text.length) {
+      const c = text.charCodeAt(eol)
+      if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break
+      eol++
+    }
+    let next = eol
+    if (eol < text.length) {
+      next = text.charCodeAt(eol) === 13 && text.charCodeAt(eol + 1) === 10 ? eol + 2 : eol + 1
+    }
+    const line = text.slice(i, eol)
+    const nl = text.slice(eol, next)
+    if (fence) {
+      if (fenceClose(line, fence)) {
+        out += inside + line
+        inside = ""
+        fence = null
+        outside = nl
+      } else {
+        inside += line + nl
+      }
+    } else {
+      const opened = fenceOpen(line)
+      if (opened) {
+        out += foldOutside(outside, keepHardBreaks)
+        outside = ""
+        inside = line + nl
+        fence = opened
+      } else {
+        outside += line + nl
+      }
+    }
+    i = next
+  }
+  if (fence) out += inside
+  else out += foldOutside(outside, keepHardBreaks)
+  return out
+}
+
+function foldTextArray(blocks, blockPredicate, opts) {
   let changed = false
   const out = blocks.map((block) => {
     if (!blockPredicate(block)) return block
-    const folded = foldText(block.text)
+    const folded = foldText(block.text, opts)
     if (folded === block.text) return block
     changed = true
     return { ...block, text: folded }
@@ -405,7 +481,7 @@ function isPlainTextBlock(block) {
 
 function trimAnthropicSystem(sys, opts) {
   if (typeof sys === "string") {
-    const folded = foldText(sys)
+    const folded = foldText(sys, opts)
     return folded === sys ? sys : folded
   }
   if (!Array.isArray(sys)) return sys
@@ -413,7 +489,7 @@ function trimAnthropicSystem(sys, opts) {
   let cur = sys
 
   if (opts.foldContentBlocks) {
-    const r = foldTextArray(cur, isPlainTextBlock)
+    const r = foldTextArray(cur, isPlainTextBlock, opts)
     if (r.changed) {
       cur = r.blocks
       changed = true
@@ -453,13 +529,13 @@ function foldMessagesWhitespace(messages, opts) {
     if (!msg || typeof msg !== "object") return msg
     if (opts.preserveSystemPrompt && isSystemRole(msg.role, opts.trimDeveloper)) return msg
     if (typeof msg.content === "string") {
-      const folded = foldText(msg.content)
+      const folded = foldText(msg.content, opts)
       if (folded === msg.content) return msg
       changed = true
       return { ...msg, content: folded }
     }
     if (opts.foldContentBlocks && Array.isArray(msg.content)) {
-      const r = foldTextArray(msg.content, isPlainTextBlock)
+      const r = foldTextArray(msg.content, isPlainTextBlock, opts)
       if (!r.changed) return msg
       changed = true
       return { ...msg, content: r.blocks }
@@ -632,13 +708,13 @@ function foldResponsesWhitespace(input, opts) {
     if (!isResponsesMessageItem(item)) return item
     if (opts.preserveSystemPrompt && isSystemRole(item.role, opts.trimDeveloper)) return item
     if (typeof item.content === "string") {
-      const folded = foldText(item.content)
+      const folded = foldText(item.content, opts)
       if (folded === item.content) return item
       changed = true
       return { ...item, content: folded }
     }
     if (opts.foldContentBlocks && Array.isArray(item.content)) {
-      const r = foldTextArray(item.content, isResponsesTextPart)
+      const r = foldTextArray(item.content, isResponsesTextPart, opts)
       if (!r.changed) return item
       changed = true
       return { ...item, content: r.blocks }
@@ -765,14 +841,14 @@ function hasGeminiProtectedPart(item) {
   return false
 }
 
-function foldGeminiWhitespace(contents) {
+function foldGeminiWhitespace(contents, opts) {
   const start = turnStart(contents, isGeminiModelItem)
   if (start === 0) return contents
   let changed = false
   const out = contents.map((item, index) => {
     if (index >= start) return item
     if (!item || typeof item !== "object" || !Array.isArray(item.parts)) return item
-    const r = foldTextArray(item.parts, isGeminiFoldableTextPart)
+    const r = foldTextArray(item.parts, isGeminiFoldableTextPart, opts)
     if (!r.changed) return item
     changed = true
     return { ...item, parts: r.blocks }
@@ -895,7 +971,7 @@ function trimGeminiRequest(body, opts) {
   if (contents.length === 0) return
   if (turnStart(contents, isGeminiModelItem) === 0) return
 
-  let next = foldGeminiWhitespace(contents)
+  let next = foldGeminiWhitespace(contents, opts)
   if (opts.compressToolResults) next = cutGeminiToolResults(next, opts)
   next = dropRepeatedGeminiContents(next)
 
