@@ -26,6 +26,8 @@ export function formatUsageData(bal, userLabel) {
   ].filter((g) => g.p.total > 0)
 
   const availableAll = groups.reduce((sum, g) => sum + g.p.available, 0)
+  const usedAll = groups.reduce((sum, g) => sum + g.p.used, 0)
+  const totalAll = groups.reduce((sum, g) => sum + g.p.total, 0)
   const nextSeatRaw = String(bal.seatPointsNextUpdate ?? "").trim()
   const isMember = seat.total > 0
   const planBits = [isMember ? `会员 · 席位 ${Math.round(seat.total).toLocaleString("en-US")} 分/月` : "Free"]
@@ -36,14 +38,32 @@ export function formatUsageData(bal, userLabel) {
   return {
     plan: planBits.join(" · "),
     balance: `${availableAll.toFixed(2)} 积分`,
-    windows: groups.map((g) => ({
-      name: g.name,
-      used: g.p.total > 0 ? (100 * g.p.used) / g.p.total : 0,
-      display: `${g.p.used.toFixed(2)} / ${g.p.total.toFixed(2)}`,
-      amount: g.p.used,
-      limit: g.p.total,
-      unit: "points",
-    })),
+    windows: [
+      // The pools draw on the same points, so only their combined total may
+      // gate routing: a spent gift pool must not hide a seat pool that still
+      // has points. The per-pool rows below stay visible as aside detail.
+      ...(totalAll > 0
+        ? [
+            {
+              name: "总积分",
+              used: (100 * usedAll) / totalAll,
+              display: `${usedAll.toFixed(2)} / ${totalAll.toFixed(2)}`,
+              amount: usedAll,
+              limit: totalAll,
+              unit: "points",
+            },
+          ]
+        : []),
+      ...groups.map((g) => ({
+        name: g.name,
+        used: (100 * g.p.used) / g.p.total,
+        display: `${g.p.used.toFixed(2)} / ${g.p.total.toFixed(2)}`,
+        amount: g.p.used,
+        limit: g.p.total,
+        unit: "points",
+        aside: true,
+      })),
+    ],
     user: userLabel || "Comate",
     signIn: "kept",
   }

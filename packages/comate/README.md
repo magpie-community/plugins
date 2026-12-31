@@ -29,7 +29,7 @@ Credentials are stored by Magpie / OpenCode's own auth store; this plugin does n
 - **Chat & streaming**: SSE streaming and non-streaming over `/api/aidevops/autocomate/rest/autowork/v2/{conversation,task,execute}`, mapping `model.unavailable` to HTTP 503.
 - **Multi-turn session reuse**: reuses server-side conversation/task state when the message prefix matches (toggleable via `session_reuse`).
 - **Tool calling & images**: XML tool-call streaming bridge (plus optional virtual MCP mode via `mcp_tool_mode`), native `FUNCTION_CALL_*` normalization, and inline base64 image uploads.
-- **Points balance card**: displays seat, addon, gift, and standalone pack points when signed in with cookies.
+- **Points balance card**: displays seat, addon, gift, and standalone pack points when signed in with cookies. It routes on one combined `总积分` (total points) window; the four pools stay visible as aside rows, so a spent pool doesn't hide points left in the others.
 
 ## Author
 

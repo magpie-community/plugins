@@ -101,7 +101,7 @@ test("formatUsageData and createUsageReader cache and degrade gracefully", async
   )
   assert.equal(formatted.plan, "会员 · 席位 25,000 分/月 · 下期 01-01 补满")
   assert.equal(formatted.balance, "24200.00 积分")
-  assert.equal(formatted.windows.length, 2)
+  assert.equal(formatted.windows.length, 3)
   assert.equal(formatted.user, "binbin")
 
   let calls = 0
@@ -224,4 +224,82 @@ test("createUsageReader isolates cached balances across two accounts", async () 
   assert.equal(usageA.user, "AccountA")
   assert.equal(usageB.balance, "1200.00 积分")
   assert.equal(usageB.user, "AccountB")
+})
+
+test("formatUsageData routes on the combined points and keeps the pools aside", () => {
+  const formatted = formatUsageData(
+    {
+      seatPoints: { used: 1200, total: 25000, available: 23800 },
+      giftPoints: { used: 500, total: 500, available: 0 },
+      seatPointsNextUpdate: "2027-01-01 00:00:00",
+    },
+    "binbin",
+  )
+  // The gift pool is spent, but 23,800 seat points are left: only the
+  // combined window may route, and it must not read as exhausted.
+  const routed = formatted.windows.filter((w) => !w.aside)
+  assert.equal(routed.length, 1)
+  assert.deepEqual(routed[0], {
+    name: "总积分",
+    used: (100 * 1700) / 25500,
+    display: "1700.00 / 25500.00",
+    amount: 1700,
+    limit: 25500,
+    unit: "points",
+  })
+  assert.ok(routed[0].used < 100)
+  assert.equal(formatted.balance, "23800.00 积分")
+
+  const gift = formatted.windows.find((w) => w.name === "赠送积分")
+  assert.equal(gift.used, 100)
+  assert.equal(gift.amount, 500)
+  assert.equal(gift.limit, 500)
+  assert.equal(gift.aside, true)
+  const seat = formatted.windows.find((w) => w.name === "席位积分")
+  assert.equal(seat.used, 4.8)
+  assert.equal(seat.aside, true)
+})
+
+test("formatUsageData keeps a single pool's overspend and adds up every spent pool", () => {
+  // The shape the local account returns: one gift pool already past its total.
+  const single = formatUsageData(
+    { giftPoints: { used: 5003.51, total: 5000, available: 0 } },
+    "binbin",
+  )
+  const routed = single.windows.filter((w) => !w.aside)
+  assert.equal(routed.length, 1)
+  assert.equal(routed[0].name, "总积分")
+  assert.equal(routed[0].amount, 5003.51)
+  assert.equal(routed[0].limit, 5000)
+  assert.ok(routed[0].used > 100)
+  assert.equal(routed[0].display, "5003.51 / 5000.00")
+  assert.equal(single.balance, "0.00 积分")
+  assert.equal(single.windows.length, 2)
+  assert.equal(single.windows[1].aside, true)
+
+  // Every pool is spent: the combined window reaches 100% and routes the
+  // account away while each pool stays an aside row.
+  const all = formatUsageData(
+    {
+      seatPoints: { used: 100, total: 100, available: 0 },
+      addonPoints: { used: 50, total: 50, available: 0 },
+      giftPoints: { used: 20, total: 20, available: 0 },
+      standalonePackPoints: { used: 10, total: 10, available: 0 },
+    },
+    "binbin",
+  )
+  const allRouted = all.windows.filter((w) => !w.aside)
+  assert.equal(allRouted.length, 1)
+  assert.equal(allRouted[0].amount, 180)
+  assert.equal(allRouted[0].limit, 180)
+  assert.equal(allRouted[0].used, 100)
+  assert.equal(all.windows.length, 5)
+  assert.ok(all.windows.slice(1).every((w) => w.aside === true))
+  assert.equal(all.balance, "0.00 积分")
+})
+
+test("formatUsageData reports no windows when every pool has no total", () => {
+  const empty = formatUsageData({}, "binbin")
+  assert.deepEqual(empty.windows, [])
+  assert.equal(empty.balance, "0.00 积分")
 })
