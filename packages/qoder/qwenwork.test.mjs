@@ -766,6 +766,82 @@ test("qwenwork-intl sends chats to MaaS with a session token, remints on 401 wit
   }
 })
 
+
+for (const scenario of ["models refresh", "chat refresh", "mint 401", "session reuse", "network", "invalid JSON", "quota", "context", "rate"]) {
+  test(`Intl MaaS: ${scenario}`, async () => {
+    const { QwenWorkIntlAuthPlugin } = await import("./index.mjs")
+    const intl = await QwenWorkIntlAuthPlugin({ client })
+    const cred = { ...entCred(), vpc: undefined, enterpriseHost: undefined, expires: Date.now() + (scenario.endsWith("refresh") ? -60000 : 3600000) }
+    const restore = mock()
+    let minted = 0
+    answer = async (url, init) => {
+      if (url.endsWith("/deviceToken/refresh")) return Response.json({ token: "new", refresh_token: "next", expires_in: 3600 })
+      if (url.endsWith("/chat-modes")) return Response.json({ schema_version: 2, catalog: [{ key: "m", format: "openai/chat-completions" }] })
+      if (url.endsWith("/desktop-sessions")) {
+        minted++
+        if (scenario === "network") throw new Error("offline")
+        if (scenario === "mint 401" && minted === 1) return Response.json({}, { status: 401 })
+        return Response.json({ access_token: "session", session_id: JSON.parse(init.body).session_id, base_url: "https://api1.qwenwork.ai", ttl_ms: 60000 })
+      }
+      if (scenario === "invalid JSON") return new Response("<html>")
+      if (scenario === "quota") return Response.json({ error: { code: "insufficient_quota", message: "no credits" } }, { status: 403 })
+      if (scenario === "context") return Response.json({ error: { code: "context_length_exceeded", message: "too long" } }, { status: 413 })
+      if (scenario === "rate") return Response.json({ error: { message: "rate limit" } }, { status: 429, headers: { "Retry-After": "8" } })
+      return Response.json({ choices: [] })
+    }
+    try {
+      if (scenario === "models refresh") {
+        const ms = await intl.provider.models({ models: {} }, { auth: cred })
+        expect(seen[0].url).toContain("/deviceToken/refresh")
+        expect(ms.m.api.id).toBe("m")
+        return
+      }
+      const loader = await intl.auth.loader(async () => cred)
+      const send = () => loader.fetch("https://gateway.qwenwork.ai/v1/chat/completions", { body: JSON.stringify({ model: "m", messages: [] }) })
+      const [res] = await Promise.all(scenario === "session reuse" ? [send(), send(), send()] : [send()])
+      expect(res.status).toBe(({ network: 502, "invalid JSON": 502, quota: 429, context: 400, rate: 429 })[scenario] ?? 200)
+      if (scenario === "rate") expect(res.headers.get("Retry-After")).toBe("8")
+      if (scenario === "chat refresh" || scenario === "mint 401") {
+        expect(seen.filter(x => x.url.endsWith("/deviceToken/refresh"))).toHaveLength(1)
+        expect(seen.filter(x => x.url.endsWith("/desktop-sessions")).at(-1).headers.Authorization).toBe("Bearer new")
+      }
+      if (scenario === "session reuse") {
+        await Promise.all([send(), send()])
+        expect(minted).toBe(1)
+        try {
+          setSystemTime(new Date(Date.now() + 31000))
+          await send()
+          expect(minted).toBe(2)
+        } finally { setSystemTime() }
+        cred.uid = "second"
+        await send()
+        expect(minted).toBe(3)
+      }
+    } finally { restore() }
+  })
+}
+
+test("Intl forwards image and tool content unchanged and leaves the event stream readable", async () => {
+  const { QwenWorkIntlAuthPlugin } = await import("./index.mjs")
+  const intl = await QwenWorkIntlAuthPlugin({ client })
+  const restore = mock()
+  const chat = { model: "m", stream: true, tools: [{ name: "lookup", input_schema: { type: "object" } }],
+    messages: [{ role: "user", content: [{ type: "image", source: { type: "url", url: "https://example.invalid/test.png" } }] }] }
+  const cred = { ...entCred(), vpc: undefined, enterpriseHost: undefined }
+  const event = "data: {\"type\":\"message_stop\"}\n\n"
+  answer = async (url, init) => {
+    if (url.endsWith("/desktop-sessions")) return Response.json({ access_token: "session", session_id: "sid", base_url: "https://api1.qwenwork.ai" })
+    expect(url).toBe("https://api1.qwenwork.ai/v1/messages")
+    expect(JSON.parse(init.body)).toEqual(chat)
+    return new Response(event, { headers: { "Content-Type": "text/event-stream" } })
+  }
+  try {
+    const loader = await intl.auth.loader(async () => cred)
+    const res = await loader.fetch("https://gateway.qwenwork.ai/v1/messages", { body: JSON.stringify(chat) })
+    expect(await res.text()).toBe(event)
+  } finally { restore() }
+})
+
 // Every read of the card is the gateway's, the credit pools too: it has the
 // wallets route (401 INVALID_TOKEN without a token, 404 to a path it doesn't
 // have), while openapi.qoder.sh answers 401 to any path, which says nothing.

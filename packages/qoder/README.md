@@ -702,7 +702,7 @@ the desktop client uses. It returns named models across several formats
 (`openai/chat-completions` and `anthropic/messages`), localized display names,
 context windows and price factors. Disabled entries and formats magpie cannot
 route are skipped; a later entry with the same key replaces an earlier one.
-The site ships no static pre-sign-in models.
+The old static `qwork-auto`, `qwork-advanced` and `qwork-ultimate` tiers are no longer bundled. Select a named model from the signed-in catalog for agents that used those IDs; the plugin does not guess which model a tier should route to.
 
 Chat requests go to the desktop client's MaaS endpoint rather than Qoder's
 `agent_chat_generation` (which refuses these models with `403 Model is not

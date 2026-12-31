@@ -4185,7 +4185,7 @@ const SITES = {
     // answers 401 INVALID_TOKEN there without a token and 404 to a path it
     // doesn't have (12-23)
     walletsPath: "/api/v1/adapter/user/wallets",
-    // no fixed pre-sign-in list: models come from /api/desktop/chat-modes
+    maas: true,
     models: [],
     freePricing: false,
   },
@@ -4561,6 +4561,7 @@ const makePlugin = (site) => async (input) => {
   // the job tokens a renewal gave that Qoder still listed the free view for
   const stillFree = new Set()
   const readModels = async (cred) => {
+    if (site.maas) return desktopModels(site, cred)
     // a Lingma 1.0 domain's listing names keys its chat refuses: the IDE's own
     if (cred.lingma) return LINGMA_MODELS.map(lingmaModel)
     const s = siteOf(site, cred)
@@ -4885,6 +4886,82 @@ const makePlugin = (site) => async (input) => {
       message: String(e?.message ?? e).replace(new RegExp(`^${site.name}: `), ""),
       signIn: e?.expired ? "expired" : undefined,
     })
+
+  const sessions = new Map()
+  const minting = new Map()
+  const askDesktop = async (endpoint, chat, cred, named, signal, getAuth) => {
+    const account = accountKey(cred)
+    const key = JSON.stringify([account, named])
+    for (const [k, s] of sessions) if (s.until <= Date.now()) sessions.delete(k)
+    let session = sessions.get(key)
+    const id = named || session?.id || randomUUID()
+    let retried = false
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        signal?.throwIfAborted()
+        // Serialize only the mint. A cancelled caller never cancels another chat.
+        while (!session && minting.has(key)) {
+          await minting.get(key)
+          signal?.throwIfAborted()
+          session = sessions.get(key)
+        }
+        if (!session) {
+          let release
+          minting.set(key, new Promise(resolve => { release = resolve }))
+          try {
+            const mint = () => fetch(site.api + "/api/desktop-sessions", {
+              method: "POST", redirect: "error",
+              headers: { ...qwenworkClientHeaders(), Authorization: `Bearer ${cred.access}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ session_id: id }),
+              signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+            })
+            let res = await mint()
+            if (res.status === 401 && !retried) {
+              retried = true
+              const next = await relogin(getAuth, cred.access)
+              if (!next || accountKey(next) !== account) return desktopFailure(res)
+              await res.body?.cancel()
+              cred = next
+              res = await mint()
+            }
+            if (!res.ok) return desktopFailure(res)
+            const data = await res.json().catch(() => null)
+            if (!data?.base_url) throw Error("invalid desktop session")
+            const base = new URL(data.base_url)
+            const ttl = Number(data.ttl_ms ?? 600000)
+            if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash ||
+                !data.access_token || !data.session_id || !Number.isFinite(ttl) || ttl <= 0) throw Error("invalid desktop session")
+            session = { id, token: data.access_token, sessionId: data.session_id, base: base.href.replace(/\/+$/, ""), until: Date.now() + ttl / 2 }
+            sessions.set(key, session)
+          } finally { minting.delete(key); release() }
+        }
+        const res = await fetch(`${session.base}/v1/${endpoint}`, {
+          method: "POST", redirect: "error", signal,
+          headers: {
+            Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
+            Accept: chat.stream ? "text/event-stream" : "application/json",
+            "User-Agent": "ai-sdk/provider-utils/4.0.33 runtime/node.js/v22.14.0",
+            "x-session-id": session.sessionId,
+            ...(endpoint === "messages" && { "anthropic-version": "2023-06-01" }),
+          },
+          body: JSON.stringify(chat),
+        })
+        if (res.status === 401) {
+          if (sessions.get(key) === session) sessions.delete(key)
+          session = undefined
+          if (!attempt) { await res.body?.cancel(); continue }
+        }
+        if (!res.ok) return desktopFailure(res)
+        if (!res.headers.get("content-type")?.includes("text/event-stream")) {
+          try { await res.clone().json() } catch { return errorResponse({ status: 502, message: "MaaS returned invalid JSON" }) }
+        }
+        return signed(res, renewed(cred))
+      }
+    } catch (e) {
+      if (signal?.aborted) throw signal.reason
+      return signedInError(e)
+    }
+  }
 
   // ask is the answer to a chat completion on the live account cred.
   // asked is what ask asked with: the account it ended on, which a refused
@@ -5307,7 +5384,8 @@ const makePlugin = (site) => async (input) => {
           async fetch(input, init = {}) {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             if (campaignPage(site, url) || campaignPage(base, url)) return campaign(getAuth, input, url, init)
-            if (!/\/chat\/completions$/.test(new URL(url).pathname))
+            const endpoint = new URL(url).pathname.match(/\/(chat\/completions|messages)$/)?.[1]
+            if (!endpoint || (!site.maas && endpoint !== "chat/completions"))
               return errorResponse({ status: 404, message: "only chat completions are served" })
             let chat
             try {
@@ -5316,7 +5394,7 @@ const makePlugin = (site) => async (input) => {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
             // a json_schema answer asked as Qoder's client asks it (plugins#1854)
-            chat = formatted(chat)
+            if (!site.maas) chat = formatted(chat)
             let cred
             try {
               cred = await fresh(getAuth)
@@ -5327,6 +5405,7 @@ const makePlugin = (site) => async (input) => {
             new Headers(init.headers ?? {}).forEach((v, k) => h.set(k, v))
             const asked = {}
             const named = h.get(SESSION)?.trim().slice(0, 128) ?? ""
+            if (site.maas) return askDesktop(endpoint, chat, cred, named, init.signal ?? input?.signal, getAuth)
             const res = cred.lingma ? await askLingma(chat, cred, init, named, getAuth, asked) : await ask(chat, cred, init, named, h.get(FALLBACK) === "1", getAuth, asked)
             return signed(res, renewed(cred) || (asked.cred !== cred && renewed(asked.cred)))
           },
@@ -5468,14 +5547,18 @@ const makePlugin = (site) => async (input) => {
           if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
           // Keep this sign-in's last good catalog through an outage. The
           // personal defaults may share labels but none of its keys.
-          ms = site.enterpriseModels && listings.get(listingKey(cred))
+          ms = (site.enterpriseModels || site.maas) && listings.get(listingKey(cred))
           if (!ms) return provider.models
           fellBack = true
         }
         if (!ms.length && !emptyIsOwn(cred)) return provider.models
         const s = siteOf(site, cred)
         const out = Object.fromEntries(
-          ms.map((m) => [m.key, runtimeModel(s, { id: m.key, name: m.name, context: m.context, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })]),
+          ms.map((m) => {
+            const model = runtimeModel(s, { id: m.key, name: m.name, context: m.context, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })
+            if (site.maas && m.config.format === "anthropic/messages") model.api.npm = "@ai-sdk/anthropic"
+            return [m.key, model]
+          }),
         )
         if (fellBack) out[Symbol.for("magpie.fellBack")] = true
         return out
@@ -5489,86 +5572,37 @@ export const QoderCNAuthPlugin = makePlugin(SITES["qoder-cn"])
 export const QoderTeamAuthPlugin = makePlugin(SITES["qoder-team"])
 export const QwenWorkAuthPlugin = makePlugin(SITES.qwenwork)
 
-// QwenWork Global's desktop app reads chat-modes-v2 and talks to MaaS with a
-// short-lived session token, not Qoder's model/list and agent_chat_generation.
-export const QwenWorkIntlAuthPlugin = async (input) => {
-  const site = SITES["qwenwork-intl"]
-  const hooks = await makePlugin(site)(input)
-  const sessions = new Map()
-
-  hooks.provider.models = async (_provider, { auth } = {}) => {
-    if (auth?.type !== "oauth") return {}
-    const res = await fetch(site.api + "/api/desktop/chat-modes", {
-      headers: { ...qwenworkClientHeaders(), Authorization: `Bearer ${auth.access}` },
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!res.ok) throw new Error(`${site.name} models: HTTP ${res.status}`)
-    const data = await res.json()
-    if (data.schema_version !== 2 || !Array.isArray(data.catalog)) throw new Error(`${site.name}: invalid chat-modes catalog`)
-    // Later entries with the same key name a concrete model over a tier.
-    const out = {}
-    for (const m of data.catalog) {
-      if (!m?.key || m.enable === false || !["openai/chat-completions", "anthropic/messages"].includes(m.format)) continue
-      const model = runtimeModel(site, modelInfo(m, site))
-      model.api.npm = m.format === "anthropic/messages" ? "@ai-sdk/anthropic" : CHAT
-      out[m.key] = model
-    }
-    return out
-  }
-
-  const baseLoader = hooks.auth.loader
-  hooks.auth.loader = async (getAuth) => ({
-    ...(await baseLoader(getAuth)),
-    async fetch(input, init = {}) {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-      const endpoint = new URL(url).pathname.match(/\/(chat\/completions|messages)$/)?.[1]
-      if (!endpoint) return errorResponse({ status: 404, message: "unsupported model endpoint" })
-      const body = JSON.parse(await bodyText(input, init))
-      const cred = await getAuth()
-      const h = new Headers(input instanceof Request ? input.headers : init.headers)
-      const sessionId = h.get(SESSION)?.trim() || randomUUID()
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const key = `${cred.access}:${sessionId}`
-        let s = sessions.get(key)
-        if (!s || s.until <= Date.now()) {
-          const mint = await fetch(site.api + "/api/desktop-sessions", {
-            method: "POST",
-            headers: { ...qwenworkClientHeaders(), Authorization: `Bearer ${cred.access}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: sessionId }),
-            signal: init.signal,
-          })
-          if (!mint.ok) return mint
-          const data = await mint.json()
-          const u = new URL(data.base_url)
-          if (u.protocol !== "https:") return errorResponse({ status: 502, message: "desktop-sessions returned non-HTTPS base_url" })
-          s = { token: data.access_token, sessionId: data.session_id, base: u.href.replace(/\/+$/, ""), until: Date.now() + Number(data.ttl_ms || 600_000) / 2 }
-          sessions.set(key, s)
-        }
-        const res = await fetch(`${s.base}/v1/${endpoint}`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${s.token}`, "Content-Type": "application/json",
-            Accept: body.stream ? "text/event-stream" : "application/json",
-            "User-Agent": "ai-sdk/provider-utils/4.0.33 runtime/node.js/v22.14.0",
-            "x-session-id": s.sessionId,
-            ...(endpoint === "messages" && { "anthropic-version": "2023-06-01" }),
-          },
-          body: JSON.stringify(body),
-          signal: init.signal,
-        })
-        if (res.status !== 401) return res
-        sessions.delete(key)
-        if (attempt === 1) {
-          // A MaaS token 401 is about the session token, not the sign-in.
-          const headers = new Headers(res.headers)
-          headers.set("X-Magpie-Sign-In", "kept")
-          return new Response(res.body, { status: 401, headers })
-        }
-      }
-    },
+// The international desktop site lists named models, not Qoder routing tiers.
+async function desktopModels(site, cred) {
+  const res = await fetch(site.api + "/api/desktop/chat-modes", {
+    headers: { ...qwenworkClientHeaders(), Authorization: `Bearer ${cred.access}` },
+    signal: AbortSignal.timeout(15_000), redirect: "error",
   })
-  return hooks
+  if (!res.ok) throw new Error(`${site.name} models: HTTP ${res.status}`)
+  const data = await res.json()
+  if (data.schema_version !== 2 || !Array.isArray(data.catalog)) throw new Error(`${site.name}: invalid chat-modes catalog`)
+  const models = new Map()
+  for (const m of data.catalog) {
+    if (!m?.key || m.enable === false || !["openai/chat-completions", "anthropic/messages"].includes(m.format)) continue
+    models.set(m.key, modelInfo({ ...m, display_name: m.display_name || m.i18n?.display_name?.en }, site))
+  }
+  return [...models.values()]
 }
+
+async function desktopFailure(res) {
+  const data = await res.json().catch(() => null)
+  const e = data?.error ?? data
+  const message = String(e?.message || (typeof e === "string" && e) || `MaaS HTTP ${res.status}`).slice(0, 400)
+  const code = e?.code ?? e?.type
+  if (code === "context_length_exceeded" || CONTEXT_LENGTH.test(message))
+    return errorResponse({ status: 400, code: "context_length_exceeded", message: `context length exceeded: ${message}` })
+  if (["insufficient_quota", "insufficient_balance", "credits_exhausted"].includes(code) || ALLOWANCE_USED.test(message))
+    return errorResponse({ status: 429, message: `usage limit reached: ${message}` })
+  if (res.status === 429) return errorResponse({ status: 429, message, retryAfter: Number(res.headers.get("retry-after")) })
+  return errorResponse({ status: res.status >= 400 ? res.status : 502, message })
+}
+
+export const QwenWorkIntlAuthPlugin = makePlugin(SITES["qwenwork-intl"])
 
 // enterpriseDomain reads what the user entered as their enterprise's
 // address, as the desktop client's enterprise mode reads its endpoint
