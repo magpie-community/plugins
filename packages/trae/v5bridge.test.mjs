@@ -1105,6 +1105,8 @@ test("a tool result goes on the conversation's context too", async () => {
   expect(b.context_id).toBe("ctx_2")
   expect(b.history_id_list).toEqual(["h2"])
   expect(b.input.tool_results.results[0]).toMatchObject({ tool_call_id: call.id, tool_name: "DeferExecuteTool", status: "success", content: "hello" })
+  // the result text goes once: ToolResult has no output member beside content
+  expect(b.input.tool_results.results[0]).not.toHaveProperty("output")
 })
 
 test("a continuation the server no longer knows falls back to the whole transcript", async () => {
