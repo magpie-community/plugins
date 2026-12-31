@@ -3204,13 +3204,28 @@ class TextTools {
     this.sent = "" // the text given out so far, to tell a block in code from a call
     this.bad = new Set() // where the waiting block's JSON was tried and not read, not tried again
     this.mark = 0 // where in sent the text after the last call starts
+    this.copied = false // a call in flatten's own words was read (plugins#3176)
+    this.over = false // the rest is the model's made-up conversation
   }
   push(s, end = false) {
+    if (this.over) return { text: "", calls: [], reasoning: "" }
     this.buf += s
     let text = ""
     let reasoning = ""
     const calls = []
     for (;;) {
+      if (this.copied) {
+        // after such a call only another one is read: what else the model
+        // writes, the call's result first, it made up (plugins#3176)
+        this.buf = this.buf.replace(/^\s*\]?\s*/, "")
+        if (!this.buf) break
+        if (!COPIED_CALL.test(this.buf)) {
+          if (!end && copiedStart(this.buf)) break
+          this.buf = ""
+          this.over = true
+          break
+        }
+      }
       if (this.after) {
         const m = this.buf.match(LEFTOVER)
         if (m) this.buf = this.buf.slice(m[0].length)
@@ -3230,6 +3245,33 @@ class TextTools {
       const s = sm ? sm.index : -1
       const x = this.buf.search(XML_AT)
       const j = jsonCallAt(this.buf, this.sent + text)
+      const c = this.tools.length ? copiedAt(this.buf, this.sent + text) : -1
+      if (c >= 0 && [i, d, r, x, s, j].every((y) => y < 0 || c < y)) {
+        // flatten's own words for a call or its result, which a model copies
+        // from the conversation it was sent as text (plugins#3176)
+        const head = this.buf.slice(0, c)
+        const at = this.buf.slice(c)
+        const b = quoted(this.sent + text + head) ? { text: true } : this.copiedCall(at, end)
+        text += head
+        this.buf = at
+        if (b.wait) break
+        if (b.text && !this.copied) {
+          text += at[0]
+          this.buf = at.slice(1)
+          continue
+        }
+        if (!b.call) {
+          this.buf = ""
+          this.over = true
+          this.sent += text
+          return b.error ? { text, calls, reasoning, error: b.error } : { text, calls, reasoning }
+        }
+        calls.push(b.call)
+        this.mark = this.sent.length + text.length
+        this.buf = b.rest
+        this.copied = true
+        continue
+      }
       if (j >= 0 && [i, d, r, x, s].every((y) => y < 0 || j < y)) {
         // OpenAI's own wire shape written as text, {"tool_calls":[{…}]} on
         // a line of its own (plugins#1114): whole and readable, its calls;
@@ -3431,7 +3473,7 @@ class TextTools {
       this.buf = ""
     } else {
       // keep back an opened block, or what may be the start of one
-      const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text)].filter((x) => x >= 0)
+      const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text), ...(this.tools.length ? [copiedAt(this.buf, this.sent + text), copiedHoldAt(this.buf, this.sent + text)] : [])].filter((x) => x >= 0)
       let keep = at.length ? this.buf.length - Math.min(...at) : 0
       if (!keep) for (let k = Math.min(MARK_MAX - 1, this.buf.length); k > 0; k--) if (MARKS.some((m) => m.startsWith(this.buf.slice(-k)))) { keep = k; break }
       // and DeepSeek's <｜tool invokes>, which goes with a call after it
@@ -3445,6 +3487,26 @@ class TextTools {
     }
     this.sent += text
     return { text, calls, reasoning }
+  }
+
+  // copiedCall reads one line of the conversation as flatten writes it, s
+  // starting at it: {call, rest} for a call to a tool the request declared,
+  // {over} for a result, which only the client can have, {wait} while the
+  // arguments are still coming, {text} for no call, {error} for one that is
+  // cut short or can't be read.
+  copiedCall(s, end) {
+    const m = s.match(COPIED_CALL)
+    if (!m) return { over: true }
+    const name = toolNamed(m[1], this.tools)
+    if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+    const body = s.slice(m[0].length)
+    // a call without arguments
+    if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
+    const o = objectEnd(body, 0)
+    if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
+    if (o < 0) return { text: true }
+    const v = repairedJSON(body.slice(0, o).trim())
+    return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
   }
 
   // xmlCall reads a call written in Anthropic's tags (<function_calls>
@@ -3596,6 +3658,36 @@ class TextTools {
 const JSON_CALL_AT = /(^|\n)[ \t]*\{\s*"tool_calls"\s*:\s*\[\s*\{/g
 const JSON_CALL_KEY = '{"tool_calls":[{'
 const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n") + 1))
+
+// The words agentv3's flatten gives a call and its result, at a line's
+// start. On the agent task the conversation goes as one text, and Kimi K3
+// went on writing it: a call as such a line, a result and a user's turn it
+// made up, and no call for the client (plugins#3176).
+const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):)/g
+const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
+
+// copiedStart says line may still grow into one
+const copiedStart = (line) => !line.includes("\n") && line.length < 400 && COPIED_KEYS.some((k) => k.startsWith(line) || line.startsWith(k))
+
+// copiedAt is where in buf the first such line starts, or -1; before is what
+// came before buf
+function copiedAt(buf, before) {
+  for (const m of buf.matchAll(COPIED_AT)) {
+    const at = m.index + m[0].length
+    if (m[1] || atLineStart(before)) return at
+  }
+  return -1
+}
+
+// copiedHoldAt is where buf's last line starts when it may still grow into
+// one, or -1
+function copiedHoldAt(buf, before) {
+  const k = buf.lastIndexOf("\n") + 1
+  if (k === 0 && !atLineStart(before)) return -1
+  const line = buf.slice(k).trimStart()
+  return line && copiedStart(line) ? k : -1
+}
 
 // jsonCallAt is where in buf the line holding such an object starts, or -1
 function jsonCallAt(buf, before) {

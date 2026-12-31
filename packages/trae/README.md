@@ -372,6 +372,13 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     or is cut short, is never sent on as the answer: the reply ends with an
     error (a 502 without a stream), so the gateway can try again
     (plugins#38). A `<tool_call>` in backticks or a code fence is text.
+  - On the agent task the conversation goes as one text, and Kimi K3
+    sometimes goes on writing it: a line
+    `[Assistant called tool name (call_id=…) with arguments: {…}]`, then a
+    tool result and a user's turn it made up (#3176). Such a line, for a tool
+    the request has, is read as the call; what follows it, or a made-up
+    `Tool result (call_id=…):`, is dropped. In code it stays text, and one
+    cut short is an error as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or
