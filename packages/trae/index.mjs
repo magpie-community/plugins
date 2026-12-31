@@ -3834,6 +3834,25 @@ const NAMECALL = /^\s*\{\s*"name"\s*:\s*"([^"\\]*)"\s*,\s*"(?:arguments|input|pa
 const NAMEHEAD = /\{\s*"name"\s*:\s*"([^"\\]*)"\s*,\s*"(?:arguments|input|parameters)"\s*:\s*\{/
 const NAMETAG = /<\/?arg_(?:key|value)\s*>/
 
+// cutNameCall is a call Trae's service handed on cut at its parameter tag:
+// the tool's name, the invoke tag's close, then the model's parameter tags
+// with the opening of the first cut away — `Bash"> parameter name="command"
+// string="true">ls -la` (DeepSeek's DSML parameters, seen on
+// trae-cn/DeepSeek-V4.1-Flash-1214-max, 2026-12-31). The tool must be one
+// the request has and a parameter must be read from it.
+const CUTNAME = /^([A-Za-z_][\w.:-]*)"\s*>\s*(<?\s*parameter\s+name\s*=\s*"[^"]+"(?:\s+\w+\s*=\s*"[^"]*")*\s*>)/
+function cutNameCall(s, tools = []) {
+  const text = String(s ?? "")
+  const m = CUTNAME.exec(text)
+  if (!m) return null
+  const name = toolNamed(m[1], tools)
+  if (!tools.some((t) => (t.function ?? t)?.name === name)) return null
+  const at = m[0].length - m[2].length
+  const rest = (m[2].trimStart().startsWith("<") ? "" : "<") + text.slice(at)
+  const p = paramArgs(rest, name, tools)
+  return Object.keys(p.args).length && Object.values(p.args).some((v) => String(v ?? "").trim() !== "") ? { name, arguments: p.args } : null
+}
+
 // nameCall is the call a name holds when it is one the model wrote there
 // ({name, arguments}), null when it isn't: a name without the wrapper, one
 // whose tool the request doesn't have, or one no field could be read from.
@@ -4213,7 +4232,8 @@ class NativeCalls {
       // like any other
       const w = name.trimStart().startsWith("{") ? looseJSON(name) ?? nameCall(name, tools)
         : NAMEHEAD.test(name) ? nameCall(name, tools)
-        : name.includes("<arg_key>") ? glmCall(name, tools) : null
+        : name.includes("<arg_key>") ? glmCall(name, tools)
+        : cutNameCall(name, tools)
       if (w?.name) {
         name = String(w.name)
         // the name's own arguments are the model's; what the name read fills

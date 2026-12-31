@@ -649,6 +649,30 @@ function objectEnds(s, from) {
   return -1
 }
 
+// TRAE_ARGS: how a call to Trae's tool names what it asks for, in the
+// spellings searchedNames and deferred read. `query` isn't here: it is what a
+// client's own ToolSearch takes (Claude Code's, Codex's)
+const TRAE_ARGS = { toolsearch: ["tool_names", "names", "tool_name"], deferexecutetool: ["toolName", "tool_name", "name"] }
+
+// traeOwned tells Trae's own ToolSearch / DeferExecuteTool from the client's
+// own tool of that name (Claude Code has a ToolSearch; WorkBuddy has both,
+// for its deferred tools — MCP tools that its agent cli runs only through
+// them). A call to a name the client doesn't declare is Trae's, and so is
+// one that names an argument only Trae's tool takes (TRAE_ARGS).
+// A call that is the client's own is passed on as it is: a native call
+// that was unwrapped to the tool it names reached WorkBuddy as a tool
+// outside its active list and failed with "not found (deferred: false)".
+function traeOwned(tools, name, args) {
+  const own = resolveDeclared(tools, name)
+  if (!own) return true
+  const a = args && typeof args === "object" ? args : {}
+  return (TRAE_ARGS[normName(name)] ?? []).some((arg) => a[arg] !== undefined && !own.parameters?.properties?.[arg])
+}
+
+// clientName is the client's own spelling of a tool it declares (its
+// tool_search for a call to ToolSearch)
+const clientName = (tools, name) => resolveDeclared(tools, name)?.name ?? name
+
 // V5Text is what a round's answer text holds of Trae's own two tools. The
 // prompt has the model call ToolSearch, then DeferExecuteTool (toolRule); a
 // model that writes the call in its text instead of making it had the
@@ -712,7 +736,7 @@ export class V5Text {
       }
       const eol = this.buf.indexOf("\n") + 1
       const m = this.line || this.fenced ? null : PROMPTED.exec(this.buf)
-      if (m && this.ours(m[1], {}, "")) {
+      if (m && this.ours(m[1], {})) {
         const close = objectEnds(this.buf, m[0].length)
         if (close < 0 && !end) break
         let args = null
@@ -732,9 +756,8 @@ export class V5Text {
 
   // ours tells Trae's tool from the client's own of that name (Claude Code
   // has a ToolSearch): by the argument only Trae's takes
-  ours(name, args, arg) {
-    const own = resolveDeclared(this.tools, name)
-    return !own || (args[arg] !== undefined && !own.parameters?.properties?.[arg])
+  ours(name, args) {
+    return traeOwned(this.tools, name, args)
   }
 
   // take is the call to send on for one read in the text, null for none
@@ -743,12 +766,12 @@ export class V5Text {
     if (typeof args === "string") { try { args = JSON.parse(args) } catch { args = {} } }
     if (!args || typeof args !== "object" || Array.isArray(args)) args = {}
     const name = normName(c.name)
-    if (name === "toolsearch" && this.ours(c.name, args, "tool_names")) {
+    if (name === "toolsearch" && this.ours(c.name, args)) {
       this.searched = true
       this.names.push(...searchedNames(args))
       return null
     }
-    if (name === "deferexecutetool" && this.ours(c.name, args, "toolName")) {
+    if (name === "deferexecutetool" && this.ours(c.name, args)) {
       const d = deferred(args, this.tools)
       if (d.name) return this.take({ ...c, name: d.name, arguments: JSON.stringify(d.args) })
       this.searched = true
@@ -1114,7 +1137,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     const parsed = [...calls.values()].filter((c) => c.name).map((c) => {
       const args = mergeV5Args(c.pieces)
       // a search asked for through DeferExecuteTool is still Trae's own
-      if (c.name === "DeferExecuteTool" && args && typeof args === "object") {
+      if (c.name === "DeferExecuteTool" && args && typeof args === "object" && traeOwned(tools, c.name, args)) {
         const d = deferred(args, tools)
         if (normName(d.name) === "toolsearch" && !tools.has(d.name)) return { id: c.id, name: "ToolSearch", made: c.name, target: c.target, args: d.args }
       }
@@ -1122,11 +1145,13 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     })
     const isReal = (c) => {
       if (c.name === "DeferExecuteTool") return true
-      if (c.name === "ToolSearch") return false
+      // a client with its own ToolSearch (WorkBuddy's, for its deferred
+      // tools) takes its calls itself, as a text-form one already is
+      if (c.name === "ToolSearch") return !traeOwned(tools, c.name, c.args)
       return tools.has(c.name) || [...tools.keys()].some((n) => n.toLowerCase() === c.name.toLowerCase())
     }
     const real = parsed.filter(isReal)
-    const searches = parsed.filter((c) => c.name === "ToolSearch")
+    const searches = parsed.filter((c) => c.name === "ToolSearch" && traeOwned(tools, c.name, c.args))
     if (finish === "tool_calls" && searches.length && !real.length) {
       // Trae's own discovery step: answer ToolSearch with our schemas and
       // ask the next round with the result
@@ -1236,21 +1261,30 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       for (const s of held) { anyOut = true; yield { event: "output", data: { reasoning_content: s } } }
       held = []
       const face = new Map()
-      const tcs = real.map((c, i) => {
+      const tcs = []
+      real.forEach((c, i) => {
         let name = c.name
         let args = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args : {}
         if (name === "DeferExecuteTool") {
+          // Trae's own: the tool it names. The client's own (WorkBuddy's)
+          // goes on as it is, for the client to run its deferred tools
+          if (!traeOwned(tools, name, args)) {
+            const id = c.id || "call_" + randomBytes(8).toString("hex")
+            face.set(id, c.name)
+            tcs.push({ index: i, id, type: "function", function: { name: clientName(tools, name), arguments: JSON.stringify(args) } })
+            return
+          }
           const d = deferred(args, tools)
-          name = d.name || name
+          name = d.name || ""
           args = d.args
         } else {
-          const declared = [...tools.values()].find((t) => t.name.toLowerCase() === name.toLowerCase())
-          if (declared) name = declared.name
+          name = clientName(tools, name)
         }
+        if (!name) return
         const id = c.id || "call_" + randomBytes(8).toString("hex")
         face.set(id, c.name)
-        return { index: i, id, type: "function", function: { name, arguments: JSON.stringify(args) } }
-      }).filter((c) => c.function.name && c.function.name !== "DeferExecuteTool")
+        tcs.push({ index: i, id, type: "function", function: { name, arguments: JSON.stringify(args) } })
+      })
       if (tcs.length) {
         yield { event: "output", data: { tool_calls: tcs } }
         const cu = cleanUsage(agg)

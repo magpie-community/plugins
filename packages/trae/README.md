@@ -358,9 +358,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     the model's text (a quote left unescaped read as the quote it is, a
     comma inside a value kept, a field's closing tag ending the value before
     it), and the fields the native call did carry are kept beside the ones
-    the name's own text fills in. A name whose tool the request doesn't
-    have, or one no field can be read from, goes on as written, as any other
-    unknown tool does.
+    the name's own text fills in. A name cut at the parameter tag of a DSML
+    call — `Bash"> parameter name="command" string="true">ls -la` — is read
+    too, its parameters parsed as `<parameter name="k">v</parameter>` ones
+    (2026-12-31, trae-cn/DeepSeek-V4.1-Flash-1214-max). A name whose tool the
+    request doesn't have, or one no field can be read from, goes on as
+    written, as any other unknown tool does.
   - A block is read as models get it wrong too: every quote escaped
     (`{\"name\":…}`), quotes or backslashes in a string left unescaped, an
     opener with the name as an attribute (`<tool_call name="bash">` with
@@ -800,9 +803,17 @@ or DeepSeek's blocks or as the prompt shows them (`1. ToolSearch({…})`). They
 are read as the calls they are: a written `ToolSearch` is answered on the same
 context like a native one and a written `DeferExecuteTool` is unwrapped, unless
 the request declares a tool of that name. Before, the client was handed a
-`ToolSearch` it doesn't have (#3103, 0.2.108). A model that writes only the
-search three times ends as an error. In a code block or inside a sentence the
-prompt's form stays text. The v3 agent task unwraps a written
+`ToolSearch` it doesn't have (#3103, 0.2.108). A native call to either is the
+client's own too when the request declares it with the argument the call uses
+(`tool_names` for `ToolSearch`, `toolName` for `DeferExecuteTool`): it is
+passed on as it is, so a client with its own deferred-tool pair (WorkBuddy's,
+for MCP tools its agent cli runs only through them) runs them itself, under
+the name it declares (Codex's `tool_search`). Before,
+a native `DeferExecuteTool` was unwrapped to the tool it named, which for a
+deferred MCP tool failed in the client with `Tool … not found (deferred:
+false)` (2026-12-31, trae-cn/DeepSeek-V4.1-Flash-1214-max). A model that writes
+only the search three times ends as an error. In a code block or inside a
+sentence the prompt's form stays text. The v3 agent task unwraps a written
 `DeferExecuteTool` too, and drops a written call to another of Trae's own loop
 tools, as it does a native one.
 v5 routes by the agent the request is asked as (`solo_agent`, `chat_v3`,
