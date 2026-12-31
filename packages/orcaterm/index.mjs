@@ -77,7 +77,7 @@ const MODE = { react: 0, planact: 1, autoact: 2 }
  * interface. They stay only so an existing config does not break.
  */
 const MODEL_SPECS = [
-  // ---- the desktop picker's nine, labelled as it labels them ---------------
+  // ---- the picker's current ten, as the 2026-12-30 table labels them -------
   {
     id: "TokenHub/deepseek-v4-pro",
     name: "Deepseek-V4-Pro",
@@ -94,6 +94,7 @@ const MODEL_SPECS = [
     context: 128000,
     output: 32000,
     tool_call: false,
+    listed: false,
     aliases: ["DeepSeek-V4-Flash", "deepseek-v4-flash", "deepseek-flash"],
   },
   {
@@ -130,6 +131,7 @@ const MODEL_SPECS = [
     context: 200000,
     output: 32000,
     tool_call: false,
+    listed: false,
     // the older glm-4.7 is the same entry under its previous id
     aliases: ["GLM-5.2", "glm-5.2", "glm-4.7", "bigmodel"],
   },
@@ -144,22 +146,51 @@ const MODEL_SPECS = [
     aliases: ["Kimi-K3", "kimi-k3", "kimi", "kimi-k2", "kimi-k2.6", "Kimi-k2.6", "moonshot"],
   },
   {
-    id: "Hunyuan3/hy3",
-    name: "Hy3",
+    id: "Hunyuan3/hy4",
+    name: "Hy4",
     reasoning: true,
     context: 256000,
     output: 32000,
     tool_call: false,
-    aliases: ["Hy3", "hy3", "hy3-preview", "Hy3-preview", "hunyuan", "hunyuan-t1", "hunyuan-3"],
+    // hy4-preview and hy3 are the retired ids; keep them resolving to the
+    // current Hunyuan model so old configs don't hang on a removed model.
+    aliases: ["Hy4", "hy4", "hy4-preview", "Hy4-preview", "hunyuan4", "Hy3", "hy3", "hy3-preview", "Hy3-preview", "hunyuan", "hunyuan-t1", "hunyuan-3"],
   },
   {
-    id: "Hunyuan3/hy4-preview",
-    name: "Hy4-preview",
+    id: "Hunyuan3/hy4-flash",
+    name: "Hy4.1-flash",
     reasoning: true,
     context: 256000,
     output: 32000,
     tool_call: false,
-    aliases: ["Hy4-preview", "hy4-preview", "hy4", "hunyuan4"],
+    aliases: ["Hy4.1-flash", "hy4.1-flash", "hy4-flash", "Hy4-flash", "hy4.1", "hunyuan4f"],
+  },
+  {
+    id: "TokenHub/glm-5.4",
+    name: "GLM-5.4",
+    reasoning: true,
+    context: 200000,
+    output: 32000,
+    tool_call: false,
+    aliases: ["GLM-5.4", "glm-5.4"],
+  },
+  {
+    id: "TokenHub/kimi-k3.1-pro",
+    name: "Kimi-K3.1-Pro",
+    reasoning: true,
+    context: 256000,
+    output: 32000,
+    tool_call: false,
+    aliases: ["Kimi-K3.1-Pro", "kimi-k3.1-pro", "kimi-k3.1"],
+  },
+  {
+    id: "TokenHub/minimax-m4",
+    name: "Minimax-M4",
+    reasoning: true,
+    context: 200000,
+    output: 32000,
+    tool_call: false,
+    aliases: ["Minimax-M4", "minimax-m4"],
   },
 
   // ---- also served, and worth offering ------------------------------------
@@ -1920,9 +1951,10 @@ function isActionEnvelope(obj) {
 
 /**
  * The measured client tool-traffic shape: a review with sibling ph_* fields
- * and a named MCP tool, but no answer of its own. Ordinary action/tool JSON
- * (for example a deploy config) is an answer, not this client's protocol.
- * A taskCompletion is an answer whatever the verb; answerField reads it.
+ * and a named tool of one of the client's tool kinds (mcp, system, ui), but no
+ * answer of its own. Ordinary action/tool JSON (for example a deploy config)
+ * is an answer, not this client's protocol. A taskCompletion is an answer
+ * whatever the verb; answerField reads it.
  */
 function isToolActionEnvelope(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false
@@ -1931,7 +1963,44 @@ function isToolActionEnvelope(obj) {
   if (!Object.keys(obj).some((key) => key.startsWith("ph_"))) return false
   const tool = obj.tool
   return Boolean(tool && typeof tool === "object" && !Array.isArray(tool) &&
-    tool.type === "mcp" && typeof tool.name === "string")
+    (tool.type === "mcp" || tool.type === "system" || tool.type === "ui") &&
+    typeof tool.name === "string")
+}
+
+/** Leading OrcaTerm-owned tool envelopes, fenced or bare, followed by prose. */
+function stripLeadingToolEnvelopes(s) {
+  let rest = String(s ?? "")
+  let found = false
+  for (;;) {
+    const t = rest.replace(/^\s+/, "")
+    let body = t
+    let fence = false
+    if (t.startsWith("```")) {
+      const nl = t.indexOf("\n")
+      if (nl < 0) break
+      fence = true
+      body = t.slice(nl + 1)
+    }
+    const start = body.search(/\S/)
+    if (start < 0 || body[start] !== "{") break
+    const end = objectEnd(body, start)
+    if (end < 0) break
+    let obj
+    try {
+      obj = JSON.parse(body.slice(start, end + 1))
+    } catch {
+      break
+    }
+    if (!isToolActionEnvelope(obj)) break
+    let after = body.slice(end + 1)
+    if (fence) after = after.replace(/^\s*```/, "")
+    // Leave a run of envelopes (including one cut short) to toolEnvelopeAt.
+    const next = after.replace(/^\s+/, "")
+    if (next && couldBeEnvelope(next)) break
+    found = true
+    rest = after
+  }
+  return found ? { text: rest.trimStart(), found: true } : { text: s, found: false }
 }
 
 /**
@@ -3183,6 +3252,14 @@ function createAnswerExtractor(spec = null) {
    * and reasoning still stream as they arrive.
    */
   const answerFinal = (raw) => {
+    const leading = stripLeadingToolEnvelopes(raw)
+    if (leading.found) {
+      if (!leading.text.trim()) {
+        toolEnvelope = true
+        return ""
+      }
+      raw = leading.text
+    }
     if (couldBeEnvelope(raw)) {
       if (isEnvelope(raw)) return unwrapAnswer(raw)
       // The reply is a tool action envelope — a review with a `tool` payload —
@@ -3670,7 +3747,7 @@ function replayBody(head) {
  * out as is; when a frame turns out to carry the cumulative value (longer than
  * what was sent and starting with it), it is converted to an increment.
  */
-function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = null }) {
+function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = null, retryText = null }) {
   const encoder = new TextEncoder()
   const id = uid("chatcmpl-")
   const created = Math.floor(Date.now() / 1000)
@@ -3838,6 +3915,29 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
             continue
           }
 
+          if (written && !calls.length && emitText === 0 && !retried && retryText) {
+            retried = true
+            releaseUpstream()
+            const next = await retryText()
+            if (closed) {
+              try {
+                next?.body?.cancel?.()?.catch?.(() => {})
+              } catch {
+                /* ignore */
+              }
+              return
+            }
+            if (next?.errorResponse) {
+              closed = true
+              controller.error(
+                Object.assign(new Error(next.message || "OrcaTerm retry failed"), { statusCode: next.status || 502 }),
+              )
+              return
+            }
+            currentBody = next.body
+            continue
+          }
+
           if (tail) {
             push(chunk({ content: tail }))
             emitText += tail.length
@@ -3899,7 +3999,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
   })
 }
 
-async function upstreamToJSON(upstreamBody, { model, pacer, tools = null, retry = null }) {
+async function upstreamToJSON(upstreamBody, { model, pacer, tools = null, retry = null, retryText = null }) {
   const readOnce = async (body) => {
     const reader = body.getReader()
     const decoder = new TextDecoder()
@@ -4001,6 +4101,12 @@ async function upstreamToJSON(upstreamBody, { model, pacer, tools = null, retry 
   if (out.response) return out.response
   if (!out.written && !out.calls.length && out.broken && retry) {
     const next = await retry(out.failedReply)
+    if (next?.errorResponse) return next.errorResponse
+    out = await readOnce(next.body)
+    if (out.response) return out.response
+  }
+  if (out.written && !out.calls.length && !out.finalContent && retryText) {
+    const next = await retryText()
     if (next?.errorResponse) return next.errorResponse
     out = await readOnce(next.body)
     if (out.response) return out.response
@@ -4632,8 +4738,28 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
                   }
                 : null
 
-              if (stream) return upstreamToOpenAI(first.body, { model, pacer, tools, retry })
-              return await upstreamToJSON(first.body, { model, pacer, tools, retry })
+              const retryText = async () => {
+                const messages = Array.isArray(openaiBody?.messages) ? openaiBody.messages : []
+                const nudge = "请只用文字回答上面的问题，不要调用任何内置工具、搜索或终端。"
+                let lastUser = -1
+                for (let i = messages.length - 1; i >= 0; i--) {
+                  if (messages[i]?.role === "user") {
+                    lastUser = i
+                    break
+                  }
+                }
+                const retryMessages = messages.map((m, i) => {
+                  if (i !== lastUser) return m
+                  if (typeof m.content === "string") return { ...m, content: `${nudge}\n\n${m.content}` }
+                  if (Array.isArray(m.content)) return { ...m, content: [{ type: "text", text: nudge }, ...m.content] }
+                  return { ...m, content: nudge }
+                })
+                if (lastUser < 0) retryMessages.push({ role: "user", content: nudge })
+                return await openAttempt({ ...openaiBody, messages: retryMessages })
+              }
+
+              if (stream) return upstreamToOpenAI(first.body, { model, pacer, tools, retry, retryText })
+              return await upstreamToJSON(first.body, { model, pacer, tools, retry, retryText })
             } catch (err) {
               if (err?.name === "AbortError" || init?.signal?.aborted) {
                 return openaiError(499, "the client cancelled the request")

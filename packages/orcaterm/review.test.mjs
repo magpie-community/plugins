@@ -164,11 +164,15 @@ test("a pure envelope still yields only its taskCompletion", () => {
 })
 
 // Point 6 — the ids the README says not to use must not appear in provider.models.
-test("provider.models lists only the recommended nine", () => {
+test("provider.models lists only the current official ten", () => {
   const listed = _internal.MODEL_SPECS.filter((s) => s.listed !== false).map((s) => s.id)
   const hidden = _internal.MODEL_SPECS.filter((s) => s.listed === false).map((s) => s.id)
-  expect(listed.length).toBe(9)
-  expect(hidden.length).toBe(8)
+  expect(listed.length).toBe(10)
+  expect(hidden.length).toBe(10)
+  expect(listed).toContain("Hunyuan3/hy4")
+  expect(listed).toContain("Hunyuan3/hy4-flash")
+  expect(listed).not.toContain("Hunyuan3/hy3")
+  expect(listed).not.toContain("Hunyuan3/hy4-preview")
   // hidden ones still resolve, so an existing config does not break
   for (const id of [...listed, ...hidden]) expect(_internal.resolveModel(id)).toBe(id)
   expect(_internal.resolveModel("qwen3")).toBe("qwen3")

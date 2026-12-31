@@ -90,10 +90,13 @@ test("model ids resolve through aliases, prefixes and case", () => {
 // what made upstream answer "LLM(x) is not loaded", and `hy3-preview` is a
 // label, not an id — it answers 401. The label must resolve to the working id.
 test("labels resolve to the ids upstream actually serves", () => {
-  expect(_internal.resolveModel("Hy3-preview")).toBe("Hunyuan3/hy3")
-  expect(_internal.resolveModel("hy3-preview")).toBe("Hunyuan3/hy3")
+  expect(_internal.resolveModel("Hy3-preview")).toBe("Hunyuan3/hy4")
+  expect(_internal.resolveModel("hy3-preview")).toBe("Hunyuan3/hy4")
+  expect(_internal.resolveModel("hy4-preview")).toBe("Hunyuan3/hy4")
+  expect(_internal.resolveModel("Hy4.1-flash")).toBe("Hunyuan3/hy4-flash")
   expect(_internal.resolveModel("Deepseek-V4-Pro")).toBe("TokenHub/deepseek-v4-pro")
   expect(_internal.resolveModel("GLM-5.2")).toBe("TokenHub/glm-5.2")
+  expect(_internal.resolveModel("GLM-5.4")).toBe("TokenHub/glm-5.4")
   expect(_internal.resolveModel("Kimi-k2.6")).toBe("TokenHub/kimi-k3")
 })
 

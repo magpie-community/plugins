@@ -98,6 +98,11 @@ that is the request being empty of tools, not proof the assistant can do nothing
 `hideToolMessage` is therefore left `false`, so that if anything does run, its trace stays in the
 reply where you can see it.
 
+When the assistant answers with its own tool action envelope (a `review` with a `tool` payload)
+instead of an answer, the plugin retries once with a text-only instruction. If the retry still
+answers with one, the turn ends as an error rather than sending the protocol object out as text. A
+leading tool envelope followed by prose is dropped, leaving the prose answer.
+
 ## Sign-in
 
 Two credentials can drive the assistant, and they are **not** equal in scope:
@@ -167,26 +172,28 @@ and `Hunyuan3/<model>` — and that prefix is the whole difference: sent bare, `
 | id | label in the picker | reasoning |
 | --- | --- | --- |
 | `TokenHub/deepseek-v4-pro` | Deepseek-V4-Pro | ✓ |
-| `TokenHub/deepseek-v4-flash` | DeepSeek-V4-Flash | |
 | `TokenHub/deepseek-v4.1-flash` | DeepSeek-V4.1-Flash | |
 | `TokenHub/glm-5.3` | GLM-5.3 | ✓ |
 | `TokenHub/glm-5.3-flash` | GLM-5.3-Flash | |
-| `TokenHub/glm-5.2` | GLM-5.2 | |
+| `TokenHub/glm-5.4` | GLM-5.4 | ✓ |
 | `TokenHub/kimi-k3` | Kimi-K3 | |
-| `Hunyuan3/hy3` | Hy3 | ✓ |
-| `Hunyuan3/hy4-preview` | Hy4-preview | ✓ |
+| `TokenHub/kimi-k3.1-pro` | Kimi-K3.1-Pro | ✓ |
+| `TokenHub/minimax-m4` | Minimax-M4 | ✓ |
+| `Hunyuan3/hy4` | Hy4 | ✓ |
+| `Hunyuan3/hy4-flash` | Hy4.1-flash | ✓ |
 
 **Do not use the others.** A few more ids answer on the endpoint but **cannot be selected in
 OrcaTerm's own model picker** — `glm-4.7-thinking`, `kimi-k2-thinking`, `kimi-k2.5`,
-`kimi-k2.5-thinking`, `kimi-latest`, `hunyuan-turbos`, `qwen3`, `deepseek-reasoner`. Calling them
-means going around the product's own interface, which the service may treat as abnormal use, and
-**your account may be restricted for it**. They are therefore **not offered in `provider.models`**;
-they resolve only so that a config written against them keeps working. A new config should use the
-nine above.
+`kimi-k2.5-thinking`, `kimi-latest`, `hunyuan-turbos`, `qwen3`, `deepseek-reasoner`, as well as the
+retired `deepseek-v4-flash` and `glm-5.2`. Calling them means going around the product's own
+interface, which the service may treat as abnormal use, and **your account may be restricted for
+it**. They are therefore **not offered in `provider.models`**; they resolve only so that a config
+written against them keeps working. A new config should use the ten above.
 
 Aliases work too (`deepseek`, `kimi`, `glm`, `hunyuan`), as do the picker labels themselves
-(`Deepseek-V4-Pro`, `GLM-5.3`, `Hy3-preview`…), and the older ids (`deepseek-chat-latest`,
-`glm-4.7`, `kimi-k2`, `hunyuan-t1`) resolve to their current equivalents.
+(`Deepseek-V4-Pro`, `GLM-5.4`, `Hy4.1-flash`…), and the older ids (`deepseek-chat-latest`,
+`glm-4.7`, `kimi-k2`, `hunyuan-t1`, `hy4-preview`) resolve to their current equivalents. The
+retired `Hunyuan3/hy3` and `Hunyuan3/hy4-preview` resolve to `Hunyuan3/hy4`.
 
 Context and output limits are estimates: the upstream publishes no window size per model.
 

@@ -17,7 +17,7 @@
 // ask for writes the envelopes one after another, back to back, and the stream
 // can end inside any of them.
 import { test, expect } from "bun:test"
-import { _internal } from "./index.mjs"
+import { OrcaTermAuthPlugin, _internal } from "./index.mjs"
 
 process.env.ORCATERM_NO_PACE = "1"
 
@@ -25,6 +25,11 @@ process.env.ORCATERM_NO_PACE = "1"
 // ASCII. The second one is from the run form: two envelopes, no separator.
 const ENVELOPE = "{\"action\":\"review\",\"ph_1\":\"--\",\"tool\":{\"type\":\"mcp\",\"mcpServer\":\"mcp-server-orcaterm-oauth\",\"name\":\"execute_command\",\"description\":\"\u67e5\u770b codar \u4fee\u590d\u4efb\u52a1\u7559\u4e0b\u7684\u53ef\u590d\u73b0\u6253\u5305\u811a\u672c repack.py\uff0c\u51c6\u5907\u590d\u7528\u5b83\u7ed9\u8865\u4e01\u7248 catpaw \u63d2\u4ef6\u6253 tgz\",\"args\":{\"command\":\"ls \\\"F:/lifeuse/20261023-magpie\u63d2\u4ef6\u62a5\u9519\u6392\u67e5/repack.py\\\" \\\"F:/lifeuse/20261116-magpie-codar\u63d2\u4ef6\u6062\u590d/scripts/\\\" 2>&1; head -60 \\\"F:/lifeuse/20261023-magpie\u63d2\u4ef6\u62a5\u9519\u6392\u67e5/repack.py\\\"\"}}}"
 const ENVELOPE2 = "{\"action\":\"review\",\"ph_1\":\"--\",\"tool\":{\"type\":\"mcp\",\"mcpServer\":\"billion-context\",\"name\":\"compress\",\"description\":\"\u538b\u7f29\u5df2\u6d88\u8d39\u7684\u4f1a\u8bdd\u6bb5\u843d\",\"args\":{\"content\":\"m00149\u2013m00165\"}}}"
+const SYSTEM_ENVELOPE = JSON.stringify({
+  action: "review",
+  ph_1: "--",
+  tool: { type: "system", name: "cloud_ai_assistant_search", description: "Search docs", args: { query: "pricing" } },
+})
 
 const frame = (content, reasoningContent = "") =>
   `data: ${JSON.stringify({ content, reasoningContent, type: "ai", code: 0 })}\n\n`
@@ -65,6 +70,108 @@ test("a reply that is only the tool action envelope is not sent out as the answe
   const { content, error } = await asked(ENVELOPE)
   expect(content).toBe("")
   expect(error?.code).toBe("text_tool_call")
+})
+
+test("a system-tool action envelope is recognized as tool traffic too", async () => {
+  const { content, error } = await asked(SYSTEM_ENVELOPE)
+  expect(content).toBe("")
+  expect(error?.code).toBe("text_tool_call")
+})
+
+for (const size of [1, 7, 4096]) {
+  test(`a leading system envelope in ${size}-character frames is stripped, leaving the prose`, async () => {
+    const prose = "根据文档内容：轻量应用服务器套餐如下。"
+    const text = `\n\n\`\`\`json\n${SYSTEM_ENVELOPE}\n\`\`\`${prose}`
+    const res = _internal.upstreamToOpenAI(sse(pieces(text, size).map(frame)), { model: "m" })
+    const { content, error } = read(await res.text())
+    expect(content).toBe(prose)
+    expect(error).toBeNull()
+  })
+}
+
+test("a leading system envelope is stripped through upstreamToJSON", async () => {
+  const prose = "根据文档内容：轻量应用服务器套餐如下。"
+  const text = `\n\n\`\`\`json\n${SYSTEM_ENVELOPE}\n\`\`\`${prose}`
+  const res = await _internal.upstreamToJSON(sse([frame(text)]), { model: "m" })
+  const body = await res.json()
+  expect(res.status).toBe(200)
+  expect(body.choices[0].message.content).toBe(prose)
+  expect(body.error).toBeUndefined()
+})
+
+test("a tool envelope retries once through retryText, with no protocol in the answer", async () => {
+  let retries = 0
+  const res = _internal.upstreamToOpenAI(sse([frame(ENVELOPE)]), {
+    model: "m",
+    retryText: async () => {
+      retries++
+      return { body: sse([frame('{"action":"completion","taskCompletion":"Recovered answer."}')]) }
+    },
+  })
+  const { content, error } = read(await res.text())
+  expect(content).toBe("Recovered answer.")
+  expect(error).toBeNull()
+  expect(retries).toBe(1)
+})
+
+test("upstreamToJSON retries a tool envelope through retryText too", async () => {
+  let retries = 0
+  const res = await _internal.upstreamToJSON(sse([frame(SYSTEM_ENVELOPE)]), {
+    model: "m",
+    retryText: async () => {
+      retries++
+      return { body: sse([frame('{"action":"completion","taskCompletion":"Recovered answer."}')]) }
+    },
+  })
+  const body = await res.json()
+  expect(res.status).toBe(200)
+  expect(body.choices[0].message.content).toBe("Recovered answer.")
+  expect(retries).toBe(1)
+})
+
+test("a tool envelope after streamed prose errors without retrying", async () => {
+  let retries = 0
+  const res = _internal.upstreamToOpenAI(sse([frame(`Reading the script first.\n${ENVELOPE}`)]), {
+    model: "m",
+    retryText: async () => {
+      retries++
+      return { body: sse([frame("no")]) }
+    },
+  })
+  const { content, error } = read(await res.text())
+  expect(content).toBe("Reading the script first.\n")
+  expect(error?.code).toBe("text_tool_call")
+  expect(retries).toBe(0)
+})
+
+test("the loader retries a tool envelope once with a text-only instruction", async () => {
+  const realFetch = globalThis.fetch
+  const bodies = []
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body))
+    const raw = bodies.length === 1 ? ENVELOPE : '{"action":"completion","taskCompletion":"Text answer."}'
+    return new Response(`data: ${JSON.stringify({ content: raw, reasoningContent: "", type: "ai", code: 0 })}\n\ndata: [DONE]\n\n`, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    })
+  }
+  try {
+    const plugin = await OrcaTermAuthPlugin({ client: { app: { log: () => {} } } })
+    const loader = await plugin.auth.loader(async () => ({ type: "api", key: "uin=o1; skey=AA" }))
+    const res = await loader.fetch("https://lightai.cloud.tencent.com/assistant/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "TokenHub/glm-5.3", stream: false, messages: [{ role: "user", content: "帮我查看文件" }] }),
+    })
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe("Text answer.")
+    expect(bodies.length).toBe(2)
+    expect(bodies[1].input.input).toContain("不要调用任何内置工具")
+    expect(bodies[1].input.input).toContain("帮我查看文件")
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 for (const size of [1, 7, 50, 4096]) {
