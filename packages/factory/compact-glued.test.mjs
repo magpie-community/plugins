@@ -100,7 +100,7 @@ test("a reminder a file quotes inside a read result is not taken for a block of 
     await l.fetch(chat, { method: "POST", body: JSON.stringify({ model: "glm-5", messages: [{ role: "system", content: droid }, { role: "user", content: text }] }) })
     const sent = JSON.parse(seen.at(-1).body).messages[1].content
     expect(sent).not.toContain("You are Claude Code")
-    expect(sent.startsWith("<system-reminder>\nResult of calling the Read tool:\nTool output encoded as a JSON string.")).toBe(true)
+    expect(sent.startsWith("<system-reminder>\nResult of calling the Read tool:\nTool output encoded as a JSON string:\n")).toBe(true)
   }
 })
 
