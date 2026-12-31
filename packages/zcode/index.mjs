@@ -354,7 +354,7 @@ async function plansOf(s) {
     // X). Any other key account takes the dual route (start stays false,
     // the gift is kept, a minute's ttl), so a gift refusal still replays to
     // the coding plan rather than blacking out
-    if (r?.start) start = true
+    if (r?.start || s.plan === NO_PLAN_YET) start = true
     else {
       try {
         gift = await startPlan(s.jwt, s.device)
@@ -1417,10 +1417,11 @@ function cardFailed(card, e, s, key) {
 // for having none to show. The card's header already names the plan, so
 // the windows of one plan keep their own names; with several plans each
 // bucket is named after its plan (see byPlan).
+const NO_PLAN_YET = "No plan yet"
 const NO_START = "this account has no GLM Coding Plan, and ZCode's Start Plan has ended or was never started"
 async function startUsage(s) {
   const g = await giftOf(s)
-  if (!g) return { error: NO_START }
+  if (!g) return s.plan === NO_PLAN_YET ? { plan: s.plan, windows: [] } : { error: NO_START }
   const best = bestBuckets(g.windows)
   const label = byPlan(g.windows)
   g.windows = countedFirst(g.windows.map(({ _plan, _spent, ...w }, i) => {
@@ -1810,6 +1811,7 @@ async function signedIn(site, token, jwt, device, onTeam = false, login = site) 
   if (err && berr) throw new Error(`${err.message}; ZCode's Start Plan: ${berr.message}`)
   if (err) throw err
   if (berr) throw new Error(`this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's Start Plan could not be read: ${berr.message}`)
+  if (jwt && s) return { ...s, jwt, plan: NO_PLAN_YET }
   throw new Error(
     `this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's Start Plan has ended or was never started — subscribe at ${SITES[site].subscribe}, then sign in again`,
   )
@@ -4165,6 +4167,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
         if (!s) return provider.models
         const { start, gift: known } = await plansOf(s).catch(() => ({ start: false, gift: null }))
         const gift = start ? await aloneGift(s) : known
+        if (start && !gift && s.plan === NO_PLAN_YET) return {}
         const base = start ? START_BASE : s.base
         const cfg = await zcodeConfig().catch(() => null)
         let ms = modelsOf(cfg, planID(base))
@@ -4271,6 +4274,14 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             let url = input instanceof Request ? input.url : String(input)
             const opts = input instanceof Request ? { method: input.method, headers: input.headers, body: input.body, signal: input.signal, duplex: "half", ...init } : { ...init }
             const { start: alone, gift: known } = await plansOf(s)
+            if (alone && s.plan === NO_PLAN_YET) {
+              const seen = aloneSeen.get(s.jwt)
+              if (jwtExpired(s.jwt)) throw new Error(EXPIRED)
+              const active = seen?.gift && Date.now() - seen.at < seen.gift.ttl
+              if (!active && !(await aloneGift(s))) {
+                return kept(Response.json({ type: "error", error: { type: "invalid_request_error", message: NO_PLAN_YET } }, { status: 403 }))
+              }
+            }
             // the vendor refused this key 1113 lately (noPlan): answered as
             // it was, and not sent
             const held = alone || s.jwt ? 0 : noPlanHeld(noPlanKeyOf(s))
@@ -4686,6 +4697,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
           // so a plan bought, a gift claimed or a plan lapsed reaches the
           // requests when the card shows it, not ten minutes later (#379)
           routes.delete(s.key + "\0" + s.jwt)
+          if (s.plan === NO_PLAN_YET) aloneSeen.delete(s.jwt)
           const { start, gift } = await plansOf(s)
           let card
           if (isTeam(s)) {
