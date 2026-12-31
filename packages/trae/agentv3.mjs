@@ -227,6 +227,23 @@ const uploaded = new Map()
 const UPLOADED_KEPT = 60 * 60 * 1000
 const UPLOADED_MOST = 500
 
+// uploadBase is the host that takes an image's upload for the account a:
+// the billing host for a consumer sign-in, the enterprise console for a seat
+// signed in there (a.host names the console, as isEnterprise in index.mjs
+// reads it). The console's token is turned away by the billing host (401,
+// code 1001), and the console answers the same upload calls, so an
+// enterprise account's images go to the console instead of failing there
+// (and leaving the model told it can't see them).
+export function uploadBase(a, site) {
+  const consoleHost = String(site?.consoleHost ?? "").toLowerCase()
+  let named = ""
+  try {
+    named = new URL(String(a?.host ?? "")).hostname.toLowerCase()
+  } catch {}
+  if (consoleHost && named === consoleHost && site?.hosts?.console) return site.hosts.console
+  return site.hosts.billing
+}
+
 // uploadImage puts one of flatten's images in Trae's store as the account a
 // and gives the id the task names it by. The store's own host takes the
 // picture with the key Trae gave for it, never the account's token. Telling
@@ -235,8 +252,9 @@ export async function uploadImage(a, site, { data, mime }, { signal, now = Date.
   const key = `${a.uid || a.token}|${createHash("sha256").update(data).digest("hex")}`
   const had = uploaded.get(key)
   if (had && now - had.at < UPLOADED_KEPT) return had.id
+  const base = uploadBase(a, site)
   const ask = async (path, body) => {
-    const res = await fetch(site.hosts.billing + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
+    const res = await fetch(base + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
     const text = await res.text()
     if (!res.ok) throw new Error(`${path} answered ${res.status} ${text.slice(0, 200)}`)
     const d = JSON.parse(text)
