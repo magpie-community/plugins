@@ -8,6 +8,7 @@ import { storeCatalogRows } from "./model-ids.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { agyRefusal, commandFailure, parseUsageReport, UsageError, VERIFY_ADVICE } from "./usage-report.mjs"
 import { agySpawnSpec } from "./platform.mjs"
+import { removeTempDir } from "./tempdirs.mjs"
 
 // An account's quota, as agy says it: `agy usage --output-format json`
 // (agy 1.5.22 and later), run with the account's home (on a folder of its
@@ -195,7 +196,7 @@ async function fetchUsage(agy, home, { env, list, timeoutMs }) {
       return { windows: [], error: message, signIn: "kept" }
     }
   } finally {
-    fs.rmSync(directory, { recursive: true, force: true })
+    await removeTempDir(directory)
   }
 }
 

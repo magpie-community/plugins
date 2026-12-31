@@ -165,7 +165,7 @@ export function sources() {
   const srcs = [
     { agent: "claude", kind: "claude", root: join(claude, "projects"), depth: 1, match: jsonl, live: join(claude, "sessions") },
     // a subagent's file sits project/<session>/subagents/<agent>.jsonl
-    { agent: "claude", kind: "claude", root: join(claude, "projects"), depth: 3, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "subagents", subagent: true },
+    { agent: "claude", kind: "claude", root: join(claude, "projects"), depth: 3, dirs: { 2: "subagents" }, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "subagents", subagent: true },
     { agent: "codex", kind: "codex", root: join(codex, "sessions"), depth: 3, match: (n) => n.startsWith("rollout-") && n.endsWith(".jsonl") },
     { agent: "dsh", kind: "dsh", root: join(dsh, "sessions"), depth: 2, match: (n) => n === "session.v4.jsonl.zstd" || n === "session.v4.jsonl" },
     { agent: "gemini", kind: "gemini", root: home(".gemini", "tmp"), depth: 2, match: (n) => n.startsWith("session-") && (n.endsWith(".json") || n.endsWith(".jsonl")) },
@@ -174,7 +174,7 @@ export function sources() {
     { agent: "omp", kind: "pi", root: join(omp, "agent", "sessions"), depth: 1, match: jsonl },
     { agent: "omp", kind: "pi", root: join(omp, "agent", "sessions"), depth: 2, match: (n) => n.endsWith(".jsonl") && n !== "changes.jsonl", subagent: true },
     ...ompProfiles(omp),
-    { agent: "agy", kind: "agy", root: join(agy, "brain"), depth: 3, match: (n, p) => n === "transcript.jsonl" && basename(dirname(p)) === "logs" && basename(dirname(dirname(p))) === ".system_generated", db: join(agy, "conversation_summaries.db") },
+    { agent: "agy", kind: "agy", root: join(agy, "brain"), depth: 3, dirs: { 1: ".system_generated", 2: "logs" }, match: (n, p) => n === "transcript.jsonl" && basename(dirname(p)) === "logs" && basename(dirname(dirname(p))) === ".system_generated", db: join(agy, "conversation_summaries.db") },
     { agent: "kimi", kind: "kimi", root: join(kimi, "sessions"), depth: 4, match: (n) => n === "wire.jsonl", meta: (p) => join(dirname(dirname(dirname(p))), "state.json") },
     { agent: "grok", kind: "grok", root: join(grok, "sessions"), depth: 2, match: (n) => n === "updates.jsonl", meta: (p) => join(dirname(p), "summary.json"), usage: (p) => join(dirname(p), "usage.json") },
     { agent: "copilot", kind: "copilot", root: join(copilot, "session-state"), depth: 1, match: (n) => n === "events.jsonl" },
@@ -189,8 +189,8 @@ export function sources() {
     { agent: "codebuddy", kind: "claude", root: join(codebuddy, "projects"), depth: 1, match: jsonl, live: join(codebuddy, "sessions"), livePartial: true },
     // Cursor: the editor's chats ("cursor-app") and cursor-agent's ("cursor",
     // told by its meta.json) both write projects/<slug>/agent-transcripts/
-    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 3, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === n.slice(0, -6) && basename(dirname(dirname(p))) === "agent-transcripts", meta: cursorMeta },
-    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 2, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "agent-transcripts", meta: cursorMeta },
+    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 3, dirs: { 1: "agent-transcripts" }, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === n.slice(0, -6) && basename(dirname(dirname(p))) === "agent-transcripts", meta: cursorMeta },
+    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 2, dirs: { 1: "agent-transcripts" }, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "agent-transcripts", meta: cursorMeta },
   ]
   return srcs
 }
@@ -204,6 +204,12 @@ export function sources() {
 // stat'ed again: only its subfolders and its recent files are kept. A file
 // that old being appended to (a resumed session) is seen at the next full
 // walk, at most FULL_EVERY later.
+//
+// A source whose files sit under a folder of one known name says so in
+// `dirs`: the folder's level under root -> its name. It is gone into by that
+// name and its siblings are never listed: Antigravity keeps a folder for
+// every step beside the one transcript, and listing those was ~150,000 calls
+// a walk on a machine with 1,900 conversations (#3131).
 const FULL_EVERY = 30e3
 
 function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
@@ -214,10 +220,17 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
 
   function stamp(st) { return { mtime: st.mtimeMs, ctime: st.ctimeMs, ino: st.ino } }
 
-  // the files under root, `depth` folders down, changed since `since`
-  function walk(folders, root, depth, match, since, out, full) {
+  // the files under root, `level` folders below src.root, changed since
+  // `since`
+  function walk(folders, src, root, level, since, out, full) {
+    const depth = src.depth - level
+    const only = depth > 0 && src.dirs?.[level]
+    if (only) return walk(folders, src, join(root, only), level + 1, since, out, full)
     let st
-    try { st = stat(root) } catch { folders.delete(root); return }
+    // most of a source's folders have no folder of the name it goes into:
+    // said without an error thrown for each
+    try { st = stat(root, { throwIfNoEntry: false }) } catch {}
+    if (!st) { folders.delete(root); return }
     const was = folders.get(root)
     const same = !full && was && !was.racy && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && was.ino === st.ino
     // a folder stamped within racyMs can take another entry without its
@@ -225,7 +238,7 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
     const next = { ...stamp(st), racy: Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < racyMs, subs: [], hot: [] }
     if (same) {
       next.subs = was.subs
-      for (const name of was.subs) walk(folders, join(root, name), depth - 1, match, since, out, full)
+      for (const name of was.subs) walk(folders, src, join(root, name), level + 1, since, out, full)
       for (const name of was.hot) if (file(join(root, name), since, out)) next.hot.push(name)
     } else {
       let names
@@ -235,8 +248,8 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
         if (depth > 0) {
           if (!e.isDirectory()) continue
           next.subs.push(e.name)
-          walk(folders, p, depth - 1, match, since, out, full)
-        } else if (e.isFile() && match(e.name, p) && file(p, since, out)) next.hot.push(e.name)
+          walk(folders, src, p, level + 1, since, out, full)
+        } else if (e.isFile() && src.match(e.name, p) && file(p, since, out)) next.hot.push(e.name)
       }
     }
     folders.set(root, next)
@@ -253,16 +266,19 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
   }
 
   return {
-    // full is decided once a tick, for every source alike
-    tick(now) {
-      const full = now - fullAt >= FULL_EVERY || now < fullAt
+    // full is decided once a tick, for every source alike. An idle tick
+    // (nobody has the page open) comes minutes apart, so each would be a
+    // full one: it keeps the listings, and the first tick after the page
+    // opens is full (#3131)
+    tick(now, idle = false) {
+      const full = (!idle && now - fullAt >= FULL_EVERY) || now < fullAt
       if (full) { fullAt = now; bySource.clear() }
       return full
     },
     walk(src, since, out, full) {
       let folders = bySource.get(src)
       if (!folders) bySource.set(src, folders = new Map())
-      walk(folders, src.root, src.depth, src.match, since, out, full)
+      walk(folders, src, src.root, 0, since, out, full)
     },
     bySource,
   }
@@ -690,10 +706,10 @@ export function createScanner(opts = {}) {
   const cp = checkpoints(o.checkpoint, o.checkpointVersion)
 
   // One pass: append-only JSONL changes reuse reader state; latest sessions first.
-  function scan(now = Date.now()) {
+  function scan(now = Date.now(), { idle = false } = {}) {
     const since = now - o.days * 86400e3
     const found = []
-    const full = tree.tick(now)
+    const full = tree.tick(now, idle)
     for (const src of srcs) {
       if (!existsSync(src.root)) continue
       const got = []

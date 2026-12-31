@@ -13,6 +13,7 @@ import { DEFAULT_PORT } from '../src/config';
 
 interface Locator {
   click(): Promise<void>;
+  getAttribute(name: string): Promise<string | null>;
   waitFor(o?: { timeout?: number }): Promise<void>;
 }
 interface FrameLocator {
@@ -104,59 +105,122 @@ async function until(check: () => boolean, ms: number) {
 
 for (const [name, engine] of engines) {
   browserTest(
-    `${name}: a blocked launcher reaches the fallback while a slow bridge keeps its own port`,
+    `${name}: blocked scripts show manual recovery while healthy launches keep their destination`,
     async () => {
       // Use ephemeral loopback ports, never the user's installed service.
       const endpoint = () =>
         Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ready') });
       const fallback = endpoint();
       const custom = endpoint();
+      const proxy = endpoint();
       const dir = join(import.meta.dir, '..', 'page');
       const html = (await readFile(join(dir, 'index.html'), 'utf8')).replaceAll(
         `127.0.0.1:${DEFAULT_PORT}`,
         `127.0.0.1:${fallback.port}`,
       );
       const js = await readFile(join(dir, 'boot.js'), 'utf8');
+      const proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+      const proxyUrl = `${proxyOrigin}/magpie/fingerprint/`;
       const launcher = Bun.serve({
         hostname: '127.0.0.1',
         port: 0,
-        fetch(req) {
+        async fetch(req) {
           const path = new URL(req.url).pathname;
           if (path.endsWith('index.html'))
             return new Response(html, { headers: { 'content-type': 'text/html' } });
           if (path.startsWith('/blocked/')) return new Response('blocked', { status: 404 });
-          const bridge = `window.magpie = {
-            ready: new Promise(resolve => setTimeout(() => resolve({lang: 'en', wall: true}), 7500)),
-            options: { get: () => ({port: ${custom.port}}) }
-          }`;
-          return new Response(path.endsWith('boot.js') ? js : bridge, {
-            headers: { 'content-type': 'text/javascript' },
-          });
+          if (path.endsWith('/boot.js'))
+            return new Response(js, { headers: { 'content-type': 'text/javascript' } });
+          if (path.startsWith('/slow/')) {
+            await Bun.sleep(6_500);
+            const bridge = `window.magpie = {
+              ready: Promise.resolve({dark: true, wall: true, lang: 'en'}),
+              service: '',
+              context: {provider: {id: 'vendor'}},
+              options: {get: () => Promise.resolve({port: ${custom.port}})}
+            }`;
+            return new Response(bridge, { headers: { 'content-type': 'text/javascript' } });
+          }
+          if (path.startsWith('/remote/')) {
+            const bridge = `window.magpie = {
+              ready: Promise.resolve({dark: true, wall: true, lang: 'en'}),
+              service: ${JSON.stringify(proxyUrl)},
+              context: {provider: {id: 'vendor'}},
+              options: {get: () => Promise.resolve({port: ${custom.port}})}
+            }`;
+            return new Response(bridge, { headers: { 'content-type': 'text/javascript' } });
+          }
+          return new Response('missing', { status: 404 });
         },
       });
-      const hosts = ['blocked', 'slow'].map((mode) =>
-        hostPage(`http://127.0.0.1:${launcher.port}/${mode}/index.html`),
-      );
+      const blockedHost = hostPage(`http://127.0.0.1:${launcher.port}/blocked/index.html`);
+      const slowHost = hostPage(`http://wails.localhost:${launcher.port}/slow/index.html`);
+      const remoteHost = hostPage(`http://127.0.0.1:${launcher.port}/remote/index.html`);
+      const hosts = [blockedHost, slowHost, remoteHost];
       const browser = await engine.launch();
       try {
-        const loads = await Promise.all(
-          hosts.map(async (host) => {
-            const page = await browser.newPage();
-            const urls = frameLoads(page);
-            await page.goto(`http://127.0.0.1:${host.port}/`);
-            await until(() => urls.length >= 2, 12_000);
-            return urls;
-          }),
-        );
-        const blocked = new URL(loads[0][1]);
-        expect(blocked.port).toBe(String(fallback.port));
-        expect(blocked.searchParams.get('uiOrigin')).toBe(blocked.origin);
-        const slow = new URL(loads[1][1]);
-        expect(slow.port).toBe(String(custom.port));
+        const fallbackOrigin = `http://127.0.0.1:${fallback.port}`;
+        const fallbackUrl = `${fallbackOrigin}/?uiOrigin=${fallbackOrigin}`;
+        const fallbackLinkText = `${fallbackOrigin}/`;
+        const blockedScenario = (async () => {
+          const page = await browser.newPage();
+          const urls = frameLoads(page);
+          await page.goto(`http://127.0.0.1:${blockedHost.port}/`);
+          const recovery = page
+            .frameLocator('#f')
+            .getByRole('link', { name: fallbackLinkText, exact: true });
+          await recovery.waitFor({ timeout: 5_000 });
+          const href = await recovery.getAttribute('href');
+          await page.waitForTimeout(7_000);
+          return { urls, href };
+        })();
+        const slowScenario = (async () => {
+          const page = await browser.newPage();
+          const urls = frameLoads(page);
+          await page.goto(`http://127.0.0.1:${slowHost.port}/`);
+          await until(() => urls.length >= 2, 12_000);
+          return urls;
+        })();
+        const remoteScenario = (async () => {
+          const page = await browser.newPage();
+          const urls = frameLoads(page);
+          await page.goto(`http://127.0.0.1:${remoteHost.port}/`);
+          await until(() => urls.length >= 2, 12_000);
+          return urls;
+        })();
+        const [blocked, slowLoads, remoteLoads] = await Promise.all([
+          blockedScenario,
+          slowScenario,
+          remoteScenario,
+        ]);
+
+        expect(blocked.href).toBe(fallbackUrl);
+        expect(blocked.urls).toHaveLength(1);
+        expect(
+          blocked.urls.filter((url) => new URL(url).port === String(fallback.port)),
+        ).toHaveLength(0);
+
+        const customOrigin = `http://127.0.0.1:${custom.port}`;
+        const slow = new URL(slowLoads[1]!);
+        expect(slow.origin).toBe(customOrigin);
+        expect(slow.searchParams.get('uiOrigin')).toBe(customOrigin);
         expect(slow.searchParams.get('wall')).toBe('1');
+        expect(slow.searchParams.get('lang')).toBe('en');
+        expect(slow.searchParams.get('provider')).toBe('vendor');
+
+        const remote = new URL(remoteLoads[1]!);
+        expect(remote.origin).toBe(proxyOrigin);
+        expect(remote.pathname).toBe('/magpie/fingerprint/');
+        expect(remote.searchParams.get('uiOrigin')).toBe(proxyOrigin);
+        expect(remote.searchParams.get('theme')).toBe('dark');
+        expect(remote.searchParams.get('wall')).toBe('1');
+        expect(remote.searchParams.get('lang')).toBe('en');
+        expect(remote.searchParams.get('provider')).toBe('vendor');
+        expect(remote.port).toBe(String(proxy.port));
+        expect(remote.port).not.toBe(String(custom.port));
       } finally {
         await browser.close();
-        for (const server of [...hosts, launcher, fallback, custom]) server.stop(true);
+        for (const server of [...hosts, launcher, fallback, custom, proxy]) server.stop(true);
       }
     },
     30_000,

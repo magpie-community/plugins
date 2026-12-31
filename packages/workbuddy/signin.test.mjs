@@ -11,6 +11,7 @@ afterEach(() => {
   globalThis.fetch = real
   // a refresh token refused in one test is another's to spend
   _internal.refusedRefresh.clear()
+  _internal.unsure.clear()
 })
 
 const later = () => Date.now() + 3600_000
@@ -23,13 +24,13 @@ const ask = async (reply) => {
 }
 
 // this fake answers the refresh with the same 401: the refresh token is
-// turned away too, which is WorkBuddy's word that the sign-in is gone
+// turned away too, in WorkBuddy's words for a sign-in that is gone
 test("WorkBuddy's 401 with its refresh refused too says to sign in again, the account marked", async () => {
-  const res = await ask(() => new Response('{"code":401,"msg":"token invalid"}', { status: 401 }))
+  const res = await ask(() => new Response('{"code":12153,"msg":"refresh token revoked"}', { status: 401 }))
   expect(res.status).toBe(401)
   expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
   const { error } = await res.json()
-  expect(error.message).toContain("WorkBuddy AI refused this account's sign-in (401); it refused the refresh token too (token invalid)")
+  expect(error.message).toContain("WorkBuddy AI refused this account's sign-in (401); it refused the refresh token too (refresh token revoked)")
   expect(error.message).toContain("Sign in to it again in magpie")
 })
 
@@ -39,11 +40,12 @@ test("the channel refusal keeps the account too", async () => {
   expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
 })
 
-// nor cleared one: a reply that went through leaves the mark as it is
-test("a reply that went through keeps the sign-in too", async () => {
+// nor cleared one. Since 0.2.90 a reply that went through takes a mark off:
+// WorkBuddy took the sign-in (anew.test.mjs)
+test("a reply that went through takes a mark off the account", async () => {
   const res = await ask(() => new Response("data: [DONE]\n\n", { status: 200 }))
   expect(res.status).toBe(200)
-  expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("renewed")
   expect(await res.text()).toBe("data: [DONE]\n\n")
 })
 
@@ -51,6 +53,7 @@ test("a reply that went through keeps the sign-in too", async () => {
 const refresh = async (reply, a = {}) => {
   globalThis.fetch = async () => reply()
   _internal.refusedRefresh.clear() // each answer is WorkBuddy's own, not the one before's
+  _internal.unsure.clear()
   const site = _internal.SITES["workbuddy-ai"]
   try {
     await _internal.fresh(site, null, { access: "", refresh: "r", expires: 1, ...a })

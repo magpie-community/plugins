@@ -117,7 +117,8 @@ async function bundledSkills(geminiDir) {
 // writeDefaultAgentFiles readies dir for a session on the default agent.
 // allowed: the tool names its model may call (a trailing * a prefix); null
 // leaves every tool to agy's own permissions, with no hook. pdfDir: optional
-// staged PDF attachments directory whose <sha256>.pdf files read_file may open.
+// staged document attachments directory whose <sha256>.<ext> (PDF/Office)
+// files read_file may open.
 // A folder used before keeps nothing of an older plugin's agent definition.
 export async function writeDefaultAgentFiles(dir, { instructions, allowed, geminiDir, pdfDir }, options = {}) {
   const agents = path.join(dir, ".agents")

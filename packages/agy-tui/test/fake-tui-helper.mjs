@@ -140,6 +140,12 @@ const pausedSays = (what) => { if (process.env.FAKE_TUI_RECORD) fs.appendFileSyn
 rl.on("line", (line) => {
   let m
   try { m = JSON.parse(line) } catch { return }
+  // FAKE_TUI_KEYS: what is typed outside a paste, which agy takes as keys: a
+  // paste ends at its first end (FAKE_TUI_RECORD.keys)
+  if (process.env.FAKE_TUI_KEYS && typeof m.write === "string") {
+    const keys = m.write.replace(/\x1b\[200~[\s\S]*?\x1b\[201~/g, "")
+    if (keys) fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.keys`, JSON.stringify(keys) + "\n")
+  }
   if (m.pause) {
     if (!paused) { paused = true; pausedSays("pause"); out({ paused: true }) }
     return
@@ -420,9 +426,18 @@ rl.on("line", (line) => {
     }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     // FAKE_TUI_NOTICE: the model call refused, agy draws its notice (the
-    // variable's text) under the prompt and is back at it, nothing answered
+    // variable's text) under the prompt and is back at it, nothing answered.
+    // FAKE_TUI_NOTICE_STEP: with a message of the model's before it (its
+    // text), whole in agy's store
     if (process.env.FAKE_TUI_NOTICE) {
       writeTranscript([asked])
+      if (process.env.FAKE_TUI_NOTICE_STEP) {
+        fs.mkdirSync(path.dirname(dbFile), { recursive: true })
+        const db = openStore(dbFile)
+        db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+        db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, process.env.FAKE_TUI_NOTICE_STEP)])
+        db.close()
+      }
       setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_NOTICE}\n────\n>\n────\n  ${READY}` }), 300)
       return
     }
@@ -669,6 +684,24 @@ rl.on("line", (line) => {
         results: [],
         go: () => {
           fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
+          // FAKE_TUI_AFTER_CALL_STEP: the model step after the results
+          // ({ status, text }: 8 while it comes, 3 once whole), before the
+          // notice or the hang
+          if (process.env.FAKE_TUI_AFTER_CALL_STEP) {
+            const cut = JSON.parse(process.env.FAKE_TUI_AFTER_CALL_STEP)
+            db.run("INSERT INTO steps VALUES (?, 15, ?, ?)", [callStep + 1, cut.status, payload(cut.status, cut.text)])
+          }
+          // FAKE_TUI_AFTER_CALL_HANG: the step after the results never ends
+          if (process.env.FAKE_TUI_AFTER_CALL_HANG) {
+            db.close()
+            let n = 0
+            const spin = () => {
+              out({ screen: `> ${prompt}\nLet me look.\n${"⣾⣽⣻⢿⡿⣟⣯⣷"[n++ % 8]} Generating...\n  ${BUSY}` })
+              setTimeout(spin, 100)
+            }
+            setTimeout(spin, 100)
+            return
+          }
           if (process.env.FAKE_TUI_AFTER_CALL_NOTICE) {
             if (process.env.FAKE_TUI_AFTER_CALL_LOG && logFile) {
               fs.appendFileSync(logFile, process.env.FAKE_TUI_AFTER_CALL_LOG.replace(/\n?$/, "\n"))

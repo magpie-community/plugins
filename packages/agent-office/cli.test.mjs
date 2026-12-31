@@ -126,7 +126,10 @@ test("the authenticated standalone page, bridge, live data and JSON options work
     expect(page.headers.get("content-security-policy")).toContain("script-src 'self'")
     expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'")
     expect(page.headers.get("referrer-policy")).toBe("no-referrer")
-    expect(await (await fetch(s.url + "app.js")).text()).toContain("live.js?t=")
+    const app = await (await fetch(s.url + "app.js")).text()
+    expect(app).toContain('src = "live.js"')
+    // plugins#3032: one address for the page's life, not one a second
+    expect(app).not.toContain("live.js?t=")
     const bridge = await (await fetch(s.url + "_magpie/bridge.js")).text()
     expect(bridge).toContain(new URL(s.url).pathname + "api/options")
     expect(bridge).toContain('"Content-Type": "application/json"')

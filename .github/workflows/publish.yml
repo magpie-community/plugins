@@ -25,6 +25,11 @@ concurrency: publish
 
 jobs:
   test:
+    # the parts run at the same time: scripts/test-part.mjs says why
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [agy-tui, agy-cli, rest]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,8 +39,9 @@ jobs:
           node-version: 24
       - name: test
         # the tests refuse a real home: no real sign-in is ever read
-        run: HOME=$(mktemp -d) bun test
+        run: HOME=$(mktemp -d) bun scripts/test-part.mjs ${{ matrix.part }}
       - name: check
+        if: matrix.part == 'rest'
         run: bun scripts/check.mjs
 
   dist:

@@ -14,6 +14,7 @@ import {
 } from "./models.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
+import { strangersPath } from "./unc.mjs";
 
 // Zen's free models answer only at the inference API since mid-October
 // 2026: the same request OpenCode 1.19.0 sends answers 403 FreeTierError
@@ -132,8 +133,11 @@ function remotePath(value) {
 
 // The repository directory holds, as OpenCode finds it: the nearest .git
 // up from directory, its worktree, and the remote OpenCode names it by
-// (origin, else the first one listed).
+// (origin, else the first one listed). A .git file, and the commondir of the
+// folder it names, are the repository's own words: on Windows a path on a
+// stranger's computer in one isn't looked at, as directory itself isn't.
 export function repository(directory) {
+  if (strangersPath(directory)) return undefined;
   let dir = directory;
   for (;;) {
     const dotGit = join(dir, ".git");
@@ -147,12 +151,14 @@ export function repository(directory) {
         if (stat.isFile()) {
           const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
           if (!gitdir) return undefined;
+          if (strangersPath(gitdir)) return { root: dir, remote: undefined };
           const own = resolve(dir, gitdir);
-          let shared = own;
+          let shared = "";
           try {
-            shared = resolve(own, readFileSync(join(own, "commondir"), "utf8").trim());
+            shared = readFileSync(join(own, "commondir"), "utf8").trim();
           } catch {}
-          common = shared;
+          if (strangersPath(shared)) return { root: dir, remote: undefined };
+          common = resolve(own, shared);
         }
         const config = readFileSync(join(common, "config"), "utf8");
         const remotes = [...config.matchAll(/^\s*\[remote\s+"([^"]+)"\]([^[]*)/gm)].map((m) => ({
@@ -173,6 +179,7 @@ export function repository(directory) {
 
 function localDirectory(directory) {
   const dir = directory.replace(/^~(?=\/|$)/, homedir());
+  if (strangersPath(dir)) return dir;
   try {
     return realpathSync(dir);
   } catch {
@@ -524,7 +531,10 @@ export function statedDirectory(body, protocol) {
   } else if (typeof messages === "string") {
     texts.push(messages);
   }
-  return directoryIn(texts, (directory) => existsSync(localDirectory(directory)));
+  return directoryIn(texts, (directory) => {
+    const dir = localDirectory(directory);
+    return !strangersPath(dir) && existsSync(dir);
+  });
 }
 
 function directoryIn(texts, onDisk) {
@@ -1032,6 +1042,9 @@ async function server(_input, options = {}) {
             });
             const guarded = await guardToolResponse(await limitSaid(response), protocol, toolPolicy, {
               endCutShort: streaming,
+              // the API the agent speaks, as magpie names it; OpenCode and
+              // an older magpie name none
+              cutShortNote: (given.get("x-magpie-caller-api") || "chat") === "chat",
             });
             return streaming ? guarded : collapseResponse(guarded, protocol);
           },

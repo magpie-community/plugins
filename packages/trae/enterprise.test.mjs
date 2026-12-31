@@ -6,7 +6,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, TraeGlobalAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { fakeTrae, json, jwtOf, signedIn, sse } from "./fake.mjs"
 
 // the console's own answer, as a real enterprise account's is: the seat
 // pool in yuan, and each model's cost
@@ -445,6 +445,21 @@ for (const [how, over] of [
   })
 }
 
+// Measured 12-29 on a real tenant whose seat sat still while its requests
+// burned the pay-as-you-go account: under the sentinel the console still
+// names a real PayAsYouGoUsed, and that spend is the row.
+test("a sentinel pay-as-you-go pool that is being spent is a row of the spend alone", async () => {
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 100 }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([55.9025]))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: 268.35780476, ResetTime: 1798646400000 }))
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+  expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage", "Pay-as-you-go", "Credits"])
+  expect(u.windows[1]).toEqual({ name: "Pay-as-you-go", used: null, display: "¥268.36 used", amount: 268.36, unit: "CNY", resetsAt: new Date(1798646400000).toISOString() })
+})
+
 // #1989 (shufenl): a token-metered enterprise seat. The console's personal
 // page counts such a tenant's seat pool in tokens, not yuan: which one is
 // the tenant's product (GetUserInfo's Data.TenantInfoBase.ProductType;
@@ -762,4 +777,37 @@ test("a seat whose token holds its claims under data is read as its console's to
   f.seen.length = 0
   expect((await chat(client, signedIn({ access: nested({ scope: "personal", type: "user" }) }))).status).toBe(200)
   expect(chats()).toEqual(["/api/agent/v3/llm_utils_chat"])
+})
+
+test("two enterprise seats without uid or name get their own conversation_id", async () => {
+  const { client } = consoleApart()
+  const sessions = []
+  f.route("POST /console/api/agent/v3/llm_utils_chat", (r) => {
+    sessions.push(r.json.session_id)
+    return ok()
+  })
+  // an enterprise seat's console sign-in carries no uid or name: the id its
+  // token names, else its device, keeps its conversations its own
+  const seat = (access, deviceId) => signedIn({ uid: "", accountId: "", name: undefined, access, deviceId, api: ENT, host: ENT })
+  const a = seat(jwtOf({ data: { id: 101, email: "a@example.com" } }), "111111111111111111")
+  const b = seat(jwtOf({ data: { id: 202, email: "b@example.com" } }), "222222222222222222")
+  const c = seat("opaque-token", "333333333333333333")
+  for (const auth of [a, b, c]) expect((await chat(client, auth)).status).toBe(200)
+  expect(sessions).toHaveLength(3)
+  for (const s of sessions) expect(s).toMatch(/^[0-9a-f-]{36}$/)
+  expect(new Set(sessions).size).toBe(3)
+})
+
+test("two such seats signed in on one device are told apart by the id their tokens name, whatever the token", async () => {
+  const { client } = consoleApart()
+  const sessions = []
+  f.route("POST /console/api/agent/v3/llm_utils_chat", (r) => {
+    sessions.push(r.json.session_id)
+    return ok()
+  })
+  const seat = (data) => signedIn({ uid: "", accountId: "", name: undefined, access: jwtOf({ data }), deviceId: "111111111111111111", api: ENT, host: ENT })
+  // the last is the first seat again, on a token made anew
+  for (const data of [{ id: 101 }, { id: 202 }, { id: 101, at: "later" }]) expect((await chat(client, seat(data))).status).toBe(200)
+  expect(sessions[1]).not.toBe(sessions[0])
+  expect(sessions[2]).toBe(sessions[0])
 })

@@ -17,7 +17,7 @@ function startBoot(
     ready?: Promise<{ dark?: boolean; lang?: string; wall?: boolean } | undefined>;
     options?: Promise<{ port?: number }>;
     service?: string;
-    staticMetaPresent?: boolean;
+    protocol?: string;
   } = {},
 ) {
   const elements = {
@@ -29,21 +29,17 @@ function startBoot(
     'static-service-link': new URL(pageHtml.match(/id="static-service-link"\s+href="([^"]+)"/)![1]),
     'static-fallback': { hidden: false },
   };
-  const startupCalls: string[] = [];
-  const staticRefresh = { remove: () => startupCalls.push('remove') };
   const document = {
     title: 'Fingerprint',
     documentElement: { lang: 'en' },
-    getElementById: (id: keyof typeof elements | 'magpie-static-service-refresh') =>
-      id === 'magpie-static-service-refresh'
-        ? overrides.staticMetaPresent === false
-          ? undefined
-          : staticRefresh
-        : elements[id],
+    getElementById: (id: keyof typeof elements) => elements[id],
   };
   let destination: URL | undefined;
   const navigations: URL[] = [];
   const timers: { callback: () => void; delay: number }[] = [];
+  const hostname = desktopHost || (remote ? 'magpie.example' : '127.0.0.1');
+  const protocol =
+    overrides.protocol ?? (desktopHost === 'localhost' && !remote ? 'wails:' : 'http:');
   // magpie hands no service to its desktop window, only to magpie web
   const service = overrides.service ?? (remote || desktopHost ? '' : `http://127.0.0.1:${port}/`);
   const run = runInNewContext(source, {
@@ -53,7 +49,6 @@ function startBoot(
     },
     document,
     window: {
-      stop: () => startupCalls.push('stop'),
       navigator: clipboard ? { clipboard } : undefined,
       magpie: {
         ready: overrides.ready ?? Promise.resolve({ dark: true, ...(lang ? { lang } : {}) }),
@@ -65,8 +60,9 @@ function startBoot(
       },
     },
     location: {
-      hostname: desktopHost || (remote ? 'magpie.example' : '127.0.0.1'),
-      href: 'http://127.0.0.1/boot/index.html',
+      hostname,
+      protocol,
+      href: `${protocol}//${hostname}/boot/index.html`,
       replace: (url: string) => {
         destination = new URL(url);
         navigations.push(destination);
@@ -81,9 +77,6 @@ function startBoot(
     },
     navigations,
     timers,
-    get startupCalls() {
-      return startupCalls;
-    },
     run,
   };
 }
@@ -126,8 +119,11 @@ test('static launch address matches the manifest default and explains custom por
   const port = manifest.magpie.page.service.port;
   const expected = `http://127.0.0.1:${port}/?uiOrigin=http://127.0.0.1:${port}`;
   const compactHtml = pageHtml.replace(/\s+/g, ' ');
-  expect(compactHtml).toContain(`content="6;url=${expected}"`);
+  expect(compactHtml).not.toContain('http-equiv="refresh"');
   expect(compactHtml).toContain(`href="${expected}"`);
+  expect(compactHtml).toContain('Desktop Magpie only:');
+  expect(compactHtml).toContain('Reload this page or reopen Fingerprint from Magpie.');
+  expect(compactHtml).toContain('Do not open the loopback address above from the remote browser.');
   expect(compactHtml).toContain('custom port');
   expect(manifest.magpie.options.port).toBe(port);
 });
@@ -143,22 +139,23 @@ test('desktop launch without a saved port uses the static link and passes throug
   expect(result.elements['static-fallback'].hidden).toBe(true);
 });
 
-test('boot stops then removes the static refresh before waiting for the bridge handshake', async () => {
+test('boot waits for the bridge handshake before navigating', async () => {
   let resolveReady!: (value: { dark: boolean }) => void;
   const ready = new Promise<{ dark: boolean }>((resolve) => (resolveReady = resolve));
   const result = startBoot(undefined, false, 4388, 'wails.localhost', undefined, { ready });
-  expect(result.startupCalls).toEqual(['stop', 'remove']);
+  await Promise.resolve();
+  expect(result.destination).toBeUndefined();
   resolveReady({ dark: true });
   await result.run;
   expect(result.destination?.origin).toBe('http://127.0.0.1:4388');
 });
 
-test('boot stops then removes the static refresh before options and keeps custom ports', async () => {
+test('boot waits for saved options and keeps custom desktop ports', async () => {
   let resolveOptions!: (value: { port: number }) => void;
   const options = new Promise<{ port: number }>((resolve) => (resolveOptions = resolve));
   const result = startBoot(undefined, false, 4388, 'wails.localhost', undefined, { options });
   await Promise.resolve();
-  expect(result.startupCalls).toEqual(['stop', 'remove']);
+  expect(result.destination).toBeUndefined();
   resolveOptions({ port: 4391 });
   await result.run;
   expect(result.destination?.origin).toBe('http://127.0.0.1:4391');
@@ -170,23 +167,27 @@ test('boot keeps the configured remote service after a delayed options response'
   const service = 'https://fingerprint.example/';
   const result = startBoot(undefined, false, 4388, '', undefined, { options, service });
   await Promise.resolve();
-  expect(result.startupCalls).toEqual(['stop', 'remove']);
   resolveOptions({ port: 4391 });
   await result.run;
   expect(result.destination?.origin).toBe('https://fingerprint.example');
 });
 
-test('boot does not stop ordinary pages without the static refresh', async () => {
-  let resolveReady!: (value: { dark: boolean }) => void;
-  const ready = new Promise<{ dark: boolean }>((resolve) => (resolveReady = resolve));
-  const result = startBoot(undefined, false, 4388, 'wails.localhost', undefined, {
-    ready,
-    staticMetaPresent: false,
-  });
-  expect(result.startupCalls).toEqual([]);
-  resolveReady({ dark: true });
-  await result.run;
-  expect(result.destination?.origin).toBe('http://127.0.0.1:4388');
+test('boot never falls back to loopback from an HTTP(S) launcher without a service', async () => {
+  for (const [host, protocol] of [
+    ['magpie.example', 'https:'],
+    ['localhost', 'http:'],
+    ['127.0.0.1', 'http:'],
+    ['[::1]', 'http:'],
+  ]) {
+    const result = startBoot('en', true, 4388, host, undefined, { protocol });
+    await result.run;
+    expect(result.destination).toBeUndefined();
+    expect(result.navigations).toHaveLength(0);
+    expect(result.timers).toHaveLength(0);
+    expect(result.elements.status.textContent).toContain(
+      'Upgrade Magpie for remote plugin services',
+    );
+  }
 });
 
 test('a stalled desktop navigation offers the local service address', async () => {
@@ -230,11 +231,13 @@ test('boot localizes remote-service guidance and invalid-port errors', async () 
   expect(invalid.elements.status.textContent).toContain('Ungültiger Port');
 });
 
-test("boot goes to the local service from magpie's desktop window on every system", async () => {
-  // Wails v3: wails://localhost on macOS and Linux, http://wails.localhost
-  // on Windows (WebView2), where the page said "upgrade Magpie" instead
-  for (const host of ['localhost', 'wails.localhost', '[::1]', '127.0.0.1']) {
-    const result = await boot('zh-CN', false, 4390, host);
+test("boot goes to the local service only from magpie's Wails desktop window", async () => {
+  for (const [host, protocol] of [
+    ['localhost', 'wails:'],
+    ['wails.localhost', 'http:'],
+  ]) {
+    const result = startBoot('zh-CN', false, 4390, host, undefined, { protocol });
+    await result.run;
     expect(result.destination?.origin).toBe('http://127.0.0.1:4390');
     expect(result.destination?.searchParams.get('uiOrigin')).toBe('http://127.0.0.1:4390');
     expect(result.elements.status.textContent).not.toContain('升级');

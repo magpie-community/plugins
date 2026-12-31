@@ -274,7 +274,8 @@ for (const stream of [false, true]) {
       method: "POST",
       body: JSON.stringify({ model: "grok-4.7-fast", stream, messages: [{ role: "user", content: "hello" }] }),
     })
-    expect(response.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    // a stream had text of Cursor's before the refusal: the sign-in served it
+    expect(response.headers.get("X-Magpie-Sign-In")).toBe(stream ? "renewed" : "kept")
     if (stream) {
       const text = await response.text()
       const errors = text.split("\n").filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6))).filter((event) => event.error)

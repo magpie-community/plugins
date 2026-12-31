@@ -50,7 +50,7 @@ const usageOf = async (plugin, auth, client = {}) => (await plugin({ client })).
 test("a paid WorkBuddy account's credits", async () => {
   const calls = serve({ "/billing/meter/get-user-resource-summary": () => ok(PAID) })
   const auth = { type: "oauth", access: "two-access", refresh: "r", expires: later(), uid: "u2", domain: "" }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
+  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
   const c = calls[0]
   expect(c.url.origin).toBe("https://copilot.tencent.com")
   expect(c.init.method).toBe("POST")
@@ -68,12 +68,12 @@ test("a free WorkBuddy AI account, at its own site and domain", async () => {
   const calls = serve({ "/billing/meter/get-user-resource-summary": () =>
     ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "1000", CycleUsedCapacity: "100" }] }) })
   const auth = { type: "oauth", access: "ai-access", expires: later(), uid: "ai2", domain: "www.codebuddy.ai" }
-  expect(await usageOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [{ name: "Credits", used: 10, display: "100 / 1000", amount: 100, limit: 1000, unit: "credits" }] })
+  expect(await usageOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Free plan", windows: [{ name: "Credits", used: 10, display: "100 / 1000", amount: 100, limit: 1000, unit: "credits" }] })
   expect(calls[0].url.origin).toBe("https://www.workbuddy.ai")
   // WorkBuddy AI's desktop asks its credit reads in English (plugins#2732)
   // with the WorkBuddy/<app> it asks every credit read with
   expect(calls[0].headers.get("accept-language")).toBe("en")
-  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.12.5")
+  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.13.4")
   expect(calls[0].headers.get("x-domain")).toBe("www.codebuddy.ai")
 })
 
@@ -154,8 +154,8 @@ test("a token near its end is renewed and saved, as the loader does", async () =
   const auth = { type: "oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() + 1000, uid: "u2" }
   const out = await usageOf(WorkBuddyAuthPlugin, auth, { auth: { set: async (x) => sets.push(x) } })
   expect(out.windows[0].used).toBe(25)
-  // the built-in's renewal took no mark off: the read keeps the sign-in
-  expect(out.signIn).toBe("kept")
+  // WorkBuddy took the sign-in: a mark on the account comes off
+  expect(out.signIn).toBe("renewed")
   expect(calls[0].headers.get("x-refresh-token")).toBe("old-refresh")
   expect(calls[1].headers.get("authorization")).toBe("Bearer new-access")
   expect(sets.length).toBe(1)
@@ -178,7 +178,7 @@ test("the desktop's sign-in is renewed in memory only", async () => {
   })
   const auth = { type: "oauth", access: "", refresh: "", expires: 0, source: "desktop", uid: "u1" }
   const client = { auth: { set: async (x) => sets.push(x) } }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth, client)).toEqual({ signIn: "kept", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
+  expect(await usageOf(WorkBuddyAuthPlugin, auth, client)).toEqual({ signIn: "renewed", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
   expect(calls[1].headers.get("authorization")).toBe("Bearer desk-new")
   expect(calls[1].headers.get("x-domain")).toBe("www.codebuddy.cn")
   expect(sets).toEqual([]) // never saved,
@@ -836,7 +836,7 @@ test("an enterprise account's credits are the enterprise meter's, as WorkBuddy's
     "/billing/meter/get-enterprise-user-usage": () => new Response(ENT_USAGE),
   })
   const auth = { type: "oauth", access: "ent-access", refresh: "r", expires: later(), uid: "u9", domain: "www.workbuddy.cn", enterpriseId: "ent-1" }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Enterprise", windows: [{
+  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Enterprise", windows: [{
     name: "Credits", used: (100 * 196.13) / 2000, display: "196.13 / 2000", amount: 196.13, limit: 2000, unit: "credits",
     resetsAt: "2026-11-08T16:00:00.000Z", span: 32 * 86400 }] })
   const ent = calls.find((c) => c.url.pathname === "/billing/meter/get-enterprise-user-usage")
@@ -852,7 +852,7 @@ test("a personal account with no credits isn't given the enterprise's, and its r
     "/billing/meter/get-enterprise-user-usage": () => new Response(PERSONAL_ENT, { status: 400 }),
   })
   const auth = { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u" }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [] })
+  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Free plan", windows: [] })
 })
 
 test("a personal account with credits never asks the enterprise meter", async () => {
@@ -890,7 +890,7 @@ test("credits used up don't count the free models (plugins#138, hheei)", async (
   for (const plugin of [WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin]) {
     serve({ "/billing/meter/get-user-resource-summary": () => ok(SPENT), "/v3/config": FREE_CFG })
     const auth = { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u", domain: "" }
-    expect(await usageOf(plugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [{
+    expect(await usageOf(plugin, auth)).toEqual({ signIn: "renewed", plan: "Free plan", windows: [{
       name: "Credits", used: 100, display: "560 / 560", amount: 560, limit: 560, unit: "credits", notModels: ["deepseek-v4.1-flash"] }] })
   }
 })
@@ -1002,6 +1002,50 @@ test("a WorkBuddy AI card carries the free model's window from the ledger", asyn
     // the China build's sum is no card: only WorkBuddy's refusal is one
     // (CN_WINDOWS, Dazzle_sys on X)
     expect(cn.windows.map((w) => w.name)).toEqual(["Credits"])
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
+// issenn on Discord: with no window open the card went away, and a routing
+// group that spends free quota first was told of no free tokens, so the
+// first requests of the day went to -sg, on the credits.
+test("a WorkBuddy AI window that has ended reads 0 until the next request opens one", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const row = (hours, providerAccount, model, provider = "workbuddy-ai") =>
+    JSON.stringify({ provider, providerAccount, model, t: new Date(Date.now() - hours * 3600_000).toISOString(), status: 200, in: 9_000_000, cache_read: 0, out: 0 })
+  const cards = async (who, plugin = WorkBuddyAIAuthPlugin, domain = "www.codebuddy.ai") =>
+    (await usageOf(plugin, { type: "oauth", access: `idle-${who}`, expires: later(), uid: `idle-${who}`, accountId: who, domain })).windows.slice(1)
+  try {
+    // two days' rows of another account's, so the read has a way back to go
+    writeFileSync(
+      ledger,
+      [
+        row(50, "busy@example.com", "deepseek-v4.1-flash"),
+        row(30, "gone@example.com", "deepseek-v4.1-flash"),
+        row(25, "me@example.com", "deepseek-v4.1-flash"),
+        row(20, "me@example.com", "deepseek-v4.1-flash-sg"),
+        row(20, "cn@example.com", "deepseek-v4.1-flash", "workbuddy"),
+        row(6, "me@example.com", "kimi-k3.2-flash"),
+        row(6, "kimi@example.com", "kimi-k3.2-flash"),
+      ].join("\n") + "\n",
+    )
+    serve({ "/billing/meter/get-user-resource-summary": () =>
+      ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "160", CycleUsedCapacity: "0" }] }) })
+    const mine = await cards("me@example.com")
+    expect(mine.map((w) => w.name)).toEqual(["deepseek-v4.1-flash tokens (est.)", "kimi-k3.2-flash tokens (est.)"])
+    for (const w of mine) expect(w).toMatchObject({ used: 0, amount: 0, aside: true })
+    // no end is made up: the next request opens the window
+    expect(mine.map((w) => w.resetsAt)).toEqual([undefined, undefined])
+    expect(mine.map((w) => w.span)).toEqual([86400, 18000])
+    // a model the account hasn't asked in the last day gets no card
+    expect((await cards("kimi@example.com")).map((w) => w.name)).toEqual(["kimi-k3.2-flash tokens (est.)"])
+    expect(await cards("gone@example.com")).toEqual([])
+    expect(await cards("never@example.com")).toEqual([])
+    // and the China build has none, as before
+    expect(await cards("cn@example.com", WorkBuddyAuthPlugin, "")).toEqual([])
   } finally {
     rmSync(ledger, { force: true })
   }
@@ -1153,6 +1197,39 @@ test("check-in rewards the summary doesn't list still say when they lapse (cdred
   expect(total.runsOutAt).toBe(lapse)
 })
 
+// plugins#3096: WorkBuddy AI's own switch, through the usage read magpie makes.
+// Off, both windows are set aside as they were; on, each is routed.
+test("the WorkBuddy AI switch reaches the usage read: off sets both windows aside, on routes them (plugins#3096)", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const row = (model, ago, n) => JSON.stringify({ provider: "workbuddy-ai", providerAccount: "ai3096@example.com", model, t: new Date(Date.now() - ago).toISOString(), status: 200, in: n / 4, cache_read: n / 2, out: n / 4 })
+  const auth = { type: "oauth", access: "ai-access", expires: later(), uid: "ai3096", accountId: "ai3096@example.com", domain: "" }
+  const asked = []
+  const withSwitch = async (on) => {
+    const magpie = { option: (id, key) => (asked.push([id, key]), key === "ai_flash_estimate" ? on : false) }
+    const u = await (await WorkBuddyAIAuthPlugin({ client: {}, magpie })).auth.usage(async () => auth)
+    return u.windows.filter((w) => w.name.endsWith("tokens (est.)"))
+  }
+  try {
+    writeFileSync(ledger, row("deepseek-v4.1-flash", 3600_000, 20_000_000) + "\n" + row("kimi-k3.2-flash", 1800_000, 5_000_000) + "\n")
+    serve({ "/billing/meter/get-user-resource-summary": () => ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "1000", CycleUsedCapacity: "100" }] }) })
+    const off = await withSwitch(false)
+    expect(off.map((w) => [w.name, w.used, w.aside])).toEqual([
+      ["deepseek-v4.1-flash tokens (est.)", 40, true],
+      ["kimi-k3.2-flash tokens (est.)", 20, true],
+    ])
+    expect(asked).toContainEqual(["workbuddy-ai", "ai_flash_estimate"])
+    // on: the same cards, only no longer set aside
+    expect(await withSwitch(true)).toEqual(off.map(({ aside, ...w }) => w))
+    // a ledger that can't be read is unknown, never 0% used
+    rmSync(ledger, { force: true })
+    expect((await withSwitch(true)).map((w) => [w.display, w.used, w.aside])).toEqual([["?", undefined, true], ["?", undefined, true]])
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
 // plugins#1806 (zane668): the China build's switch, off unless the user
 // turns it on. Off, the card is 0.2.49's to the byte; on, the
 // deepseek-v4.1-flash window is a routed card from the ledger's sum against
@@ -1209,4 +1286,23 @@ test("only the China build declares the deepseek switch, off by default", async 
   for (const d of [o.description, ...Object.values(o.descriptions)]) expect(d.length).toBeLessThanOrEqual(300)
   for (const l of Object.values(o.labels)) expect(l.length).toBeLessThanOrEqual(60)
   expect(ai.some((x) => x.key === "cn_flash_estimate")).toBe(false)
+})
+
+// plugins#3096: the WorkBuddy AI build's own switch, off by default, and the
+// China build doesn't offer it (each build declares only its own).
+test("only the WorkBuddy AI build declares the free-window switch, off by default", async () => {
+  const cn = (await WorkBuddyAuthPlugin({ client: {} })).auth.options
+  const ai = (await WorkBuddyAIAuthPlugin({ client: {} })).auth.options
+  const o = ai.find((x) => x.key === "ai_flash_estimate")
+  expect(o).toBeDefined()
+  expect(o.default).toBeUndefined()
+  expect(o.description).toContain("only through this magpie")
+  expect(o.descriptions.zh).toContain("仅通过本机 magpie")
+  // the two windows it counts, at the sizes they were measured at
+  expect(o.description).toContain("50M")
+  expect(o.description).toContain("25M")
+  for (const d of [o.description, ...Object.values(o.descriptions)]) expect(d.length).toBeLessThanOrEqual(300)
+  for (const l of Object.values(o.labels)) expect(l.length).toBeLessThanOrEqual(60)
+  expect(o.label.length).toBeLessThanOrEqual(60)
+  expect(cn.some((x) => x.key === "ai_flash_estimate")).toBe(false)
 })

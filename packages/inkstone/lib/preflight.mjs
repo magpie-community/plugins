@@ -138,6 +138,207 @@ function refused(detail, detailZh) {
 const UNSUPPORTED_FIELDS = ["reasoning", "reasoning_effort", "thinking"]
 
 /**
+ * xgrammar（vLLM 的结构化输出后端）把 JSON Schema 的 `pattern` 转成 EBNF；
+ * 它不支持 ECMA-262 里超出正则语言的部分（环视、反向引用、\b/\B、\p/\P、
+ * 内联标志、连续量词等）。编译失败时 vLLM 的 auto 后端回退到 guidance，
+ * 而 guidance 只认旧格式的结构化标签，最后把
+ * `Invalid grammar specification: 'triggers'` 报成 400
+ * （vllm-project/vllm#72663 / #55153）。端砚上游正是这样：工具 schema 的
+ * pattern 一旦带 `(?!/)` 这类写法，整条带工具的请求就 400。
+ *
+ * `pattern` 只是给模型的格式约束，删掉不改变工具与 schema 结构。这里只删
+ * xgrammar 编译不了的 pattern（判断照 cpp/regex_converter.cc 的报错条件），
+ * 普通 pattern（^[a-z]+$、^(?:a|b)$、\d、{n,m}）原样保留。
+ */
+export function xgrammarPatternSupported(pattern) {
+  if (typeof pattern !== "string") return false
+  // 正则本身就不成立的（`*a`、`a{3,2}`、`[z-a]`），xgrammar 也不收。
+  // `\u{1F600}` 只有 u 模式认得，所以两种模式都试。
+  const compiles = (flags) => {
+    try {
+      new RegExp(pattern, flags)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (!compiles("") && !compiles("u")) return false
+  const s = pattern
+  let i = 0
+  let depth = 0
+  let inClass = false
+  const quant = (c) => c === "*" || c === "+" || c === "?"
+  const escapeLen = (n) => {
+    // n 是反斜杠后的那个字符；返回这段转义的宽度，不合法返回 0
+    if (n === undefined) return 0
+    if ("dDwWsS".includes(n) && !inClass) return 2
+    if (n === "u") {
+      if (s[i + 2] === "{") {
+        const end = s.indexOf("}", i + 3)
+        if (end < 0) return 0
+        const hex = s.slice(i + 3, end)
+        if (!/^[0-9a-fA-F]{1,6}$/.test(hex) || Number.parseInt(hex, 16) > 0x10ffff) return 0
+        return end + 1 - i
+      }
+      if (!/^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) return 0
+      return 6
+    }
+    if (n === "x") {
+      if (!/^[0-9a-fA-F]{2}$/.test(s.slice(i + 2, i + 4))) return 0
+      return 4
+    }
+    if (n === "c") {
+      if (!/[A-Za-z]/.test(s[i + 2] ?? "")) return 0
+      return 3
+    }
+    return 2
+  }
+  while (i < s.length) {
+    const c = s[i]
+    if (c === "\0") return false
+    if (c === "\\") {
+      if (i + 1 >= s.length) return false
+      const n = s[i + 1]
+      if (!inClass) {
+        if ((n >= "1" && n <= "9") || n === "k") return false // 反向引用
+        if (n === "p" || n === "P") return false // Unicode 属性类
+        if (n === "b" || n === "B") return false // 词边界
+      }
+      const len = escapeLen(n)
+      if (!len) return false
+      i += len
+      continue
+    }
+    if (inClass) {
+      if (c === "\n" || c === "\r") return false // 字符类里的真换行（转义写的 \n 没问题）
+      // `a-\d`：以 \d、\w、\s 收尾的区间
+      if (c === "-" && s[i - 1] !== "[" && /^\\[dDwWsS]/.test(s.slice(i + 1, i + 3))) return false
+      if (c === "]") inClass = false
+      i++
+      continue
+    }
+    if (c === "[") {
+      if (s[i + 1] === "]") return false // 空字符类 []
+      inClass = true
+      i++
+      continue
+    }
+    if (c === "(") {
+      depth++
+      if (s[i + 1] === "?") {
+        const k = s[i + 2]
+        if (k === ":") {
+          i += 3
+          continue
+        }
+        if (k === "=" || k === "!") return false // 环视
+        if (k === "<") {
+          if (s[i + 3] === "=" || s[i + 3] === "!") return false // 环视
+          let j = i + 3
+          while (j < s.length && /[A-Za-z]/.test(s[j])) j++
+          if (j === i + 3 || s[j] !== ">") return false
+          i = j + 1
+          continue
+        }
+        return false // (?i) 等组内标志
+      }
+      i++
+      continue
+    }
+    if (c === ")") {
+      if (depth === 0) return false
+      depth--
+      i++
+      continue
+    }
+    if (c === "{") {
+      const m = /^\{(\d+)(?:,(\d*))?\}/.exec(s.slice(i))
+      if (!m) return false
+      i += m[0].length
+      if (s[i] === "?") i++
+      if (i < s.length && (quant(s[i]) || s[i] === "{")) return false
+      continue
+    }
+    if (quant(c)) {
+      i++
+      if (s[i] === "?") i++ // 懒惰量词
+      if (i < s.length && (quant(s[i]) || s[i] === "{")) return false
+      continue
+    }
+    i++
+  }
+  return !inClass && depth === 0
+}
+
+const SCHEMA_MAP_KEYS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
+const SCHEMA_LIST_KEYS = ["allOf", "anyOf", "oneOf", "prefixItems"]
+const SCHEMA_SINGLE_KEYS = [
+  "items",
+  "additionalProperties",
+  "additionalItems",
+  "contains",
+  "propertyNames",
+  "not",
+  "if",
+  "then",
+  "else",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+]
+
+/**
+ * 递归清理一个 JSON Schema 里 xgrammar 编译不了的 pattern。
+ * 只在 schema 关键字位置递归，不碰 default/const/example 里的数据。
+ */
+export function sanitizeSchemaPatterns(schema, seen = new Set()) {
+  if (!schema || typeof schema !== "object" || seen.has(schema)) return false
+  seen.add(schema)
+  let changed = false
+  if (Array.isArray(schema)) {
+    for (const item of schema) changed = sanitizeSchemaPatterns(item, seen) || changed
+    return changed
+  }
+  if (typeof schema.pattern === "string" && !xgrammarPatternSupported(schema.pattern)) {
+    delete schema.pattern
+    changed = true
+  }
+  for (const key of SCHEMA_MAP_KEYS) {
+    const map = schema[key]
+    if (!map || typeof map !== "object" || Array.isArray(map)) continue
+    for (const name of Object.keys(map)) {
+      if (key === "patternProperties" && !xgrammarPatternSupported(name)) {
+        delete map[name]
+        changed = true
+        continue
+      }
+      changed = sanitizeSchemaPatterns(map[name], seen) || changed
+    }
+  }
+  for (const key of SCHEMA_LIST_KEYS) {
+    if (Array.isArray(schema[key])) changed = sanitizeSchemaPatterns(schema[key], seen) || changed
+  }
+  for (const key of SCHEMA_SINGLE_KEYS) {
+    const value = schema[key]
+    if (value && typeof value === "object") changed = sanitizeSchemaPatterns(value, seen) || changed
+  }
+  return changed
+}
+
+/** 取下请求里所有工具/响应格式的 JSON Schema，逐个清理不能编译的 pattern。 */
+export function sanitizeToolPatterns(body) {
+  let changed = false
+  for (const tool of Array.isArray(body?.tools) ? body.tools : []) {
+    if (!tool || typeof tool !== "object") continue
+    const schema = tool.function?.parameters ?? tool.input_schema ?? tool.parameters
+    if (schema && typeof schema === "object" && sanitizeSchemaPatterns(schema)) changed = true
+  }
+  const rf = body?.response_format
+  const rfSchema = rf?.json_schema?.schema ?? rf?.schema
+  if (rfSchema && typeof rfSchema === "object" && sanitizeSchemaPatterns(rfSchema)) changed = true
+  return changed
+}
+
+/**
  * rewriteBodyObj 是否真改过东西，挂在一个不可枚举的 symbol 上——调用方据此
  * 在「一字未动」时把原字节原样发出（review N1：未变的 body 以前是逐字节
  * 透传，重新 JSON.stringify 会改掉空格与键序，同一请求体不再稳定）。
@@ -166,6 +367,7 @@ export function rewriteBodyObj(body) {
       }
     }
   }
+  if (sanitizeToolPatterns(body)) changed = true
   Object.defineProperty(body, REWRITTEN, { value: changed, enumerable: false, configurable: true })
   return body
 }

@@ -20,6 +20,8 @@
 //
 // See: https://github.com/google-antigravity/antigravity-cli/issues/1327
 
+import { hintJSON } from "./tool-schema.mjs"
+
 const HINT_PREFIX = "pattern: "
 
 export function appendHint(node, hint) {
@@ -571,7 +573,7 @@ export function sanitizePatternFields(node) {
     if (result.ok) {
       node.pattern = result.pattern
     } else {
-      const shown = typeof result.original === "string" ? result.original : JSON.stringify(result.original)
+      const shown = typeof result.original === "string" ? result.original : hintJSON(result.original)
       appendHint(node, `${HINT_PREFIX}${shown}`)
       delete node.pattern
     }
@@ -586,7 +588,7 @@ export function sanitizePatternFields(node) {
       else dropped.push(key)
     }
     if (dropped.length) {
-      appendHint(node, `dropped patternProperties: ${dropped.join(", ")}`)
+      appendHint(node, `dropped patternProperties: ${dropped.sort().join(", ")}`)
     }
     if (Object.keys(next).length) {
       node.patternProperties = next
