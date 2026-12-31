@@ -21,6 +21,8 @@
   }
   const shadeCache = new Map()
   function shade(c, f) {
+    // Quantize brightness factor so animated factors share bounded cache keys.
+    f = Math.round(f * 100) / 100
     const k = c + f
     let v = shadeCache.get(k)
     if (v) return v

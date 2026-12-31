@@ -127,7 +127,14 @@
     if (loading || !looking()) return
     loading = true
     const s = document.createElement("script")
-    s.src = "live.js?t=" + Date.now()
+    // One address for the page's whole life, never a fresh `?t=` per look: a
+    // WebView2 keeps a compiled code-cache entry for every script URL it runs,
+    // and a look every second left it tens of thousands a day until the page
+    // stopped refreshing (plugins#3032, 30,040 entries in 8h22m). Both hosts
+    // answer live.js with `no-cache` (magpie, revalidated by Last-Modified) or
+    // `no-store` (the CLI server), so the same address still reads the file as
+    // it is now; lib/watch.mjs moves Last-Modified on after each read.
+    s.src = "live.js"
     const done = () => { loading = false; s.remove() }
     s.onload = () => {
       const snap = globalThis.AgentOfficeLive || null

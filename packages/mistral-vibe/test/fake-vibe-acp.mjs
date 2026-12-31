@@ -13,6 +13,11 @@
 //                         in an earlier message, call this tool when a
 //                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
+//   CALL <tool>           what the model reads after a call of that tool, by
+//                         its full name (file_system.bash, mcp_host.bash):
+//                         the reason of the hook in VIBE_HOME/hooks.toml that
+//                         denies it, "tool_denied" for a tool that isn't
+//                         enabled, else "ran"
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW [<text>]         emit text and wait for session/cancel
 //   CACHE <in> <read> <write>
@@ -55,17 +60,52 @@
 // did (one set by VIBE_ACP_PATH that is older, or one whose catalog Mistral
 // filters for the account).
 //
+// As vibe-acp 3.2.0 does, a session/prompt for a session whose last
+// prompt has no answer yet is refused: _run_turn's "A turn is already
+// running" (vibe/app_server/session.py), which prompt() answers as an
+// internal error, -32603 (vibe/acp/agent.py).
+//
+// With VIBE_BRIDGE_STUB_TOOL_WRITE set, TOOL's answer reports that many
+// tokens written to the prompt cache.
+//
 // A model it doesn't have is refused as Vibe refuses it
 // (vibe/app_server/_config_write.py, raised to ACP as InvalidRequestError).
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 
 if (process.argv.includes("--version")) {
   process.stdout.write(`vibe-acp ${process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0"}\n`)
   process.exit(0)
+}
+
+// refused is what a call of a tool gives the model, by the pre_tool hooks of
+// VIBE_HOME and the enabled tools. As vibe-acp 3.2.0 does, a hook's match is
+// a glob or "re:" pattern over the tool's full name, its last part and the
+// name with "_" for ".", whatever the case (_hook_matcher.py); its command is
+// a shell line run in the session's folder, and one that fails is passed over
+// (_foreign_hooks.py).
+function refused(tool, cwd) {
+  let toml = ""
+  try {
+    toml = fs.readFileSync(path.join(process.env.VIBE_HOME || ".", "hooks.toml"), "utf8")
+  } catch {}
+  const names = [tool, tool.split(".").at(-1), tool.replaceAll(".", "_")]
+  for (const block of toml.split("[[hooks]]").slice(1)) {
+    const field = (k) => new RegExp(`^${k} = (?:"([^"]*)"|'([^']*)')$`, "m").exec(block)?.slice(1).find((v) => v !== undefined)
+    const match = field("match") ?? "*"
+    const re = match.startsWith("re:") ? new RegExp(`^(?:${match.slice(3)})$`, "i")
+      : new RegExp("^" + match.replace(/[.+^${}()|\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".") + "$", "i")
+    if (field("type") !== "pre_tool" || !names.some((n) => re.test(n))) continue
+    const run = spawnSync(field("command"), { cwd, shell: true, encoding: "utf8", input: JSON.stringify({ hook_event_name: "pre_tool", cwd, tool_name: tool }) })
+    if (run.status !== 0) continue
+    if (run.stdout.length > 8191) continue // more than findstr reads
+    const said = JSON.parse(run.stdout)
+    if (said.decision === "deny") return said.reason
+  }
+  return tool.startsWith("mcp_") ? "ran" : "tool_denied"
 }
 
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
@@ -74,7 +114,11 @@ const log = (entry) => {
 }
 log({ kind: "start", env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(VIBE_|MISTRAL_)/.test(k) || /^(TMPDIR|TEMP|TMP)$/.test(k))), cwd: process.cwd() })
 
-const send = (m) => process.stdout.write(JSON.stringify(m) + "\n")
+const busy = new Map() // a prompt's request id → its session, until it is answered
+const send = (m) => {
+  if (m.id !== undefined && (m.result || m.error)) busy.delete(m.id)
+  process.stdout.write(JSON.stringify(m) + "\n")
+}
 let nextId = 1000
 const waiting = new Map()
 const ask = (method, params) => new Promise((resolve) => {
@@ -202,13 +246,13 @@ async function prompt(id, p) {
     _meta: { steps: 1, promptTokens: s.used.prompt, completionTokens: s.used.completion, cachedTokens: s.used.cached, totalTokens: s.used.prompt + s.used.completion } })
   // the turn's end, its usage what the totals grew by since it began
   // (vibe/acp/agent.py _usage)
-  const done = (call = [10, 3, 0]) => {
+  const done = (call = [10, 3, 0], write = 0) => {
     step(...call)
     meter()
     const inputTokens = s.used.prompt - start.prompt
     const outputTokens = s.used.completion - start.completion
     const cached = s.used.cached - start.cached
-    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}) } } })
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}), ...(write ? { cachedWriteTokens: write } : {}) } } })
   }
   s.cancel = null
   if (last.startsWith("SAY ")) {
@@ -233,6 +277,10 @@ async function prompt(id, p) {
     s.cancel = () => send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } })
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: last.slice(5) || "working" } })
     return
+  }
+  if (last.startsWith("CALL ")) {
+    update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: refused(last.slice(5).trim(), s.cwd) } })
+    return done()
   }
   if (last === "ASKBASH") {
     const callId = "effect-" + randomUUID()
@@ -308,7 +356,7 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: runId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULT: ${out}${r.result?.isError ? " (error)" : ""}` } })
-    return done([1100, 4, 1000])
+    return done([1100, 4, 1000], Number(process.env.VIBE_BRIDGE_STUB_TOOL_WRITE) || 0)
   }
   update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } })
   done()
@@ -350,7 +398,7 @@ async function handle(m) {
         fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ sessionId }))
       }
       const first = models()[0]
-      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [] }
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [], cwd: p.cwd }
       sessions.set(sessionId, s)
       const host = p.mcpServers?.find((conf) => conf.command)
       if (host) {
@@ -398,6 +446,8 @@ async function handle(m) {
       return send({ jsonrpc: "2.0", id: m.id, result: {} })
     }
     case "session/prompt":
+      if ([...busy.values()].includes(p.sessionId)) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "A turn is already running" } })
+      busy.set(m.id, p.sessionId)
       return prompt(m.id, p)
     case "_rewind/to": {
       // a vibe-acp without the extension

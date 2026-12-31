@@ -47,6 +47,25 @@ test("matches masking and omitted images without accepting changes to neighborin
   assert.equal(matchesHistory(before, [user([text("See screenshot"), placeholder, placeholder])]), false)
 })
 
+// what Hermes Agent writes where it took the image out of an older tool result
+// (agent/compaction/media.py, plugins#3108)
+test("matches an older tool result Hermes took the image out of, and no other change", () => {
+  const removed = "[screenshot removed to save context]"
+  const flat = "[screenshot removed] Image attached natively for the main model (87.4 KB). Answer using built-in vision."
+  const chat = (content, more = {}) => [user("Look"), assistant([call("a")]), user([{ ...result("a"), content, ...more }]), assistant("A login form"), user("And now?")]
+  const before = chat([text("Question: what is on the page?"), image("AAAA")])
+  assert.equal(matchesHistory(before, chat([text("Question: what is on the page?"), text(removed)])), true)
+  assert.equal(matchesHistory(before, chat([text("Another question"), text(removed)])), false)
+  for (const content of [flat, [text(flat)], `[screenshot removed] ${removed}`, `[screenshot removed] ${"\u5b57".repeat(200)}`]) assert.equal(matchesHistory(before, chat(content)), true, JSON.stringify(content).slice(0, 80))
+  assert.equal(matchesHistory(before, chat(flat + "x".repeat(200))), false, "longer than Hermes writes")
+  assert.equal(matchesHistory(before, chat([text(flat), text("more")])), false, "a text beside it")
+  assert.equal(matchesHistory(before, chat(flat, { is_error: true })), false, "a call that failed")
+  assert.equal(matchesHistory(chat("ok"), chat(flat)), false, "a result that had no image")
+  assert.equal(matchesHistory([user([text("Look"), image("AAAA")])], [user(flat)]), false, "a user's message")
+  const later = chat(flat)
+  assert.equal(matchesHistory(before, [...later.slice(0, 3), assistant("A settings page"), later[4]]), false, "a changed answer")
+})
+
 test("diagnoses every incomplete tool round and detects provider changes", () => {
   const problem = (calls, results) => replayHistoryProblem({ messages: [user("run"), assistant(calls), user(results)] }, results)
   assert.equal(problem([], [result("a")]), "no_tool_use")

@@ -36,15 +36,23 @@ on the request's answer). A clean usage read takes the mark off.
   - The other models speak chat completions.
 - **Go** has no Provider API access. Its key is only accepted where the CLI
   asks, `POST /v1/generate`, in the CLI's own format (command-code
-  1.96.1 and its headers). The plugin's `fetch` handles this:
+  1.100.3 and its headers). The plugin's `fetch` handles this:
   - It turns OpenCode's chat completion into that format.
+  - The working directory and the git repository it names are the agent's,
+    as magpie tells them, and the system is the one it runs on: a request
+    from another computer is always told its own folder and system.
   - It turns the line-by-line reply back into a chat completion, streamed
     or not.
   - Failures keep their statuses: a model the plan lacks is a 403, running
     out of credits is a 402, and a usage-window limit is a 429.
   - A reply that stops before its finish line is a 502, unless it was
     streamed and had already said something. Then it ends cut short, with
-    a note saying so, and `[DONE]` (#91).
+    a note saying so, and `[DONE]` (#91). An agent that doesn't speak Chat
+    Completions itself (Claude Code, Codex) gets an error there and asks
+    again, since 0.1.39 (#2685), with a magpie that names the API the
+    agent speaks (`x-magpie-caller-api`). One that stops after a whole
+    tool call ends as `tool_calls` for every agent, which runs the call
+    and goes on.
 
 Claude Code's billing line (`x-anthropic-billing-header: …`), which opens
 its system prompt and whose `cch` and turn fields change every turn, is
@@ -193,7 +201,7 @@ adds it to every plan's list, marked `decides`, and sets `decide` on the
 provider. magpie then offers it as a routing group's classifier and at its
 `/v1/systemone` (as `commandcode-plan/typesafe/jev`), never to an agent to
 chat with. A question goes to `POST /provider/v1/systemone` as the CLI
-(1.96.1) sends it, with the CLI's headers, and Zero Data Retention when the
+(1.100.3) sends it, with the CLI's headers, and Zero Data Retention when the
 switch is on. Command Code decides which plans may use it; a refusal reaches
 magpie with its status, as a chat's does.
 

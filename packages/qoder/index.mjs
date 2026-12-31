@@ -1991,6 +1991,19 @@ const BUSY_WAIT = 30
 // model fails the same way, and magpie tells that one apart by its size
 // (tooLongUnsaid), at 502 as at 400.
 const UPSTREAM_FAILED = /\berror in upstream response\b/i
+// CONTEXT_LENGTH is a model's refusal of a request past its context
+// window, in the vendor's words: "This model's maximum context length is
+// 1048576 tokens. However, you requested 1050184 tokens (921784 in the
+// messages, 128400 in the completion). Please reduce the length of the
+// messages or completion." Qoder can send it behind "Error in upstream
+// response", which read as the vendor failing was a 502, and magpie asks a
+// 502 again: a manual /compact on qoder/dfmodel met 6 such 502s with the
+// same counts, and the compaction never finished (plugins#3034). The
+// request is too long on every account, so it is a 400 with the vendor's
+// counts kept, which the client can compact on. magpie's own guess at an
+// overflow that says nothing (tooLongUnsaid) reads Qoder's 400, not its
+// 502.
+const CONTEXT_LENGTH = /\bmaximum context length is \d[\d,]* tokens\b/i
 // ALLOWANCE_USED is Qoder saying, with a 401/403, that a plan's allowance
 // is used up, in words and with no code of its own. "Daily allowance
 // exhausted. Confirm to continue at 0.8 times the normal model price using
@@ -2096,6 +2109,9 @@ function failure(status, text) {
   // none, with the ceiling for ask to send again at (plugins#822)
   const range = MAX_TOKENS_RANGE.exec(msg)
   if (range) return { status: 400, message: `Qoder refused the request's max_tokens: ${msg}`, signIn: "", maxTokens: Number(range[2]) }
+  // a request past the model's context, said behind "Error in upstream
+  // response" or on its own: the request's 400, the vendor's counts kept
+  if (CONTEXT_LENGTH.test(msg)) return { status: 400, message: msg, signIn: "" }
   if (UPSTREAM_FAILED.test(msg)) return { status: 502, message: msg, signIn: "" }
   // a refused chat is the built-in's 401, which never marked the account
   // lapsed: only a refused refresh did (errorResponse says kept). Qoder's

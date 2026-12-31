@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.42
+
+- Go's requests (`/v1/generate`, System One and web search) say they come
+  from command-code 1.100.3, the CLI npm has now, instead of 1.96.1.
+  Command Code turned away CLIs older than 1.96.0 about a week after that
+  release (`403 upgrade_required`), and eleven versions have shipped since
+  1.96.1. The plain CLI's headers and request body are the same in 1.100.3,
+  so only the number moves.
+
+## 0.1.41
+
+- A Google model's tool schema whose parts name each other several times
+  over no longer fills the memory: three fields that each name the next part
+  are three of it, then nine, and 2 KB of schema came to gigabytes. What is
+  written out of a request's tools has a bound; past it a part goes as its
+  type alone. A schema of many loops is no longer read again for each of
+  them. Every other schema goes as before.
+
+## 0.1.38
+
+- Codex's compaction works on an open model again (DeepSeek and the
+  others): it sends the whole history and no tools, and Command Code
+  answered 400 `invalid_request_error`, param `input`, to the custom tool
+  calls in it (`exec`, `apply_patch`). In a request that offers no tool
+  they now go as function calls, the results with them. OpenAI's models
+  and every request with tools go as before. (#2959)
+
+## 0.1.37
+
+- A request from another computer, through a magpie here, is always told
+  its own folder and system: on Go's `/v1/generate`, `workingDir`,
+  `isGitRepo`, `environment` and `x-project-slug` hold what its agent says
+  of them. What it leaves out is `/` (`C:\` on Windows) for the folder, no
+  git repository, and the system the folder's path is of. A request from
+  this computer goes as before.
+
 ## 0.1.36
 
 - The monthly `Credits` window now passes `billing/subscriptions`'s

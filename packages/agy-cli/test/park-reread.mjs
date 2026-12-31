@@ -134,6 +134,41 @@ test("the earliest conversation is still resumable after parking 40 conversation
   })
 })
 
+test("AGY_BRIDGE_MAX_PARKED keeps the newest sessions in memory and on disk", async () => {
+  await withSharedState(async (start, entries) => {
+    const kit = await start({
+      env: { AGY_BRIDGE_MAX_PARKED: "2", AGY_BRIDGE_MAX_IDLE: "4" },
+      indexTransform: source => source + "\nexport { parked, parkedResults }\n",
+    })
+    const ids = []
+    for (const name of ["first", "second", "third"]) {
+      kit.clock.advance(1000)
+      await complete(kit, opening(name), "answered")
+      ids.push(entries().at(-1).sessionId)
+    }
+    assert.deepEqual(entries().map(e => e.sessionId), ids.slice(1))
+    assert.deepEqual(Array.from(kit.module.parked.values(), e => e.sessionId), ids.slice(1))
+    assert.deepEqual([...kit.module.parkedResults.keys()], ids.slice(1))
+  })
+})
+
+test("AGY_BRIDGE_MAX_PARKED can exceed 256 and falls back to 256 for invalid values", async () => {
+  await withSharedState(async (start, entries, file) => {
+    for (const value of [undefined, "", "0", "-1", "1.5", "invalid", "9007199254740992", " 257 "]) {
+      const kit = await start({ env: { AGY_BRIDGE_MAX_PARKED: value },
+        indexTransform: source => source + "\nexport { saveParked }\n" })
+      // Simulate records another host wrote after this one started.
+      const rows = Array.from({ length: 258 }, (_, i) => ({
+        key: String(i), sessionId: String(i), historyHash: "h", instructionsHash: "i", at: kit.clock.now() - i,
+      }))
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify({ version: 1, entries: rows }))
+      assert.equal(kit.module.saveParked(), true)
+      assert.deepEqual(entries(), rows.slice(0, value === " 257 " ? 257 : 256).reverse(), String(value))
+    }
+  })
+})
+
 test("matching a long live history does not serialize all its rows at once", async () => {
   // Count individual stringify results inside the bridge's isolated VM.
   const kit = await createBridgeKit({ indexTransform: source => source + `

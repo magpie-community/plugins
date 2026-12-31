@@ -101,6 +101,9 @@
     const tr = rowOf(e);
     if (!tr || !tr.id) return;
     if (e.target.closest("a, button, summary, details, input")) return;
+    // A picture opens large; a letter, or the rest of the row, still finds them
+    // in the bird (chen, B007).
+    if (e.target instanceof HTMLImageElement && e.target.classList.contains("cw-av")) { zoom(e.target, tr); return; }
     const sel = getSelection();
     if (sel && !sel.isCollapsed) return;
     if (onSelectRow) onSelectRow(tr.id);
@@ -229,6 +232,96 @@
     if (gh) return "https://avatars.githubusercontent.com/" + encodeURIComponent(gh) + "?s=64";
     if (xpic) return "https://pbs.twimg.com/profile_images/" + xpic.split("/").map(encodeURIComponent).join("/");
     return "";
+  }
+
+  // The same picture as its host's largest: GitHub keeps at most 460px, X
+  // 400px. Any other address is left as it is.
+  const largePic = (src) => src
+    .replace(/^(https:\/\/avatars\.githubusercontent\.com\/[^?#]+).*$/, "$1?s=460")
+    .replace(/^(https:\/\/pbs\.twimg\.com\/profile_images\/.+)_(?:mini|normal|bigger|x96|200x200)(\.\w+)?$/, "$1_400x400$2");
+
+  // Someone's picture, large, in the middle of the page. It grows out of the
+  // one clicked and goes back into it; the small one stands in until the large
+  // one has loaded, and stays when that never does. A click or Escape closes.
+  const EASE = "cubic-bezier(.23, 1, .32, 1)";
+  function zoom(img, tr) {
+    if (document.querySelector("dialog.cw-zoom")) return;
+    const id = tr.id;
+    const name = (tr.querySelector(".cw-who-name b") || tr).textContent.trim();
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const box = document.createElement("dialog");
+    box.className = "cw-zoom";
+    box.setAttribute("aria-label", name);
+    const ground = document.createElement("div");
+    ground.className = "cw-zoom-bg";
+    const pic = document.createElement("div");
+    pic.className = "cw-zoom-pic";
+    const add = (src, cls) => {
+      const i = document.createElement("img");
+      i.className = cls;
+      i.alt = cls === "sm" ? "" : name;
+      i.referrerPolicy = "no-referrer";
+      i.decoding = "async";
+      i.draggable = false;
+      i.src = src;
+      pic.append(i);
+      return i;
+    };
+    const small = add(img.currentSrc || img.src, "sm");
+    const url = largePic(img.src);
+    if (url !== img.src) {
+      const lg = add(url, "lg");
+      lg.onload = () => { lg.classList.add("on"); setTimeout(() => small.remove(), 220); };
+      lg.onerror = () => { lg.remove(); small.alt = name; };
+    } else small.alt = name;
+    box.append(ground, pic);
+    document.body.append(box);
+    box.showModal();
+
+    // the row can be taken down or drawn again under it, so the avatar is asked
+    // for each time; null when it isn't on screen
+    const home = () => {
+      const row = document.getElementById(id);
+      const av = row && row.querySelector("img.cw-av");
+      const r = av && av.getBoundingClientRect();
+      return r && r.width && r.bottom > 0 && r.top < innerHeight ? { av, r } : null;
+    };
+    const into = (r) => {
+      const w = pic.offsetWidth, x = r.left + r.width / 2 - innerWidth / 2, y = r.top + r.height / 2 - innerHeight / 2;
+      return { transform: `translate(${x}px, ${y}px) scale(${r.width / w})`, borderRadius: "50%" };
+    };
+    const FULL = { transform: "none", borderRadius: getComputedStyle(pic).borderRadius };
+    let hid = null;
+    const hide = (av) => { if (hid) hid.style.visibility = ""; hid = av; if (hid) hid.style.visibility = "hidden"; };
+    const from = home();
+    ground.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease" });
+    if (still || !from) pic.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease" });
+    else {
+      hide(from.av);
+      pic.animate([into(from.r), FULL], { duration: 260, easing: EASE });
+    }
+
+    let leaving = false;
+    const gone = () => { hide(null); box.remove(); };
+    const close = () => {
+      if (leaving) return;
+      leaving = true;
+      const c = getComputedStyle(pic), now = { transform: c.transform, borderRadius: c.borderRadius, opacity: c.opacity };
+      const shade = getComputedStyle(ground).opacity;
+      const to = still ? null : home();
+      hide(to && to.av);
+      const opt = { duration: 180, easing: EASE, fill: "forwards" };
+      for (const el of [pic, ground]) el.getAnimations().forEach((a) => a.cancel());
+      ground.animate([{ opacity: shade }, { opacity: 0 }], { duration: 160, easing: "ease", fill: "forwards" });
+      const last = pic.animate([now, to ? { ...into(to.r), opacity: 1 } : { ...now, opacity: 0 }], opt);
+      last.onfinish = () => box.close();
+    };
+    box.addEventListener("click", close);
+    box.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+    box.addEventListener("close", gone);
+    // its keys and its wheel are its own: neither the bird nor the page moves
+    box.addEventListener("keydown", (e) => e.stopPropagation());
+    box.addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
   }
 
   function markRelease(v, plugins) {

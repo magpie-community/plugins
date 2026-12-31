@@ -9128,6 +9128,8 @@ init_log();
 init_i18n();
 import { WebSocketServer, WebSocket } from "ws";
 import { randomBytes as randomBytes6 } from "node:crypto";
+var MAX_FRAME = 16 * 1024 * 1024;
+var MAX_BEFORE_HELLO = 64 * 1024;
 var Conn = class {
   id;
   ws;
@@ -9172,7 +9174,7 @@ var Conn = class {
 var Gateway = class {
   constructor(cfg2) {
     this.cfg = cfg2;
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
   }
   cfg;
   wss;
@@ -9200,17 +9202,34 @@ var Gateway = class {
       socket.destroy();
       return;
     }
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${this.cfg.port}`);
-    if (url.pathname !== "/ws") {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url ?? "/", `http://127.0.0.1:${this.cfg.port}`).pathname;
+    } catch {
+    }
+    if (pathname !== "/ws") {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
       return;
     }
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConn(ws));
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConn(ws, socket));
   }
-  onConn(ws) {
+  onConn(ws, socket) {
     const conn = new Conn(ws);
     this.conns.set(conn.id, conn);
+    let unknown = 0;
+    const count = (chunk) => {
+      if (conn.authed) {
+        socket.off("data", count);
+        return;
+      }
+      unknown += chunk.length;
+      if (unknown > MAX_BEFORE_HELLO) {
+        socket.off("data", count);
+        ws.terminate();
+      }
+    };
+    socket.on("data", count);
     const timer = setTimeout(() => {
       if (!conn.authed) ws.close(4401, "auth_timeout");
     }, 5e3);
@@ -9218,12 +9237,13 @@ var Gateway = class {
     ws.on("message", (data, isBinary) => {
       conn.lastMsg = Date.now();
       if (isBinary) {
-        this.onBinary(conn, data);
+        if (conn.authed) this.onBinary(conn, data);
         return;
       }
       let msg;
       try {
         msg = JSON.parse(String(data));
+        if (msg === null) throw new Error("null");
       } catch {
         conn.send({ t: "res", id: 0, ok: false, e: { code: "bad_json", message: "\u6D88\u606F\u4E0D\u662F\u5408\u6CD5 JSON" } });
         return;

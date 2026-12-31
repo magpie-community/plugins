@@ -1380,8 +1380,17 @@ const imagesSaid = (n, kept) =>
     : kept === 0
       ? `(this tool returned ${imagesWord(n)}, left out of this message, which says why)`
       : `(this tool returned ${imagesWord(n)}: ${kept} attached to this message, ${n - kept} left out of it, which says why)`
+// noLonger is what a dropped image leaves behind. It never asks for the tool
+// again: a model comparing two screenshots opened A, then B, was told to
+// open A again, then B again, 318 turns long (#3138). Opened in one step,
+// both go with one message and are sent together.
+const noLonger = (n) =>
+  `no longer attached: only the latest images are sent. What you wrote about ${n === 1 ? "it" : "them"} still holds; don't guess at what you didn't note. To compare images, open all of them in the same step`
 // imagesGone is what it says when its message's images aren't sent again.
-const imagesGone = (n) => `(this tool returned ${imagesWord(n)}, no longer attached; call the tool again to see ${n === 1 ? "it" : "them"})`
+const imagesGone = (n) => `(this tool returned ${imagesWord(n)}, ${noLonger(n)}.)`
+// imagesOmitted says it for images no result speaks for: the user's own, and
+// those OpenCode puts in the message after its tools' results (#3010).
+const imagesOmitted = (n) => `(${n === 1 ? "an image was" : `${n} images were`} here, ${noLonger(n)}.)`
 const sayImages = (r, said) => {
   const t = toolImages.get(r)
   if (t) r.content = [{ text: joinNonEmpty(t.text, said(t.images)) }]
@@ -1432,7 +1441,11 @@ function imageFormat(mediaType) {
 // addImage puts an Anthropic image block in images as Kiro takes it: the
 // bytes inline. One named only by a URL has no bytes to send and is left out.
 function addImage(images, p) {
-  if (p.source?.type === "base64" && p.source.data) images.push({ format: imageFormat(p.source.media_type), source: { bytes: p.source.data } })
+  if (p.source?.type === "base64" && p.source.data) {
+    const image = { format: imageFormat(p.source.media_type), source: { bytes: p.source.data } }
+    images.push(image)
+    return image
+  }
 }
 
 // ---- images over Kiro's size limit ---------------------------------------------------
@@ -1819,12 +1832,23 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     const u = user()
     u.images = []
     const results = []
+    const resultText = new Map()
+    // AI SDK clients (OpenCode) put a tool's image after its result, not in
+    // it: `tool_result`, "Attached media from tool result:", then an image.
+    // It belongs to that result, unless several came before it: then nothing
+    // says whose it is, and imagesOmitted speaks for it once it is dropped.
+    let attached = false
+    let attachedTo = null
     for (const p of parts) {
       if (p?.type === "text") {
         if (p.text) texts.push(p.text)
+        attached = p.text === "Attached media from tool result:"
       } else if (p?.type === "document") texts.push(documentText(p))
-      else if (p?.type === "image") addImage(u.images, p)
-      else if (p?.type === "tool_result") {
+      else if (p?.type === "image") {
+        const image = addImage(u.images, p)
+        if (image && attached && results.length === 1) (attachedTo ??= new Map()).set(results.at(-1), [...(attachedTo.get(results.at(-1)) ?? []), image])
+      } else if (p?.type === "tool_result") {
+        attached = false
         let out = textOf(p.content)
         if (out.length > RESULT_LIMIT) out = out.slice(0, RESULT_LIMIT) + "\n… (cut)"
         // a tool's images (a screenshot, Codex's view_image, Claude Code's
@@ -1834,9 +1858,17 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
         const images = u.images.slice(before)
         const text = images.length ? joinNonEmpty(out, imagesSaid(images.length, images.length)) : out || "(no output)"
         const result = { toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text }] }
+        resultText.set(result, out)
         if (images.length) toolImages.set(result, { text: out, images })
         results.push(result)
       }
+    }
+    for (const [r, images] of attachedTo ?? []) {
+      const t = toolImages.get(r)
+      const text = t?.text ?? resultText.get(r) ?? ""
+      const all = [...(t?.images ?? []), ...images]
+      toolImages.set(r, { text, images: all })
+      r.content = [{ text: joinNonEmpty(text, imagesSaid(all.length, all.length)) }]
     }
     u.content = texts.join("\n\n")
     if (results.length) u.userInputMessageContext = { toolResults: results }
@@ -1897,6 +1929,9 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     const u = e.userInputMessage
     if (!u || (i === latest && u.images.length)) return
     for (const r of u.userInputMessageContext?.toolResults ?? []) sayImages(r, (images) => imagesGone(images.length))
+    // a result says its own images are gone; the message says the rest are
+    const onResults = (u.userInputMessageContext?.toolResults ?? []).reduce((n, r) => n + (toolImages.get(r)?.images.length ?? 0), 0)
+    if (u.images.length > onResults) u.content = joinNonEmpty(u.content, imagesOmitted(u.images.length - onResults))
     delete u.images
   })
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
@@ -2780,7 +2815,8 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
           yield* think.end() // the text before a call is all said
           tool = m.toolUseId
           tools++
-          yield { kind: "toolStart", id: m.toolUseId, name: m.name ?? "" }
+          // a model names one " read" now and then: no agent's tool (plugins#3002)
+          yield { kind: "toolStart", id: m.toolUseId, name: m.name?.trim() || m.name || "" }
         }
         if (m.input !== undefined && m.input !== null) {
           if (typeof m.input === "string") {

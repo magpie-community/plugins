@@ -794,7 +794,9 @@ input, select {
 }
 
 .model-head {
-  padding: 6px 48px 0 62px;
+  /* the same above as below, so the labels sit in the middle of their band
+     and not on the line of the first model */
+  padding: 6px 48px 6px 62px;
   color: var(--magpie-faint);
   font-size: 10px;
   letter-spacing: .04em;

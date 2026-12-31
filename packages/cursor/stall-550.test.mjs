@@ -403,10 +403,10 @@ test("StepCalls: an exec that arrives after its update #3 removes it from comple
 // field 36) is 0 bytes and carries no call_id. A step may mix both kinds.
 const MCP_LIST = 44 // ToolCall.get_mcp_tools_tool_call
 const ufOf = (id, kind) => nativeFields(message(text(1, id), bin(2, toolCall(kind))))
-const mcpStateExec = (withId = false) => message(
-  ...(withId ? [uint(1, 0)] : []),
+const mcpStateExec = (withId = false, payload = Buffer.alloc(0)) => message(
+  ...(withId === true ? [uint(1, 0)] : typeof withId === "number" ? [uint(1, withId)] : []),
   bin(19, span),
-  bin(36, Buffer.alloc(0)),
+  bin(36, payload),
   uint(55, 0),
 )
 const searchQuery = (id, callId, term = "q") => bin(7, message(uint(1, id), bin(2, bin(1, message(text(1, term), text(2, callId))))))
@@ -587,7 +587,6 @@ test("stateless: 2026-11-18 trace resets after mixed get_mcp_tools pair instead 
   expect(events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
   expect(events.at(-1).stop).toBe("tool_calls")
 })
-
 // 2026-12-03T08-44-29-006Z-492497.json (cursor-grok-4.6-high):
 // step 1: 1× 44 without exec (count 1); steps 2 & 3: web_search (count 1 each);
 // step 4: 2× 44 where the un-exec'd 44 completes before the second 44's exec[36],
@@ -1581,4 +1580,109 @@ test("StepCalls: summary-chunk parsing rules, fallbacks, filtering, dedupe, and 
   expect(direct.hits).toEqual([
     { title: "Direct", url: "https://direct.example/a", cited_text: "line 1\n\n  line 2" },
   ])
+})
+test("StepCalls.mcpState keeps repeated mcp_state_exec_args (36) out of answered once ToolCall 44 is seen", () => {
+  const s = new StepCalls(nativeFields)
+  const first = mcpStateExec(false, text(1, "mcp__codex_app"))
+  const retry = mcpStateExec(1, message(text(1, "mcp__codex_app"), uint(2, 1)))
+
+  // Before any ToolCall 44 is announced, legacy captures without updates fall through
+  expect(s.mcpState(first)).toBe(false)
+
+  // Once ToolCall 44 is announced, empty and non-empty exec[36] frames match
+  s.update(2, ufOf("g1", MCP_LIST))
+  expect(s.mcpState(first)).toBe(true)
+  expect(s.mcpState(retry)).toBe(true)
+  expect(s.mcpState(mcpStateExec(true))).toBe(true)
+  // Non-36 execs and envelopes carrying MCP or request_context stay false
+  expect(s.mcpState(execMessage("c1"))).toBe(false)
+  expect(s.mcpState(message(bin(10, Buffer.alloc(0)), bin(36, Buffer.alloc(0))))).toBe(false)
+  expect(s.mcpState(message(bin(11, mcpArgs("c1")), bin(36, Buffer.alloc(0))))).toBe(false)
+  // Started-only ToolCall 44 (without partial) still completes once
+  expect(s.update(3, ufOf("g1", MCP_LIST))).toBe(true)
+  expect(s.completed).toBe(1)
+
+  // writing stays non-zero while a started ToolCall 44 awaits completed(3)
+  s.update(7, ufOf("g2", MCP_LIST))
+  s.update(2, ufOf("g2", MCP_LIST))
+  expect(s.writing).toBe(1)
+  expect(s.update(3, ufOf("g2", MCP_LIST))).toBe(true)
+  expect(s.writing).toBe(0)
+
+  // Kept across steps so a late or background exec[36] never counts in the next step
+  s.nextStep()
+  expect(s.mcpState(retry)).toBe(true)
+  expect(s.update(3, ufOf("g1", MCP_LIST))).toBe(false)
+})
+
+// 2026-12-30T09-19-11-379Z-cec4ca.json: one get_mcp_tools_tool_call (44) emits
+// two mcp_state_exec_args (36) queries (16 B server_identifiers, then 18 B
+// refresh retry) before tool_call_completed (3) and count 1.
+test("native and stateless: two exec[36] queries in one get_mcp_tools step do not exceed declared count 1", async () => {
+  const first36 = mcpStateExec(false, text(1, "mcp__codex_app"))
+  const second36 = mcpStateExec(1, message(text(1, "mcp__codex_app"), uint(2, 1)))
+  const raw = [
+    // step 1: one ToolCall 44 with two exec[36] queries and count 1
+    callUpdate(7, "g1", MCP_LIST),
+    callUpdate(2, "g1", MCP_LIST),
+    bin(2, first36),
+    bin(2, second36),
+    callUpdate(3, "g1", MCP_LIST),
+    bin(1, bin(27, uint(1, 1))),
+    bin(3, state(["g1"])),
+    iu(31, message(text(1, "mc1"), uint(2, 100), uint(3, 15))),
+    bin(3, state([])),
+    // step 2: caller MCP tool call with count 1
+    callUpdate(7, "c1", MCP),
+    callUpdate(2, "c1", MCP),
+    bin(2, execMessage("c1", 2)),
+    bin(1, bin(27, uint(1, 1))),
+  ]
+  const run = owner({ batchWait: 2000 })
+  run.pump(open(raw.map((b) => ({ data: envelope(b).subarray(5) }))))
+  await until(() => run.error || run.state === "awaiting-results")
+  expect(run.error).toBeUndefined()
+  expect(run.steps).toBe(2)
+  expect(run.segment.events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+  expect(run.segment.events.at(-1).stop).toBe("tool_calls")
+
+  const { how, events } = await stateless(raw)
+  expect(how).toBe("ended")
+  expect(events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+  expect(events.at(-1).stop).toBe("tool_calls")
+})
+// 2026-12-30T09-18-33-759Z-ee9fd9.json / 09-17-34-204Z-8b230a.json: count 1
+// arrives between the two exec[36] queries and before tool_call_completed (44).
+// Step 1 must wait for completed(44) instead of advancing early and leaking the
+// second exec[36] into step 2's batch count.
+test("native and stateless: count 1 between two exec[36] queries waits for completed(44) without leaking into step 2", async () => {
+  const first36 = mcpStateExec(false, text(1, "mcp__codex_app"))
+  const second36 = mcpStateExec(1, message(text(1, "mcp__codex_app"), uint(2, 1)))
+  const raw = [
+    callUpdate(7, "g1", MCP_LIST),
+    callUpdate(2, "g1", MCP_LIST),
+    bin(2, first36),
+    bin(1, bin(27, uint(1, 1))),
+    bin(2, second36),
+    callUpdate(3, "g1", MCP_LIST),
+    bin(3, state(["g1"])),
+    iu(31, message(text(1, "mc1"), uint(2, 100), uint(3, 15))),
+    bin(3, state([])),
+    callUpdate(7, "c1", MCP),
+    callUpdate(2, "c1", MCP),
+    bin(2, execMessage("c1", 2)),
+    bin(1, bin(27, uint(1, 1))),
+  ]
+  const run = owner({ batchWait: 2000 })
+  run.pump(open(raw.map((b) => ({ data: envelope(b).subarray(5) }))))
+  await until(() => run.error || run.state === "awaiting-results")
+  expect(run.error).toBeUndefined()
+  expect(run.steps).toBe(2)
+  expect(run.segment.events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+  expect(run.segment.events.at(-1).stop).toBe("tool_calls")
+
+  const { how, events } = await stateless(raw)
+  expect(how).toBe("ended")
+  expect(events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+  expect(events.at(-1).stop).toBe("tool_calls")
 })

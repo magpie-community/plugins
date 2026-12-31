@@ -31,6 +31,7 @@ afterEach(() => {
   _internal.renewed.clear()
   _internal.refusedRefresh.clear()
   _internal.aheadHeld.clear()
+  _internal.agedTurns.clear()
 })
 
 const CHAT = "https://copilot.tencent.com/v2/chat/completions"

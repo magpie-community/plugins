@@ -659,3 +659,15 @@ test("the service keeps the settings endpoint guarded", () => {
   assert.match(source, /url\.pathname === "\/api\/settings"/);
   assert.match(source, /json\(res, 200, displaySettings\(options\)\)/);
 });
+
+test("the model list's header sits in the middle of its band", () => {
+  const css = read(uiDir, "style.css");
+  const paddings = [...css.matchAll(/\.model-head \{([^}]*)\}/g)]
+    .map((rule) => rule[1].match(/(?:^|[\s;])padding: ([^;]+);/)?.[1])
+    .filter(Boolean);
+  assert.ok(paddings.length > 0);
+  for (const padding of paddings) {
+    const [top, right = top, bottom = top] = padding.split(/\s+/);
+    assert.equal(bottom, top, `.model-head padding: ${padding}`);
+  }
+});

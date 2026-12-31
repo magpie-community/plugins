@@ -1623,3 +1623,107 @@ test("rows under an account's edge are let go of as the ledger grows", async () 
     rmSync(root, { recursive: true, force: true })
   }
 }, 30_000)
+
+// WorkBuddy AI's second measured free window: kimi-k3.2-flash's. On
+// 2026-12-24 eleven Free-plan accounts were refused at 24,915,440 to
+// 25,622,150 tokens, counted the same way as deepseek's; every refusal
+// named a reset exactly 5h after the account's first request in the window.
+const kimiRow = (t, opts = {}) => row(t, { ...opts, model: "kimi-k3.2-flash" })
+
+test("kimi-k3.2-flash's window is 5 hours and counts in + cache_read + out", () => {
+  const rows = [
+    kimiRow("2026-12-24T11:30:58+08:00"),
+    kimiRow("2026-12-24T11:37:08+08:00", { in: 1_000_000, cache: 23_000_000, out: 100_000 }),
+  ]
+  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T14:00:00+08:00"), _internal.KIMI_WINDOW_AI)
+  expect(w.amount).toBe(24_100_000)
+  expect(w.used).toBeCloseTo(96.4, 6)
+  expect(w.span).toBe(18000)
+  expect(w.limit).toBe(25e6)
+  expect(w.name).toBe("kimi-k3.2-flash tokens (est.)")
+  expect(w.display).toBe("24.1M / ~25M")
+  expect(w.models).toEqual(["kimi-k3.2-flash"])
+  // the 11:30:58 probe opened the window: the reset is 5h from it
+  expect(w.resetsAt).toBe(iso("2026-12-24T16:30:58+08:00"))
+  // deepseek's window is not kimi's
+  expect(_internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T14:00:00+08:00"))).toBeNull()
+})
+
+test("a kimi window lapses 5h after its first request and the next opens at the next request", () => {
+  const rows = [
+    kimiRow("2026-12-24T11:30:58+08:00"),
+    kimiRow("2026-12-24T11:37:08+08:00", { in: 1_000_000, cache: 23_000_000 }),
+  ]
+  expect(_internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T16:29:59+08:00"), _internal.KIMI_WINDOW_AI)).not.toBeNull()
+  // at the reset the window is over; nothing is reported until a request opens the next
+  expect(_internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T16:31:00+08:00"), _internal.KIMI_WINDOW_AI)).toBeNull()
+  const next = [...rows, kimiRow("2026-12-24T16:47:23+08:00", { in: 3632, cache: 3072, out: 928 })]
+  const w = _internal.freeWindowOf(next, "me@example.com", at("2026-12-24T17:00:00+08:00"), _internal.KIMI_WINDOW_AI)
+  expect(w.amount).toBe(7632)
+  expect(w.resetsAt).toBe(iso("2026-12-24T21:47:23+08:00"))
+})
+
+test("a kimi refusal fills its window to the reset it names", () => {
+  const rows = [
+    kimiRow("2026-12-24T11:30:58+08:00"),
+    kimiRow("2026-12-24T11:37:08+08:00", { in: 1_000_000, cache: 23_000_000 }),
+    kimiRow("2026-12-24T14:03:33+08:00", {
+      status: 429,
+      err: `${TIMEOUT_BEFORE_RESET}2026-12-24 16:30:58 UTC+8, alternatively, you can switch to the other models to continue using it.`,
+    }),
+  ]
+  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T15:00:00+08:00"), _internal.KIMI_WINDOW_AI)
+  expect(w.refused).toBe(true)
+  expect(w.used).toBe(100)
+  expect(w.display).toBe("")
+  expect(w.resetsAt).toBe(iso("2026-12-24T16:30:58+08:00"))
+  expect(w.span).toBe(18000)
+})
+
+test("the shared ledger read keeps kimi-k3.2-flash rows for its window", async () => {
+  const now = at("2026-12-24T17:00:00+08:00")
+  const root = writeLedger([JSON.stringify(kimiRow("2026-12-24T16:47:23+08:00", { in: 3632, cache: 3072, out: 928 }))])
+  try {
+    const rows = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.KIMI_WINDOW_AI)
+    expect(rows.length).toBe(1)
+    expect(_internal.freeWindowOf(rows, "me@example.com", now, _internal.KIMI_WINDOW_AI).amount).toBe(7632)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// plugins#3096: the WorkBuddy AI switch AI_ESTIMATE. Off, the two free-model
+// windows are set aside (aside: true), shown only — the China build's
+// behaviour before #1806. On, each is routed on the same sum, so routing sees
+// the model's own window and when it resets.
+test("the WorkBuddy AI switch off leaves both windows set aside", () => {
+  expect(_internal.aiWindows(false)).toBe(_internal.AI_WINDOWS)
+  for (const w of _internal.AI_WINDOWS) {
+    expect(w.routed).toBeUndefined()
+    expect(w.name.endsWith("tokens (est.)")).toBe(true)
+  }
+})
+
+test("the WorkBuddy AI switch on routes both windows on the measured caps (plugins#3096)", () => {
+  const [deepseek, kimi] = _internal.aiWindows(true)
+  expect(deepseek).toMatchObject({ provider: "workbuddy-ai", model: "deepseek-v4.1-flash", cap: 5e7, routed: true })
+  expect(kimi).toMatchObject({ model: "kimi-k3.2-flash", cap: 25e6, routed: true, span: 5 * 3600 * 1000 })
+
+  const now = at("2026-11-02T12:00:00+08:00")
+  // one window opened at 09:00 with 12M of deepseek tokens, and a kimi row
+  // that is not this window's model
+  const rows = [
+    row("2026-11-02T09:00:00+08:00", { in: 2_000_000, cache: 9_000_000, out: 1_000_000 }),
+    row("2026-11-02T10:00:00+08:00", { in: 40_000_000, model: "kimi-k3.2-flash" }),
+  ]
+  const w = _internal.routedWindowOf(rows, "me@example.com", now, deepseek)
+  // routed: not set aside, so magpie counts it as the account's allowance
+  expect(w.aside).toBeUndefined()
+  expect(w.amount).toBe(12_000_000)
+  expect(w.display).toBe("12.0M / ~50M")
+  expect(w.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
+
+  // still off with the switch: the very rows give an aside card
+  const aside = _internal.freeWindowOf(rows, "me@example.com", now, _internal.aiWindows(false)[0])
+  expect(aside.aside).toBe(true)
+})

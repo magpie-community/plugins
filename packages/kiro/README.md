@@ -197,8 +197,10 @@ request:
     they are attached, where a result of images alone said `(no output)`
     and read as a failed call (0.1.52, #1976).
   - Only the latest images are sent. A result whose images are no longer
-    sent says so, and that the tool can be called again to see them; one
-    whose image was left out for its size says that.
+    sent says so, and so does a message whose own images aren't. It
+    doesn't ask for the tool again (a model comparing two images opened
+    them in turn without end, #3138): images opened in one step are sent
+    together. One whose image was left out for its size says that.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One

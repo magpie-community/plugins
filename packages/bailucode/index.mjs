@@ -1036,8 +1036,20 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       } catch (error) {
         return { outcome: "failed", message: error?.message || "读不到门户", until: midnight }
       }
-      const claims = Array.isArray(wallet?.claims) ? wallet.claims : []
-      if (!claims.length) return { outcome: "failed", message: "门户没有给出今日可领项", until: midnight }
+      // An empty claims list is the portal's answer, not a broken request:
+      // it says there is nothing to claim today (the promo is over, the
+      // account is not eligible, or it was already taken and dropped from
+      // the list). Reporting "failed" made a healthy account look broken
+      // and had the check-in tried again for nothing.
+      // A wallet whose claims is no list (missing, null) is a different case:
+      // the page changed shape, and that stays a failure to look into.
+      const listed = Array.isArray(wallet?.claims)
+      const claims = listed ? wallet.claims : []
+      if (!claims.length) {
+        return listed
+          ? { outcome: "done", message: "门户今天没有可领取的项目", until: midnight }
+          : { outcome: "failed", message: "门户没有给出今日可领项", until: midnight }
+      }
       const pending = claims.filter((c) => !c.claimed && CLAIMS[c.id])
       if (!pending.length) return { outcome: "done", message: "今天三项都已领取", until: midnight }
       const ticket = String(options.captchaTicket || process.env.BAILUCODE_CAPTCHA || "").trim()

@@ -65,7 +65,9 @@ button:disabled { opacity: .55; cursor: default; }
 .card-value { font-size: 22px; font-weight: 650; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
 .card-note { color: var(--muted); font-size: 11.5px; }
 
-.table-wrap { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+/* The numbers never wrap, so in a narrow window a table is wider than its
+   box: it scrolls sideways inside it, the rounded corners kept. */
+.table-wrap { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; overflow-y: hidden; }
 .grid { width: 100%; border-collapse: collapse; }
 .grid th {
   text-align: left; font-weight: 550; color: var(--muted); font-size: 12px;
