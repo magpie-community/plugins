@@ -381,22 +381,34 @@ function createPlugin({
     }
   }
 
-  // localProfileForKey reuses the profile StepCode already saved for this exact
-  // key, so a key pasted from the machine's own login is not guessed again.
-  function localProfileForKey(key) {
+  // resolveStepcodeDir 把登录时填写的目录展开成绝对路径；不填时仍读默认的
+  // ~/.stepcode，保持原有账号与本机登录流程不变。
+  function resolveStepcodeDir(value) {
+    const raw = typeof value === "string" ? value.trim() : ""
+    if (!raw) return join(homedir, ".stepcode")
+    if (raw === "~") return homedir
+    if (raw.startsWith("~/")) return join(homedir, raw.slice(2))
+    return raw
+  }
+
+  function readLocalAuth(dir) {
     let text
     try {
-      text = readFileImpl(join(homedir, ".stepcode", "auth.json"))
+      text = readFileImpl(join(dir, "auth.json"))
     } catch {
       return undefined
     }
-    let parsed
     try {
-      parsed = JSON.parse(text)
+      return JSON.parse(text)
     } catch {
       return undefined
     }
-    const step = parsed?.step
+  }
+
+  // localProfileForKey reuses the profile StepCode already saved for this exact
+  // key, so a key pasted from the machine's own login is not guessed again.
+  function localProfileForKey(key, dir = join(homedir, ".stepcode")) {
+    const step = readLocalAuth(dir)?.step
     if (!step || typeof step.access !== "string" || step.access.trim() !== key) return undefined
     return typeof step.profile === "string" && PROFILES[step.profile] ? step.profile : undefined
   }
@@ -473,41 +485,37 @@ function createPlugin({
     }
   }
 
-  // readLocalCredential 读本机 StepCode 的登录；没有这个档案、文件读不出或登录
-  // 已失效时返回 undefined，让调用方改走浏览器登录。
-  async function readLocalCredential(profileId) {
-    let text
-    try {
-      text = readFileImpl(join(homedir, ".stepcode", "auth.json"))
-    } catch {
-      return undefined
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      return undefined
-    }
-    const step = parsed?.step
+  // readLocalCredential 读指定 StepCode 目录的登录；没有这个档案、文件读不出
+  // 或登录已失效时返回 undefined。省略 profileId 时从档案里推断，供多账号目录
+  // 登录方式使用。
+  async function readLocalCredential(profileId, dir = join(homedir, ".stepcode")) {
+    const step = readLocalAuth(dir)?.step
     if (!step || typeof step.access !== "string" || !step.access.trim()) return undefined
-    if (step.profile !== profileId) return undefined
+    const savedProfile = typeof step.profile === "string" && PROFILES[step.profile] ? step.profile : undefined
+    if (!savedProfile || (profileId && step.profile !== profileId)) return undefined
+    const resolvedProfile = profileId ?? savedProfile
     const key = step.access.trim()
     let valid
     try {
-      valid = await verifyKey(key, PROFILES[profileId])
+      valid = await verifyKey(key, PROFILES[resolvedProfile])
     } catch {
       return undefined
     }
     if (!valid) return undefined
-    return { key, uid: typeof step.uid === "string" ? step.uid : undefined, login: readLocalLoginState() }
+    return {
+      key,
+      profile: resolvedProfile,
+      uid: typeof step.uid === "string" ? step.uid : undefined,
+      login: readLocalLoginState(dir),
+    }
   }
 
   // readLocalLoginState 读 StepCode 写下的 Oasis 会话（step-login.json），活动额度
   // 只认这个会话。文件缺失或读不出时返回 undefined，只影响活动额度卡片。
-  function readLocalLoginState() {
+  function readLocalLoginState(dir = join(homedir, ".stepcode")) {
     let text
     try {
-      text = readFileImpl(join(homedir, ".stepcode", "step-login.json"))
+      text = readFileImpl(join(dir, "step-login.json"))
     } catch {
       return undefined
     }
@@ -637,6 +645,7 @@ function createPlugin({
         profile: profileId,
         method,
         ...(credential.uid ? { uid: credential.uid } : {}),
+        ...(credential.dir ? { dir: credential.dir } : {}),
         ...(credential.login && method !== "local" ? { login: credential.login } : {}),
       },
     }
@@ -724,6 +733,40 @@ function createPlugin({
         const profileId = chosen ?? found.profileId
         keyProfiles.delete(key)
         return success({ key }, profileId, "paste")
+      },
+    }
+  }
+
+  // directoryMethod 让 magpie 从另一份 StepCode 登录目录添加账号：该目录可以
+  // 来自另一台 Windows，只要含 auth.json（step-login.json 可选）。会话在登录时
+  // 存入账号自己的 metadata.login，后续由插件按浏览器登录同样的规则续期，
+  // 不再和默认 ~/.stepcode 的「本机登录」账号共用 step-login.json。
+  function directoryMethod() {
+    const dirPrompt = {
+      type: "text",
+      key: "dir",
+      message: "StepCode 目录（含 auth.json 与 step-login.json）",
+      placeholder: "~/.stepcode-b",
+      validate: (value) => (typeof value === "string" && value.trim() ? undefined : "必填"),
+    }
+    return {
+      type: "oauth",
+      label: "从指定 StepCode 目录登录（多账号）",
+      prompts: [dirPrompt],
+      async authorize(inputs = {}) {
+        const dir = resolveStepcodeDir(inputs.dir)
+        return {
+          url: "",
+          instructions: "正在读取指定目录中的 StepCode 登录…",
+          method: "auto",
+          callback: async () => {
+            const credential = await readLocalCredential(undefined, dir)
+            if (!credential) {
+              return { type: "failed", error: "这个目录里没有可用的 StepCode 登录（需要 auth.json，且 key 能通过校验）" }
+            }
+            return success({ ...credential, dir }, credential.profile, "dir")
+          },
+        }
       },
     }
   }
@@ -859,7 +902,7 @@ function createPlugin({
 
     auth: {
       provider: ID,
-      methods: [oauthMethod("step_plan"), oauthMethod("step_plan_oversea"), apiKeyMethod()],
+      methods: [oauthMethod("step_plan"), oauthMethod("step_plan_oversea"), apiKeyMethod(), directoryMethod()],
       async loader(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
