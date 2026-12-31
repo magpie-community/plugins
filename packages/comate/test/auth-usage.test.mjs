@@ -242,6 +242,7 @@ test("formatUsageData routes on the combined points and keeps the pools aside", 
   assert.deepEqual(routed[0], {
     name: "总积分",
     balance: 23800,
+    balanceText: "23800.00 积分可用",
     unit: "points",
     display: "23800.00 积分可用",
   })

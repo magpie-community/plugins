@@ -107,6 +107,7 @@ export function formatUsageData(bal, userLabel, details = {}) {
             {
               name: "总积分",
               balance: availableAll,
+              balanceText: `${availableAll.toFixed(2)} 积分可用`,
               unit: "points",
               display: `${availableAll.toFixed(2)} 积分可用`,
               ...(routedLapsing ? { runsOutAt: routedLapsing.runsOutAt, runsOut: routedLapsing.runsOut } : {}),
