@@ -183,3 +183,24 @@ for (const [spelling, args] of [["names", { names: ["get_time"] }], ["tool_name"
     expect(got.asks).toHaveLength(2)
   })
 }
+
+test("a text-written ToolSearch asking by tool_names stays Trae's when the client declares its own (#3198)", async () => {
+  const own = tool("ToolSearch", { type: "object", properties: { query: { type: "string" } } })
+  const got = await turn([
+    [says(`ToolSearch(${SEARCH})`), "stop"],
+    [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"],
+  ], { tools: [TIME, own] })
+  expect(got.calls).toEqual(["get_time"])
+  expect(got.text).toBe("")
+  expect(got.asks).toHaveLength(2)
+})
+
+test("a text-written ToolSearch with client-owned query args stays text when the client declares its own (#3198)", async () => {
+  const own = tool("ToolSearch", { type: "object", properties: { query: { type: "string" } } })
+  const text = 'ToolSearch({"query":"calendar"})'
+  const got = await turn([[says(text), "stop"]], { tools: [TIME, own] })
+  expect(got.calls).toEqual([])
+  expect(got.text).toBe(text)
+  expect(got.asks).toHaveLength(1)
+})
+

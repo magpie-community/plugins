@@ -745,12 +745,12 @@ export class V5Text {
       }
       const eol = this.buf.indexOf("\n") + 1
       const m = this.line || this.fenced ? null : PROMPTED.exec(this.buf)
-      if (m && this.ours(m[1], {})) {
+      if (m) {
         const close = objectEnds(this.buf, m[0].length)
         if (close < 0 && !end) break
         let args = null
         if (close > 0) { try { args = JSON.parse(this.buf.slice(m[0].length, close)) } catch {} }
-        if (args) {
+        if (args && this.ours(m[1], args)) {
           calls.push({ name: m[1], arguments: JSON.stringify(args) })
           this.buf = this.buf.slice(close)
           this.past = true
