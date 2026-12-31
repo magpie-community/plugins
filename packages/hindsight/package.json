@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/gateway-hindsight",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Magpie gateway plugin for Hindsight long-term memory — automatic pre-turn recall, opt-in turn capture, and a visual workbench.",
   "type": "module",
   "license": "Apache-2.0",
