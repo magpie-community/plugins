@@ -188,7 +188,7 @@ export const messages: Record<LocaleId, MessageTree> = {
       },
       autoApproved: { count: "已自动同意 {n} 项", title: "全部自动同意替你同意了这些请求（点开查看）", answer: "{opt} · 全部自动同意", pending: "正在自动同意…" },
       submitted: "已提交：{ans}", turnError: "出错：{err}", unknownError: "未知错误",
-      interrupted: "已打断", filesChanged: "改动 {n} 个文件 ›", editMsg: "编辑（填回输入框，不会马上发送）", sendFailed: "发送失败", sendRetry: "重新发送", sendDismiss: "移除这条没发出的消息", resend: "重新发送这条消息", retryHint: "重试：重新发送上一条消息", msgActions: "消息操作", editBusy: "输入框里还有没发送的内容：先发送或清空，再点编辑",
+      interrupted: "已打断", filesChanged: "改动 {n} 个文件 ›", editMsg: "编辑（填回输入框，不会马上发送）", sendFailed: "发送失败", sendRetry: "重新发送", sendDismiss: "移除这条没发出的消息", resend: "重新发送这条消息", retryHint: "重试：重新发送上一条消息", msgActions: "消息操作", openImage: "查看大图：{name}", imagePreview: "图片预览", editBusy: "输入框里还有没发送的内容：先发送或清空，再点编辑",
       tool: {
         read: "读取", edit: "修改", write: "写入", bash: "运行", search: "搜索", glob: "搜索",
         web: "联网", task: "子任务", mcp: "工具", todo: "待办", other: "工具", processing: "处理",
@@ -408,7 +408,7 @@ export const messages: Record<LocaleId, MessageTree> = {
       },
       autoApproved: { count: "Auto-approved {n}", title: "Requests Auto-approve all approved for you (click to see them)", answer: "{opt} · Auto-approve all", pending: "Auto-approving…" },
       submitted: "Submitted: {ans}", turnError: "Error: {err}", unknownError: "Unknown error",
-      interrupted: "Interrupted", filesChanged: "{n} file(s) changed ›", editMsg: "Edit (puts it back in the input; nothing is sent yet)", sendFailed: "Not sent", sendRetry: "Send again", sendDismiss: "Remove this unsent message", resend: "Send this message again", retryHint: "Retry: send the last message again", msgActions: "Message actions", editBusy: "The input still has unsent text: send or clear it first, then click Edit",
+      interrupted: "Interrupted", filesChanged: "{n} file(s) changed ›", editMsg: "Edit (puts it back in the input; nothing is sent yet)", sendFailed: "Not sent", sendRetry: "Send again", sendDismiss: "Remove this unsent message", resend: "Send this message again", retryHint: "Retry: send the last message again", msgActions: "Message actions", openImage: "View image: {name}", imagePreview: "Image preview", editBusy: "The input still has unsent text: send or clear it first, then click Edit",
       tool: {
         read: "Read", edit: "Edit", write: "Write", bash: "Run", search: "Search", glob: "Search",
         web: "Web", task: "Subtask", mcp: "Tool", todo: "Todo", other: "Tool", processing: "Working",
