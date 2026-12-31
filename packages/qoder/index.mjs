@@ -3738,6 +3738,14 @@ function when(v) {
   return new Date(Math.trunc(n < 1e12 ? n * 1000 : n)).toISOString()
 }
 
+// realExpiry is a time Qoder gives that is a real end: its free envelope
+// ends at 9999-12-31 to say "no end", which is no date to show, renew on
+// or lapse at; no plan reaches 2999.
+function realExpiry(v) {
+  const t = when(v)
+  return t && Date.parse(t) < Date.UTC(2999, 0, 1) ? t : undefined
+}
+
 // SPENT_IN_TURN are the pools Qoder spends one after another before an
 // account stops: the plan's credits, the account's own add-on credits and,
 // on a team, the organisation's shared add-on credits (docs.qoder.com/Credits
@@ -3791,10 +3799,7 @@ function parseUsage(env, enterpriseQuota) {
   else if (typeof plan === "string") {
     out.plan = plan === "personal_standard" ? "Free" : plan
   }
-  const expires = when(field("expiresAt", "expires_at"))
-  // Qoder's free envelope ends at 9999-12-31, which is no end: it is not
-  // the plan's until, nor the Credits window's reset
-  const until = expires && Date.parse(expires) < Date.UTC(2999, 0, 1) ? expires : undefined
+  const until = realExpiry(field("expiresAt", "expires_at"))
   if (until) out.until = until
   const num = (v) => v === undefined || v === null || typeof v === "number"
   const str = (v) => v === undefined || v === null || typeof v === "string"
@@ -3871,7 +3876,7 @@ function parseUsage(env, enterpriseQuota) {
     while (out.windows.some((o, i) => i !== n && o.name === (k === 1 ? name : `${name} ${k}`))) k++
     w.name = k === 1 ? name : `${name} ${k}`
     w.aside = true
-    const lapses = when(b.expiresAt ?? b.expires_at)
+    const lapses = realExpiry(b.expiresAt ?? b.expires_at)
     const left = w.limit - Math.min(w.amount, w.limit)
     if (lapses && left > 0) {
       w.runsOutAt = lapses
