@@ -2,14 +2,18 @@
 
 [简体中文](README.zh-CN.md) · [Get a Novita API key](https://novita.ai/settings/key-management) · [Magpie plugins](https://usemagpie.ai/docs/plugins)
 
-Use Novita models in Claude Code, Codex and other agents through Magpie. Sign in with one API key. The plugin sets the API base to `https://api.novita.ai/openai/v1` and discovers models and prices from Novita. No build or runtime dependencies are required beyond the plugin host.
+**One API key. Frontier open models across Claude Code, Codex, OpenCode, and more.**
+
+[Novita AI](https://novita.ai/) is the AI-native cloud for builders and agents. Connect Magpie to Novita AI to switch between DeepSeek, Kimi, GLM, Qwen, and other models, compare token prices, and check your balance.
+
+The plugin sets the API base to `https://api.novita.ai/openai/v1` and discovers models and prices from Novita. No build or runtime dependencies are required beyond the plugin host.
 
 ## Install and sign in
 
-Search for **Novita AI** in Magpie under **Plugins → Discover → Unofficial plugins · GitHub**. Check that the publisher is **alexyang-novita** and click Install. You can also [open the plugin in Magpie](https://usemagpie.ai/p/github/alexyang-novita/magpie-novita) or install it from the terminal.
+Search for **Novita AI** in Magpie under **Plugins → Discover → Unofficial plugins · GitHub**. Check that the publisher is **novitalabs** and click Install. You can also [open the plugin in Magpie](https://usemagpie.ai/p/github/novitalabs/magpie-novita) or install it from the terminal.
 
 ```sh
-magpie plugin add github:alexyang-novita/magpie-novita
+magpie plugin add github:novitalabs/magpie-novita
 magpie plugin login novita
 magpie sync
 ```

@@ -4,8 +4,7 @@
 
 **融入 Windows 11 任务栏与桌面的 [Magpie](https://usemagpie.ai) 实时额度监控插件**
 
-[![简体中文](https://img.shields.io/badge/语言-简体中文-16A34A?style=flat-square)](README.md)
-[![English](https://img.shields.io/badge/Language-English-374151?style=flat-square)](README.en.md)
+[![中文](https://img.shields.io/badge/语言-中文-brightgreen?style=flat-square)](README.md) [![English](https://img.shields.io/badge/Language-English-blue?style=flat-square)](README.en.md)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows11&logoColor=white)](#快速开始)
 [![License](https://img.shields.io/badge/License-MIT-6B7280?style=flat-square)](LICENSE)
 

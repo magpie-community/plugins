@@ -29,10 +29,11 @@ Magpie / OpenCode 供应商插件，将 [RouterPlus](https://app.routerplus.com)
 ## 支持模型、计价与用量
 
 - **置顶主模型**：`routerplus/deepseek/deepseek-v4.1-flash-1214`（标记 `Pass`，上下文 `1,040,000`，默认输出上限 `163,840`，流式总超时 `1,830s`）。
-- **动态模型发现**：并行拉取 `GET /v1/models` 与 `GET /api/models.json`（缓存 10 分钟），过滤 `rp-*` 别名及非对话模型，按协议自动分发至 `/v1/messages`（Anthropic）、`/v1/responses`（OpenAI Responses）和 `/v1/chat/completions`（DeepSeek 及其他对话模型）。
+- **动态模型发现与多协议透传**：并行拉取 `GET /v1/models` 与 `GET /api/models.json`（缓存 10 分钟），过滤 `rp-*` 别名及非对话模型，按模型原生 dialect 设主协议（`/v1/messages`、`/v1/responses`、`/v1/chat/completions`），并通过 Magpie `model.also` 声明其余可用协议，使 Alma / Codex / Claude Code / OpenCode 的请求按原协议直发 RouterPlus。
 - **可选开关**：
   - `pass_only`（默认 `false`）：仅暴露 `deepseek/deepseek-v4.1-flash-1214` 并在本地拦截发往其他模型的请求，避免误扣预付余额；同时将该模型静态计价切换为 **RouterPlus Pass 峰值牌价**（输入 `$0.30`、缓存读取 `$0.006`、输出 `$1.20` / 1M tokens），与控制台 Pass 扣减口径一致。
   - `disable_auto_cache`（默认 `false`）：发送 `x-tm-auto-cache: off`，关闭 Claude 路由上的自动提示词缓存。
+  - `passthrough_responses`（默认 `true`）：将非 OpenAI 模型（如 DeepSeek、Claude）的 `/v1/responses` 请求原样透传给 RouterPlus（Preview）；关闭后改由 Magpie 本地转译为 Chat/Messages（OpenAI 原生模型与 `tm/*` Optimize 端点不受影响）。
 - **精确 Pass 用量与限流**：公开网关 `GET /v1/usage` 仅返回预付余额与最近 20 条请求，不包含 Pass 累计消耗与套餐上限；`GET /v1/limits` 仅返回 Credit / Gateway 限流（未购预付余额时为 `20 RPM` 试用限流），与 Pass 独立限流不同。绑定控制台会话后，插件读取 `/api/me`、`/console/pass` 与 `/console/limits`，展示与控制台一致的 `$已用 / $总额`、百分比、续费日、首日 24h 解锁上限标记（`marker`）及 `Limits (Pass)`（如 `60 RPM · 6M TPM · 5x`）；`pass_only: true` 仅展示 `Limits (Pass)`，`pass_only: false` 同时展示 `Limits (Pass)` 与 `Limits (Credit)`。检测到当前密钥为 `Credit only` 时会切换为 `Limits (Credit)` 并提示风险；Pass 激活且使用可用密钥时，`$0` 预付余额窗口会被省略以保持卡片紧凑（顶层 `balance` 字段仍保留给 CLI / JSON，余额 `> $0`、Pass 未激活或 `Credit only` 时照常显示），且始终保持 `aside: true`，确保 `$0` 余额不会误判 Pass 账号耗尽。
 - **静默续期与降级**：`tm_s` Cookie（7 天有效期）会在临近过期时通过 `__Host-rp_clerk_client` 静默续期（使用 Magpie `auth.refresh` 与 `client.auth.lock`）。若会话失效且无法续期，自动降级至 `/v1/usage` 并返回 `signIn: "kept"`，绝不中断推理。
 - **RouterPlus Pass 注意事项**：使用 Pass 的 API key 不能开启 **Use credit only**，也不能绑定 routing policy；付费 server tools 与 batch 请求始终走预付余额（插件默认不附加 `x-tm-tools`）。

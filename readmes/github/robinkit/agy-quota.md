@@ -6,7 +6,7 @@
 
 ---
 
-## 核心特性（v0.7.1）
+## 核心特性（v0.7.2）
 
 - **轻量纯 Go 零 CGO 与多车队隔离**：服务端采用纯 Go + `modernc.org/sqlite` 编译为单文件二进制，零外部依赖、支持多车队完全隔离管理；内置动态生成的 `favicon.svg` / `favicon.ico` / `apple-touch-icon.png` 与无 CDN 内嵌 Web 静态资源。
 - **三端统一 3 参数接入、匿名同机去重与未登录副机隔离**：单仓库同时提供 **Go 单二进制**、**Orca 右侧栏插件** 与 **Magpie 页面插件**。三端共用 3 参数协议与匿名 `device_id`（不上传主机名或硬件明文），同一物理机混装多客户端自动合并为 1 台设备；同邮箱多台电脑自动归入同一成员卡片；仅同步配置但未登录 AGY 账号且无用量的副机不虚增设备数，也不污染主设备匹配状态。
@@ -144,6 +144,7 @@ magpie plugin add github:robinkit/agy-quota
     - 已用 `1% ~ 5%`：提供 `early` 早期估算参考，同时自动屏蔽个人配额告警以避免低样本误报；
     - 已用 `5% ~ 15%`：开始持久化本周期校准值，并与历史周期学习值按样本权重平滑融合（`blended`），若检测到套餐跨级跳变（`≥ 2.5×`）自动放弃陈旧历史值；
     - 已用 `≥ 15%`：完全采用本周期实时实测容量（`live`）。
+    - **抗污染与脏基线自愈护栏**：当周期被 `cycle_start_override` 截断起点时禁止用部分消耗反推池容；同时对 Gemini 与 Claude & GPT 双池施加对称合理下限护栏（`参考上限 × 25%`，`7d` 封顶 `$30`、`5h` 封顶 `$10`，兼容 Google AI Pro），防止因漏报或历史脏基线压崩 7d/30d 上限并自动丢弃陈旧异常校准值。
   - 同步展示 `cap_confidence`（`live` / `blended` / `early` / `historical` / `reference`）与 `unreported_gap_pct`（官方新增消耗占比与全车上报占比之差），辅助快速排查未接入或离线的成员设备。
   - 当车队 `plan_name` 留空且 Gemini 7d 实测有效容量稳定时，自动推算套餐名称：`≥ $250` 显示 `Google AI Ultra（推算）`，`≥ $40` 显示 `Google AI Pro（推算）`。
 - **官方重置自动探测、周期同步与手动维护**：
@@ -258,7 +259,7 @@ docker compose logs -f agy-quota
 
 ### 2. 老 SQLite 数据库平滑升级
 
-从 `v0.6.x` 及更早版本升级到 `v0.7.1` **无需手动执行任何 SQL 迁移脚本**：
+从 `v0.6.x` 及更早版本升级到 `v0.7.2` **无需手动执行任何 SQL 迁移脚本**：
 - 服务端启动时通过 `PRAGMA table_info` 幂等检查并自动补齐新增列（如 `carpools.plan_name/code_enc`、`members.note/tg_*/share_*_pct`、`pool_settings.cap_30d_usd/cap_*_calibrated/reset_30d_*`、`model_pricing.match_type/enabled`、`official_quota_snapshots.detected_reset_*` 等）；
 - 通过 `CREATE TABLE IF NOT EXISTS` 自动创建 6 张新表（`member_quota_overrides`、`limit_rules`、`usage_adjustments`、`telegram_configs`、`member_tg_bind_tokens`、`alert_events`）；
 - 全程**零破坏性迁移**，既有历史用量事件、成员凭据、自定义单价与官方配额快照完全保留（建议升级前常规备份 `./data/agy-quota.db`）。
@@ -341,7 +342,7 @@ orca plugin release-entry . --json
 
 ```powershell
 # Windows PowerShell
-.\scripts\build-release.ps1 -Version 0.7.1
+.\scripts\build-release.ps1 -Version 0.7.2
 ```
 
 ```bash

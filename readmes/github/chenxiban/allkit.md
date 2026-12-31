@@ -26,7 +26,7 @@ MiniMax Code 的访问令牌几小时一换、由刷新令牌自动续期，登�
 - **用量趋势**：近 30 天每日消耗折线（可切 7/30 天），按近 7 天日均算出「还能用几天」。缺数据的日期断开不补零——补出来的 0 会让折线骗人。
 - **批量操作**：全部签到、全部旅行、全部保活、Trae/Qoder 全部签到，一键提交；要连点两次确认。
 - **账号视图**：按余额 / 到期 / 名称排序，账号可置顶，零余额账号可隐藏。到期预警天数、排序、置顶、隐藏都是长期偏好，存在插件 options 里。
-- **provider tab**：顶部按 provider 切换（WorkBuddy / MiniMax Code / Trae CN / Qoder CN）。
+- **provider tab**：顶部按 provider 切换（WorkBuddy / MiniMax Code / Trae CN / Qoder CN / WPS 灵犀）。
 - **账号概览**：剩余/总额、已用进度、今日所得/消耗、账号可用数、最近到期；总量进度条可在「已用 / 剩余」间切换。
 - **登录态**：WorkBuddy / Trae / Qoder 显示令牌剩余天数；MiniMax Code 的访问令牌几小时一换、由刷新令牌自动续期，故显示「登录态：有效（自动续期）」，不报剩余天数。
 - **每日签到补位**：WorkBuddy、MiniMax Code、Trae CN 由 Magpie 原生签到；MiniMax、Trae CN、Qoder CN 都支持「立即签到」手动补签。Trae 走官方 `checkin_credits` status/claim 接口，Qoder 走每日 `campaigns` 领取；Qoder 缺设备身份或当前没有活动时会如实回显原因，不伪造成功。
@@ -35,7 +35,7 @@ MiniMax Code 的访问令牌几小时一换、由刷新令牌自动续期，登�
 
 ## 它不做什么
 
-- **不注册 provider、不接管登录**。账号的登录与令牌刷新由各 provider 的社区插件（`@magpie-community/opencode-workbuddy-auth`、`opencode-minimax-auth`、`opencode-trae-auth`、`opencode-qoder-auth`）负责，Allkit 只是后面补上的那一半。
+- **不注册 provider、不接管登录**。账号的登录与令牌刷新由各 provider 的社区插件（`@magpie-community/opencode-workbuddy-auth`、`opencode-minimax-auth`、`opencode-trae-auth`、`opencode-qoder-auth`、`@johorion/magpie-wps-lingxi`）负责，Allkit 只是后面补上的那一半。
 - **不替换 Magpie 原生签到**。WorkBuddy / MiniMax / Trae 的每日签到仍由 Magpie 原生执行；Allkit 只补手动签到入口和状态展示，手动签到前会先看原生记录，已签过就不重复请求。
 - **不把令牌带到页面**。页面在 Magpie 沙盒 iframe 里只读快照 `page/data.js`，不联网、不含任何令牌；账号与令牌只在插件进程里读写。
 
@@ -123,7 +123,7 @@ magpie plugin add .
 
 ```
 index.mjs          插件入口：工具 + 加载时刷新快照（含写盘节流，避免本地插件热重载死循环）
-lib/               账号池、签到、用量、MiniMax 与通用 provider 适配（minimax*.mjs / extra-providers.mjs / provider-checkin.mjs：Trae、Qoder 手动签到 / provider-keepalive.mjs：自动保活）、页面快照
+lib/               账号池、签到、用量、MiniMax 与通用 provider 适配（minimax*.mjs / extra-providers.mjs / provider-checkin.mjs：Trae、Qoder 手动签到 / provider-keepalive.mjs：自动保活，含 WPS 灵犀）、页面快照
 page/              index.html / app.js / providers.js（provider tab）/ style.css / mm.css / icon.svg
 tools/             命令行：导入、巡检、重生成快照
 ```

@@ -6,14 +6,14 @@ Install (authoritative spec):
 
 ```powershell
 magpie plugin rm github:nircikt/magpie-workbuddy#v0.1.14
-magpie plugin add github:nircikt/magpie-workbuddy#v0.1.15
+magpie plugin add github:nircikt/magpie-workbuddy#v0.1.16
 magpie provider on workbuddy
 magpie provider on workbuddy-ai
 ```
 
 Back up `plugin-auth.json`, `providers.json`, `plugins.json`, `limit-notices.json` before switching. Verify with `magpie plugin list`, `magpie providers`, `magpie provider test workbuddy`, `magpie provider test workbuddy-ai`, `magpie models`. Model counts are account/config dependent (CN typically 25, global 34).
 
-Development: `node scripts/check.mjs && node --test`. Release gate: `node scripts/verify-release.mjs . v0.1.15`.
+Development: `node scripts/check.mjs && node --test`. Release gate: `node scripts/verify-release.mjs . v0.1.16`.
 
 ## Rate limits and how 0.1.9 answers them
 

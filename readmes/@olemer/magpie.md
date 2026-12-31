@@ -1,6 +1,6 @@
 # Olem for Magpie
 
-Olem 帮助编程助手在本地检索代码、查找调用方、修改文件并运行相关测试。通过 Magpie 侧栏，你可以查看所有已知项目的节省量和运行状态，按项目筛选，或管理 Claude Code、Codex、Antigravity、DeepSeek Harness 和 Pi 的直连配置。模型请求仍按 Magpie 原有设置路由。
+Olem 帮助编程助手在本地检索代码、查找调用方、修改文件，并在隔离快照中运行测试或命令。通过 Magpie 侧栏，你可以查看所有已知项目的节省量和运行状态，按项目筛选，或管理 Claude Code、Codex、Antigravity、DeepSeek Harness 和 Pi 的直连配置。模型请求仍按 Magpie 原有设置路由。
 
 - [Olem 官网 · olemer.com](https://olemer.com/) 提供安装指南、工具演示和交互式 A/B 实测结果，可以按宿主与任务场景查看数据。
 - [GitHub 源码仓库 · SuperGness/olem](https://github.com/SuperGness/olem) 包含 Rust 引擎、Magpie 插件源码和测试。这里可以[查看版本更新](https://github.com/SuperGness/olem/releases)或[反馈问题](https://github.com/SuperGness/olem/issues)。
@@ -59,6 +59,8 @@ macOS 如果没有把 `magpie` 加入 PATH，可以使用应用内的命令。
 **项目范围** 包括 Olem 已登记的工作树和 Magpie 资源库中的项目，不扫描整个磁盘。旧版未登记的 Git 仓库可以通过筛选项目读取已有统计，或在新版中使用一次 Olem。重复目录和同一工作树的子目录会自动合并。无法访问的项目会单独提示。点击右上角刷新按钮可以重新统计。
 
 **净节省量** 对每个工作树取最近最多 50,000 条本地事件，扣除补读和日志变长带来的额外字节，结果可以为负。全局先汇总字节再估算 Token，因此可能与各项目分别取整后相加略有差异。统计库读取失败的项目不参与汇总。
+
+**工具使用情况** 全局概览和单个项目都按工具列出近 7 天的调用次数、宿主分布和本地事件的净节省量。MCP 的 `olem_exec` 和命令行的 `olem exec` 都计入命令执行。补读开销计入代码检索。横线表示缺少数据，0 表示统计结果为零。调用次数和净节省量的统计范围不同，不能直接相除来估算单次收益。
 
 **近 7 天直接调用占比** 按 Claude Code、Codex、Pi、Antigravity 和 DeepSeek Harness 的工具请求计算。每次请求只归属一个项目。缺少时间或工作目录的请求，以及可能由钩子改写的调用，单独列出，不计入占比。宿主报告的 Token 用量来自可读取的宿主日志，可能跨项目和时间段，在全局概览中单独展示。
 

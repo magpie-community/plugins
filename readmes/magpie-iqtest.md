@@ -106,6 +106,11 @@ magpie plugin add github:<owner>/magpie-IQTest
 - `statePath`：状态文件路径，默认保存在 Magpie 配置目录下（Windows 为 `%APPDATA%\magpie\magpie-iqtest-state.json`，其他系统为 `$XDG_CONFIG_HOME/magpie/magpie-iqtest-state.json` 或 `~/.config/magpie/magpie-iqtest-state.json`）。
 - `probeModel`：测试时使用的模型 ID（可自由填写，如 `"gpt-5.4"` 或 `"codex/gpt-5.3-codex"`）；留空则沿用当前请求的模型。
 - `targetKinds`：目标账号类型，默认为 `["codex"]`。
+- `syncAliases`：降智账号自动在 Magpie 账号列表加别名前缀（默认开启）。
+- `aliasPrefix`：别名前缀，默认 `"⚠降智 "`。
+- `magpieExe`：magpie CLI 路径（默认取 `MAGPIE_EXE` 或 `PATH` 中的 `magpie`）。
+- `accountRefKeyPath`：`account-ref.key` 路径覆盖；默认依次在 statePath 同目录、`$XDG_CONFIG_HOME/magpie`、`~/.config/magpie`（Windows 另加 `%APPDATA%/magpie`）查找。
+- `middlewareName`：中间件名覆盖；默认取插件包名 `magpie-iqtest`。以本地路径安装插件时，网关会以路径作为中间件名计算账号 ref，此时请手动填写。
 - `boardPort`：账号状态看板的本地监听端口（仅绑定 `127.0.0.1`），默认 `3527`。
 - `targetProviders` / `targetModels`：除了默认的 `codex` 订阅账号和 GPT 模型正则外，可按需追加自定义 provider ID 或模型别名/路由组名。
 - `onProbeError`：探针出错（超时/429/5xx 或未命中关键词）时对原本正常账号的处理策略，由用户选择：`"allow"`（放行并按间隔重试，初始值）、`"skip"`（拦截，临时跳过该账号并在 `retryAfterMinutes` 后重试）或 `"defer"`（拦截并延后到下一轮）。

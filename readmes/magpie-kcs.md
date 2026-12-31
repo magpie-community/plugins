@@ -12,9 +12,11 @@
 
 ## 安装
 
-在 Magpie 插件页添加 `npm:magpie-kcs`，或解压 GitHub Release 的 ZIP 后添加 `kcs` 文件夹。从侧栏打开 **KCS 设置**。本版在 Magpie 0.1.7975 和 Bun 1.4.2 上验证。页面服务仅监听 `127.0.0.1:43694`，可用插件选项 `controlPort` 调整。Magpie 滚动升级时，旧进程可能仍在处理请求。如果设置端口被占用，插件会在后台持续重试，待端口释放后自动连接。持续占用时先检查其他应用和旧插件是否也在使用这个端口。更改 `controlPort` 只影响设置服务。
+在 Magpie 插件页添加 `npm:magpie-kcs`，或解压 GitHub Release 的 ZIP 后添加 `kcs` 文件夹。从侧栏打开 **KCS 设置**。本版在 Magpie 0.1.8076 和 Bun 1.4.2 上验证。页面服务仅监听 `127.0.0.1:43694`，可用插件选项 `controlPort` 调整。Magpie 滚动升级时，旧进程可能仍在处理请求。如果设置端口被占用，插件会在后台持续重试，待端口释放后自动连接。持续占用时先检查其他应用和旧插件是否也在使用这个端口。更改 `controlPort` 只影响设置服务。
 
-在 0.3.1 中，设置页等待端口期间，已注册的请求 Hook 仍可记录本机可核对的回执。取得设置端口和配置目录独占权后才会迁移配置。实验网关单独启停，仅在已配置自动启动时尝试启动。它的端口被占用时，设置页和请求观察仍可使用。停用插件会取消等待。请保留安装目录下 page 子目录的写入权限，用于发布不含请求数据的本机启动状态。
+0.3.3 修复了「受限对话」折叠时问号和计数换行的问题。右侧显示接续记录数或「暂无记录」。展开后，可在「需原账号接续」旁查看说明。按 Esc 先关闭帮助，再按一次收起详情。
+
+设置页等待端口期间，已注册的请求 Hook 仍可记录本机可核对的回执。取得设置端口和配置目录独占权后才会迁移配置。实验网关单独启停，仅在已配置自动启动时尝试启动。它的端口被占用时，设置页和请求观察仍可使用。停用插件会取消等待。请保留安装目录下 page 子目录的写入权限，用于发布不含请求数据的本机启动状态。
 
 旧用户先停用 `magpie-superba`，保留原配置目录。首次启动 KCS 时一次性复制 `superba/threads.sqlite` 中的设置和兼容的已确认绑定到 `kcs/threads.sqlite`。不覆盖旧库。回退前先恢复 Codex 的 Magpie 主入口，停用 KCS 再启用旧包。新旧库独立，回退不会同步新改动。请勿同时运行两个包。
 
@@ -25,15 +27,31 @@
 - 使用本机 Magpie 命令写入并回读。页面与工具共用修订检查，配置已变化时请重新读取。部分命令失败会尝试回退已核实的字段。宿主不提供跨文件事务，中途退出或回退失败时请在 Magpie 复核。无法读取的有效默认值显示未知。单客户端隐藏、原生菜单顺序和原渠道新增可选速度档位未开放。速度诊断区分目录、默认速度、请求、发出和回报，不会主动发起推理。
 - 本地读取供应商、设置和 Codex 的模型目录。已启用 Vane 时按渠道 ID 读取同一配置目录的图标索引，核对本地图片摘要，不下载远程图片，不回写 Vane。可在 KCS 单独覆盖或恢复自动。模板版本、关联、顺序、图标及上次变更的撤销数据保存在 `kcs/models.sqlite`。停用后保留。
 
+### KCS 请求速度
+
+0.3.3 自带帮助和简体中文文案，支持单独安装。模板中的 Fast、Ultrafast 可用性声明仅作为模板意图保存。Magpie 0.1.8076 没有完整的目录写入接口，声明不会更改客户端菜单或自动加速。只需要请求加速时，直接选择 KCS 请求速度即可。
+
+默认关闭。保留现有 Magpie 入口，在「渠道模型」找到指定渠道的完整模型 ID，打开「默认速度」，从 KCS 分组选择 Fast 或 Ultrafast。选择「标准」可停止加速，「恢复继承」会重新使用模板。Magpie 已设置加速时，请先恢复标准。速度诊断会分别列出宿主目录、Magpie 默认速度和 KCS 请求速度。此功能不改变 Codex 的可选菜单或推理强度。
+
+在「模型模板」的通用配置或条件覆盖中勾选「KCS 请求速度」。例如在 GPT Astra 模板中限定目标渠道和版本 `6.3`，选择 `Ultrafast`，核对匹配范围后保存。单模型手动设置优先。模板可能匹配今后新增的模型。使用 Plugin Sync 时请两端同时升级到支持此字段的版本。接收端保留本机速度，导入模板的加速规则需在本机启用后保存，或手动套用。旧版可能无法导入带新字段的模板。
+
+规则只为本机 Codex 主入口、有会话标识、按明确地址配置的 Responses 直连模型补充缺省的 `service_tier`，Fast 对应 `priority`，Ultrafast 对应 `ultrafast`。HTTP 与 WebSocket 使用同一规则。客户端显式指定速度（含 `default`）、有备用路由、渠道地址变化、子任务、KCS 验证请求或压缩触发时跳过。规则按原始渠道 ID、完整模型 ID 和地址摘要保存在本机 `kcs/models.sqlite`。更换地址后请先关闭再重新选择。
+
+**加速可能额外计费。** 服务方可能拒绝、降档或不回报。Magpie 遇到字段拒绝时可能去掉该字段重试，影响同渠道的其他模型。速度诊断中「请求」含 KCS 补充的值，需同时核对「发出」和「回报」。成功响应不能证明加速或价格。
+
 ### 命令行
 
-通过 `magpie tools` 查看工具。查询与预览不写入。以下示例请替换渠道、模型和预览返回的修订值。每个 `--changes` 对应一个对象，字段设为 `null` 可清除手动覆盖。`--match` 重新匹配，`--ids` 调整 KCS 内顺序。命令执行时不再弹窗。
+先运行 `magpie tools` 查看已注册的命令。下列示例的安装目录为 `kcs`。若显示 `magpie-kcs_models_list`，将示例中的 `kcs_` 前缀替换成 `magpie-kcs_`。
+
+查询与预览不写入。以下示例请替换渠道、模型和预览返回的修订值。每个 `--changes` 对应一个对象，字段设为 `null` 可清除手动覆盖。`--match` 重新匹配，`--ids` 调整 KCS 内顺序。命令执行时不再弹窗。
 
 ```sh
 magpie tool kcs_models_list --vendor demo
 magpie tool kcs_templates_list
 magpie tool kcs_models_preview --changes '{"vendor":"demo","id":"suite/model","fields":{"context":524288}}'
 magpie tool kcs_models_apply --revision REV --changes '{"vendor":"demo","id":"suite/model","fields":{"context":524288}}'
+# 只预览请求速度。应用时将 models_preview 换成 models_apply，并传入这次预览的 --revision。
+magpie tool kcs_models_preview --changes '{"vendor":"demo","id":"suite/gpt-6.3-astra","fields":{"requestTier":"Ultrafast"}}'
 magpie tool kcs_models_undo --revision NEW_REV
 magpie tool kcs_speed_records --vendor demo --id suite/model
 ```
@@ -48,14 +66,14 @@ magpie tool kcs_speed_records --vendor demo --id suite/model
 
 ## 数据与实验网关
 
-服务端读取当前 Magpie 的 `providers.json`，将名称、线路主机、模型、认证类别及压缩设置等有限字段提供给页面。只读请求钩子在内存中提取会话、响应和压缩项的关联信息，查询本机 `/v1/magpie/usage/requests` 和 `/v1/magpie/route`。偏好、最近检测、最多 100 条事件和最近 30 天最多 1024 条匿名受限记录存放在本机 `kcs/observations.sqlite`。记录不保存对话标题、正文、原始压缩项或凭据。账号编号仅供本机对照。
+服务端读取当前 Magpie 的 `providers.json`，将名称、线路主机、模型、认证类别及压缩设置等有限字段提供给页面。请求钩子按下述本机规则补充速度字段，并在内存中提取会话、响应和压缩项的关联信息，查询本机 `/v1/magpie/usage/requests` 和 `/v1/magpie/route`。偏好、最近检测、最多 100 条事件和最近 30 天最多 1024 条匿名受限记录存放在本机 `kcs/observations.sqlite`。记录不保存对话标题、正文、原始压缩项或凭据。账号编号仅供本机对照。
 
 实验网关默认关闭，迁移时保留旧设置。手动启用后在本机监听默认 `43692`，提供 `/kcs/backend-api/codex`，兼容 `/superba/backend-api/codex` 和 `/backend-api/codex`，客户端只支持 HTTP。此功能需要客户端主动接入和原生上下文扩展。仅支持已配置的兼容供应商凭据。新绑定与原生请求要求客户端使用对应账号的凭据。旧绑定与当前账号不符时需新建对话。推理经本机 Magpie，原生历史及笔记工具使用已匹配的供应商凭据直达允许列表中的 HTTPS 后端。实验网关不会改写 Codex 地址。关闭或换端口前请先恢复主入口。**真实上游历史与笔记仍未通过读写验收**，受测线路返回 404。
 
-[源码及隔离测试](https://github.com/gzers/ezio-magpie-plugins/tree/kcs-v0.3.1/plugins/kcs) · [发行说明](https://github.com/gzers/ezio-magpie-plugins/releases/tag/kcs-v0.3.1)
+[源码及隔离测试](https://github.com/gzers/ezio-magpie-plugins/tree/kcs-v0.3.3/plugins/kcs) · [发行说明](https://github.com/gzers/ezio-magpie-plugins/releases/tag/kcs-v0.3.3)
 
 ## 本机复测
 
-在仓库根目录运行 `bun test plugins/kcs/tests` 和 `bun tools/build-plugin.mjs kcs --check`。在 macOS 设置 `KCS_BUN` 与 `PLAYWRIGHT_MODULE` 后，可执行 `python3 plugins/kcs/tests/hosted.py dist/kcs-0.3.1.zip chromium`。第二个参数可用 `webkit`，制品亦可传入 npm tarball。仅用于可信的本项目制品。测试使用独立 Magpie 配置、回环模拟供应商和空闲的 43694 端口，或通过 KCS_TEST_CONTROL 指定独立空闲端口。
+在仓库根目录运行 `bun test plugins/kcs/tests` 和 `bun tools/build-plugin.mjs kcs --check`。在 macOS 设置 `KCS_BUN` 与 `PLAYWRIGHT_MODULE` 后，可执行 `python3 plugins/kcs/tests/hosted.py dist/kcs-0.3.3.zip chromium`。第二个参数可用 `webkit`，制品亦可传入 npm tarball。仅用于可信的本项目制品。测试使用独立 Magpie 配置、回环模拟供应商和空闲的 43694 端口，或通过 KCS_TEST_CONTROL 指定独立空闲端口。
 
 设置 `KCS_DELAY_PORT=305` 可复测长时间占用。测试会在插件启动前占住设置端口，等到页面显示自动连接提示后再等待指定秒数释放，验证无需重载宿主即可恢复。

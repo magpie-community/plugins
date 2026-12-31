@@ -30,6 +30,7 @@
     <a href="#quick-start">Quick Start</a> ·
     <a href="#agent-skill--copy-to-agent">Agent Skill</a> ·
     <a href="#what-this-plugin-changes">What Changed</a> ·
+    <a href="#workbuddy-cn-limited-time-free-schedule--billing-aliases">Free Model Schedule</a> ·
     <a href="#faq">FAQ</a> ·
     <a href="SAFETY.md">Safety</a> ·
     <a href="SECURITY.md">Security</a> ·
@@ -82,7 +83,7 @@ The device-token hook also covers fresh OAuth sign-in and refresh at the domesti
 </table>
 
 > [!IMPORTANT]
-> Built on [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins) (MIT) with only 5 domestic header-injection call sites added in `index.mjs`. No Tencent `.node` / `.dll` binaries or account credentials are distributed here.
+> This fork (`0.2.92-turing.6`) builds on [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins) (MIT). The package ships source without Tencent binaries or account credentials.
 
 ## What This Plugin Changes
 
@@ -94,8 +95,23 @@ The device-token hook also covers fresh OAuth sign-in and refresh at the domesti
 | **Leaves `workbuddy-ai` untouched** | International `workbuddy-ai` and API-key sessions skip device-token logic completely; non-`domestic` SDK variants fail closed |
 | **4-minute in-memory cache** | Caches the token in memory for 4 minutes (5-minute hard cap, no persistent token files, single-flight deduplication, child-process timeout guard) |
 | **Synced with upstream `0.2.92`** | Includes bounded recursive `$ref` union folding (`foldRoom` / `folding` / `foldFields`) so deep `$defs` tool schemas finish in ~2 ms |
-| **Strict served-model guard** | Checks the upstream response `model` before relaying chunks; by default (`allow_free_alias` off), any `served != requested` mismatch cancels the stream and returns `503 model_swapped` (`X-Magpie-Sign-In: kept`) so Magpie fails over cleanly |
+| **Served-model guard** | Domestic `workbuddy` normalizes known billing IDs for DeepSeek V4.1 Flash, GLM-5.3 Flash and Hy4.1 Flash to the requested ID. Other mismatches return `503 model_swapped` before relay or abort an open stream. Set `allow_free_alias` to `false` to require exact IDs. |
 | **No binary redistribution** | Ships source only (CI blocks `.node` files). macOS, Windows and WSL2 use an installed SDK. Standalone Linux downloads and verifies the SDK locally |
+
+## WorkBuddy CN Limited-Time Free Schedule & Billing Aliases
+
+The table covers the New Year promotion announced on December 31, 2026. Rates and response IDs are from the domestic catalog and upstream chats sampled that day.
+
+| Model | Request ID (free / paid) | Catalog rate (free / paid) | Upstream `model` (free / paid) | Official CN free window | Default handling in `0.2.92-turing.6+` |
+| --- | --- | ---: | --- | --- | --- |
+| **DeepSeek-V4.1-Flash** | `deepseek-v4.1-flash` / `deepseek-v4.1-flash-paid` | 0 / 0.11 | `deepseek-v4.1-flash-free` / `deepseek-v4.1-flash` | **2026-12-31 to 2027-01-14** | Accepts either listed pair and restores the requested ID |
+| **GLM-5.3-Flash** | `glm-5.3-flash` / `glm-5.3-flash-paid` | 0 / 0.08 | `glm-5.3-flash-free` / `glm-5.3-flash` | **2026-12-31 to 2027-01-14** | Accepts either listed pair and restores the requested ID |
+| **Hy4.1-Flash** | `hy4.1-flash` / `hy4.1-flash-paid` | 0 / 0.03 | `hy4.1-flash-free` / `hy4.1-flash` | **2026-12-31 to 2027-01-31** | Accepts either listed pair and restores the requested ID |
+
+> [!IMPORTANT]
+> **Update the plugin when a promotion changes.** WorkBuddy CN may change response IDs when a promotion starts, rotates or ends. In this promotion, free requests returned `-free` and `-paid` requests returned the base ID. An unrecognized response ID at the start of a reply produces `503 model_swapped` to protect against silent model downgrades. WorkBuddy sign-in failures use codes such as `401` or `12153`. Update an existing release checkout with `git pull --ff-only && bash install.sh`. On Windows, pull first and run `install.ps1`. You can also use the bundled [Agent Skill](#agent-skill--copy-to-agent).
+
+Hy4.1 Flash was already on promotion at the start of this New Year snapshot. WorkBuddy controls eligibility, daily allowances and actual billing. [December 31 announcement coverage](https://www.ithome.com/1/050/193.htm), [Tencent Hy4.1 Flash launch notice](https://developer.cloud.tencent.com/article/2820650?policyId=1004).
 
 ## How It Works
 
@@ -215,6 +231,15 @@ The command keeps usage polls at least 30 minutes apart and enables domestic che
 - **Use one client per account.** Disable `@magpie-community/opencode-workbuddy-auth` and `magpie-workbuddy-plus` in Magpie. Sign out inside `WorkBuddy.app` for accounts you use in Magpie so the clients cannot spend the same single-use refresh token.
 - **macOS.** Setup copies the verified domestic SDK (about 2 MB) into the local shim directory. After sign-out, the app can stay closed. Removing it later leaves the shim usable.
 - **Long-running Linux pools.** Wine uses a virtualized fingerprint and can produce a roughly 1,070-character token. If an authorized Mac or Windows producer can keep tokens current, mount its native SDK output (often around 1,180 characters) read-only via `WORKBUDDY_DEVICE_TOKEN_FILE` to keep the producer environment stable across Linux restarts. Token lengths vary and do not predict acceptance.
+
+### Docker persistent deployment
+
+The Plugins UI in `ghcr.io/yetone/magpie` installs the JavaScript provider. Wine and the domestic SDK need separate setup. Dependencies installed in a running container's writable layer disappear when the container is recreated. A saved OAuth sign-in can still appear before chat is ready.
+
+- **Read-only token mount.** Have an authorized SDK producer keep the token file current. Mount its directory read-only under `/config/` so atomic file replacements are visible inside the container. Set `WORKBUDDY_DEVICE_TOKEN_FILE=/config/workbuddy-runtime/device-token` in the Magpie service environment. The official image runs as non-root UID `65532`, so keep every replacement file readable and its directories traversable by that user, for example with GID `65532`, file mode `0640` and directory mode `0750`.
+- **Derived Linux x86_64 image.** Bake in `wine64` and provision the shim with `WORKBUDDY_TURING_SHIM_DIR=/config/magpie-workbuddy-turing-shim`. A volume mounted on `/config` covers files baked into that path. Seed the shim into the mounted volume from the image or run setup against the volume during deployment.
+
+Run `npm run test:live` from the provider checkout inside the container with the service's environment and mounts before routing chat to it.
 
 ## FAQ
 

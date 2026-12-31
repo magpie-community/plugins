@@ -98,7 +98,7 @@ magpie plugin add magpie-advanced-provider
 
 `baseURL` 填数组、`key` 用账号池时，同一请求内自动轮换。
 
-供应商会自动记录 WebSocket、Responses 压缩触发器（`compaction_trigger`）和压缩端点（`/responses/compact`）的能力结果。明确不支持的能力在后续请求中直接跳过，标记在重启后保留。进入「供应商 → 基本 → 已探测能力」可逐条移除标记，下次请求重新探测。标记按供应商、地址和凭据隔离，原生压缩还按模型隔离；限流、鉴权失败和临时故障继续使用原有重试策略。
+WebSocket 和 Responses 原生压缩（`compaction_trigger`、`/responses/compact`）仅通过实际请求判断能力。遇到明确拒绝、WebSocket 新连接首事件前断开或原生压缩完成却缺少有效压缩内容时，记录“不支持”60 秒。期间 WebSocket 请求直接走 HTTP，原生压缩跳到下一种方式。标记按供应商、地址和凭据隔离，原生压缩还按模型隔离。可在「供应商 → 基本 → 暂不支持的能力」查看到期时间或提前移除。到期或移除后，下一次实际请求正常尝试。成功请求不写标记，刷新列表和标记到期均不发送探测请求。
 
 | 特性 | 行为 |
 | --- | --- |
@@ -130,6 +130,10 @@ magpie plugin add magpie-advanced-provider
 在「路由管理 → 对外声明」中配置公开 ID、名称与别名映射。详见[接管路由](docs/development.md#接管路由)。
 
 ### 💰 余额查询
+
+余额、上游模型列表和 Pi 公共目录按需查询，成功结果保存在本地 SQLite 中。重启后可直接读取。普通查询命中过期快照时先返回旧值，后台刷新成功后再替换。首次查询没有快照时等待上游响应。
+
+余额缓存默认 30 分钟（`balanceCacheMinutes`），模型列表和 Pi 目录默认 24 小时（`modelCacheHours`、`catalogCacheHours`）。连续失败从 1 分钟开始指数退避，最长 30 分钟。概览页可见时每 30 秒刷新余额，概览主动刷新和手动刷新都绕过缓存有效期与退避，等待本次查询结果。
 
 在 Magpie 侧栏按账号显示余额，签到预设与自定义脚本也可通过 `ctx.queryBalance()` 查询当前账号余额。
 

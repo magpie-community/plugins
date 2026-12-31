@@ -1,42 +1,61 @@
-# GPTFree 账号管理
+# GPTFree Account Manager
 
-面向 Magpie 的本地插件，用于整理 GPTFree 账号登记信息、分组和本机已有统计。它是一个**账号资料管理界面**，不会登录账号、发起模型请求或管理服务端账号状态。
+GPTFree Account Manager is a Magpie plugin for organizing account records and reviewing usage statistics on your computer. It keeps a separate, encrypted registry. **Changes to the registry never affect the source account pool or the accounts themselves.**
 
-## 安装与启动
+## Install in Magpie
 
-在 Magpie 的「插件 → 发现」中输入本仓库地址并安装：
+Open **Plugins > Discover** in Magpie, paste the repository URL below, and install the plugin:
 
 ```text
 https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool
 ```
 
-然后从 Magpie 打开「GPTFree 账号管理」。独立开发时需安装 Node.js 20 或更高版本：
+Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese.
+
+## Run locally
+
+With Node.js 20 or later installed, run this command from the repository root:
 
 ```text
 npm start
 ```
 
-在本机浏览器打开 `http://127.0.0.1:37991/ui`。可通过 `MAGPIE_GPTFREE_HOME` 修改数据目录，通过 `PORT` 修改独立启动时的监听端口。插件默认只监听本机回环地址。
+Open `http://127.0.0.1:37991/ui` in your browser. The server listens only on the loopback address. Set `PORT` before starting the standalone server to use a different port.
 
-## 管理功能
+## Manage account records
 
-- 手动逐行登记邮箱，或从本人有权管理的本机 GPTFree v1 账号池显式同步邮箱和分组。
-- 按邮箱、编号、标签和备注搜索；按分组、标签和健康状态筛选，并支持多种排序。
-- 编辑分组、标签和备注，批量暂停或恢复管理库中的记录；删除前要求先暂停并二次确认。
-- 在本机已有统计文件时展示额度、调用统计和健康分析；没有统计数据时不会主动向服务端查询。
-- 查看最近最多 200 条本地操作审计。审计记录只包含操作类别与数量，不保存邮箱、标签或备注。
+- **Add records.** Enter one email address per line or import addresses and groups from a local GPTFree v1 account pool you are authorized to manage.
+- **Find records.** Search by masked email address, account number, tag, or note. Filter by group, tag, or health status and sort by health score, image quota, or date.
+- **Organize records.** Edit tags and notes, move records between groups, or pause and resume them in bulk. To remove a record, pause it first and confirm removal.
+- **Review usage.** View image quotas, successful and failed calls, and health scores based on locally available statistics. These figures are not live checks of account availability.
+- **Review changes.** The local audit log retains up to 200 recent actions. It records the action type and number of affected records without storing email addresses, tags, or notes.
 
-账号池同步是显式只读操作：需要原有 `pool.enc.json` 和 `master.key`，仅读取并投影邮箱与分组，不修改来源文件。无法读取或解密时，现有登记不会被覆盖。
+The registry holds up to 1,000 records. You can enter up to 500 addresses at a time. Local sync runs only when you request it. It reads `pool.enc.json` with the matching `master.key` and imports only email addresses and group assignments for new records. It never writes to the source files. Both import methods check every address before saving. If any address is invalid, the entire batch is rejected.
 
-暂停、恢复、分组和删除只作用于本插件独立的管理库，不会变更源账号池，也不代表对应账号在任何服务上的真实可用状态。额度与调用统计来自本机已有数据；插件不会登录账号、刷新额度、发送模型请求、自动切换账号或绕过验证。
+The plugin does not sign in to accounts, refresh quotas remotely, send model requests, switch accounts automatically, or bypass verification.
 
-## 本地数据与安全
+## Local storage and security
 
-默认数据目录为用户主目录下的 `.magpie-gptfree`。独立登记的邮箱、标签、备注和分组保存在 `manager.enc.json`，由配套的 `manager.key` 使用 AES-256-GCM 加密。API 只返回遮罩后的邮箱。管理库与密钥必须一并备份；密钥丢失后无法解密管理库。
+By default, the plugin stores its data in `.magpie-gptfree` under your home directory. To change the location, set `MAGPIE_GPTFREE_HOME` before starting the plugin.
 
-操作审计文件 `account-audit.jsonl` 和只读的 `pool-stats.json` 不由管理库加密。请妥善限制本机目录权限，不要把账号凭据、密码、验证码或令牌写入备注、标签、仓库或公开备份。页面会话密钥只在服务内存中保存；本地 API 限制监听地址、请求来源和请求体大小。
+| File | Purpose |
+| --- | --- |
+| `manager.enc.json` | Email addresses, groups, tags, and notes encrypted with AES-256-GCM. |
+| `manager.key` | The local key required to decrypt the registry. |
+| `account-audit.jsonl` | A plaintext log of recent actions. |
+| `pool-stats.json` | Optional statistics that the plugin reads but does not modify or encrypt. |
 
-## 开发与验证
+**Back up both the registry and its matching key.** Without the key, you cannot recover the registry. Restrict access to the data directory and backups. Never put passwords, verification codes, or tokens in tags, notes, the repository, or public backups.
+
+The local API masks email addresses, checks request origins, and limits request body size. The server keeps page session keys in memory only.
+
+### If a file cannot be read
+
+- **Registry (8 MiB) or source pool (32 MiB):** Check the file size and matching key. If the registry cannot be read, the dashboard clears the previous list and disables edits until you refresh successfully. A failed sync leaves the registry unchanged.
+- **Statistics (8 MiB):** The dashboard still shows your records. If only some entries are invalid, it shows the remaining statistics. Repair the file and refresh to update the figures.
+- **Audit log (256 KiB):** If a save succeeds but logging fails, the dashboard warns you. Do not repeat the action. Check directory permissions and archive an oversized log before the next edit.
+
+## Development and verification
 
 ```text
 npm run check
@@ -45,8 +64,10 @@ npm run bench
 npm pack --dry-run
 ```
 
-`npm run bench` 使用临时合成账号数据，报告 100 和 1000 条数据的快照、API 读取及批量变更 p50/p95。相同主机对照测量显示，1000 条未变化数据的重复快照 p50 约从 7.231 ms 降至 0.018 ms（约 404 倍）；HTTP 读取约 3.5 倍。100 条热快照约 57 倍。该提升只适用于热缓存快照；冷启动和磁盘写入不保证提速，也不代表所有操作达到 100 倍。基准数值受硬件、运行时和 I/O 影响。
+`npm run bench` creates temporary datasets of 100 and 1,000 synthetic accounts. It reports median (p50) and 95th-percentile (p95) latency for snapshots, API reads, and bulk updates.
 
-## 许可
+In one same-machine comparison, median snapshot latency for 1,000 unchanged records fell from 7.231 ms to about 0.018 ms (roughly 404x faster). HTTP reads were about 3.5x faster at that size. With 100 records, cached snapshots were about 57x faster. These results depend on the hardware, runtime, and storage. They do not imply similar gains for cold starts or disk writes.
 
-本项目按 MIT License 发布，许可条款和版权声明见 [`LICENSE`](LICENSE)。
+## License
+
+GPTFree Account Manager is available under the [MIT License](LICENSE).

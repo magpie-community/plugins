@@ -32,13 +32,26 @@ magpie plugin add github:pette888/wechat-muse-deployment-guide
 
 | 你想怎么用 | 需要什么 | 电脑关机后 |
 |---|---|---|
-| 只在微信和 Muse 聊天 | 本人微信、可用的 ClawBot 和 Muse 账号、自己的 Linux 主机。已有收发配对可复用 | Linux 端持续在线时仍可收发 |
+| 只在微信和 Muse 聊天 | 本人微信、可用的 ClawBot 和 Muse 账号，以及一台 Linux 主机。已有收发配对可复用。[免费主机开通示例](#free-linux) | Linux 端持续在线时仍可收发 |
 | 从授权聊天中发现重要事项 | 除收发桥外，还需要 Windows 微信、Alpha 和喜鹊本机脱敏 | 本机分析暂停，恢复后按授权补查 |
 | 新装每 90 分钟补查、每晚 21 点汇总 | 让 Muse 的周期任务访问受限交换目录，并投递到本人收发旁聊 | 依赖本机数据的任务需要电脑在线 |
 
 程序可准备独立 Python、Alpha 安装包、SDK 依赖、蓝牙工具、Linux 收发桥、托盘和登录任务。选择自己的 Linux 主机后，程序使用 Windows OpenSSH 公钥登录。无需开放桥接服务端口。它不会替你购买服务器或创建账号。
 
 首次配对要用手机 Muse 确认设备、微信扫码。蓝牙驱动切换和恢复需本人核准。首次分析配对适配 Windows x64 和单个 `8087:0033` 蓝牙控制器。只需双向聊天时可[仅安装收发桥](AGENTS.md#start)。
+
+<a name="free-linux"></a>
+
+## 我用的免费 Linux 主机
+
+我的微信收发桥运行在 Altare 的 Ubuntu 24.04 沙盒里。第一个团队自带 [Always Free 免费额度](https://altare.gg/en/help/getting-started/free-package)，我没绑卡，也没付服务器费。已有可用的 Linux 主机可以直接复用。
+
+1. 在 [Altare 控制台](https://console.altare.gg/) 用邮箱注册，按提示完成验证。在账号设置的 `Connected accounts` 里[关联 Matador](https://altare.gg/en/help/getting-started/link-discord-account)，才能启动和管理应用。绑定后无法自行解绑，请先核对账号。
+2. 在团队设置的 `SSH keys` 里添加 [SSH 公钥](docs/manual.md#migrate)，私钥留在自己的电脑上。
+3. 在 `Apps` 里选 `New app`，再从 `Software` 进入 [Sandboxes](https://docs.altare.gg/sandboxes)。选择 Ubuntu 24.04、当前有空位的免费区域和密钥登录，在团队免费额度内分配资源并启动。
+4. 从沙盒概览页的 SSH 命令里找到用户名、主机名和端口。核对主机指纹后，在本机安装器里填写连接信息。
+
+我后来换机房用过 2 个 [bolts](https://docs.altare.gg/platform/bolts)，这种积分可以每天签到领取。首次开通无需购买积分。可用区域和额度以控制台为准，沙盒重启后记得[检查收发桥是否在运行](docs/manual.md#switch)。
 
 <a name="design"></a>
 

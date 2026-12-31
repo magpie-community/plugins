@@ -58,7 +58,7 @@ magpie provider on marvis
 > - `deepseek-v4-flash-official` 实际是 `deepseek-v4.1-flash-1214`
 > - `deepseek-v4.1-flash-official` 实际是 `deepseek-v4.1-flash-1017`
 >
-> 若用最新版插件时不可用，尝试在供应商设置里打开 **「始终注入官方 system」**（`official_system_always`）。
+> 若用最新版插件时不可用，默认会把 system 折成最前面一条 user 消息再发送（`system_to_user_always`，默认开）；仍被 403 拒绝时，再注入官方 system 模板重试一次。两种形态不会叠加：也可以手动打开 **「始终注入官方 system」**（`official_system_always`），打开后每个带 system 的请求都直接带官方模板（不再折 user），不等 403。
 
 ## 文生图
 

@@ -1,8 +1,8 @@
-# 鹈鹕测评 · Pelican Eval
+# 账号降级检测
 
-在 Magpie 里用鹈鹕绘图题或短句关键词测试轮测多个 ChatGPT 订阅账号。双队列展示正在测试和正常调度的账号，每张账号卡片集中显示最近成绩、历史趋势和复评入口。
+在 Magpie 里轮测多个 ChatGPT 订阅账号。可选音频与答题、Dubias 模型指纹、鹈鹕绘图耗时三种方式。账号卡片集中展示检测结果、历史趋势和复评入口。
 
-**Pelican Eval** is a Magpie page plugin for comparing ChatGPT subscriptions. Compare accounts with a timed drawing probe or a literal reply match. Account routing is optional and requires a local admin key.
+**Account Degradation Detection** is a Magpie plugin for audio and reasoning checks, offline Dubias fingerprinting, and timed drawing tests. Existing installation identifiers and data paths are preserved.
 
 | 浅色主题 | 深色主题 |
 | --- | --- |
@@ -17,15 +17,27 @@
 
 ## 选择测评方式
 
-在「设置 → 手动测试与评分」选择手动测评方式。在「周期测试」独立选择周期测评方式，然后保存。旧配置默认使用鹈鹕耗时测评。
+在「设置 → 手动测试与评分」选择手动测评方式。在「周期测试」独立选择周期测评方式，然后保存。默认使用鹈鹕耗时测评。
 
 | 测评方式 | 实际发给模型 | 合格条件 |
 | --- | --- | --- |
 | 鹈鹕耗时 | 鹈鹕骑自行车 SVG 绘图题 | 完成且净耗时在设置范围内 |
-| 叮咚鸡 | `叮咚鸡` | 可见回复包含 `大狗叫` |
-| Ciallo | `Ciallo` | 可见回复包含 `Ciallo～(∠・ω< )⌒★` |
+| 音频 + 答题 | 三位数字语音，听写通过后再发糖果题 | 同一账号、独立会话，两项均正确 |
+| Dubias 模型指纹 | 向同一账号发出 3 组独立数字采样请求 | 首选型号与目标相符，且库内概率达到 95% |
 
-短句题按原样匹配，区分大小写、标点和空格。命中评 60 分并判为合格，未命中评 0 分并标记降智。耗时和评分阈值不参与短句自动判定，之后仍可人工复评。失败、取消和限额不计分。冷却复测沿用产生当前评分的题目，限额复测沿用触发限额的题目。修改设置只影响新建任务。
+音频答题和指纹检测每轮各只产生一条结果。通过评 60 分，明确未通过评 0 分并按原设置处理降智、冷却和停调。耗时和评分阈值不参与这两种判定，之后仍可人工复评。请求中断、限流、样本无效或结论不确定不计分。冷却和限额复测继承原检测方式。检测使用所选模型和思考等级，每个子请求单独建立会话。
+
+**音频 + 答题**　参考 [vm2api 的联合检测](https://github.com/dofastted/vm2api/tree/d6952fce5d150333deb718f2fdd237af365e1064/crates/control-plane/vm2-monitors/src/openai_degraded)。插件用本地合成的普通话 WAV 听写 742，支持中英文数字和全角数字。听写通过后，要求模型基于可指定两种形状取数的糖果题给出最终答案 21。每轮最多 2 次请求。请选择支持音频的模型及支持 [Codex 音频转发](https://github.com/yetone/magpie/blob/c5d18c5fb4f808b0504abdbfb57c1d018c2d386d/internal/gateway/codex_audio.go) 的 Magpie。模型明确不支持，或听写失败且网关未声明音频能力时不计分。
+
+**Dubias 模型指纹**　每账号每轮采样 3 次，按账号数和每账号次数累乘。插件使用随包附带的 [89 型号参考库](vendor/NOTICE.md) 在服务器上计算首选型号和库内概率。概率达到 95% 且首选为其他型号时判未通过。置信度不足、目标型号未收录、样本重复或不完整时不计分。库内概率只能比较候选型号，不能证明上游真实身份。
+
+**长响应处理**　Dubias 和音频答题逐条读取流式事件，已处理的事件不会占用下一条的大小配额。只有完整的最终回答才用于判定。单条事件或非流式 JSON 响应最多 8 MiB，Dubias 的最终数字回答仍限制为 16,384 个字符。超过限制时提示具体原因，本轮不计分，不自动重发采样。
+
+**远程部署与鉴权**　浏览器访问部署的 Magpie Web。插件在服务器端向 `MAGPIE_ADDR` 所指的 Magpie 网关发送 `POST /v1/responses`，默认 `127.0.0.1:3425` 指插件所在容器或主机。模型请求由 Magpie 按配置转发，参考库和评分过程不访问外部指纹服务。遇到 HTTP 401 时，本轮在出错的采样处停止且不计分。可按时间和账号在 Magpie 请求记录中检查网关鉴权及上游登录状态。不要分享访问令牌或完整请求头。
+
+**从 v0.11.0 升级**　手动设置、周期计划、排队任务和自动复测沿用原配置，旧双指纹方式自动改为 Dubias，已完成的报告和评分保留。
+
+**从 v0.10.0 升级**　已停用的短句题仅保留历史。手动选择恢复默认鹈鹕，原本使用短句题的周期计划会暂停，目标名单保留，请重新选题并启用。旧短句排队任务和限额自动复测取消，旧短句冷却到期后需手动复测。原有鹈鹕计划继续执行。
 
 ## 页面断线时
 
@@ -53,7 +65,7 @@
 3. 测试完成、取消、超时、限额或失败时，先尝试恢复原上限，再按测试结果处理调度。原来继承供应商设置的账号恢复继承。发现上限已被其他操作改成不同值时，保留新值并提示。Magpie 没有原子条件写入接口，建议测试期间避免同时编辑该账号的上限。
 4. 若还原失败，账号卡片会显示提示，后续巡检和重启会重试。更新或卸载前请等待临时调整全部恢复，保留管理密钥和数据卷。
 
-## 评分耗时
+## 鹈鹕评分耗时
 
 测试总耗时不含插件内部排队。完成后，插件用本次测试的独立会话查询 Magpie 的路由与用量明细，按会话和可用的路由编号匹配 [queued_ms](https://github.com/yetone/magpie/blob/887970dc4d294ebede6d8f3d15aeab95b1c78653/internal/usage/usage.go#L132-L152)。仅扣除网关明确报告的队列等待。总耗时 150 秒、排队 70 秒时，按 80 秒判分。查看或复评时可核对三项耗时。
 
@@ -87,14 +99,14 @@
 
 ### 从 GitHub 安装
 
-在「插件 → 发现 → 非官方插件 · GitHub」搜索「鹈鹕测评」。若索引尚未刷新，可在运行 Magpie 的机器或容器内执行以下命令。
+在「插件 → 发现 → 非官方插件 · GitHub」搜索「账号降级检测」。若索引尚未刷新，可在运行 Magpie 的机器或容器内执行以下命令。
 
 ```sh
 magpie plugin add github:BeanPaste233/magpie_pelican_eval
 magpie plugin list
 ```
 
-安装后重新加载 Magpie，打开侧栏「鹈鹕测评」。使用本地源码时，也可以将仓库绝对路径传给 `magpie plugin add`。在同一实例中选择一种安装方式，避免两个副本竞争端口。
+安装后重新加载 Magpie，打开侧栏「账号降级检测」。使用本地源码时，也可以将仓库绝对路径传给 `magpie plugin add`。在同一实例中选择一种安装方式，避免两个副本竞争端口。
 
 ### Docker / 1Panel 离线安装与更新
 
@@ -104,7 +116,7 @@ magpie plugin list
 
 ```sh
 C=magpie
-PKG=magpie-pelican-eval-0.10.0.tgz
+PKG=magpie-pelican-eval-0.12.1.tgz
 (cd /tmp && sha256sum -c "$PKG.sha256") &&
 docker exec -i "$C" sh -ec '
   dir=/config/magpie/plugin-sources/pelican-eval
@@ -131,7 +143,7 @@ docker exec "$C" magpie plugin list
 只在需要联动时创建专用密钥。以下命令在 **Magpie 所在环境** 执行。使用 1Panel 时，请打开 Magpie 容器的终端。
 
 ```sh
-magpie gateway-key add "Pelican Eval Admin"
+magpie gateway-key add "Account Detection Admin"
 magpie gateway-key list
 ```
 
@@ -163,9 +175,9 @@ magpie gateway-key admin KEY_ID local
 
 - 页面只展示当前 Magpie 账号清单中的账号。移除后，卡片、搜索、周期目标及队列统计同步隐藏，打开的复评窗口自动关闭。账号本地历史不会因此删除，同一标识重新加入时可再次查看。仅关闭调度的账号仍会显示。
 - 发出测试后，若 Magpie 通过 `GET /v1/magpie/concurrency` 报告当前测试会话在等待并发名额（`slot`）或每分钟额度（`rpm`），看板和卡片会显示相应阶段。只有本次测试的匹配阶段用于显示，旧版网关缺少该信息时仍显示路由或模型进度。仅在开启临时加额且满足条件时修改单个账号的上限。
-- 每条任务保存题面 ID 和 SHA-256。请求发送到本机网关 `POST /v1/chat/completions`，通过 `X-Magpie-Account` 固定账号并使用独立会话。
+- 鹈鹕题请求Magpie 网关 `POST /v1/chat/completions`。音频答题和指纹检测使用 `POST /v1/responses`，每次通过 `X-Magpie-Account` 固定账号并使用独立会话。只保存分项摘要，不保存数字采样原文和音频内容。
 - 评分保存与 Magpie 调度开关尝试分别返回结果。自动判定降智或人工应用降智时请求 `login/off`，仅在插件曾经关闭该账号时用 `login/on` 恢复；操作后重读账号状态确认开关是否生效。评分或开关失败会显示各自原因，可重试。
-- 时间门限按扣除可核实排队时间后的耗时判断，只评价状态为已完成的回答。自动判定写入普通评分字段，记录来源为 `timing`；人工重新评分后来源改为 `manual`，不会自动再覆盖。自动 0 分的降智状态不参与评分阈值重算；鹈鹕自动 60 分按阈值规则换算。短句自动判定的来源为 `keyword`。
+- 时间门限按扣除可核实排队时间后的耗时判断，只评价状态为已完成的回答。自动判定写入普通评分字段，记录来源为 `timing`；人工重新评分后来源改为 `manual`，不会自动再覆盖。自动 0 分的降智状态不参与评分阈值重算；鹈鹕自动 60 分按阈值规则换算。联合判定的来源为 `joint`。
 - 自动恢复复测创建来源为 `recovery` 的任务，每个到期的限额账号仅创建 1 条。复测未出站前若账号已被手动测试恢复，该自动任务会取消；排队中的自动复测也可手动取消。测试结果会标注「自动复测」并照触发限额时使用的测评方式评分，记录来源保存在任务中。
 - 周期测试创建来源为「周期」的任务，完成后执行与手动测试相同的自动评分和人工复评。到达周期时若某些目标账号已被移除、不再支持保存的模型/等级或仍标记为限额，会跳过它们。全部不可用则本周期不创建任务并等待下一周期。已进入队列的周期任务在开始出站前还会复核一次限额标记，被跳过的任务标记为「限额」并取消，不调用 Magpie。若上一周期还有排队或运行中的任务，本周期跳过，避免积压重复消耗额度。
 - 周期状态与 `nextRunAt` 存在 `state.json`。插件或 Magpie 重启后会恢复；停机期间错过的多个周期只补触发一次，不连续补跑。停止周期测试会取消尚未完成的周期任务，不影响手动任务或已完成结果。
@@ -194,7 +206,7 @@ node scripts/ui-smoke.mjs --screenshots
 在 Linux 或 WSL 的 Docker 环境中验证打包结果。脚本使用固定摘要的 Magpie 官方 amd64 镜像，容器没有外部网络，只挂载安装包和测试夹具。测试使用镜像内的 Node.js 和模拟账号，无法代替真实订阅的端到端验证。
 
 ```sh
-bash scripts/docker-check.sh dist/magpie-pelican-eval-0.10.0.tgz
+bash scripts/docker-check.sh dist/magpie-pelican-eval-0.12.1.tgz
 ```
 
 [维护者发布指南](https://github.com/BeanPaste233/magpie_pelican_eval/blob/main/docs/releasing.md) · [设计与首次实机验证](https://github.com/BeanPaste233/magpie_pelican_eval/blob/main/docs/pelican-eval-scheduling-final-plan.md) · [Magpie 插件开发文档](https://usemagpie.ai/docs/zh/plugins)

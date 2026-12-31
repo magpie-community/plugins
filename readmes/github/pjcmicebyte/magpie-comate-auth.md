@@ -1,6 +1,6 @@
 # Magpie Comate Auth — independent plugin
 
-当前版本为 `0.5.41`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
+当前版本为 `0.5.43`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
 不调用 Comate 本地服务的会话、工具执行或取消接口；云端不可用时直接报错。
 本插件独立维护，通过 Magpie 的非官方插件发现机制分发，未获官方市场审核批准。
 仓库是公开的非 fork 项目，并带有 `magpie-plugin` GitHub topic。无需 npm 发布。
@@ -12,10 +12,10 @@
 
 ### 方式一：直接安装公开插件（推荐）
 
-从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.41` 为例：
+从 [GitHub Releases](https://github.com/pjcmicebyte/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.43` 为例：
 
 ```sh
-magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.41'
+magpie plugin add 'github:pjcmicebyte/magpie-comate-auth#v0.5.43'
 magpie plugin login comate
 ```
 
@@ -23,7 +23,7 @@ magpie plugin login comate
 
 ### 方式二：下载构建产物，用本地文件夹安装
 
-从 [最新 Release](https://github.com/PengJunchen/magpie-comate-auth/releases/latest) 下载
+从 [最新 Release](https://github.com/pjcmicebyte/magpie-comate-auth/releases/latest) 下载
 `magpie-comate-auth-<版本>.zip`（附件里的安装包，不是 GitHub 自动生成的 Source code.zip），
 解压到准备长期保留的目录，例如 `~/MagpiePlugins/`：
 
@@ -56,7 +56,7 @@ Release 同时提供 `SHA256SUMS` 和 `BUILD-INFO.json` 用于校验和追溯，
 克隆仓库并在**仓库根目录**执行（需要 Node.js 22+、npm；没有第三方依赖）：
 
 ```sh
-git clone https://github.com/PengJunchen/magpie-comate-auth.git
+git clone https://github.com/pjcmicebyte/magpie-comate-auth.git
 cd magpie-comate-auth
 npm run build
 magpie plugin add ./dist/magpie-comate-auth
@@ -100,7 +100,7 @@ magpie plugin list
 如果同一提供方装了多份插件，可明确指定由哪份提供服务，例如：
 
 ```sh
-magpie plugin use github:PengJunchen/magpie-comate-auth comate
+magpie plugin use github:pjcmicebyte/magpie-comate-auth comate
 ```
 
 `0.5.29` 的企业 License 入口名为 **Comate License — Enterprise**。`0.5.28` 需先选择 **Comate License**，再选择 **Enterprise private endpoint**。从 GitHub 安装时可指定 Release 标签，省略标签会跟随默认分支。
@@ -115,12 +115,12 @@ Windows/Linux 的路径有单元测试，但尚未完成本版本原机验收。
 连接失败时直接返回错误。
 
 ```sh
-magpie plugin options github:PengJunchen/magpie-comate-auth '{"privateOrigin":"https://comate.example.com:8443"}'
+magpie plugin options github:pjcmicebyte/magpie-comate-auth '{"privateOrigin":"https://comate.example.com:8443"}'
 ```
 
 设置后从 Magpie 的 Comate 模型目录选择企业端返回的模型。Harness 应使用相同的模型 ID。
 
-云端返回 `QUOTA_EXCEED` 时，插件保留登录并停止重试。只有识别到明确的月度资源点或试用额度耗尽通知，才返回 `comate_quota_exceeded`。其余情况返回 `comate_request_restricted`。云端明确提示代理、客户端授权、请求频率或并发限制时，插件显示对应建议。缺少依据或提示冲突时仍显示原因未确认。诊断字段 `restriction_reason` 和 `task_mode` 分别标明识别结果和云端任务是否续用，不包含通知原文。非流式请求仍返回 HTTP 429，流式请求通过 `error.code` 区分，客户端应依据错误码判断。
+指定模型时，插件使用模型 ID，不再强制指定 `Auto` 提供方。云端返回 `QUOTA_EXCEED` 或 `DOWNGRADE` 时，插件保留登录，停止重试，不自动切换模型。通知支持对象和 JSON 字符串两种格式。只有识别到明确的月度资源点或试用额度耗尽通知，才返回 `comate_quota_exceeded`。其余情况返回 `comate_request_restricted`。云端明确提示代理、客户端授权、请求频率或并发限制时，插件显示对应建议。缺少依据或提示冲突时仍显示原因未确认。诊断字段 `restriction_reason` 和 `task_mode` 分别标明识别结果和云端任务是否续用。`restriction_event`、`alternative_offered`、`notice_format` 和 `notice_sources` 用于区分限制事件、是否提供备选模型、通知格式及提示来源，不包含通知原文或模型标识。非流式请求仍返回 HTTP 429，流式请求通过 `error.code` 区分，客户端应依据错误码判断。
 
 ## 工具和续聊
 
@@ -241,27 +241,42 @@ shell 路径需要客户端环境中可用的 ripgrep；插件不会在后台安
 云端路径避免了旧桌面执行端点，但这不等同于服务端所有工具均关闭或社区已接受新方案。
 真实 Codex/Claude Code 完整网关验收、维护者重新审核仍需分别记录。
 
+### Magpie 套餐与额度查询
+
+插件通过 Magpie 的 `auth.usage` 扩展显示账号套餐、授权剩余有效天数及服务端返回的日/月额度。
+查询使用当前账号的登录凭据和服务地址。公共账号连接公共服务，企业账号连接登录时指定的地址，旧配置继续使用 `privateOrigin`。插件调用以下只读接口。
+
+- `/api/key/type/{license}`：套餐名称或套餐类型。
+- `/api/key/expiring/detail/{license}`：授权剩余有效天数。
+- `/api/openapi/v3/agent/daily_cost?username={license}` 用于公共服务的日/月额度查询。企业服务使用 `/api/console/openapi/v3/agent/daily_cost?username={license}`。
+
+授权接口只有剩余天数，因此插件不会推算或声明精确的订阅到期时间，也不推断自动续费状态。
+额度读取 `usedDailyCost/maxDailyCost` 和 `usedMonthlyCost/maxMonthlyCost`，显示原始计数及使用百分比；
+这些 `cost` 字段没有明确的积分或货币换算单位，插件不会添加未经验证的单位。
+
+部分账号的额度接口会成功返回 `data: null`。此时保留已查到的套餐信息，显示
+“积分暂不可用（官方接口未返回额度）”；空值、缺失字段和非法数值都不会显示为零积分。
+套餐与额度请求独立处理，额度失败不会清除套餐或登录信息。请求沿用元数据超时并拒绝重定向。
+账号额度与下文的单次对话 Token 用量分别统计。
+
 ### Token 用量与上下文百分比
 
-当前实测的 Comate 云端 execute 流不返回 token 用量。旧版本也没有向客户端提供 `usage`，
-DeepSeek Harness 因而将每步用量记为 0，长任务的上下文指示器也可能一直显示 0%。
-从 `0.5.3` 开始，插件提供**明确标注来源的估算值**，用于上下文参考，不是云端实测或计费凭据。
+从 `0.5.43` 开始，插件优先使用 Comate 的 `TOKEN_USAGE`。每轮 execute 只采纳一次有效用量。
+用量可能在最后一条 `ANSWER` 之后到达，插件最多额外等 250 毫秒，收到用量或流结束就立即收尾。
 
-- 非流式响应包含标准 `usage.prompt_tokens`、`completion_tokens`、`total_tokens`。
-- 流式在成功结束后、`[DONE]` 前发送一次 `choices: []` 的 usage chunk；默认发送，
-  显式设置 `stream_options.include_usage: false` 可关闭。失败或取消不会输出成功用量。
-- `usage.comate_usage` 中 `source: "estimated"`、`method: "unicode-density-v1"` 标注估算来源，
-  响应头另有 `X-Comate-Usage-Source: estimated`。网关或客户端可能只保留标准计数，不显示来源标签。
+- `usage.comate_usage.source` 为 `upstream` 时，`prompt_tokens` 包含未缓存输入和缓存读取，
+  其中 `prompt_tokens_details.cached_tokens` 为缓存读取量。`completion_tokens` 取上游输出，
+  `total_tokens` 为输入和输出之和。图片预处理、工具纠正等多轮执行的用量会累加。
+- 任一轮缺少有效用量时，整次请求回退到 `estimated`，并标注 `method: "unicode-density-v1"`。
+  估算覆盖完整可见历史、工具定义、适配提示和输出，包含推理及工具参数。
+  `completion_tokens_details.reasoning_tokens` 已计入输出。估算时省略缓存明细。
+- 非流式响应在 JSON 和 `X-Comate-Usage-Source` 响应头中标明来源。
+  流式响应在成功结束后、`[DONE]` 前发送一次 `choices: []` 的用量块，来源见块内的 `usage.comate_usage.source`。
+  发送响应头时来源尚未确定。显式设置 `stream_options.include_usage: false` 可关闭用量块。
 
-输入按**完整可见历史**、工具定义和适配提示估算，包含历史工具调用及返回结果；原生续聊只上传增量时，
-仍计算保留的上下文。输出包含正文、推理及原生工具调用参数，推理同时列在
-`completion_tokens_details.reasoning_tokens` 中，已包含于输出总数，不重复相加。
-不声明未知的缓存命中。估算规则为 ASCII 每 4 字符约 1 token、其他 BMP 字符约 1 token、
-补充平面字符约 2 token；每张历史图片固定预留 1,024 token，不按 base64 长度计价。
-
-这不是各模型的专用 tokenizer：云端隐藏提示、自动压缩、图片切片及真实缓存均不可见，数值可能偏高或偏低。
-百分比还依赖客户端配置的模型容量；插件没有按模型名猜测容量。已有日志中的零值不会被回写，
-更新生效后的新请求才会带用量。请在长任务完成后更新插件并开启新请求，避免中途替换插件宿主。
+估算时每 4 个 ASCII 字符约 1 token，其他 BMP 字符约 1 token，补充平面字符约 2 token。
+每张历史图片固定预留 1,024 token。云端隐藏提示、自动压缩及图片切片可能导致估算偏差。
+多轮累计用量可能超过单轮上下文大小，客户端显示的百分比还取决于模型容量配置。
 
 ## 验证
 
@@ -271,15 +286,20 @@ MAGPIE_HOST=/absolute/path/to/host.js MAGPIE_BUN=/absolute/path/to/bun npm test
 ```
 
 `cloud.test.mjs` 和 `cloud-features.test.mjs` 验证新云端传输、原生续聊、图片及长任务，`cloud-host.test.mjs` 使用显式指定的生产 Magpie 宿主和假云端服务。
-`usage.test.mjs` 验证完整历史、工具/图片/推理估算和流式用量；0.5.3 已完成本机独立 Magpie 网关到真实 Comate、再到 Harness CLI 的用量联调。
+`usage.test.mjs` 验证上游缓存计数、多轮累计、流式用量和估算回退；0.5.3 已完成本机独立 Magpie 网关到真实 Comate、再到 Harness CLI 的用量联调。
 测试不会自行寻找邻近仓库。没有显式宿主/Bun 时宿主测试跳过。
 `local-transport.fixture.mjs` 仅保留旧本地传输回归，未由生产入口导入，也不进入 npm 包。
 旧 `models.test.mjs`、`protocol-transport.test.mjs` 和 `integration.test.mjs` 对它的测试不能作为新云端传输验收。
 协议及发现测试继续覆盖两代实现的共有行为。
 
-npm 载荷只有 LICENSE、README.md、index.mjs、cloud.mjs、cloud-session.mjs、usage.mjs、tool-adapter.mjs、tool-profiles.mjs、tool-schema.mjs、tool-search.mjs、images.mjs、protocol.mjs、discovery.mjs、package.json。
+npm 载荷只有 LICENSE、README.md、index.mjs、cloud.mjs、cloud-session.mjs、usage.mjs、quota.mjs、tool-adapter.mjs、tool-profiles.mjs、tool-schema.mjs、tool-search.mjs、images.mjs、protocol.mjs、discovery.mjs、package.json。
 没有安装器、二进制或生命周期脚本。当前使用 GitHub 分发；未来若发布 npm，也使用个人作用域包名。
 详见源码中的 [VALIDATION.md](./VALIDATION.md)。
+
+## 共同贡献者与致谢
+
+- 感谢 [@SoulZLF](https://github.com/SoulZLF) 在 [PR #4](https://github.com/pjcmicebyte/magpie-comate-auth/pull/4) 中实现 Magpie 套餐和额度查询，并提供额度缺失、部分请求失败和登录状态等场景的回归测试。
+- 感谢 [@qwe266](https://github.com/qwe266) 在 [Issue #3](https://github.com/pjcmicebyte/magpie-comate-auth/issues/3) 中提供复现数据，发现 `TOKEN_USAGE` 会在终止 `ANSWER` 之后到达，并提出了修复缓存读取和 Token 用量统计的方案。
 
 ## 来源与维护
 
