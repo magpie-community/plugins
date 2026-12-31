@@ -943,8 +943,11 @@ async function fetchAccountData(auth, functionId, body = {}) {
  * JoyCode sends a calendar phrase such as "有效期至 2026年11月11日", not an
  * instant. 23:59:59 that China calendar day is the last moment the IDE still
  * calls valid, and it is what magpie prints on the account-card tooltip.
- * This is plan expiry, not a quota-window reset, so callers must not copy it
- * onto resetsAt — that tooltip line would say the credits reset.
+ * What the date means depends on the bucket it belongs to (see seatPackageOf): the
+ * seat's own package is the month cycle's quota, which JoyCode hands out again
+ * when the cycle ends, so its date is the window's reset; an activity credit or
+ * a resource package ends on its own day and is not renewed, so its date is
+ * when what is left is lost.
  */
 function expiryUntil(text) {
   if (typeof text !== 'string' || !text) return undefined
@@ -958,6 +961,19 @@ function expiryUntil(text) {
   if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return undefined
   return new Date(Date.UTC(year, month - 1, day, 15, 59, 59)).toISOString()
 }
+
+/**
+ * seatPackageOf says whether a usage item is the seat's own package. JoyCode's schema names
+ * it in `type` (`seatPackage`, id `seat-package` — the seat's own monthly
+ * quota, 套餐积分), and the vendor's docs keep the three buckets apart: the seat
+ * quota is the current month cycle's and resets by the month (价格 §1.2
+ * 「席位配额按月重置」, §1.1 「有效期 自购买日起 1 个月，到期清零」), while
+ * activity credits (活动积分) and resource packages (资源包/加油包) are each
+ * good for a month from their own purchase and are not renewed (积分 §1.1–1.2).
+ * A row that doesn't say its type is not the seat's: it is read as a bucket
+ * that only lapses, which is what every bucket did before this was told apart.
+ */
+const seatPackageOf = item => item?.type === 'seatPackage' || item?.id === 'seat-package'
 
 function quotaFromData(data) {
   const items = data?.usageItems
@@ -989,9 +1005,17 @@ function quotaFromData(data) {
         unit: item.unit || '积分',
         display: `${format(item.used)} / ${format(item.total)} · 剩余 ${format(item.remain)}${item.expireText ? ` · ${item.expireText}` : ''}`,
         // The card composes its own "used / limit" line and ignores display.
-        // runsOutAt is the hover line "N 积分 将于 … 过期". resetsAt would
-        // be mislabeled "重置于".
-        ...(expires ? { runsOutAt: expires, runsOut: item.remain } : {}),
+        // The seat's package is the month's quota and comes back when the
+        // cycle ends, so its date is resetsAt: the card says "重置于" and
+        // magpie spends what is left before the cycle clears it. Any other
+        // bucket only lapses, so its date is the hover line "N 积分 将于 …
+        // 过期" — and an overspent bucket, whose remainder is negative, has
+        // nothing to lose.
+        ...(expires
+          ? seatPackageOf(item)
+            ? { resetsAt: expires }
+            : { runsOutAt: expires, runsOut: Math.max(0, item.remain) }
+          : {}),
         // Bucket applicability is unspecified, and free models can remain usable.
         // Show the balance without blocking the entire account at 100%.
         aside: true,
