@@ -283,3 +283,78 @@ test("what a dropped image leaves is said in full once (#3138)", () => {
   expect(s.split("open all of them in the same step").length).toBe(2)
   expect(s.split("no longer attached").length).toBe(5)
 })
+
+// #3179: Kiro shows a turn's calls and results sorted by id and leaves the
+// images in the order they were sent, so call_f, call_c, call_a had each image
+// taken for another file's.
+const parallelReads = (...turns) => ({
+  model: "claude-sonnet-5.6",
+  tools: openCodeRead().tools,
+  messages: [
+    { role: "user", content: [{ type: "text", text: "read" }] },
+    ...turns.flatMap(({ calls, results = calls, image = true }) => [
+      { role: "assistant", content: calls.map((id) => ({ type: "tool_use", id, name: "Read", input: { file_path: `/${id}.png` } })) },
+      { role: "user", content: results.map((id) => ({ type: "tool_result", tool_use_id: id, content: image ? [imageOf(id)] : `text of ${id}` })) },
+    ]),
+  ],
+})
+// turnsOf is each turn as Kiro shows it: the files its calls name and its
+// results' ids, both sorted by id, and whose images follow, in their order
+const turnsOf = (s) => {
+  const all = [...s.history, s.currentMessage]
+  const byId = (a, b) => (a.toolUseId < b.toolUseId ? -1 : 1)
+  return all.flatMap((e, i) => {
+    const uses = e.assistantResponseMessage?.toolUses
+    if (!uses) return []
+    const u = all[i + 1].userInputMessage
+    const results = u.userInputMessageContext.toolResults
+    expect(results.map((r) => r.toolUseId).toSorted()).toEqual(uses.map((c) => c.toolUseId).toSorted())
+    return [{
+      ids: uses.map((c) => c.toolUseId),
+      files: uses.toSorted(byId).map((c) => c.input.file_path.slice(1, -4)),
+      images: (u.images ?? []).map((i) => Buffer.from(i.source.bytes, "base64").toString().slice(6)),
+    }]
+  })
+}
+
+test("images of parallel calls follow the calls as Kiro sorts them (#3179)", () => {
+  const [t] = turnsOf(sent(parallelReads({ calls: ["call_f", "call_c", "call_a"] })))
+  expect(t.files).toEqual(["call_f", "call_c", "call_a"])
+  expect(t.images).toEqual(t.files)
+})
+
+test("images follow the calls when the results came back in another order", () => {
+  const [t] = turnsOf(sent(parallelReads({ calls: ["call_a", "call_b", "call_c"], results: ["call_c", "call_a", "call_b"] })))
+  expect(t.ids).toEqual(["call_a", "call_b", "call_c"]) // they sort as issued: not renamed
+  expect(t.files).toEqual(["call_a", "call_b", "call_c"])
+  expect(t.images).toEqual(t.files)
+})
+
+test("the images' order holds however Kiro sorts capitals", () => {
+  const [t] = turnsOf(sent(parallelReads({ calls: ["call_B", "call_a", "call_C"] })))
+  expect(t.ids.toSorted()).toEqual(t.ids)
+  expect(t.ids.toSorted((a, b) => (a.toLowerCase() < b.toLowerCase() ? -1 : 1))).toEqual(t.ids)
+})
+
+test("a turn's ids stay in it: another turn with the same ids keeps its own results", () => {
+  const ids = ["call_2", "call_1"]
+  const ts = turnsOf(sent(parallelReads({ calls: ids, image: false }, { calls: ids }, { calls: ids, image: false })))
+  expect(ts[0].ids).toEqual(ids) // no image: sent as it was
+  expect(ts[1].images).toEqual(ids)
+  expect(ts[2].ids).toEqual(ids)
+})
+
+test("a turn's ids are the same once earlier turns are dropped", () => {
+  const older = { calls: ["call_z", "call_y"] }
+  const turn = { calls: ["call_f", "call_c"] }
+  expect(turnsOf(sent(parallelReads(older, turn))).at(-1).ids).toEqual(turnsOf(sent(parallelReads(turn)))[0].ids)
+})
+
+test("a renamed id is still one Kiro takes, and an image no result holds stays where it was", () => {
+  const long = ["b", "a"].map((c) => "x".repeat(63) + c)
+  const r = parallelReads({ calls: long })
+  r.messages.at(-1).content.splice(1, 0, imageOf("mine"))
+  const [t] = turnsOf(sent(r))
+  for (const id of t.ids) expect(id).toMatch(/^[a-zA-Z0-9_.:-]{1,64}$/)
+  expect(t.images).toEqual([long[0], "mine", long[1]])
+})

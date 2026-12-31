@@ -1445,6 +1445,33 @@ const sayImages = (r, said) => {
 // one of Kiro's own, the same each time.
 const toolID = (id) => (TOOL_ID.test(id ?? "") ? id : "t_" + createHash("sha256").update(String(id ?? "")).digest("base64url").slice(0, 32))
 
+// orderToolIds: Kiro shows one turn's calls and results sorted by id, and
+// leaves that turn's images in the order they were sent, with no word of
+// whose they are. Six reads issued as p6, p3, p1… had every image named
+// wrongly, and none once their ids sorted in issue order (#3179). So in a
+// turn answered with images the results, and the images they hold, go in the
+// order of their calls, and ids that don't sort that way, capitals told apart
+// or not, say their place first. The rest of the id stays: a bare number would
+// be another one once earlier turns are dropped, and could be another turn's.
+function orderToolIds(entries) {
+  entries.forEach((e, i) => {
+    const uses = e.assistantResponseMessage?.toolUses
+    const u = entries[i + 1]?.userInputMessage
+    if (!(uses?.length > 1) || !u?.images?.length) return
+    const place = new Map(uses.map((c, n) => [c.toolUseId, n]))
+    if (place.size < uses.length) return // one id twice: whose result is whose isn't known
+    const results = u.userInputMessageContext?.toolResults ?? []
+    results.sort((a, b) => place.get(a.toolUseId) - place.get(b.toolUseId))
+    // an image no result holds (OpenCode's, the user's own) keeps its place
+    const held = results.flatMap((r) => toolImages.get(r)?.images ?? []).filter((img) => u.images.includes(img))
+    let n = 0
+    u.images = u.images.map((img) => (held.includes(img) ? held[n++] : img))
+    const sorted = (key) => uses.every((c, n) => !n || key(uses[n - 1].toolUseId) < key(c.toolUseId))
+    if (sorted((id) => id) && sorted((id) => id.toLowerCase())) return
+    for (const x of [...uses, ...results]) x.toolUseId = `n${String(place.get(x.toolUseId)).padStart(3, "0")}_${x.toolUseId}`.slice(0, 64)
+  })
+}
+
 // Kiro answers a tool named past 64 characters, or outside these, "Invalid
 // tool use format." and won't raise the limit (kirodotdev/Kiro#7684), while
 // MCP tools in Claude Code are named mcp__plugin_<plugin>_<server>__<tool>
@@ -1963,6 +1990,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     if (kept.length) u.userInputMessageContext = { toolResults: kept }
     if (!u.content && !u.userInputMessageContext) u.content = PROCEED
   })
+  orderToolIds(entries)
   // only the latest images are sent again, as Kiro's own agent does
   let latest = -1
   for (let i = entries.length - 1; i >= 0; i--)
