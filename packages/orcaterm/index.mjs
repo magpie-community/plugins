@@ -4681,11 +4681,17 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
             // sharing / keys / storage, which aren't what we want
             if (feature !== "hunyuan_ai") continue
             const limit = Number(st.quotaLimit)
-            const used = Number(st.quotaUsed)
-            if (!Number.isFinite(limit) || limit < 0) continue
+            // A non-positive limit is no allowance at all (-1 means unlimited for
+            // other features, 0 means not granted), not a 0%-used window. A
+            // missing quotaUsed is unknown usage; Number(undefined) would be NaN
+            // and the host would turn it into used: 0.
+            const rawUsed = st.quotaUsed
+            const used = rawUsed == null || rawUsed === "" ? NaN : Number(rawUsed)
+            if (!Number.isFinite(limit) || limit <= 0) continue
+            if (!Number.isFinite(used)) continue
             windows.push({
               name: "AI Q&A",
-              used: limit > 0 ? Math.min(999, Math.round((used / limit) * 100)) : 0,
+              used: Math.min(999, Math.round((used / limit) * 100)),
               display: `${used} / ${limit}`,
               amount: used,
               limit,

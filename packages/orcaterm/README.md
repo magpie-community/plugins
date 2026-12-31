@@ -304,6 +304,8 @@ answer without a usage block.
 allowance, 1000 questions a month on the basic edition — as `amount / limit` with its reset date.
 The other rows there (session sharing, secrets, space) are not shown: they are unrelated resources,
 and session sharing's unlimited `-1` would read as an exhausted account.
+A `hunyuan_ai` row with no positive `quotaLimit` or no usable `quotaUsed` is left out as well:
+showing `0 / 0`, or a missing count as 0% used, would claim an allowance that isn't there.
 
 QR accounts use the same access token as the official client's `ot_session` cookie, sent only to
 `https://orcaterm.com/cgi/api`. Console-cookie accounts use `api.orcaterm.cloud.tencent.com`.
@@ -315,7 +317,7 @@ Both sign-in methods can show the allowance; scanning does not require console c
 bun test
 ```
 
-179 tests over fifteen files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
+316 tests over seventeen files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
 
 | file | what it holds |
 | --- | --- |
@@ -324,7 +326,7 @@ bun test
 | `stream.test.mjs` | the SSE → OpenAI chunk conversion |
 | `chunks.test.mjs` | frames that look cumulative but aren't; a frame split across chunks; a reset mid-stream; cancelling reaching the upstream |
 | `peek.test.mjs` | a refusal read from the head of the stream becoming 429/401/502, and a real answer surviving the peek |
-| `usage.test.mjs` | which `usageStats` row is the AI allowance |
+| `usage.test.mjs` | which `usageStats` row is the AI allowance; zero-limit and missing-usage rows are left out |
 | `audit.test.mjs` | invalid callback bodies; envelope whitespace and examples; EOF error frames; JSON error codes; reader cleanup; read failures and cancellation |
 | `identity.test.mjs` | stable identity across QR re-sign-ins with rotated tokens or changed nicknames; distinct users staying separate; token user ID fallback; refusing missing identity; renewal and account-scoped backfill preserving credentials and metadata |
 | `leak.test.mjs` | #564: the reported envelope, hand-written envelopes that aren't JSON, an envelope sent as thinking or kept in the history, a new upstream conversation on every request, and nothing added to another provider's request |
