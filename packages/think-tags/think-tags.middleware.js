@@ -135,16 +135,20 @@ function stripItem(it) {
   return true
 }
 
-// stripWhole takes a thinking block off the start of a whole text: up to
-// the first of its own close tag outside Markdown code
+// stripWhole takes every consecutive thinking block off the start of a whole
+// text: each up to the first of its own close tag outside Markdown code
 function stripWhole(t) {
-  const lead = /^\s*/.exec(t)[0]
-  const open = opening(t.slice(lead.length))
-  if (!open) return t
-  const close = TAGS[open]
-  const rest = t.slice(lead.length + open.length)
-  const [at] = findClose({ span: 0, fence: 0, fenceCh: "", mid: false }, rest, true, close)
-  return at < 0 ? t : rest.slice(at + close.length).replace(/^\s+/, "")
+  let cur = t
+  for (;;) {
+    const lead = /^\s*/.exec(cur)[0]
+    const open = opening(cur.slice(lead.length))
+    if (!open) return cur
+    const close = TAGS[open]
+    const rest = cur.slice(lead.length + open.length)
+    const [at] = findClose({ span: 0, fence: 0, fenceCh: "", mid: false }, rest, true, close)
+    if (at < 0) return cur
+    cur = rest.slice(at + close.length).replace(/^\s+/, "")
+  }
 }
 
 // findClose gives where close is first outside Markdown code in s, read
@@ -216,6 +220,7 @@ function strip(state, key) {
         }
         s = s.slice(i + st.close.length)
         st.inside = false
+        st.code = { span: 0, fence: 0, fenceCh: "", mid: false }
         st.trim = true
         continue
       }
@@ -223,8 +228,7 @@ function strip(state, key) {
         s = s.replace(/^\s+/, "")
         if (!s) return out
         st.trim = false
-        st.begun = true
-        return out + s
+        continue
       }
       const lead = /^\s*/.exec(s)[0]
       const rest = s.slice(lead.length)
