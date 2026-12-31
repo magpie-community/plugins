@@ -647,7 +647,8 @@ Since 0.2.43 each site also lists two models that don't chat (#1617):
 | Model | Route | WorkBuddy's API |
 |---|---|---|
 | `workbuddy-tts` | `/v1/audio/speech` | `POST /agenttool/v1/tts`, `{"text"}`, answered as SSE `audio` events of base64 16 kHz mono PCM16 |
-| `workbuddy-transcribe` | `/v1/audio/transcriptions` | `POST /agenttool/v1/asr`, multipart `audio`, answered `{code, msg, text}` |
+| `workbuddy-transcribe`, WorkBuddy | `/v1/audio/transcriptions` | `POST /agenttool/v1/asr`, multipart `audio`, answered `{code, msg, text}` |
+| `workbuddy-transcribe`, WorkBuddy AI | `/v1/audio/transcriptions` | WebSocket `/v2/audio/asr?model=cloud-asr-3`, 16 kHz mono PCM16, answered in `asr.result` and `asr.done` messages |
 
 Both are the APIs WorkBuddy's own app calls for read-aloud and voice
 input (`workbuddy-server`'s tts and asr services), with the same headers,
@@ -659,8 +660,15 @@ voice is all there is, and `voice` and `speed` are ignored.
   is `wav` (16 kHz) for every format but `pcm`, which is raw 24 kHz PCM16 as
   OpenAI's. Asking for `mp3`, `opus`, `aac` or `flac` gets WAV too, with
   its own Content-Type.
-- Transcription: the file goes as sent; the app sends 16 kHz mono WAV.
-  `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
+- Transcription on WorkBuddy: the file goes as sent; the app sends 16 kHz
+  mono WAV.
+- Transcription on WorkBuddy AI: its server fails every file posted to the
+  route above (502, code 15053; #3152), so the recording goes over the
+  WebSocket its app opens. It takes PCM only: a PCM WAV of any rate and
+  channels is converted, and any other file is refused unsent with a message
+  asking for WAV. It is sent at ten times the speed it was spoken, since 40
+  seconds sent at once lost the connection.
+- On both, `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
   are refused, since WorkBuddy gives no timings. `/v1/audio/translations`
   is refused.
 - With "Free models only" on, neither is listed and their requests are

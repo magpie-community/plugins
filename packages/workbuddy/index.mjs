@@ -146,6 +146,8 @@ const SITES = {
     authID: "workbuddy-desktop-ai",
     platform: "workbuddy-ai",
     ai: true,
+    // its recordings are transcribed over a WebSocket (heardLive)
+    liveSpeech: true,
     // WorkBuddy AI 5.13.4.47406245, its update feed's current build on
     // 2026-12-29 for darwin-arm64, darwin-x64 and win32-x64-user alike
     // (5.12.5.46571376 before, plugins#2732): the China build's CLI
@@ -7511,7 +7513,9 @@ function notFree(site, model, why) {
 //     an "error" event's data the reason;
 //   POST <endpoint>/agenttool/v1/asr  multipart, the recording as "audio"
 //     (16 kHz mono WAV, recording.wav), answered {code, msg, text}, code 0
-//     or none for a transcript.
+//     or none for a transcript. WorkBuddy AI's server fails every recording
+//     sent this way (HTTP 502, code 15053; plugins#3152), so that site's go
+//     over a WebSocket instead (heardLive).
 //
 // Neither names a model, a voice or a format: WorkBuddy has one voice and
 // one recogniser. They are listed here as two models of their own, named
@@ -7782,6 +7786,191 @@ function partType(body, name) {
   return ""
 }
 
+// wavPcm is a WAV recording as the 16 kHz mono PCM16 the live transcription
+// takes, null for anything else: PCM of 8, 16, 24 or 32 bits or 32-bit
+// floats, its channels mixed to one.
+function wavPcm(bytes) {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (b.length < 12 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WAVE") return null
+  let f = null
+  for (let at = 12; at + 8 <= b.length; ) {
+    const id = b.toString("latin1", at, at + 4)
+    const size = b.readUInt32LE(at + 4)
+    const from = at + 8
+    if (id === "fmt " && size >= 16 && from + 16 <= b.length) {
+      let tag = b.readUInt16LE(from)
+      // WAVE_FORMAT_EXTENSIBLE: the format is the first two bytes of its GUID
+      if (tag === 0xfffe && size >= 26 && from + 26 <= b.length) tag = b.readUInt16LE(from + 24)
+      f = { tag, channels: b.readUInt16LE(from + 2), rate: b.readUInt32LE(from + 4), bits: b.readUInt16LE(from + 14) }
+    }
+    if (id === "data") {
+      // a recording written as it was made can leave its size 0 or all ones:
+      // the audio is then the rest of the file
+      const data = b.subarray(from, size && from + size <= b.length ? from + size : b.length)
+      return f && monoOf(data, f)
+    }
+    at = from + size + (size & 1)
+  }
+  return null
+}
+
+function monoOf(data, { tag, channels, rate, bits }) {
+  const read =
+    tag === 1 && bits === 8 ? (at) => (data[at] - 128) / 128
+    : tag === 1 && bits === 16 ? (at) => data.readInt16LE(at) / 32768
+    : tag === 1 && bits === 24 ? (at) => data.readIntLE(at, 3) / 8388608
+    : tag === 1 && bits === 32 ? (at) => data.readInt32LE(at) / 2147483648
+    : tag === 3 && bits === 32 ? (at) => data.readFloatLE(at)
+    : null
+  if (!read || !channels || !rate) return null
+  if (tag === 1 && bits === 16 && channels === 1 && rate === SPOKEN_RATE) return data.subarray(0, data.length & ~1)
+  const width = bits / 8
+  const n = Math.floor(data.length / (width * channels))
+  // at a higher rate each sample out is the mean of those it stands for,
+  // so what 16 kHz can't hold isn't folded back into the voice
+  const per = Math.max(1, rate / SPOKEN_RATE)
+  const m = rate > SPOKEN_RATE ? Math.floor(n / per) : n
+  const out = Buffer.alloc(m * 2)
+  for (let i = 0; i < m; i++) {
+    const from = Math.floor(i * per)
+    const to = Math.min(n, Math.max(from + 1, Math.floor((i + 1) * per)))
+    let sum = 0
+    for (let j = from; j < to; j++) for (let c = 0; c < channels; c++) sum += read((j * channels + c) * width)
+    const v = sum / ((to - from) * channels)
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(v * 32768))) || 0, i * 2)
+  }
+  return rate < SPOKEN_RATE ? resampled(out, rate, SPOKEN_RATE) : out
+}
+
+// LIVE_ASR is WorkBuddy AI's live transcription, as its 5.13.4 app opens it
+// (plugins#3152): {"event": "asr.start"} with the audio's format, answered
+// asr.started; the PCM in binary messages; {"event": "asr.end"}, answered by
+// the rest of its asr.result messages (each the whole text so far) and
+// asr.done with all of it. An mp3 sent as format "mp3" is refused as one it
+// can't decode.
+const LIVE_ASR = "/v2/audio/asr?model=cloud-asr-3"
+// LIVE_PIECE is 200 ms of PCM, LIVE_PACE how many times faster than spoken
+// it is sent: 40 seconds sent at once ended in "upstream connection lost",
+// at 4 and 10 times they were transcribed whole (2026-12-31)
+const LIVE_PIECE = SPOKEN_RATE * 2 * 0.2
+const LIVE_PACE = 10
+// LIVE_QUIET is how long the live transcription may say nothing while
+// nothing is being sent either
+const LIVE_QUIET = 30_000
+
+// liveHeaders are what the app opens the live transcription with: its own
+// names on top of the account's (speechHeaders)
+function liveHeaders(site, a) {
+  const from = speechHeaders(a, false)
+  const h = {}
+  for (const k of ["Authorization", "X-API-Key", "X-User-Id", "X-Enterprise-Id", "X-Tenant-Id", "X-Domain"]) if (from.has(k)) h[k] = from.get(k)
+  for (const k of ["X-Request-ID", "X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID"]) h[k] = crypto.randomUUID()
+  h["X-IDE-Type"] = "WorkBuddy"
+  h["X-IDE-Name"] = "WorkBuddy"
+  h["User-Agent"] = "WorkBuddy/" + appOf(site)
+  return h
+}
+
+// heardText is a transcript's text. The server's own runs its sentences
+// together ("…fixed now.Third, we need"), so they are joined here, a space
+// between two that aren't written in Chinese, Japanese or full-width marks;
+// its own is kept when the sentences aren't all of it.
+function heardText(data) {
+  const whole = typeof data?.text === "string" ? data.text : ""
+  const parts = (Array.isArray(data?.sentences) ? data.sentences : []).map((s) => s?.text)
+  if (!parts.length || parts.some((t) => typeof t !== "string")) return whole
+  const bare = (t) => t.replace(/\s+/g, "")
+  if (bare(parts.join("")) !== bare(whole)) return whole
+  const wide = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/
+  return parts
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .reduce((all, t) => all + (all && !wide.test(all.at(-1)) && !wide.test(t[0]) ? " " : "") + t, "")
+}
+
+// heardLive has pcm transcribed over the WebSocket and answers as the
+// one-shot route does, {code, msg, text}. A refused opening is asked once
+// more as a plain GET, as a WebSocket doesn't say why it was refused: its
+// 401 carries the www-authenticate that says whether the token is at fault.
+async function heardLive(site, a, pcm, { signal, proxy, quiet = LIVE_QUIET } = {}) {
+  const url = endpointOf(site, a) + LIVE_ASR
+  const headers = liveHeaders(site, a)
+  const via = (await proxy?.(url)) || ""
+  signal?.throwIfAborted()
+  const failed = (status, msg, code) => Response.json({ ...(code ? { code } : {}), msg }, { status })
+  const got = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(url.replace(/^http/, "ws"), { headers, ...(via ? { proxy: via } : {}) })
+    let opened = false
+    let timer, pace
+    const end = (settle, v) => {
+      clearTimeout(timer)
+      clearTimeout(pace)
+      signal?.removeEventListener("abort", left)
+      try {
+        ws.close()
+      } catch {}
+      settle(v)
+    }
+    const left = () => end(reject, signal.reason)
+    const alive = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => end(resolve, failed(504, `it said nothing for ${Math.round(quiet / 1000)} seconds`)), quiet)
+    }
+    const send = (from, began) => {
+      while (from < pcm.length) {
+        const wait = began + from / (SPOKEN_RATE * 2 * LIVE_PACE) * 1000 - performance.now()
+        if (wait > 1) {
+          pace = setTimeout(send, wait, from, began)
+          return
+        }
+        if (ws.readyState !== WebSocket.OPEN) return
+        ws.send(pcm.subarray(from, (from += LIVE_PIECE)))
+        alive()
+      }
+      ws.send(JSON.stringify({ event: "asr.end" }))
+    }
+    signal?.addEventListener("abort", left, { once: true })
+    alive()
+    ws.onopen = () => {
+      opened = true
+      alive()
+      ws.send(JSON.stringify({ event: "asr.start", audio: { format: "pcm", sample_rate: SPOKEN_RATE, channel: 1 } }))
+    }
+    let started = false
+    ws.onmessage = (e) => {
+      let j
+      try {
+        j = JSON.parse(String(e.data))
+      } catch {
+        return
+      }
+      alive()
+      const type = j?.type ?? j?.event
+      if (type === "error" || j?.error || (j?.code && j.code !== 0)) {
+        const why = j.error?.message || j.msg || j.message || "recognition failed"
+        const code = j.error?.code ?? j.code
+        end(resolve, failed(j.error?.type === "invalid_request_error" ? 400 : 502, why, code))
+      } else if (type === "asr.started" && !started) {
+        started = true
+        send(0, performance.now())
+      } else if (type === "asr.done") end(resolve, Response.json({ code: 0, text: heardText(j.data) }))
+    }
+    let why = ""
+    ws.onerror = (e) => (why = e?.message || why)
+    ws.onclose = (e) => {
+      if (opened) end(resolve, failed(502, `the connection closed before the transcript was done (${[e.code, e.reason].filter(Boolean).join(" ")})`))
+      else end(resolve, { refused: why || "the connection didn't open" })
+    }
+  })
+  if (!got.refused) return got
+  const res = await fetch(url, { headers, signal }).catch((e) => {
+    if (signal?.aborted) throw e
+  })
+  if (res && !res.ok && res.status !== 400 && res.status !== 426) return res
+  await res?.body?.cancel().catch(() => {})
+  return failed(502, got.refused)
+}
+
 // heardAnswer is WorkBuddy's {code, msg, text} as OpenAI answers the format
 async function heardAnswer(res, format) {
   const raw = await res.text().catch(() => "")
@@ -8000,7 +8189,14 @@ function makePlugin(site) {
     }
     const asked = await hearAsk(body, ctype)
     if (asked.error) return speechFailure(400, asked.error)
-    const res = await signed(() => ask("/agenttool/v1/asr", speechHeaders(a, false), asked.form))
+    let hear = () => ask("/agenttool/v1/asr", speechHeaders(a, false), asked.form)
+    if (site.liveSpeech) {
+      const pcm = wavPcm(new Uint8Array(await asked.form.get("audio").arrayBuffer()))
+      if (!pcm) return speechFailure(400, `${site.name} transcribes WAV recordings (PCM, any rate); this file isn't one. Convert it to WAV and send it again`)
+      if (!pcm.length) return speechFailure(400, "the recording has no sound in it")
+      hear = () => heardLive(site, a, pcm, { signal: init?.signal, proxy: magpie?.proxy })
+    }
+    const res = await signed(hear)
     if (ours.has(res)) return res
     return heardAnswer(res, asked.format)
   }
@@ -8933,4 +9129,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
