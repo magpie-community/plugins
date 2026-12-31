@@ -24,6 +24,7 @@ const auth = { type: "oauth", access: "tok", refresh: "r", expires: Date.now() +
 const live = ({ say, refuse }) => {
   const got = { opened: [], events: [], pcm: [], posts: [], proxies: [], closed: 0 }
   server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(req, srv) {
       const u = new URL(req.url)
