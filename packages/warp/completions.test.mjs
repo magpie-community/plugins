@@ -36,9 +36,9 @@ const ask = async (lines, stream = false, options = {}) => {
   })
   const loader = await plugin.auth.loader(async () => ({ access: "synthetic", refresh: "synthetic", expires: Date.now() + 3600_000 }))
   const body = JSON.stringify({ model: "auto", stream, messages: [{ role: "user", content: "hello" }] })
-  const input = options.request ? new Request("https://offline.invalid/chat/completions", { method: "POST", body, signal: options.signal }) : "https://offline.invalid/chat/completions"
+  const input = options.request ? new Request("https://offline.invalid/chat/completions", { method: "POST", headers: options.headers, body, signal: options.signal }) : "https://offline.invalid/chat/completions"
   if (input instanceof Request) expectedSignal = input.signal
-  const res = await loader.fetch(input, options.request ? {} : { body, signal: options.signal })
+  const res = await loader.fetch(input, options.request ? {} : { headers: options.headers, body, signal: options.signal })
   const response = await res.text()
   return { status: res.status, response, cancelled, returned }
 }
@@ -215,4 +215,53 @@ test("a call's name comes in without the white space round it, and white space a
   expect(events.filter((e) => e.tool).map((e) => [e.tool.id, e.tool.index, e.tool.name])).toEqual([["c1", 0, "read"], ["c3", 1, "run"]])
   const r = await ask([add(tool("c1", " read\n")), finish(2)])
   expect(JSON.parse(r.response).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(["read"])
+})
+
+test("cut-short streamed Chat reply with text ends with note, stop, and [DONE] (#2086)", async () => {
+  const r = await ask([text], true)
+  expect(r.status).toBe(200)
+  expect(r.response).toContain('"content":"partial answer"')
+  expect(r.response).toContain("\\n\\n(The reply was cut short:")
+  expect(r.response).toContain('"finish_reason":"stop"')
+  expect(r.response).toContain("data: [DONE]")
+  expect(r.response).not.toContain('"error":')
+  expect(r.returned).toBe(1)
+})
+
+test("cut-short streamed Chat reply with reasoning only ends with note (no leading blank lines), stop, and [DONE] (#2086)", async () => {
+  const reasoning = add(message("r1", 15, new P().s(1, "thinking step")))
+  const r = await ask([reasoning], true)
+  expect(r.status).toBe(200)
+  expect(r.response).toContain('"reasoning_content":"thinking step"')
+  expect(r.response).toContain('"content":"(The reply was cut short:')
+  expect(r.response).toContain('"finish_reason":"stop"')
+  expect(r.response).toContain("data: [DONE]")
+  expect(r.response).not.toContain('"error":')
+  expect(r.returned).toBe(1)
+})
+
+test("cut-short streamed reply with a whole tool call finishes with tool_calls and [DONE] (#2086)", async () => {
+  const r = await ask([add(tool("c1", "run"))], true, { headers: { "x-magpie-caller-api": "messages" } })
+  expect(r.status).toBe(200)
+  expect(r.response).toContain('"name":"run"')
+  expect(r.response).toContain('"finish_reason":"tool_calls"')
+  expect(r.response).toContain("data: [DONE]")
+  expect(r.response).not.toContain('"error":')
+  expect(r.returned).toBe(1)
+})
+
+test("cut-short streamed reply with text for non-chat caller API still errors (#2086)", async () => {
+  const r = await ask([text], true, { headers: { "x-magpie-caller-api": "messages" } })
+  expect(r.status).toBe(200)
+  expect(r.response).toContain('"content":"partial answer"')
+  expect(r.response).toContain('"code":502')
+  expect(r.response).not.toContain('"finish_reason":"stop"')
+  expect(r.response).not.toContain("The reply was cut short")
+  expect(r.returned).toBe(1)
+})
+
+test("cut-short non-streaming reply with partial text still returns HTTP 502 (#2086)", async () => {
+  const r = await ask([text], false)
+  expect(r.status).toBe(502)
+  expect(r.returned).toBe(1)
 })
