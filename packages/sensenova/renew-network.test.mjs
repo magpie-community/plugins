@@ -1,7 +1,7 @@
 // A renewal that cannot reach the vendor must not cost the sign-in: the
 // request never left, so the stored refresh token was not spent and is still
-// good, while a headless recovery on the same broken route (a proxy that is
-// down, a VPN that just switched) only stalls the request for half a minute.
+// good. A local sign-in has no external Chromium to recover through, so the
+// failure is reported as it is and no browser is ever launched for it.
 import "./nonet.mjs"
 import { expect, test } from "bun:test"
 import { SenseNovaAuthPlugin, _internal } from "./index.mjs"
