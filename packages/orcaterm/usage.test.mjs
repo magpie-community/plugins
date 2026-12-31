@@ -36,6 +36,7 @@ test("the AI allowance is reported as used out of its limit", async () => {
   expect(u.windows[0].name).toBe("AI Q&A")
   expect(u.windows[0].amount).toBe(370)
   expect(u.windows[0].limit).toBe(1000)
+  expect(u.windows[0].unit).toBe("points")
   expect(u.windows[0].used).toBe(37)
   expect(u.plan).toContain("basic")
 })

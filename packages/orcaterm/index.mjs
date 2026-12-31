@@ -4677,8 +4677,9 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
           const windows = []
           for (const st of stats) {
             const feature = st?.feature ?? ""
-            // hunyuan_ai = the AI Q&A turn quota; the other features are session
-            // sharing / keys / storage, which aren't what we want
+            // hunyuan_ai = the AI service points allowance (monthly, unused
+            // points don't carry over; deducted by model multiplier and content
+            // size); the other features are session sharing / keys / storage
             if (feature !== "hunyuan_ai") continue
             const limit = Number(st.quotaLimit)
             // A non-positive limit is no allowance at all (-1 means unlimited for
@@ -4695,7 +4696,11 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
               display: `${used} / ${limit}`,
               amount: used,
               limit,
-              unit: "questions",
+              // Since 2026-12-09 the allowance is AI service points, not a
+              // count of questions (OrcaTerm's AI points notice and billing
+              // page: 1,000 points a month on the free basic edition, 3,000
+              // on professional).
+              unit: "points",
               ...(st.quotaEndDate ? { resetsAt: toIso(st.quotaEndDate) } : {}),
               ...(st.quotaStartDate && st.quotaEndDate
                 ? {
