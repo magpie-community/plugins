@@ -1386,11 +1386,56 @@ const imagesSaid = (n, kept) =>
 // both go with one message and are sent together.
 const noLonger = (n) =>
   `no longer attached: only the latest images are sent. What you wrote about ${n === 1 ? "it" : "them"} still holds; don't guess at what you didn't note. To compare images, open all of them in the same step`
-// imagesGone is what it says when its message's images aren't sent again.
-const imagesGone = (n) => `(this tool returned ${imagesWord(n)}, ${noLonger(n)}.)`
+// imagesGone is what it says when its message's images aren't sent again:
+// the whole of it once a conversation, and then in short. Said in full at
+// every result, thirteen times over, it sent the model back to look (#3138).
+const imagesGone = (n, told) => `(this tool returned ${imagesWord(n)}, ${told ? "no longer attached" : noLonger(n)}.)`
 // imagesOmitted says it for images no result speaks for: the user's own, and
 // those OpenCode puts in the message after its tools' results (#3010).
-const imagesOmitted = (n) => `(${n === 1 ? "an image was" : `${n} images were`} here, ${noLonger(n)}.)`
+const imagesOmitted = (n, told) => `(${n === 1 ? "an image was" : `${n} images were`} here, ${told ? "no longer attached" : noLonger(n)}.)`
+// imagesAgain is what is left where images were that a later message brings
+// back (broughtBack), or that were opened again there.
+const imagesAgain = (n) => `(${n === 1 ? "an image" : `${n} images`} of this message ${n === 1 ? "is" : "are"} attached to a later message.)`
+// BACK_MAX is how many images a message is sent with once earlier ones are
+// brought back to it, and BACK_BYTES their Base64 together. Kiro's own bounds
+// aren't known: these are magpie's, and an image opened there is never left out
+const BACK_MAX = 10
+const BACK_BYTES = 20 * 1024 * 1024
+const bytesOf = (img) => img?.source?.bytes
+
+// broughtBack is the earlier images the latest message is sent with, beside
+// its own. A model that opens an image again wants it next to what it opened
+// since: with only the latest images sent, that opening is what takes the
+// others away, and it opened a and b, then c, d and e, then a and b again
+// until it was stopped (#3138). So once an image of the latest message was
+// in an earlier one, all since then come back, the newest first when there
+// are too many. A conversation that opens nothing twice is sent as before.
+function broughtBack(entries, latest) {
+  const own = entries[latest].userInputMessage.images
+  const have = new Set(own.map(bytesOf))
+  const imagesAt = (i) => entries[i].userInputMessage?.images ?? []
+  let first = 0
+  while (first < latest && !imagesAt(first).some((img) => have.has(bytesOf(img)))) first++
+  const back = []
+  let bytes = own.reduce((n, img) => n + (bytesOf(img)?.length ?? 0), 0)
+  for (let i = latest - 1; i >= first; i--)
+    for (const img of imagesAt(i).toReversed()) {
+      const b = bytesOf(img)
+      if (typeof b !== "string" || have.has(b)) continue
+      if (own.length + back.length >= BACK_MAX || bytes + b.length > BACK_BYTES) return back.reverse()
+      have.add(b)
+      bytes += b.length
+      back.push({ img, from: openedBy(entries, i, img) })
+    }
+  return back.reverse()
+}
+
+// openedBy is the call whose result held an image, as the model wrote it
+function openedBy(entries, i, img) {
+  const r = (entries[i].userInputMessage.userInputMessageContext?.toolResults ?? []).find((r) => toolImages.get(r)?.images.includes(img))
+  const call = r && entries[i - 1]?.assistantResponseMessage?.toolUses?.find((c) => c.toolUseId === r.toolUseId)
+  return call ? `${call.name} ${JSON.stringify(call.input ?? {}).slice(0, 200)}` : "an earlier message"
+}
 const sayImages = (r, said) => {
   const t = toolImages.get(r)
   if (t) r.content = [{ text: joinNonEmpty(t.text, said(t.images)) }]
@@ -1925,15 +1970,37 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
       latest = i
       break
     }
+  const back = latest < 0 ? [] : broughtBack(entries, latest)
+  const attached = new Set([...(entries[latest]?.userInputMessage.images ?? []).map(bytesOf), ...back.map((b) => bytesOf(b.img))])
+  // said is what is left where images were: those attached to the latest
+  // message, and those not
+  let told = false
+  const said = (images, gone) => {
+    const later = images.filter((img) => attached.has(bytesOf(img))).length
+    const n = images.length - later
+    const words = joinNonEmpty(later ? imagesAgain(later) : "", n ? gone(n, told) : "")
+    if (n) told = true
+    return words
+  }
   entries.forEach((e, i) => {
     const u = e.userInputMessage
     if (!u || (i === latest && u.images.length)) return
-    for (const r of u.userInputMessageContext?.toolResults ?? []) sayImages(r, (images) => imagesGone(images.length))
+    const results = u.userInputMessageContext?.toolResults ?? []
+    for (const r of results) if (toolImages.has(r)) sayImages(r, (images) => said(images, imagesGone))
     // a result says its own images are gone; the message says the rest are
-    const onResults = (u.userInputMessageContext?.toolResults ?? []).reduce((n, r) => n + (toolImages.get(r)?.images.length ?? 0), 0)
-    if (u.images.length > onResults) u.content = joinNonEmpty(u.content, imagesOmitted(u.images.length - onResults))
+    const onResults = new Set(results.flatMap((r) => toolImages.get(r)?.images ?? []))
+    const rest = u.images.filter((img) => !onResults.has(img))
+    if (rest.length) u.content = joinNonEmpty(u.content, said(rest, imagesOmitted))
     delete u.images
   })
+  if (back.length) {
+    const u = entries[latest].userInputMessage
+    u.images = [...u.images, ...back.map((b) => b.img)]
+    u.content = joinNonEmpty(
+      u.content,
+      `(after this message's own images, ${back.length === 1 ? "an earlier one is" : `${back.length} earlier ones are`} attached again, in this order, so that all can be looked at together:\n${back.map((b) => "- " + b.from).join("\n")}\nNone of them needs to be opened again.)`,
+    )
+  }
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
   // the instructions go as a turn of their own, before the conversation,
   // without Claude Code's billing line (withoutBillingLine)

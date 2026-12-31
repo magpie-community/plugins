@@ -199,6 +199,8 @@ test("OpenCode's sibling tool image is counted on its result, and says when it i
   expect(resultOf(s, "toolu_b").content).toEqual([{ text: "Image read successfully: toolu_b.png [image/png]\n\n(this tool returned an image, attached to this message)" }])
 })
 
+const imageOf = (name) => ({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from("image " + name).toString("base64") } })
+
 // #3138: two screenshots compared, each dropped once the other was read.
 test("no dropped image asks for its tool again, and two opened in one step are both sent", () => {
   const one = sent(openCodeRead(["toolu_a", PNG], ["toolu_b", JPG], ["toolu_a2", PNG]))
@@ -216,8 +218,68 @@ test("no dropped image asks for its tool again, and two opened in one step are b
   // whose image is whose isn't said, so neither result claims them
   expect(resultOf(both, "toolu_b").content).toEqual([{ text: "toolu_b read" }])
   // dropped later, the message says so once, for both
-  r.messages.push({ role: "assistant", content: [read("toolu_c")] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_c", content: [png] }] })
+  r.messages.push({ role: "assistant", content: [read("toolu_c")] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_c", content: [imageOf("c")] }] })
   const later = sent(r)
   expect(resultOf(later, "toolu_a").content).toEqual([{ text: "toolu_a read" }])
   expect(JSON.stringify(later).split("2 images were here").length).toBe(2)
+})
+
+// #3138 on 0.1.65: a and b opened in one step, then c, d and e in another,
+// then a and b again, c, d and e again, until it was stopped. The steps are
+// the reporter's, the images aren't.
+const steps = (...batches) => ({
+  model: "claude-sonnet-5.6",
+  tools: openCodeRead().tools,
+  messages: [
+    { role: "user", content: [{ type: "text", text: "review the sheets" }] },
+    ...batches.flatMap((names, n) => [
+      { role: "assistant", content: names.map((x) => ({ type: "tool_use", id: `toolu_${n}_${x}`, name: "Read", input: { file_path: `/${x}.png` } })) },
+      { role: "user", content: names.map((x) => ({ type: "tool_result", tool_use_id: `toolu_${n}_${x}`, content: x === "-" ? "done" : [imageOf(x)] })) },
+    ]),
+  ],
+})
+const shown = (s) => (s.currentMessage.userInputMessage.images ?? []).map((i) => Buffer.from(i.source.bytes, "base64").toString().slice(6)).join("")
+
+test("an image opened again comes with those opened since, so no batch has to be opened a third time (#3138)", () => {
+  // nothing opened twice: only the latest, as before
+  expect(shown(sent(steps(["a", "b"], ["c", "d", "e"])))).toBe("cde")
+  const s = sent(steps(["a", "b"], ["c", "d", "e"], ["a", "b"]))
+  expect(shown(s)).toBe("abcde")
+  const u = s.currentMessage.userInputMessage
+  expect(u.content).toContain('3 earlier ones are attached again, in this order, so that all can be looked at together:\n- Read {"file_path":"/c.png"}\n- Read {"file_path":"/d.png"}\n- Read {"file_path":"/e.png"}')
+  expect(resultOf(s, "toolu_0_a").content).toEqual([{ text: "(an image of this message is attached to a later message.)" }])
+  expect(resultOf(s, "toolu_1_d").content).toEqual([{ text: "(an image of this message is attached to a later message.)" }])
+  expect(JSON.stringify(s)).not.toContain("no longer attached")
+  // and whichever it opens next
+  expect(shown(sent(steps(["a", "b"], ["c", "d", "e"], ["a", "b"], ["c", "d", "e"])))).toBe("cdeab")
+  expect(shown(sent(steps(["a", "b"], ["c", "d", "e"], ["a", "b"], ["f"])))).toBe("f")
+})
+
+test("they stay on that message through the steps after it that open none (#3138)", () => {
+  const s = sent(steps(["a", "b"], ["c"], ["a"], ["-"]))
+  const held = s.history.map((e) => e.userInputMessage?.images?.length ?? 0).filter(Boolean)
+  expect(held).toEqual([3])
+  expect(shown(s)).toBe("")
+})
+
+test("only the images since the one opened again come back, ten together, the newest kept", () => {
+  expect(shown(sent(steps(["x"], ["a"], ["b"], ["a"])))).toBe("ab")
+  const many = "bcdefghijklmn".split("")
+  expect(shown(sent(steps(["a"], many, ["a"])))).toBe("afghijklmn")
+  // those opened in one step are all sent, however many
+  expect(shown(sent(steps(many, many)))).toBe(many.join(""))
+})
+
+test("the user's own image comes back with one opened again", () => {
+  const r = steps(["a"], ["b"], ["a"])
+  r.messages[2].content.push(imageOf("u"))
+  const s = sent(r)
+  expect(shown(s)).toBe("aub")
+  expect(s.currentMessage.userInputMessage.content).toContain("- an earlier message\n")
+})
+
+test("what a dropped image leaves is said in full once (#3138)", () => {
+  const s = JSON.stringify(sent(steps(["a"], ["b"], ["c"], ["d"], ["e"])))
+  expect(s.split("open all of them in the same step").length).toBe(2)
+  expect(s.split("no longer attached").length).toBe(5)
 })
