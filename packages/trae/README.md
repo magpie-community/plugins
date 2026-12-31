@@ -392,7 +392,11 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     TRAE's own agent sends one (plugins#161). A model marked false gets
     "[an image, which this model can't see]" in its place. A model whose
     list hasn't been read is sent its images, unless the fallback list
-    says it takes none.
+    says it takes none. A picture is uploaded to the account's own host:
+    the billing host (`api5-normal`) for a consumer sign-in, the
+    enterprise console (`console.enterprise.trae.cn`) for a seat signed
+    in there, whose token the billing host turns away (401, code 1001;
+    plugins#3161). The console answers the same upload calls.
     A tool result's images go in a `user` message after the whole run of
     results, not in the `tool` turn: measured on the live endpoint, an
     `image_url` part in a `tool` turn reaches Kimi K2.6 but not
