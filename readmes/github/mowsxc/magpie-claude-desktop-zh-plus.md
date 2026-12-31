@@ -10,7 +10,8 @@ Claude Desktop 中文汉化 magpie 插件。
 从官方 Claude 入口启动。插件随包附带已校验的中文译文，即装即用；在 Claude 启动后把译文注入当前窗口：
 
 - 使用已校验的 `zh-Hans` 译文，并合并 Claude 自带壳层译文。
-- 支持 `zh-Hans` / `zh-Hant`。
+- 当前随包完整提供 `zh-Hans`；未随包提供完整繁体基础译文，因此暂不开放 `zh-Hant`。
+- Windows Store 与下载页的 MSIX 安装按 Appx 清单和实际包目录发现，不依赖固定 Publisher ID；旧版 per-user `AnthropicClaude/app-<version>` 安装也保留发现回退。
 - 译文按 SHA256 校验，结构或内容被改动会跳过。
 - 自动处理 Claude 升级后的安装路径变化。
 - 官方版设置页（`setup-desktop-3p`）每次打开都是新页面，需要重新注入；这是 Claude 的 CSP 和页面内存态决定的。
@@ -24,6 +25,16 @@ Claude Desktop 中文汉化 magpie 插件。
 - 不修改官方安装。
 - 需要从副本入口启动（插件控制台提供启动按钮）。
 - 官方版本更新后，副本会标记为需要重建。
+
+## 平台支持范围
+
+| 平台 | 官方安装资源 | 支持方式 |
+| --- | --- | --- |
+| Windows | Store/MSIX 与下载页 Setup.exe 的 Appx 包目录（`WindowsApps/Claude_<version>_<arch>__<publisher>`）；兼容旧版 `%LOCALAPPDATA%/AnthropicClaude/app-<version>` | 正式支持：自动看守注入、中文副本 |
+| macOS | 常见路径 `/Applications/Claude.app` 或 `~/Applications/Claude.app` | 实验性：路径发现和手动 CDP attach；未完成 macOS 实机端到端验证 |
+| Linux | 官方 Debian/Ubuntu 常见路径 `/usr/lib/claude-desktop` | 实验性：路径发现和手动 CDP attach；未完成 Linux 实机端到端验证 |
+
+macOS/Linux 不支持自动看守、进程枚举或中文副本；表中路径仅是候选路径，路径发现 fixture 测试不等于目标系统验证。若自行试用 CDP attach，Claude 需先启用 `--remote-debugging-port=9229`，再在插件控制台执行 `ui attach`；该流程目前仍属实验性。
 
 ## magpie 侧栏
 
@@ -66,7 +77,7 @@ npm test
 npm run check
 ```
 
-项目是原生 ESM，无运行时依赖。`catalogs/zh-Hans/` 随包附带基础译文（54,132 键，98.39%）与动态译文（52 键），首次运行无需从旧插件或网络获取。测试覆盖译文校验、asar 重打包、exe 哈希同步、注入回执、控制台权限和宿主状态缓存。
+项目是原生 ESM，无运行时依赖。`catalogs/zh-Hans/` 随包附带基础译文（64,654 键，其中 64,210 个译文含中文字符，约 99.31%）与动态译文（52 键），首次运行无需从旧插件或网络获取。测试覆盖译文校验、asar 重打包、exe 哈希同步、注入回执、控制台权限和宿主状态缓存。
 
 ## 参考项目
 

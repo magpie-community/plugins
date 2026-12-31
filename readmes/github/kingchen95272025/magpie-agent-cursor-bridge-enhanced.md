@@ -17,13 +17,13 @@
 - **多任务子代理与虚拟账号** —— Multitask 后台子代理；虚拟账号免登录 / 真实账号一键切换
 - **跨平台** —— macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64
 
-> 当前版本 `0.3.82`（引擎 `0.2.75`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
+> 当前版本 `0.3.87`（引擎 `0.2.75`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ## 快速开始
 
 1. **安装插件** —— Magpie → Plugins，添加固定版本地址：
    ```text
-   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.82
+   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.87
    ```
 2. **连接模型** —— 安装后自动初始化并启动后台；在 **Magpie → Agents** 选择 **Grok Build（Cursor）· Magpie Bridge** 并分配模型或路由组，重启 Grok Build 即可在模型菜单选择 Magpie 模型
 3. **打开控制台** —— 在该 Agent 行菜单选择「桥接控制台」（本机 `127.0.0.1:3580`）；也可以在控制台「连接模型」卡片直接选择并连接模型，无需重启 Grok Build
@@ -80,7 +80,7 @@
 
 | 层 | 仓库 | 产物 | 主要职责 |
 |---|---|---|---|
-| **桥接层** | 本仓库（`magpie-agent-cursor-bridge-enhanced`，`v0.3.82`） | Magpie 插件、本机控制台 `:3580`、远程控制执行服务 `:3590` + 远程控制网页、安装/监管/隧道 | 把 Magpie 模型接进 Grok Build（Cursor）；对外提供手机远程控制网页与 HTTPS 入口、鉴权、隧道；按 `integrity.json` 配对并托管引擎 |
+| **桥接层** | 本仓库（`magpie-agent-cursor-bridge-enhanced`，`v0.3.87`） | Magpie 插件、本机控制台 `:3580`、远程控制执行服务 `:3590` + 远程控制网页、安装/监管/隧道 | 把 Magpie 模型接进 Grok Build（Cursor）；对外提供手机远程控制网页与 HTTPS 入口、鉴权、隧道；按 `integrity.json` 配对并托管引擎 |
 | **引擎层** | [`cursor-byok-enhanced`](https://github.com/kingchen95272025/cursor-byok-enhanced)（引擎 `0.2.75`） | 原生二进制 `cursor-magpie-bridge`（Rust） | 本地协议转译（Grok Build/Cursor ↔ Magpie OpenAI 兼容网关）、Agent 循环与工具编排、会话/检查点/`bridge.db`、模型目录与网络代理；由桥接层下载、校验并拉起 |
 | **App 端** | [`cursor-bridge-app`](https://github.com/kingchen95272025/cursor-bridge-app)（`v0.1.0`） | Android APK（Mygo Go 原生壳 + WebView） | 多设备管理/状态/凭据（Keystore）/默认设备；设备页 WebView 经 HTTPS 连接各电脑的远程控制执行服务，复用网页全部会话能力（不直接接触引擎层与 Magpie） |
 
@@ -94,7 +94,7 @@ Grok Build（Cursor） ──▶ 桥接层（插件 + 控制台 + 执行服务 +
                   Magpie Gateway ──▶ 模型提供商              App 端（Cursor Bridge，Android）
 ```
 
-- **桥接层**：负责安装/升级、控制台、Magpie 目录同步、远程控制执行服务与网页（读 `bridge.db`、控制经本机 Cursor Agent Host）、隧道与鉴权，以及为 App 提供 `?shell=1` 壳模式（`window.__bridgeShellBack()`）。
+- **桥接层**：负责安装/升级、控制台、Magpie 目录同步、远程控制执行服务与网页（读 `bridge.db`、控制经本机 Cursor Agent Host）、隧道与鉴权，以及为 App 提供 `?shell=1` 壳模式（`window.__bridgeShellBack()` 返回助手；0.3.84 起侧栏「返回设备列表」入口与 `window.__bridgeShellOpenDeviceList()` 钩子）。
 - **引擎层**：只跑在电脑本机，由桥接层监管器管理生命周期；源码与引擎标签在 `cursor-byok-enhanced` 维护，二进制作为桥接层 Release 资产按 `integrity.json` 摘要分发。
 - **App 端**：通过 HTTPS 访问桥接层执行服务；凭据存 Android Keystore；旧版桥接（无 `?shell=1`）自动降级，不阻塞使用。
 
@@ -285,7 +285,7 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 推荐在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.82
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.87
 ```
 
 本机源码安装：
@@ -410,7 +410,7 @@ bash setup.command uninstall
 
 基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.75`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)。
 
-本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.82`），也支持本机源码安装。
+本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.87`），也支持本机源码安装。
 
 ### 致谢
 

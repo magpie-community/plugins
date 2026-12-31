@@ -53,8 +53,7 @@ provider id 和包名仍分别为 `marvis`、`magpie-marvis-2api`。已安装旧
 > 上游 2026-11-17 起要求 uskey 现签，原实现的随机字节一律 403。改了什么见
 > [CHANGELOG](./CHANGELOG.md) 的 0.2.59 一节。
 
-把**腾讯 Marvis**（应用宝 AI 助手）背后的模型接进 [magpie](https://usemagpie.ai) /
-OpenCode —— 不用 API key，用你的 **QQ 或微信** 登录。
+吗维斯二开修复版
 
 
 

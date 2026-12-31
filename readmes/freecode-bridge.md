@@ -33,11 +33,11 @@
 
 | 模型 | 说明 |
 | --- | --- |
-| `desktop` | Freecode 里选的是哪个，就用哪个 |
+| `desktop` | 默认选项，固定用 DeepSeek |
 | `deepseek-4.1-flash` | 自动切换到 DeepSeek 4.1 Flash |
 | `muse-ember-1.1` | 自动切换到 Muse Ember 1.1 |
 
-Freecode 出了新模型，可以先在 Freecode 里选好，再用 `desktop`。
+Freecode 出了新模型，在 **freecode-bridge** 页面的“高级设置”里点一下 **重新连接**，就会出现在列表里。
 
 ## 它做了什么
 
@@ -47,11 +47,11 @@ Freecode 出了新模型，可以先在 Freecode 里选好，再用 `desktop`。
 
 ## 用之前看一下
 
-- **Freecode 窗口要开着，别最小化，也别完全挡住。** 不然广告显示不出来，而广告是 Freecode 的收入来源。
+- **Freecode 可以放在后面运行。** 平时插件不会把它拉到最前面，只有第一次连接、需要登录，或者在后台实在点不了按钮时才会。不过完全挡住时广告显示不出来，而广告是 Freecode 的收入来源，屏幕够大的话，尽量露出一块。
 - **连续提问会慢一点。** Freecode 答完上一个，插件才会发下一个，可能要多等半分钟。
 - **插件发消息时，先别点 Freecode。** 一两秒就好。你没发出去的草稿，插件不会动。
 - **答案是一段一段出来的**，不是逐字出现。
-- **只支持文字**，不支持图片和文件。
+- **能发图片**，一次最多 4 张，支持 PNG、JPEG、WebP 和 GIF。其他文件还不支持。
 - **建议在 Freecode 里选 Ask for approval。** 这样 Freecode 自己要动文件或运行命令时，会先问你。
 - **在 Mac 上测试过**，Windows 和 Linux 还没有。
 
@@ -94,7 +94,7 @@ One click connects your own Freecode desktop app to the coding agents in [Magpie
 magpie plugin add freecode-bridge
 ```
 
-Then click sign in on the **freecode-bridge** provider in Magpie. There is nothing to type: it opens Freecode and connects by itself. Pick a freecode model and you are ready. Keep the Freecode window visible so its ads can show. Tested on macOS only.
+Then click sign in on the **freecode-bridge** provider in Magpie. There is nothing to type: it opens Freecode and connects by itself. Pick a freecode model and you are ready. Freecode can run behind your other windows, but keep it visible when you can so its ads can show. Tested on macOS only.
 
 ## License
 

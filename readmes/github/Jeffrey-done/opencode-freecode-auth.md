@@ -134,6 +134,8 @@ node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
 
 ## 更新记录
 
+- v0.1.20（2026-12-31）：服务端同日再改门（桌面端 rc.2049）——tools 里必须含桌面引擎工具 `gravity_index`，否则 403 desktop_client_required。插件在客户端没给该工具时自动追加一个永不调用的同名占位工具（system 身份句保留）。版本头升 rc.2049。真跑 rc.2049 桌面端抓工具名单 + 二分实测定位，探活恢复 200，不用重新登录。
+
 - v0.1.19（2026-12-31）：服务端新门（桌面端 rc.2047）——推理 body 须像桌面引擎请求：system 须以 "You are Freecode" 开头且 tools 非空，否则 403 desktop_client_required。插件自动把桌面身份句前置到 system（原 system 保留在后）；客户端没给工具时注入永不调用的占位工具 `freecode_noop` 并 tool_choice=none。版本头升 rc.2047。真跑 rc.2047 桌面端抓包 + 二分实测定位，探活恢复 200，不用重新登录。
 
 - v0.1.18（2026-12-29）：服务端新门——推理须带 `x-freecode-resumable: 1`，否则 403 desktop_client_required（与 rc.2045 桌面端逻辑一致：resumable 头常带，resume-id/protocol 只在 body gzip 压缩时带，带了反而报 Invalid resumable attempt payload）。

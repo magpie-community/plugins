@@ -64,7 +64,8 @@ Cursor 本地模型对话仍走
      - `CURSOR_PRIVATE_INFERENCE_CONFIG=~/.config/magpie/private-inference.toml`
      - `CURSOR_LOCAL_AGENT_BASE_URL=http://127.0.0.1:3425/v1`
      - `CURSOR_LOCAL_AGENT_API_KEY=<magpie local gateway key>`
-   - 若已有未带私有推理变量的 Cursor Private Inference 实例在运行，启动脚本会先正常退出它再重新启动；若本机 `open` 不支持 `--env`，则回退为带环境变量直接启动 App 可执行文件。
+   - Cursor Private Inference 3.35.4+ 只从被指向的 `private-inference.toml` 读取端点，magpie 只有在它自己能看到该配置时才会持续设置 `CURSOR_LOCAL_AGENT_*`；本插件只把配置路径注入 Cursor 进程，magpie 看不到 `~/.config/magpie/private-inference.toml`，因此 magpie 可能把 `~/.config/magpie/cursor-local.env` 写成空文件。启动脚本因此在 key 为空时会回退：优先使用 `~/.config/magpie/local-key` 时的 `<local-key>-cursor-local`，否则使用 magpie 回环网关自己的 token `magpie-cursor-local`（网关只监听回环并接受任意 token），始终注入非空的 `CURSOR_LOCAL_AGENT_API_KEY`，避免 Cursor 报 `env_key names CURSOR_LOCAL_AGENT_API_KEY, ANTHROPIC_AUTH_TOKEN but none is set`。
+   - 若已有未带私有推理变量（或缺少 `CURSOR_LOCAL_AGENT_API_KEY`）的 Cursor Private Inference 实例在运行，启动脚本会先正常退出它再重新启动；若本机 `open` 不支持 `--env`，则回退为带环境变量直接启动 App 可执行文件。
    - **不设置任何 launchd 全局环境变量**：同机的 Grok Build 等其它 Cursor 系应用不再继承 `CURSOR_PRIVATE_INFERENCE_CONFIG` 等变量（这正是 0.1.1 中 Grok Build 报 "Private inference is configured on this device but is not enabled for your team" 的原因）。从 0.1.1 及更早版本升级时，插件会自动 bootout 并删除旧 LaunchAgent `com.magpie.admitrun-mock.env`、删除 `set-cursor-env.sh`，并用 `launchctl unsetenv` 清理插件写入过的全局变量（只清理值属于插件自己的键）。
    - Cursor 的代理仍只通过上面的 `http.proxy` / `https.proxy` 用户设置生效（不设置 `HTTP_PROXY` / `HTTPS_PROXY`）。
 4. **私有推理配置**

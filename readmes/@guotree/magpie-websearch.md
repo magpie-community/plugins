@@ -8,7 +8,7 @@
 
 为 [magpie](https://usemagpie.ai) 增加的第三方多源网页搜索 API 插件。安装后，这些 API 会出现在 **设置 › 模型 › 网页搜索** 中，由 Magpie 统一管理密钥、启用开关与请求顺序。
 
-支持 **21 个搜索通道**：AnySearch、Bocha、Jina、Kagi、Keenable、Linkup、Metaso、Moonshot、Moonshot CN、Ollama、Parallel、Perplexity、Querit、SerpApi、Serper、StepFun、TinyFish，以及 Z.ai／Zhipu 各自独立的标准 REST 与 Coding Plan MCP。AnySearch、Keenable、Parallel 和 TinyFish 支持免 Key 匿名访问；其余十七个通道需要对应产品的 Key。
+支持 **21 个搜索通道**：AnySearch、Bocha、Jina、Kagi、Keenable、Linkup、Metaso、Moonshot、Moonshot CN、Ollama、Parallel、Perplexity、Querit、SerpApi、Serper、StepFun、TinyFish，以及 Z.ai／Zhipu 各自独立的标准 REST 与 Coding Plan MCP。AnySearch、Keenable、Parallel、Querit 和 TinyFish 支持免 Key 匿名访问；其余十六个通道需要对应产品的 Key。
 
 ## 安装
 
@@ -57,6 +57,16 @@ Options 编辑器会用包内的 AnySearch 示例预填；示例不会自动生�
 
 每次命令会替换已保存的完整选项对象，需包含希望保留的所有选项。保存后插件宿主会自动重载。完整参数和注册过滤见[技术参考](docs/technical-reference.md#configuration)。
 
+Querit 在带 Key 时支持语言、国家、时间与站点过滤、`code`／`finance` 垂直检索、排序偏好与 highlights，例如：
+
+```sh
+magpie plugin options magpie-websearch '{"querit":{"languages":"english,japanese","recency":"w2","vertical":"finance","rankPreference":"freshness","highlights":true,"highlightMaxChars":500}}'
+```
+
+带 Key 的 REST 请求默认将每条映射文本截到 4000 个 Unicode 码点（截断时追加 `…`）；需要完整文本时显式设置 `contentChars: 0`。`highlightMaxChars` 只是发送给上游的高亮长度参数，不保证最终文本长度；`resourceTags` 需同时设置 `vertical: "code"`。
+
+匿名模式只支持查询、数量、语言、国家、时间与站点过滤，且最多返回 5 条；详见 [Querit 搜索](docs/technical-reference.md#querit-search)。
+
 ## 支持的供应商
 
 | 供应商 | Vendor ID | Key 需求 | 主要能力 |
@@ -73,7 +83,7 @@ Options 编辑器会用包内的 AnySearch 示例预填；示例不会自动生�
 | Ollama | `magpie-websearch:ollama` | 必填 | Ollama 官方云端网页搜索，需账户 API Key，支持本地正文截断 |
 | Parallel | `magpie-websearch:parallel` | 可选 | 匿名 MCP（`fast`）或带 Key REST；最多 20 条 |
 | Perplexity | `magpie-websearch:perplexity` | 必填 | 官方独立 Search API，支持 `web`／`fast` 模式、时效与国家／语言筛选 |
-| Querit | `magpie-websearch:querit` | 必填 | 摘要或句子级匹配内容 |
+| Querit | `magpie-websearch:querit` | 可选 | 匿名 MCP 或带 Key REST；语言／国家／时间／站点过滤、`code`／`finance` 垂直检索、排序偏好与 highlights |
 | SerpApi | `magpie-websearch:serpapi` | 必填 | Google 自然搜索，支持地区、语言和安全搜索配置 |
 | Serper | `magpie-websearch:serper` | 必填 | Google 自然搜索备用渠道，当前单页 10 条、支持地区语言与 tbs 筛选 |
 | StepFun | `magpie-websearch:stepfun` | 必填 | 阶跃星辰国内站独立 REST 搜索，支持场景偏好、摘要／正文选择 |
@@ -104,7 +114,7 @@ Options 编辑器会用包内的 AnySearch 示例预填；示例不会自动生�
 | [自定义 Base URL](docs/technical-reference.md#custom-base-url) | 精确端点规则、URL 校验、MCP／REST 切换 |
 | [命令行管理](docs/technical-reference.md#cli) | 添加 API、多个 Key、排序、启停与移除 |
 | [匿名搜索与限流](docs/technical-reference.md#anonymous-search) | 匿名端点、切换访问模式、429 冷却与回退 |
-| [供应商协议](docs/technical-reference.md#parallel-search) | Parallel、[TinyFish](docs/technical-reference.md#tinyfish-search)、[SerpApi](docs/technical-reference.md#serpapi-search)、[Moonshot](docs/technical-reference.md#moonshot-search)、[Zhipu 与 Z.ai](docs/technical-reference.md#zhipu-search)、[StepFun](docs/technical-reference.md#stepfun-search)、[Perplexity](docs/technical-reference.md#perplexity-search)、[Bocha](docs/technical-reference.md#bocha-search)、[Ollama](docs/technical-reference.md#ollama-search)、[Jina](docs/technical-reference.md#jina-search)、[Kagi](docs/technical-reference.md#kagi-search)、[Serper](docs/technical-reference.md#serper-search) 的端点、能力限制与验证记录 |
+| [供应商协议](docs/technical-reference.md#parallel-search) | Parallel、[TinyFish](docs/technical-reference.md#tinyfish-search)、[SerpApi](docs/technical-reference.md#serpapi-search)、[Moonshot](docs/technical-reference.md#moonshot-search)、[Zhipu 与 Z.ai](docs/technical-reference.md#zhipu-search)、[StepFun](docs/technical-reference.md#stepfun-search)、[Perplexity](docs/technical-reference.md#perplexity-search)、[Querit](docs/technical-reference.md#querit-search)、[Bocha](docs/technical-reference.md#bocha-search)、[Ollama](docs/technical-reference.md#ollama-search)、[Jina](docs/technical-reference.md#jina-search)、[Kagi](docs/technical-reference.md#kagi-search)、[Serper](docs/technical-reference.md#serper-search) 的端点、能力限制与验证记录 |
 | [结果处理](docs/technical-reference.md#result-processing) | 结果数、文本清理、日期与错误状态 |
 | [完整配置参考](docs/technical-reference.md#configuration) | 参数表、环境变量、优先级、缓存与超时 |
 | [注册过滤](docs/technical-reference.md#registration-filters) | `enable`／`disable` 的规则与示例 |

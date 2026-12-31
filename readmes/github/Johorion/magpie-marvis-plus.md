@@ -6,7 +6,7 @@
 
 ### QQ / 微信登录，本机 / 远程 uskey 签票；DeepSeek V4.1 Flash 1214 / 1017、DeepSeek V4 Flash 0731、HY4-Flash 与 Qwen 3.8 27B 五条模型直连 Marvis 网关。
 
-[![version](https://img.shields.io/badge/version-0.3.3-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.3.6-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-Marvis%20gateway-2f81f7)](#通道)
 [![models](https://img.shields.io/badge/models-5-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -27,6 +27,7 @@
 - 业务入口：`https://yybadaccess.3g.qq.com/v3/*`（查询串或请求体 + 时间戳 + accessKey + nonce 做 MD5 签名）。
 - 模型请求使用 Marvis agent UA 与 `Ual-Access-*` 身份头；每次请求向本机常驻 worker 申请一张一次性 uskey 票据，随 `Ual-Access-MarvisExt` 发出。worker 加载厂商 SDK 动态库，票据按请求上下文现签现用。
 - 请求体进入插件后统一做模型槽位归一：magpie 列表模型 ID、槽位名和旧数字下标都能落到上游槽位；工具 schema 与图片输入在转发前归一。
+- Marvis 上游单次请求最多接受 2 个工具（超过会返回 HTTP 403 `4100406` 非法请求）：插件在 `tools.length > 2` 时把它们折叠成单个 `marvis_call_tool`（description 内带全部真实工具名、说明与参数 schema），模型按 `{"name":"真工具名","arguments":{...}}` 调用；非流式 JSON 与流式 SSE 都会逐帧还原为真实 `tool_calls`，历史里的旧 `tool_calls` 也反向包一层保持一致。≤2 个工具的请求、其它 provider 完全不走这段逻辑。
 - 2026-12-30 起上游拒绝任何非空的 `system` / `developer` 消息（HTTP 403 `4100406` 非法请求）；直连 chat-completions 的请求会把这类消息原地改成 `user` 角色（内容不变，空内容的丢掉）后再发。内容过滤返回 403 时仍可按选项把 system 提示词首行换成兜底句重试一次；模型级失败映射为 404、登录态失效映射为 401（带 `X-Magpie-Sign-In: expired`）、风控拦截映射为 503。
 - 成功响应支持非流式 JSON 与 SSE：响应里的 `model` 字段会把已知假标签（`deepseek-v4-flash-202605`）或 TABLE 槽位名回显为 magpie 列表模型 ID（例如 `deepseek-v4-flash-official` → `deepseek-v4.1-flash-1214`）；其它模型值原样透传，不掩盖真实换模型。SSE 按行实时转换，保留 `[DONE]`、空行、LF/CRLF 与跨 chunk 切开的半行。
 - 明确不可用名单（目前 `kimi-k2.5`）在本地返回 404，不发出网络请求。

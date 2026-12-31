@@ -35,11 +35,12 @@ magpie plugin login desktop-auth
 - 自动读取可用模型与每日额度，并展示推广额度窗口
 - DPoP 证明、Nonce 挑战与服务器时钟校准
 - 推理进度信封拆包、流中断释放账号槽位、可取消的退避等待
+- 适配桌面端 rc.2049 推理门禁：自动补全服务端要求的系统身份句与引擎占位工具
 - Windows 上可导入已登录的桌面端会话
 
 ## 模型与额度
 
-模型列表由账号实时读取。模型名称、上下文上限和最大输出优先使用实时列表返回的限制字段；实时接口没有给出限制时，回退到内置的按模型种子值：
+模型列表由账号实时读取，只展示账号当前实际可用的模型；内置种子表仅用于登录前或实时列表获取失败时的兜底。模型名称、上下文上限和最大输出优先使用实时列表返回的限制字段；实时接口没有给出限制时，回退到内置的按模型种子值：
 
 | 模型 ID | 上下文上限（种子值） | 最大输出（种子值） |
 |---|---|---|
@@ -49,6 +50,8 @@ magpie plugin login desktop-auth
 
 上下文上限是模型规格，不是保证每次可用满的输入额度。实际可用输入会扣除输出预留和工具调用占用，服务端实时限制与内置种子值冲突时以实时值为准。
 
+如果推理返回 `403 device_verification_required`（提示无法验证这台设备），插件会用同一设备身份调用 `get-session` 登记后重试一次；仍失败时请稍后重试，或先在官方桌面端用同一账号在该机器上完成一次设备校验。
+
 查看额度与切换路由：
 
 ```sh
@@ -56,6 +59,30 @@ magpie quota desktop-auth
 magpie provider set desktop-auth routing=usage
 magpie provider set desktop-auth routing=rotate
 ```
+
+## 复用桌面端已校验设备（如远程 Linux 主机）
+
+在已安装并登录官方桌面端的机器上导出设备身份：
+
+```sh
+npm run export-device -- --install
+```
+
+脚本会自动切换到桌面端自带的 Electron 运行时计算设备指纹，生成 `desktop-device.json` 并安装到当前用户插件状态目录。把它复制到目标主机（不含登录令牌，仅设备指纹、安装号、平台标签和时区）：
+
+```sh
+mkdir -p ~/.config/magpie-desktop-auth
+scp desktop-device.json us-03:~/.config/magpie-desktop-auth/desktop-device.json
+```
+
+然后在目标主机更新插件并测试：
+
+```sh
+magpie plugin update github:lunemoe/magpie-desktop-auth
+magpie provider test desktop-auth
+```
+
+也可以用环境变量 `MAGPIE_DESKTOP_AUTH_DEVICE_FILE=/path/to/desktop-device.json` 指定身份包路径。`desktop-device.json` 不应提交到仓库。
 
 ## 开发与验证
 
