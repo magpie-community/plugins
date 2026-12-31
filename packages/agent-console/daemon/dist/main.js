@@ -5525,8 +5525,17 @@ var init_provider3 = __esm({
 });
 
 // daemon/src/providers/acp/dsh.ts
+var dsh_exports = {};
+__export(dsh_exports, {
+  DSH_ACP_ARGS: () => DSH_ACP_ARGS,
+  dshAcpArgs: () => dshAcpArgs,
+  dshDefaultModel: () => dshDefaultModel,
+  dshRoute: () => dshRoute,
+  dshRoutePatch: () => dshRoutePatch,
+  keepDshPatchesIn: () => keepDshPatchesIn
+});
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir2, mkdtemp, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join10 } from "node:path";
 function dshRoute(model) {
@@ -5550,9 +5559,13 @@ function dshRoutePatch(route) {
     ""
   ].join("\n");
 }
-async function dshAcpArgs(model, dir = join10(tmpdir(), "agent-console-dsh")) {
+function keepDshPatchesIn(dir) {
+  patchDir = Promise.resolve(dir);
+}
+async function dshAcpArgs(model, into) {
   const route = dshRoute(model);
   if (!route) return [...DSH_ACP_ARGS];
+  const dir = into ?? await (patchDir ??= mkdtemp(join10(tmpdir(), "agent-console-dsh-")));
   const body = dshRoutePatch(route);
   const file = join10(dir, `acp-route-${createHash2("sha256").update(body).digest("hex").slice(0, 16)}.yml`);
   await mkdir2(dir, { recursive: true });
@@ -5562,10 +5575,11 @@ async function dshAcpArgs(model, dir = join10(tmpdir(), "agent-console-dsh")) {
 function dshDefaultModel(models2, current) {
   return models2.find((m) => /magpie/i.test(m.id))?.id ?? current ?? models2[0]?.id ?? null;
 }
-var DSH_ACP_ARGS;
+var DSH_ACP_ARGS, patchDir;
 var init_dsh = __esm({
   "daemon/src/providers/acp/dsh.ts"() {
     DSH_ACP_ARGS = ["--profile", "acp"];
+    patchDir = null;
   }
 });
 
@@ -11014,6 +11028,8 @@ async function main() {
   const attachments = new AttachmentStore(join22(cfg.dataDir, "attachments"));
   const { bindAttachmentStore: bindAttachmentStore2 } = await Promise.resolve().then(() => (init_attachmentRefs(), attachmentRefs_exports));
   bindAttachmentStore2(attachments);
+  const { keepDshPatchesIn: keepDshPatchesIn2 } = await Promise.resolve().then(() => (init_dsh(), dsh_exports));
+  keepDshPatchesIn2(join22(cfg.dataDir, "dsh"));
   const settings = new SettingsStore(cfg.dataDir);
   const projects = new ProjectsStore(cfg.dataDir);
   const threads = new ThreadsStore(cfg.dataDir);

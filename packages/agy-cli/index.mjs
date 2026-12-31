@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, childSpawn, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, childSpawn, ownAgyPath, ownFolder, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -6527,9 +6527,13 @@ async function claimWorkspace(workspace, owner) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const claimed = withStateLock(sessionStateFile(), () => {
       fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+      // Removed since (a cleaned /tmp) and made again by another user of
+      // this computer, who could swap the hooks agy runs from it.
+      if (!ownFolder(workspace)) return "not ours"
       fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
       return true
     })
+    if (claimed === "not ours") return false
     if (claimed) return true
     if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
   }
