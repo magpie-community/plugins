@@ -399,7 +399,7 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
         input: { tool_results: { results: trailing.map((m) => {
           const tid = String(m.tool_call_id ?? "")
           const txt = v5MsgText(m.content)
-          return { tool_call_id: tid, tool_name: pending[tid] ?? String(m.name ?? ""), status: m.is_error ? "error" : "success", content: txt, output: txt, is_truncated: false }
+          return { tool_call_id: tid, tool_name: pending[tid] ?? String(m.name ?? ""), status: m.is_error ? "error" : "success", content: txt, is_truncated: false }
         }) } },
       }
     } else if (sameReply && lastRole === "user" && turns.length === prior.turnCount + 2 && !v5HasImage(turns[turns.length - 1].content)) {
