@@ -113,3 +113,28 @@ test("a DSML call to an undeclared tool is still refused", async () => {
   expect(got.calls).toEqual([])
   expect(got.error?.code).toBe("text_tool_call")
 })
+
+test("DeepSeek's pwsh alias maps to a declared powershell tool", async () => {
+  const tools = {
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "powershell",
+          description: "Run PowerShell",
+          parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+        },
+      },
+    ],
+  }
+  const res = _internal.upstreamToOpenAI(sse([frame(CALL)]), { model: "m", tools })
+  const got = read(await res.text())
+  expect(got.error).toBeNull()
+  expect(got.finish).toBe("tool_calls")
+  expect(got.calls).toHaveLength(1)
+  expect(got.calls[0].function.name).toBe("powershell")
+  expect(JSON.parse(got.calls[0].function.arguments)).toEqual({
+    command: "Get-ChildItem",
+    description: "List files",
+  })
+})

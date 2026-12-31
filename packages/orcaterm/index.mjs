@@ -1465,6 +1465,8 @@ function brokenToolRetryMessage(toolChoice) {
   ].join("\n")
 }
 
+const TOOL_NAME_ALIASES = { pwsh: ["powershell"], powershell: ["pwsh"] }
+
 /** Of a lower-cased name: whether it has an a-z letter or a digit, and its other letters (read_写入 → 写入). */
 const hasLatin = (l) => /[a-z0-9]/.test(l)
 const otherLetters = (l) => l.replace(/[^\p{L}\p{M}\p{N}]|[a-z0-9]/gu, "")
@@ -1481,6 +1483,10 @@ function resolveToolName(rawName, tools) {
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
   if (exact) return exact
+  for (const alt of TOOL_NAME_ALIASES[wanted] ?? []) {
+    const hit = declared.find((n) => n.toLowerCase() === alt)
+    if (hit) return hit
+  }
   if (!hasLatin(wanted)) return null
   const others = otherLetters(wanted)
   const matches = declared.filter((n) => {
@@ -3935,6 +3941,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
   const id = uid("chatcmpl-")
   const created = Math.floor(Date.now() / 1000)
   let emitText = 0
+  let emitNonWs = 0
   let closed = false
   let currentBody = upstreamBody
   let reader = null
@@ -4010,6 +4017,8 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
                 const visible = answer.push(cleaned)
                 if (visible) {
                   emitText += visible.length
+
+                  if (/\S/.test(visible)) emitNonWs += 1
                   push(chunk({ content: visible }))
                 }
               }
@@ -4054,6 +4063,8 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
               const visible = answer.push(flushed)
               if (visible) {
                 emitText += visible.length
+
+                if (/\S/.test(visible)) emitNonWs += 1
                 push(chunk({ content: visible }))
               }
             }
@@ -4112,7 +4123,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
             continue
           }
 
-          if (written && !calls.length && emitText === 0 && !retried && retryText) {
+          if (written && !calls.length && emitNonWs === 0 && !retried && retryText) {
             retried = true
             releaseUpstream()
             const next = await retryText()
@@ -4138,6 +4149,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
           if (tail) {
             push(chunk({ content: tail }))
             emitText += tail.length
+            if (/\S/.test(tail)) emitNonWs += 1
           }
           if (written || (!calls.length && broken)) {
             closed = true
@@ -4940,7 +4952,9 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
 
               const retryText = async () => {
                 const messages = Array.isArray(openaiBody?.messages) ? openaiBody.messages : []
-                const nudge = "请只用文字回答上面的问题，不要调用任何内置工具、搜索或终端。"
+                const nudge = tools
+                  ? '不要调用任何内置工具、搜索或终端，也不要使用 DSML 标记或 action/review envelope；请只使用上面列出的调用方工具，以一行 JSON 输出：{"tool_calls":[{"name":"…","arguments":{…}}]}。'
+                  : "请只用文字回答上面的问题，不要调用任何内置工具、搜索或终端。"
                 let lastUser = -1
                 for (let i = messages.length - 1; i >= 0; i--) {
                   if (messages[i]?.role === "user") {

@@ -363,3 +363,18 @@ test("a system tool envelope naming a declared tool maps through upstreamToJSON"
   expect(body.choices[0].message.tool_calls).toHaveLength(1)
   expect(body.choices[0].message.tool_calls[0].function.name).toBe("pwsh")
 })
+
+test("a tool envelope after whitespace-only output still retries", async () => {
+  let retries = 0
+  const res = _internal.upstreamToOpenAI(sse([frame("\n\n"), frame(ENVELOPE)]), {
+    model: "m",
+    retryText: async () => {
+      retries++
+      return { body: sse([frame('{"action":"completion","taskCompletion":"Recovered answer."}')]) }
+    },
+  })
+  const got = read(await res.text())
+  expect(got.error).toBeNull()
+  expect(got.content.trim()).toBe("Recovered answer.")
+  expect(retries).toBe(1)
+})
