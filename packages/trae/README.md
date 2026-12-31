@@ -793,6 +793,9 @@ tools are filled in per request). `reasoning_effort_level` takes `light` /
 `high` / `extra_high` for low/minimal, medium/high and max/xhigh; the
 client's tools go as the MCP server `client`'s deferred tools, which the
 model loads through `ToolSearch` and calls through `DeferExecuteTool`. The
+`available_tool_list` holds those two names plus placeholder slots up to 16
+entries, as on the task, since fewer than 10 are refused with 4011 (`U002`),
+and a call to a placeholder slot is dropped (0.2.121). The
 bridge answers each `ToolSearch` round itself and continues the turn with
 the stream's `context_id` and `history_id_list`, and unwraps the calls as
 the task's are (0.2.98). Text and reasoning reach the agent as their deltas

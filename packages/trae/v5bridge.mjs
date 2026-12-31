@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
-import { flatten, offeredOf } from "./agentv3.mjs"
+import { flatten, offeredOf, SLOT_CALL } from "./agentv3.mjs"
 
 export const V5_PATH = "/api/agent/v5/generate"
 export const V5_STOP_PATH = "/api/agent/v5/stop"
@@ -328,6 +328,11 @@ function v5HasImage(content) {
   return content.some((p) => p && typeof p === "object" && (p.type === "image_url" || p.type === "image" || p.type === "input_image" || p.image_url || p.image_id))
 }
 
+// V5_TOOL_LIST: v5's entry check refuses available_tool_list shorter than 10
+// entries (4011 U002, as on the task in plugins#3140): 16 slots, the two
+// discovery tools plus bare placeholders that mcp_tools never declares.
+const V5_TOOL_LIST = ["ToolSearch", "DeferExecuteTool", ...Array.from({ length: 14 }, (_, i) => `__trae_client_tool_slot_${i}`)]
+
 export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", host = "", enterprise = null, conv = "", max = null } = {}) {
   const tools = declaredTools(req)
   // a Max model: mode_type 2 in the agent asks for the 1M window, and
@@ -454,11 +459,16 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
   })
   rc.variables = JSON.stringify(v)
   const cap = t.run_context.capabilities
+  // Like the task's entry check (agentv3.mjs, plugins#3140), v5 refuses a
+  // request whose available_tool_list holds fewer than 10 entries (4011
+  // access_rejected [U002]); 16 slots answer on every account probed. The
+  // slots past ToolSearch and DeferExecuteTool are bare placeholder names,
+  // never declared in mcp_tools, and a call to one is dropped, not passed on.
+  cap.available_tool_list = V5_TOOL_LIST
   if (tools.size) {
     // client tools ride as an MCP server's deferred tools: the model loads
     // their schema through Trae's ToolSearch, then asks for them through
     // DeferExecuteTool, whose arguments v5Events reads back as the call
-    cap.available_tool_list = ["ToolSearch", "DeferExecuteTool"]
     cap.mcp_tool_names = { client: [...tools.keys()] }
     cap.mcp_tools = [{
       server_name: "client", server_label: null, description: null, defer_loading_server_name: "client",
@@ -468,7 +478,6 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
       })),
     }]
   } else {
-    cap.available_tool_list = []
     cap.mcp_tool_names = {}
     cap.mcp_tools = []
   }
@@ -774,6 +783,10 @@ export class V5Text {
     if (name === "deferexecutetool" && this.ours(c.name, args)) {
       const d = deferred(args, this.tools)
       if (d.name) return this.take({ ...c, name: d.name, arguments: JSON.stringify(d.args) })
+      this.searched = true
+      return null
+    }
+    if (SLOT_CALL.test(String(c.name ?? "")) && !this.tools.has(c.name)) {
       this.searched = true
       return null
     }
@@ -1285,6 +1298,11 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         face.set(id, c.name)
         tcs.push({ index: i, id, type: "function", function: { name, arguments: JSON.stringify(args) } })
       })
+      // drop calls to the placeholder slots and empty names
+      for (let k = tcs.length - 1; k >= 0; k--) {
+        const fn = tcs[k].function.name
+        if (!fn || SLOT_CALL.test(fn)) tcs.splice(k, 1)
+      }
       if (tcs.length) {
         yield { event: "output", data: { tool_calls: tcs } }
         const cu = cleanUsage(agg)
