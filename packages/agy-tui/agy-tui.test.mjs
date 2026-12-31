@@ -516,9 +516,9 @@ describe("promptOf", () => {
   })
   test("a part agy can't attach is refused, not dropped", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
-    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
-    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
-    expect(one({ type: "file", file: { file_data: "data:audio/mpeg;base64,AAAA" } })).toThrow(/the message has audio \(audio\/mpeg\)$/)
+    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/an audio file that can't be read$/)
+    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "midi" } })).toThrow(/the message has audio \(midi\)$/)
+    expect(one({ type: "file", file: { file_data: "data:audio/midi;base64,AAAA" } })).toThrow(/the message has audio \(audio\/midi\)$/)
     expect(one({ type: "file", file: { file_data: "data:text/plain;base64,aGk=" } })).toThrow(/a file of type text\/plain$/)
     expect(one({ type: "file", file: { file_id: "file-123" } })).toThrow(/a file by its id$/)
     expect(one({ type: "file", file: { file_url: "https://example.invalid/doc.pdf", filename: "doc.pdf" } })).toThrow(/not a link to one$/)
@@ -2057,7 +2057,7 @@ describe("attaching", () => {
     expect(attached("> /t/a/image-1.png")).toBe(0)
   })
   test("Gemini's and Claude's models say they take images, Gemini's videos too, others say nothing", () => {
-    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: true, office: true })
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: true, pdf: true, office: true })
     expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false, office: false })
     expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
   })
@@ -4435,7 +4435,8 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("AGY_PATH", current)
     const cases = [
       ["gemini-3.1-pro-low", [{ type: "text", text: "summarize[attachment application/pdf]" }], /the message has a PDF$/],
-      ["gemini-3.1-pro-low", [{ type: "input_audio", input_audio: { data: "AAAA", format: "mp3" } }], /the message has audio \(mp3\)$/],
+      ["gemini-3.1-pro-low", [{ type: "input_audio", input_audio: { data: "AAAA", format: "midi" } }], /the message has audio \(midi\)$/],
+      ["claude-sonnet-4-6", [{ type: "input_audio", input_audio: { data: "SUQzBA==", format: "mp3" } }], /^claude-sonnet-4-6 takes no audio; a Gemini model does$/],
       ["claude-sonnet-4-6", [{ type: "video_url", video_url: { url: mp4URL } }], /^claude-sonnet-4-6 takes no video; a Gemini model does$/],
     ]
     for (const [model, content, error] of cases) {
@@ -8585,7 +8586,7 @@ describe("the caller's tools as agy's MCP tools", () => {
     const headersOf = (f) => { try { f() } catch (error) { return { status: error.status, headers: error.headers ?? {} } } return null }
     expect(headersOf(() => mcpToolsOf({ tools: [{ type: "web_search" }] }))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
     expect(headersOf(() => turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }] }]))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
-    expect(headersOf(() => turnOf([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } }] }]))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
+    expect(headersOf(() => turnOf([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AAAA", format: "midi" } }] }]))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
     const fn = (name) => ({ type: "function", function: { name } })
     expect(headersOf(() => mcpToolsOf({ tools: [fn("a"), fn("a")] }))).toEqual({ status: 400, headers: {} })
     expect(headersOf(() => mcpToolsOf({ tools: [fn("a b")] }))).toEqual({ status: 400, headers: {} })
