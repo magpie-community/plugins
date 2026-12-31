@@ -12,7 +12,7 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH, V3_PROMPT_SEEN } from "./agentv3.mjs"
+import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 import { V5Text, v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
@@ -817,13 +817,27 @@ const quotaCode = (code) => QUOTA.includes(code)
 // limit is not ruled out. Trae Global's 4011 has no such reports and is
 // left as it was.
 const REFUSED = [4011, "4011"]
+// overlong: the refusal was of the request's length. 4026 is Trae's code for
+// it: measured on a Trae CN account, 1,400,000 characters of dense text came
+// back from the agent task as "your context length has exceeded the maximum
+// limit" in a 200's stream, where a prompt of 844,783 tokens was answered
+// (#3168). The number of characters says nothing: 650,000 were 178,967 tokens
+const OVERLONG = [4026, "4026"]
+const overlongWords = /context_length_exceeded|context length has exceeded|prompt is too long/i
+const overlong = (code, message) => OVERLONG.includes(code) || overlongWords.test(String(message ?? ""))
+// taskOverlong: the same of the agent task, whose 4011 has two forms. [U002]
+// is the account being turned away, whatever it is asked; [U001] is reported
+// by others to be the length (#3168), not measured here
+const taskOverlong = (w) => !!w && (overlong(w.code, w.message) || (REFUSED.includes(w.code) && /\[U001\]/i.test(String(w.message ?? ""))))
 // taskRefusedRequest: the agent task's refusal (askV3's v3Why) was of the
 // request, not the account: Trae named a code, and it is no 4011, quota
 // or sign-in code, nor a 401, 429 or server error, nor a 403 whose words
 // say the sign-in or a quota. A 4001 for a model the task doesn't take is
-// one. A 4011 or 4008 from the task is taken as the account's, and the
-// chat's 4011 goes out as before
+// one, and so is a prompt too long for it (taskOverlong). Any other 4011 or a
+// 4008 from the task is taken as the account's, and the chat's 4011 goes out
+// as before
 const taskRefusedRequest = (w, site) =>
+  taskOverlong(w) ||
   !!w && w.code !== "" && w.code != null && !REFUSED.includes(w.code) && !quotaCode(w.code) && !lapsedCode(w.code, site) &&
   w.status !== 401 && w.status !== 429 && w.status < 500 && !(w.status === 403 && (lapsedWords.test(w.message) || quotaWords.test(w.message)))
 // V3_HOLD is how long an account whose llm_utils_chat answered 4011 and
@@ -4664,6 +4678,14 @@ async function* chain(held, it) {
   }
 }
 
+// tooLong is the response for a request refused for its length: a 400 in the
+// words and code an agent compacts on. A 5xx is asked of the next account and
+// a 429 rests this one, and neither makes the prompt shorter
+function tooLong(site, status, code, message, ctx = "") {
+  const said = `${site.realm}: prompt is too long: ${message || statusLine(status)}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`
+  return errorResponse(400, said, undefined, {}, { type: "invalid_request_error", code: "context_length_exceeded" })
+}
+
 // failure is the response for an error Trae answered with
 // ctx, when given, says what was asked: an error that isn't a lapse or a
 // quota names it, so a 502 says which model, where and through what
@@ -4672,6 +4694,7 @@ function failure(site, status, code, message, ctx = "") {
   if (status === 401 || lapsedCode(code, site) || (status === 403 && lapsedWords.test(message))) {
     return errorResponse(401, `${site.realm}'s sign-in has expired (${message}); sign in again`, "expired")
   }
+  if (overlong(code, message)) return tooLong(site, status, code, message, ctx)
   if (status === 429 || quotaCode(code) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
@@ -6718,9 +6741,6 @@ const makePlugin = (site) => async ({ client, magpie }) => {
             // didn't go up leaves it unasked, which says nothing of whether
             // it answers the account
             let v3Asked = false
-            // v3Long: the length of a prompt the task answered with a 4011,
-            // when it is longer than any it is known to answer; else 0
-            let v3Long = 0
             const askV3 = async () => {
               triedV3 = true
               v3Why = null
@@ -6745,13 +6765,8 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               }
               const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", flat, imageIds })
               if (!task) return null
-              // the task's refusal. It answers what it finds too long with the
-              // 4011 it has for an account it turns away, so past the longest
-              // prompt it is known to answer, a 4011 is taken as the length
               const refused = (status, code, message) => {
                 v3Why = { status, code, message }
-                const n = JSON.parse(task.render_context.variables).input.length
-                if (REFUSED.includes(code) && n > V3_PROMPT_SEEN) v3Long = n
               }
               const sealed = seal(JSON.stringify(task))
               v3Asked = true
@@ -6794,7 +6809,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               if (out?.ok) return out
               // the task refusing this request (a model it doesn't have)
               // says nothing of the account: it still goes to the task first
-              if (v3Asked && !v3Long && !taskRefusedRequest(v3Why, site)) onV3.delete(who)
+              if (v3Asked && !taskRefusedRequest(v3Why, site)) onV3.delete(who)
             }
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
@@ -7163,15 +7178,8 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               // request: the task's refusal is the one that says why, and
               // it is no rate limit, so magpie doesn't take it for the
               // account's limit
-              last = failure(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
-            }
-            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code) && v3Long) {
-              // llm_utils_chat answers this account 4011 and so does its
-              // agent task, for a prompt longer than any it is known to
-              // answer: told as too long, in the words and code an agent
-              // compacts on, and no rate limit of the account's. If it was
-              // the account after all, the shorter one says so
-              last = errorResponse(400, `${site.realm}: prompt is too long: this account's chats go through Trae CN's agent task, which refused this conversation of ${v3Long} characters (the longest it is known to answer is ${V3_PROMPT_SEEN}); compact it, or use another account or model (llm_utils_chat answered code ${why.code})`, undefined, {}, { type: "invalid_request_error", code: "context_length_exceeded" })
+              const refusal = taskOverlong(v3Why) ? tooLong : failure
+              last = refusal(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
             }
             else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
               // Trae CN's 4011: Trae's words and its code, until the run

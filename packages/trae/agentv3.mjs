@@ -412,9 +412,6 @@ function variablesOf(a, model, prompt, system, now, raw = prompt) {
 // read to their end. So a task over it carries the end of the prompt in
 // user_input (shortOf) and the whole of it in variables.input.
 export const V3_INPUT_MAX = 256 * 1024
-// V3_PROMPT_SEEN is the longest prompt the task is known to answer, in
-// characters. Where it stops isn't known.
-export const V3_PROMPT_SEEN = 600_000
 // shortOf is the end of the prompt, never from the middle of a character
 const shortOf = (prompt) => prompt.slice(-1000).replace(/^[\udc00-\udfff]/, "")
 // v3InputSize is how much of that a task's user_input takes

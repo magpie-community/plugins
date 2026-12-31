@@ -639,11 +639,18 @@ in it twice, so about 120 KB of text reaches it. The model reads neither copy,
 only the task's `render_context.variables.input`, which isn't held to 256 KiB:
 another contributor had 600,000 characters there answered and read to the end.
 So since 0.2.115 a longer conversation goes with its last 1,000 characters in
-`user_input` and the whole of it in `variables.input`. Where that ends isn't
-known. When the task and `llm_utils_chat` both answer 4011 to a prompt of more
-than 600,000 characters, the reply is a 400 `context_length_exceeded` that says
-the prompt is too long, which agents compact on, not a 429 that rests the
-account.
+`user_input` and the whole of it in `variables.input`.
+
+That ends at the model's own context, counted in tokens and not in characters:
+650,000 characters of English were answered (178,967 tokens), and so were
+345,316 of dense Chinese and Korean (844,783 tokens), while 1,400,000 dense
+characters came back as a code 4026, "your context length has exceeded the
+maximum limit", in the stream of a 200 (plugins#3168). Since 0.2.116 that goes
+out as a 400 `context_length_exceeded`, which agents compact on, not a 502 that
+is asked of the next account. A 4011 with `[U002]` is the account's refusal
+however long the prompt is, and goes out as a 429 so that another account or
+model of the group is asked; 0.2.115 took it for the length past 600,000
+characters. A 4011 with `[U001]` is taken as the length, as others report it.
 
 A host still on 0.2.82 or older answers the same 4011: it needs this
 release or newer. Magpie holds a plugin's automatic update while requests

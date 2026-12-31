@@ -495,9 +495,9 @@ test("the task refusing the request, not the account: its own refusal goes out, 
 
 // the task as measured: a user_input over 256 KiB gets the 4011 it has for an
 // account it turns away, whatever the prompt's length elsewhere (#3142)
-const measured = (over = Infinity) => (r) => {
+const measured = () => (r) => {
   const b = opened(r)
-  return Buffer.byteLength(JSON.stringify(b.user_input)) > 262144 || JSON.parse(b.render_context.variables).input.length > over
+  return Buffer.byteLength(JSON.stringify(b.user_input)) > 262144
     ? json({ code: 4011, message: "access_rejected [U002]" }, 403)
     : sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]])
 }
@@ -549,30 +549,83 @@ test("a long task keeps its images, and its short text starts at a whole charact
   expect(JSON.parse(b.render_context.variables).input.length).toBeGreaterThan(160_000)
 })
 
-test("a 4011 to a prompt longer than any the task is known to answer is told as too long, and the task stays first (#3142)", async () => {
+// the task's refusals of a prompt too long: the 4026 as measured, in the
+// stream of a 200, the same as a JSON body, and the 4011 others report (#3168)
+const OVER = "We're sorry, your context length has exceeded the maximum limit."
+for (const [name, refusal] of [
+  ["a 4026 in the stream", () => sse([["error", { code: 4026, message: OVER }]])],
+  ["a 4026 as text in the stream", () => sse([["error", { code: "4026", message: OVER }]])],
+  ["a 4026 as a body", () => json({ code: 4026, message: OVER }, 400)],
+  ["the words with no known code", () => sse([["error", { code: 5000, message: OVER }]])],
+  ["a 4011 [U001]", () => json({ code: 4011, message: "access_rejected [U001]" }, 403)],
+]) {
+  test(`${name} from the task is told as too long, and the task stays first (#3168)`, async () => {
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    let over = true
+    f.route(TASK, (r) => (over ? refusal(r) : measured()(r)))
+    const send = await plugin()
+    const ask = (stream) => send({ model: "glm-5", stream, messages: [{ role: "user", content: "x".repeat(20_000) }] })
+    // from an account not yet known to go through the task, and from one that is
+    for (const known of [false, true])
+      for (const stream of [false, true]) {
+        over = false
+        if (known) expect((await ask(false)).status).toBe(200)
+        over = true
+        const res = await ask(stream)
+        expect(res.status).toBe(400)
+        expect(res.headers.get("retry-after")).toBeNull()
+        const { error } = await res.json()
+        expect(error.type).toBe("invalid_request_error")
+        expect(error.code).toBe("context_length_exceeded")
+        expect(error.message).toContain("prompt is too long")
+        expect(error.message).toContain("agent task")
+      }
+    const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
+    over = false
+    const after = chats()
+    expect((await ask(false)).status).toBe(200)
+    expect(chats()).toBe(after)
+  })
+}
+
+test("llm_utils_chat's own 4026 is told as too long", async () => {
   f = fakeTrae()
-  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
-  f.route(TASK, measured(600_000))
+  f.route(CHAT, () => sse([["error", { code: 4026, message: OVER }]]))
   const send = await plugin()
-  const ask = (n) => send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(n) }] })
-  // from an account not yet known to go through the task, and from one that is
-  for (const known of [false, true]) {
-    if (known) expect((await ask(10)).status).toBe(200)
-    const res = await ask(700_000)
+  for (const stream of [false, true]) {
+    const res = await send({ model: "glm-5", stream, messages: [{ role: "user", content: "hi" }] })
     expect(res.status).toBe(400)
-    expect(res.headers.get("retry-after")).toBeNull()
-    const { error } = await res.json()
-    expect(error.code).toBe("context_length_exceeded")
-    expect(error.message).toContain("prompt is too long")
-    expect(error.message).toMatch(/of 700\d\d\d characters/)
+    expect((await res.json()).error.code).toBe("context_length_exceeded")
   }
-  const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
-  const after = chats()
-  expect((await ask(10)).status).toBe(200)
-  expect(chats()).toBe(after)
 })
 
-test("a 4011 to a prompt the task is known to take is still the account's, however long", async () => {
+test("a 4011 [U002] is the account's however long the prompt is: 650,000 characters are a prompt the task answers (#3168)", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, measured())
+  const send = await plugin()
+  const ask = () => send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(650_000) }] })
+  expect((await ask()).status).toBe(200)
+  f.route(TASK, () => json({ code: 4011, message: "access_rejected [U002]" }, 403))
+  const res = await ask()
+  expect(res.status).toBe(429)
+  const { error } = await res.json()
+  expect(error.type).toBe("rate_limit_error")
+  expect(error.message).toContain("limited (code 4011)")
+})
+
+test("a refusal of the request that is not its length stays what it was: a 4023 is a 502", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["error", { code: 4023, message: "model config not found" }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(502)
+  expect((await res.json()).error.message).toContain("(code 4023)")
+})
+
+test("a 4011 to a long prompt is still the account's", async () => {
   f = fakeTrae()
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
   f.route(TASK, () => json({ code: 4011, message: "access_rejected [U002]" }, 403))
