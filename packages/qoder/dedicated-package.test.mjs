@@ -44,6 +44,28 @@ test("the plan's pools are read as before, and only they are counted (#2058)", (
   expect(s.windows.filter((w) => w.runsOutAt)).toEqual([])
 })
 
+test("a dedicated package's 9999-12-31 expiresAt is no lapse date, a real one still is", () => {
+  const pkg = (expiresAt) => _internal.parseUsage({
+    displayMode: "qoder",
+    qoderUsage: {
+      userType: "personal_ultra",
+      dedicatedResourcePackages: [{ name: "SOTA", total: 1000, used: 0, remaining: 1000, unit: "credits", expiresAt }],
+    },
+  }).windows[0]
+  // Qoder marks "no end" with 9999-12-31: it is not a date to lapse or route on
+  for (const sentinel of [253402214400000, 253402214400, "9999-12-31T00:00:00Z"]) {
+    expect(pkg(sentinel)).toEqual({ name: "SOTA", used: 0, display: "0 / 1000 credits", amount: 0, limit: 1000, unit: "credits", aside: true })
+  }
+  // a real expiry still lapses what is left
+  expect(pkg("2026-12-07T15:58:59.000Z")).toEqual({
+    name: "SOTA", used: 0, display: "0 / 1000 credits", amount: 0, limit: 1000, unit: "credits", aside: true,
+    runsOutAt: "2026-12-07T15:58:59.000Z", runsOut: 1000,
+  })
+  // the edge of the sanity cut: 2998 is a date, 3000 no more than the sentinel
+  expect(pkg("2998-12-31T00:00:00.000Z").runsOutAt).toBe("2998-12-31T00:00:00.000Z")
+  expect(pkg("3000-01-01T00:00:00.000Z").runsOutAt).toBeUndefined()
+})
+
 test("a package's title: English first, else the language it has, else its name, else Dedicated credits", () => {
   const pkg = (labels, name = "act-1") => ({
     displayMode: "qoder",

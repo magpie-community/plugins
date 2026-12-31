@@ -1021,7 +1021,8 @@ async function ledgerBatches(site, access, userID) {
 }
 
 // creditsWindow is the batches not yet expired as one window: what they
-// granted, what of it is used, and when the soonest of them runs out. None
+// granted, what of it is used, and when the soonest of them runs out (what
+// every batch lapsing at that time has left). None
 // when no batch is live or a batch can't be read. free when a live check-in
 // batch (credit_type 2) has credits left: they were given for nothing, so a
 // group spending free quota first spends this account first, whatever its
@@ -1034,9 +1035,13 @@ function creditsWindow(batches, now = Date.now()) {
     if (granted === null || rest === null || !Number.isFinite(exp)) return undefined
     if (exp <= now) continue
     total += granted
-    left += Math.min(rest, granted)
-    if (b.credit_type === 2 && Math.min(rest, granted) > 0) free = true
-    if (rest > 0 && (!soonest || exp < soonest.at)) soonest = { at: exp, n: rest }
+    const n = Math.min(rest, granted)
+    left += n
+    if (b.credit_type === 2 && n > 0) free = true
+    if (n > 0) {
+      if (!soonest || exp < soonest.at) soonest = { at: exp, n }
+      else if (exp === soonest.at) soonest.n += n
+    }
   }
   if (!(total > 0)) return undefined
   const used = Math.max(0, total - left)

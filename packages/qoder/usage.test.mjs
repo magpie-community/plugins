@@ -661,6 +661,17 @@ test("a free account with no credits shows none left, not nothing", () => {
   })
   const none = [{ name: "Credits", used: 100, display: "0 credits left" }]
   expect(_internal.parseUsage(free({})).windows).toEqual(none)
+  // its 9999-12-31 expiresAt says "no end", so neither until nor a reset
+  expect(_internal.parseUsage(free({})).until).toBeUndefined()
+  expect(_internal.parseUsage({ displayMode: "qoder", qoderUsage: { userType: "personal_standard", expiresAt: "9999-12-31T00:00:00Z" } }).until).toBeUndefined()
+  expect(_internal.parseUsage({ displayMode: "qoder", qoderUsage: { userType: "personal_standard", expiresAt: "3000-01-01T00:00:00Z" } }).until).toBeUndefined()
+  expect(_internal.parseUsage({ displayMode: "qoder", qoderUsage: { userType: "personal_standard", expiresAt: "2998-12-31T00:00:00Z" } }).until).toBe("2998-12-31T00:00:00.000Z")
+  const dated = _internal.parseUsage(free({
+    userQuota: { total: 2000, used: 500, remaining: 1500, unit: "credits" },
+    addOnQuota: { total: 600, used: 7, remaining: 593, unit: "credits" },
+  }))
+  expect(dated.until).toBeUndefined()
+  expect(dated.windows.map((w) => [w.name, w.resetsAt])).toEqual([["Total credits", undefined], ["Credits", undefined], ["Add-on credits", undefined]])
   expect(_internal.parseUsage(free({ addOnQuota: { total: 0, used: 0, remaining: 0, percentage: 0, unit: "credits" } })).windows).toEqual(none)
   // a pool that can't be read is no word that the account has none
   expect(_internal.parseUsage({ displayMode: "qoder", qoderUsage: { userType: "personal_standard", userQuota: { total: "0" } } }).windows).toEqual([])

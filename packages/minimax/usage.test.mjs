@@ -225,6 +225,15 @@ test("the credits ledger is a Credits window of the live batches", () => {
   ], now)
   expect(w).toEqual({ name: "Credits", used: (100 * 750) / 1700, display: "750 / 1700", amount: 750, limit: 1700, unit: "credits",
     runsOutAt: new Date(now + 5 * day).toISOString(), runsOut: 200, free: true })
+  // every batch lapsing at the soonest time is lost then, together
+  const same = now + 3 * day
+  expect(_internal.creditsWindow([
+    batch(1, "300", "200", "100", same),
+    batch(2, "300", "200", "100", same),
+  ], now)).toMatchObject({ runsOutAt: new Date(same).toISOString(), runsOut: 200 })
+  // and each counts at most what it granted, as left does
+  expect(_internal.creditsWindow([batch(1, "100", "0", "150", same)], now))
+    .toMatchObject({ used: 0, limit: 100, runsOutAt: new Date(same).toISOString(), runsOut: 100 })
   expect(_internal.creditsWindow([batch(2, "100", "0", "100", now - 1)], now)).toBeUndefined() // nothing live
   expect(_internal.creditsWindow([batch(1, "abc", "0", "1", now + day)], now)).toBeUndefined() // unreadable: unknown
 })
@@ -259,7 +268,7 @@ test("a free account's card shows how much of its credits is used", async () => 
   const u = await hooks.auth.usage(async () => auth)
   expect(u.balance).toBe("1200 credits")
   expect(u.windows).toEqual([{ name: "Credits", used: 10, display: "200 / 2000", amount: 200, limit: 2000, unit: "credits",
-    runsOutAt: new Date(live).toISOString(), runsOut: 40, free: true }])
+    runsOutAt: new Date(live).toISOString(), runsOut: 1800, free: true }])
   const asks = f.seen.filter((r) => r.path === "/minimax-cloud/api/v1/credit/details")
   expect(asks.map((r) => [r.method, r.query.get("page_number"), r.query.get("page_size"), r.query.get("include_expired"), r.query.get("user_id")]))
     .toEqual([["GET", "1", "20", "true", "u-42"], ["GET", "2", "20", "true", "u-42"]])
