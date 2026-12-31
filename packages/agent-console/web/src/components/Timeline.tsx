@@ -1,5 +1,5 @@
 // Timeline item components (§8.6): user bubble, body, thinking, tool group, plan, todo, permission, question, error, turn end.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DisplayItem, ToolStep } from "../timeline/reducer";
 import { Markdown, copyText } from "./Markdown";
 import { Reveal } from "../timeline/reveal";
@@ -18,6 +18,7 @@ import { onChatLinkClick, openExternal } from "../preview/open";
 import { splitQuotes } from "../composer/quotes";
 import { localClientIds, useTimeline } from "../stores/timeline";
 import { AUTO_UPGRADE_CODES, AutoApprovedItem, AutoUpgradeNotice } from "./AutoApproved";
+import { ImagePreview } from "./ImagePreview";
 
 export const GIT_FOR_WINDOWS_URL = "https://git-scm.com/download/win";
 
@@ -73,6 +74,12 @@ export function UserItem({ it, onRetry }: { it: Extract<DisplayItem, { kind: "us
   // 1.3: the actions sit right under the bubble, inside the row that is the hover target (1.2 floated them 12px to the
   // bubble's left, outside it, so they vanished on the way there), and stay reachable from the keyboard
   const [copied, copy] = useCopied();
+  const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null);
+  /** 关闭图片预览并清除当前预览状态 */
+  const closePreview = useCallback(() => {
+    console.debug("[agent-console] 关闭图片预览");
+    setPreview(null);
+  }, []);
   // 1.3: quotes added with "添加到对话" were sent as leading "> " blocks: show them as quotes
   const parsed = useMemo(() => splitQuotes(it.text), [it.text]);
   const edit = () => window.dispatchEvent(new CustomEvent("ac-composer-fill", { detail: { text: it.text, mentions: it.mentions ?? [] } }));
@@ -83,7 +90,14 @@ export function UserItem({ it, onRetry }: { it: Extract<DisplayItem, { kind: "us
     <div className={`um-row${fresh ? " fresh" : ""}${it.sendState ? ` ${it.sendState}` : ""}`} data-client-id={it.clientId}>
       <div className="um">
         {it.attachments?.filter((a) => isImageMime(a.mime)).map((a) => (
-          <img key={a.id} className="um-img" src={`/attachments/${a.id}?t=${token()}`} alt={a.name} />
+          <button key={a.id} type="button" className="um-img-btn" title={a.name}
+            aria-label={tf("timeline.openImage", { name: a.name })}
+            onClick={() => {
+              console.debug("[agent-console] 打开图片预览", a.id);
+              setPreview({ src: attachmentUrl(a.id), alt: a.name });
+            }}>
+            <img className="um-img" src={attachmentUrl(a.id)} alt={a.name} />
+          </button>
         ))}
         {/* text / PDF / other files: a name chip (they used to render as a broken <img>) */}
         {it.attachments?.some((a) => !isImageMime(a.mime)) && (
@@ -127,6 +141,7 @@ export function UserItem({ it, onRetry }: { it: Extract<DisplayItem, { kind: "us
           </button>
         )}
       </div>
+      {preview && <ImagePreview src={preview.src} alt={preview.alt} onClose={closePreview} />}
     </div>
   );
 }
