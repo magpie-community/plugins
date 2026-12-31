@@ -3791,7 +3791,10 @@ function parseUsage(env, enterpriseQuota) {
   else if (typeof plan === "string") {
     out.plan = plan === "personal_standard" ? "Free" : plan
   }
-  const until = when(field("expiresAt", "expires_at"))
+  const expires = when(field("expiresAt", "expires_at"))
+  // Qoder's free envelope ends at 9999-12-31, which is no end: it is not
+  // the plan's until, nor the Credits window's reset
+  const until = expires && Date.parse(expires) < Date.UTC(2999, 0, 1) ? expires : undefined
   if (until) out.until = until
   const num = (v) => v === undefined || v === null || typeof v === "number"
   const str = (v) => v === undefined || v === null || typeof v === "string"
