@@ -432,6 +432,101 @@ test("an error body that says no valid authorization is the 429 too, another err
   assert.equal(await page.text(), "<html>502</html>")
 })
 
+// plugins#3076（bibibiu-84）/ yetone/magpie#11796：2026-12-28 起一个 4.27 MB 的请求
+// 在路由组里失败，provider_code=invalid_prompt。AStudio 把它数成约 118 万 token，
+// 窗口 1,048,576；同一份请求 trae-cn 数 506,404。差的是历史里回放的 reasoning 项
+// （magpie 给模型名带 deepseek 的加上，DeepSeek 官方 Responses 的要求）：网关把它们
+// 算进窗口，自己却不要求——一个 reasoning 都不带，照常 200。真超窗时网关只说下面
+// 这句（200 里带着），没有一个长度字样，magpie 认不出是超窗，当成普通 400 停掉整组。
+const INVALID_PROMPT = { code: "invalid_prompt", message: "invalid request", type: "invalid_request_error" }
+const reasoningItem = (text) => ({ type: "reasoning", summary: [], content: [{ type: "reasoning_text", text }] })
+const functionCall = (call_id) => ({ type: "function_call", call_id, name: "get_time", arguments: "{}" })
+const toolOutput = (call_id) => ({ type: "function_call_output", call_id, output: "04:30" })
+const asked = (text) => ({ type: "message", role: "user", content: [{ type: "input_text", text }] })
+const REQUEST = { model: "xdeepseek-flash-in", stream: true, tools: [{ type: "function", name: "get_time", parameters: { type: "object" } }] }
+const post = (reply, { model = REQUEST.model, input = [asked("hi")], uid = "u" } = {}) =>
+  modelFetch(uid, async () => reply())(`${MODEL_GATEWAY_BASE}/responses`, { method: "POST", body: JSON.stringify({ ...REQUEST, model, input }) })
+const invalidPromptBody = () => new Response(JSON.stringify(INVALID_PROMPT), { status: 200, headers: { "content-type": "application/json", "x-request-id": "rq-1" } })
+const TOO_LONG = /^AStudio: prompt is too long: about \d+ tokens, more than xdeepseek-flash-in's context window of 1048576 \(the gateway answered invalid_prompt for it\)$/
+// 按 magpie 的口径（字节 ÷ 4）约 85 万 token：过了 1,048,576 的八成
+const NEAR_THE_END = [asked("x".repeat(3400000))]
+
+test("a model request leaves out the reasoning of earlier steps and keeps the last step's", async () => {
+  const bodies = []
+  const got = async (url, init) => (bodies.push(JSON.parse(init.body)), new Response("{}", { headers: { "content-type": "application/json" } }))
+  const send = (input) => modelFetch("30812345", got)(`${MODEL_GATEWAY_BASE}/responses`, { method: "POST", body: JSON.stringify({ ...REQUEST, input }) })
+  // 请求以最后一步的工具结果结尾（agent 等着模型接着走）：这一步的留着
+  await send([asked("几点了？"), reasoningItem("r1"), functionCall("c1"), toolOutput("c1"), reasoningItem("r2"), functionCall("c2"), toolOutput("c2"), reasoningItem("r3"), functionCall("c3"), toolOutput("c3")])
+  assert.deepEqual(bodies[0].input, [asked("几点了？"), functionCall("c1"), toolOutput("c1"), functionCall("c2"), toolOutput("c2"), reasoningItem("r3"), functionCall("c3"), toolOutput("c3")])
+  // 最后一步有几个工具调用：它们前面的 reasoning 都是这一步的
+  await send([asked("几点了？"), reasoningItem("r1"), functionCall("c1"), toolOutput("c1"), reasoningItem("r2a"), reasoningItem("r2b"), functionCall("c2"), functionCall("c3"), toolOutput("c2"), toolOutput("c3")])
+  assert.deepEqual(bodies[1].input.filter((item) => item.type === "reasoning"), [reasoningItem("r2a"), reasoningItem("r2b")])
+  // 以新的用户消息结尾：没有等着结果的工具调用，reasoning 都不回放；其余照旧
+  await send([asked("几点了？"), reasoningItem("r1"), functionCall("c1"), toolOutput("c1"), asked("谢谢")])
+  assert.deepEqual(bodies[2], { ...REQUEST, user: "30812345", input: [asked("几点了？"), functionCall("c1"), toolOutput("c1"), asked("谢谢")] })
+  // 没有 uid 也一样不回放；字符串 input、没有 reasoning 可去的请求体原样传递
+  for (const body of [{ ...REQUEST, input: "hi" }, { ...REQUEST, input: [asked("几点了？"), functionCall("c1"), toolOutput("c1")] }]) {
+    const init = { method: "POST", body: JSON.stringify(body) }
+    await modelFetch("", async (url, handed) => {
+      assert.equal(handed, init)
+      return new Response("{}")
+    })(`${MODEL_GATEWAY_BASE}/responses`, init)
+  }
+})
+
+test("the gateway's invalid_prompt for a request near the window's end is a 400 that says prompt is too long; a smaller request's is left as it came", async () => {
+  const res = await post(invalidPromptBody, { input: NEAR_THE_END })
+  assert.equal(res.status, 400)
+  assert.equal(res.headers.get("x-request-id"), "rq-1")
+  const { error } = await res.json()
+  // 话里带 too long、code 是 context_length_exceeded：magpie 按上游自己说超窗的错误处理
+  assert.equal(error.type, "invalid_request_error")
+  assert.equal(error.code, "context_length_exceeded")
+  assert.equal(error.upstream_code, "invalid_prompt")
+  assert.match(error.message, TOO_LONG)
+  // 离窗口还远的请求吃到 invalid_prompt 是别的毛病：原文交回
+  const small = await post(invalidPromptBody)
+  assert.equal(small.status, 200)
+  assert.equal(await small.text(), JSON.stringify(INVALID_PROMPT))
+})
+
+test("a stream that opens with the gateway's invalid_prompt is that 400 for a request near the window's end, and goes through byte for byte for a smaller one", async () => {
+  for (const [name, failure] of [
+    ["nested error", { event: "error", data: { type: "error", error: INVALID_PROMPT } }],
+    ["flat error", { event: "error", data: { type: "error", code: "invalid_prompt", message: "invalid request" } }],
+    ["response.failed", { event: "response.failed", data: { type: "response.failed", response: { id: "resp_1", status: "failed", error: INVALID_PROMPT } } }],
+  ]) {
+    for (const split of [0, 7]) {
+      const s = sse([created, failure], { split })
+      const res = await post(() => s.res, { input: NEAR_THE_END })
+      assert.equal(res.status, 400, `${name} split=${split}`)
+      assert.equal(res.headers.get("x-request-id"), "rq-1")
+      const { error } = await res.json()
+      assert.equal(error.code, "context_length_exceeded")
+      assert.match(error.message, TOO_LONG)
+      const small = sse([created, failure], { split })
+      const through = await post(() => small.res)
+      assert.equal(through.status, 200, `${name} split=${split}`)
+      assert.equal(await through.text(), small.text)
+    }
+  }
+})
+
+test("what counts as near the window's end is the catalog's number once the models hook has read it", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ code: 0, data: { models: [{ ...CATALOG_ENTRY, slug: "xtest-small", context_window: 200000 }] } }) }),
+  })
+  await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  // 64 万字节 ≈ 16 万 token：过了 200,000 的八成，离补位表里 1,048,576 的八成还远
+  const input = [asked("x".repeat(640000))]
+  const narrow = await post(invalidPromptBody, { model: "xtest-small", input })
+  assert.equal(narrow.status, 400)
+  assert.match((await narrow.json()).error.message, /more than xtest-small's context window of 200000/)
+  const wide = await post(invalidPromptBody, { input })
+  assert.equal(wide.status, 200)
+  assert.equal(await wide.text(), JSON.stringify(INVALID_PROMPT))
+})
+
 const okRes = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
 
 test("models hook maps the live catalog and keeps the old list on network failure", async () => {

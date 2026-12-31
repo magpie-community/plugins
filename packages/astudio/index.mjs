@@ -565,38 +565,99 @@ function streamVerdict(text) {
     }
     const type = typeof obj?.type === "string" ? obj.type : name
     if (type === "response.created" || type === "response.in_progress") continue
-    if (type === "error" || type === "response.failed") return noOrderOf(obj) ?? "pass"
+    if (type === "error" || type === "response.failed") return noOrderOf(obj) ?? invalidPromptOf(obj) ?? "pass"
     return "pass"
   }
   return null
 }
 
-// modelFetch 发模型请求：/responses 的 JSON 体带上 uid；回答里的「无有效订单」
-// 拒绝（错误体，或流里正文之前的 error 事件）换成桌面端的 429
-// insufficient_quota，其余原样交回。
+// 各模型的上下文窗口（补位表或实时目录的 limit.context），models 钩子拉到目录时
+// 刷新；modelFetch 判断网关的 invalid_prompt 是不是超窗时用。
+const windowsById = new Map(BOOTSTRAP.filter((m) => m.context > 0).map((m) => [m.id, m.context]))
+for (const m of EXTRA_CATALOG) if (m.context_window > 0) windowsById.set(m.slug, m.context_window)
+
+// 历史里较早步骤的 reasoning 项不回放（plugins#3076，yetone/magpie#11796）。
+// AStudio 的网关把它们计入上下文窗口：2027-01-01 实测，同一份 4.27 MB 的请求
+// 不带它们是 49 万 token，带着是 118 万，超过 1,048,576 的窗口，网关只回
+// invalid_prompt；整段去掉照常回答。最后一步的留着：那一步的工具调用正等着结果。
+function withoutOldReasoning(input) {
+  if (!Array.isArray(input)) return input
+  // 从末尾越过最后一步的工具结果、工具调用，它们前面紧挨着的 reasoning 项是
+  // 最后一步的，留着；更早的都去掉。
+  let i = input.length - 1
+  while (i >= 0 && input[i]?.type === "function_call_output") i--
+  while (i >= 0 && (input[i]?.type === "function_call" || input[i]?.type === "reasoning")) i--
+  const keepFrom = i + 1
+  const kept = input.filter((item, k) => item?.type !== "reasoning" || k >= keepFrom)
+  return kept.length === input.length ? input : kept
+}
+
+// 网关对超窗的请求只说 invalid request（code invalid_prompt），没有一个长度
+// 字样，magpie 认不出是超窗，当成普通 400 停掉整组。请求按 magpie 的口径
+// （字节 ÷ 4）估到窗口的八成以上时，把它说成 too long：实测网关数出的 token
+// 比这个估算高（那次 12–18%）。更小的请求保留原文。
+function unsaidTooLong(payload, body, model) {
+  const code = payload?.error?.code ?? payload?.code
+  const limit = windowsById.get(model) ?? 0
+  if (code !== "invalid_prompt" || !(limit > 0)) return null
+  const tokens = Math.round(Buffer.byteLength(String(body ?? ""), "utf8") / 4)
+  if (tokens < limit * 0.8) return null
+  return `AStudio: prompt is too long: about ${tokens} tokens, more than ${model}'s context window of ${limit} (the gateway answered invalid_prompt for it)`
+}
+
+// invalidPromptOf 读出一个 error（或 response.failed）事件里的 invalid_prompt：
+// 流的开头是它时交给 unsaidTooLong 判断；别的事件给 null。
+function invalidPromptOf(value) {
+  const v = value && typeof value === "object" ? value : {}
+  const e = v.error && typeof v.error === "object" ? v.error : v.response?.error && typeof v.response.error === "object" ? v.response.error : v
+  return e.code === "invalid_prompt" ? { code: "invalid_prompt" } : null
+}
+
+function tooLongReply(message, res) {
+  const headers = new Headers({ "content-type": "application/json" })
+  const id = res.headers?.get?.("x-request-id")
+  if (id) headers.set("x-request-id", id)
+  return new Response(JSON.stringify({ error: { message, type: "invalid_request_error", code: "context_length_exceeded", upstream_code: "invalid_prompt" } }), {
+    status: 400,
+    statusText: "Bad Request",
+    headers,
+  })
+}
+
+// modelFetch 发模型请求：/responses 的 JSON 体带上 uid，较早步骤的 reasoning 项
+// 不回放（withoutOldReasoning）；回答里的「无有效订单」拒绝（错误体，或流里正文
+// 之前的 error 事件）换成桌面端的 429 insufficient_quota；估到窗口八成以上的请求
+// 吃到的 invalid_prompt 说成 too long（unsaidTooLong）；其余原样交回。网关的
+// 拒绝是 HTTP 200 里带着的，所以看 code，不看状态。
 function modelFetch(uid, fetchImpl) {
   return async (input, init = {}) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? String(input)
     let next = init
-    if (uid && typeof init.body === "string" && /\/responses(?:\?|$)/.test(url)) {
+    let model = ""
+    if (typeof init.body === "string" && /\/responses(?:\?|$)/.test(url)) {
       try {
         const body = JSON.parse(init.body)
-        if (body && typeof body === "object" && !Array.isArray(body)) next = { ...init, body: JSON.stringify({ ...body, user: uid }) }
+        if (body && typeof body === "object" && !Array.isArray(body)) {
+          model = typeof body.model === "string" ? body.model : ""
+          const trimmed = withoutOldReasoning(body.input)
+          if (trimmed !== body.input || uid) next = { ...init, body: JSON.stringify({ ...body, ...(uid ? { user: uid } : {}), input: trimmed }) }
+        }
       } catch {}
     }
     const res = await fetchImpl(input, next)
     if (!res?.body || typeof res.headers?.get !== "function") return res
     const type = res.headers.get("content-type") ?? ""
-    if (/text\/event-stream/i.test(type) && res.ok) return await peekStream(res)
+    if (/text\/event-stream/i.test(type) && res.ok) return await peekStream(res, next.body, model)
     if (res.ok && !/json/i.test(type)) return res
     if (Number(res.headers.get("content-length")) > PEEK_BYTES) return res
     const text = await res.text()
-    let said = null
+    let payload = null
     try {
-      said = noOrderOf(JSON.parse(text))
-    } catch {
-      if (NO_ORDER.test(text)) said = { message: text.trim().slice(0, 500), code: "" }
-    }
+      payload = JSON.parse(text)
+    } catch {}
+    const unsaid = payload ? unsaidTooLong(payload, next.body, model) : null
+    if (unsaid) return tooLongReply(unsaid, res)
+    let said = payload ? noOrderOf(payload) : NO_ORDER.test(text) ? { message: text.trim().slice(0, 500), code: "" } : null
     if (said) return noOrderReply(said, res)
     return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
   }
@@ -604,7 +665,7 @@ function modelFetch(uid, fetchImpl) {
 
 // peekStream 读流的开头，直到能判定：拒绝就换成 429，否则把已读的连同剩下的
 // 原样接上交回（同样的状态与头）。
-async function peekStream(res) {
+async function peekStream(res, reqBody, model) {
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   const held = []
@@ -622,9 +683,13 @@ async function peekStream(res) {
     verdict = streamVerdict(text) ?? (text.length > PEEK_BYTES ? "pass" : null)
   }
   if (!verdict && done) verdict = streamVerdict(text + "\n\n") ?? "pass"
-  if (verdict !== "pass") {
+  // 网关的 invalid_prompt：估到窗口八成以上的请求说成 too long；更小的请求
+  // 原样放行，交给 magpie。
+  const order = verdict !== "pass" && typeof verdict?.message === "string" && NO_ORDER.test(verdict.message)
+  const unsaid = !order && verdict?.code === "invalid_prompt" ? unsaidTooLong(verdict, reqBody, model) : null
+  if (order || unsaid) {
     if (!done) await reader.cancel().catch(() => {})
-    return noOrderReply(verdict, res)
+    return order ? noOrderReply(verdict, res) : tooLongReply(unsaid, res)
   }
   const body = new ReadableStream({
     start(controller) {
@@ -1315,6 +1380,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
         // 目录里出现过这个名字（哪怕被 visibility/supported_in_api 过滤掉）就不再补位：
         // 下架或禁用是上游的明确表态，不能用补位表把它复活。
         for (const m of EXTRA_CATALOG) if (!catalogSlugs.has(m.slug)) rows[m.slug] = rowFromCatalogEntry(m)
+        for (const [slug, row] of Object.entries(rows)) if (row?.limit?.context > 0) windowsById.set(slug, row.limit.context)
         return rows
       },
     },
