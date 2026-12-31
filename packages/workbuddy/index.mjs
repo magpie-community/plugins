@@ -7788,7 +7788,9 @@ function partType(body, name) {
 
 // wavPcm is a WAV recording as the 16 kHz mono PCM16 the live transcription
 // takes, null for anything else: PCM of 8, 16, 24 or 32 bits or 32-bit
-// floats, its channels mixed to one.
+// floats, its channels mixed to one. {error} is a WAV that isn't converted:
+// its rate is what the file says it is, and at 1 Hz a few KB are hours of
+// sound, hundreds of MB at 16 kHz.
 function wavPcm(bytes) {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (b.length < 12 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WAVE") return null
@@ -7823,9 +7825,11 @@ function monoOf(data, { tag, channels, rate, bits }) {
     : tag === 3 && bits === 32 ? (at) => data.readFloatLE(at)
     : null
   if (!read || !channels || !rate) return null
-  if (tag === 1 && bits === 16 && channels === 1 && rate === SPOKEN_RATE) return data.subarray(0, data.length & ~1)
   const width = bits / 8
   const n = Math.floor(data.length / (width * channels))
+  if (rate < SPOKEN_SLOWEST) return { error: `the recording is at ${rate} Hz, too low for speech: send a WAV of ${SPOKEN_SLOWEST} Hz or more` }
+  if (n / rate > LIVE_LONGEST) return { error: `the recording is ${Math.round(n / rate / 60)} minutes long: send it in parts of ${LIVE_LONGEST / 60} minutes at most` }
+  if (tag === 1 && bits === 16 && channels === 1 && rate === SPOKEN_RATE) return data.subarray(0, data.length & ~1)
   // at a higher rate each sample out is the mean of those it stands for,
   // so what 16 kHz can't hold isn't folded back into the voice
   const per = Math.max(1, rate / SPOKEN_RATE)
@@ -7854,6 +7858,11 @@ const LIVE_ASR = "/v2/audio/asr?model=cloud-asr-3"
 // at 4 and 10 times they were transcribed whole (2026-12-31)
 const LIVE_PIECE = SPOKEN_RATE * 2 * 0.2
 const LIVE_PACE = 10
+// SPOKEN_SLOWEST is the lowest rate a recording is taken at, in Hz (a
+// telephone's is 8000), LIVE_LONGEST the longest it may be, in seconds: two
+// hours are 230 MB at 16 kHz
+const SPOKEN_SLOWEST = 4000
+const LIVE_LONGEST = 2 * 3600
 // LIVE_QUIET is how long the live transcription may say nothing while
 // nothing is being sent either
 const LIVE_QUIET = 30_000
@@ -8192,7 +8201,8 @@ function makePlugin(site) {
     let hear = () => ask("/agenttool/v1/asr", speechHeaders(a, false), asked.form)
     if (site.liveSpeech) {
       const pcm = wavPcm(new Uint8Array(await asked.form.get("audio").arrayBuffer()))
-      if (!pcm) return speechFailure(400, `${site.name} transcribes WAV recordings (PCM, any rate); this file isn't one. Convert it to WAV and send it again`)
+      if (!pcm) return speechFailure(400, `${site.name} transcribes WAV recordings (PCM, 4 kHz or more); this file isn't one. Convert it to WAV and send it again`)
+      if (pcm.error) return speechFailure(400, pcm.error)
       if (!pcm.length) return speechFailure(400, "the recording has no sound in it")
       hear = () => heardLive(site, a, pcm, { signal: init?.signal, proxy: magpie?.proxy })
     }

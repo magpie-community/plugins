@@ -229,6 +229,25 @@ test("a file that isn't WAV is refused unsent, saying what to send", async () =>
   expect([got.opened, got.posts]).toEqual([[], []])
 })
 
+// The rate is the file's own word: 80 samples said to be at 1 Hz are 80
+// seconds, 2.5 MB at 16 kHz, and a megabyte of them 32 GB, in the process
+// every plugin runs in.
+test("a WAV that would grow without end is refused before it is converted", async () => {
+  const got = live({ say: heard })
+  const fetch = await loaded(WorkBuddyAIAuthPlugin)
+  const slow = await hear(fetch, wav([tone(80, 8000)], 1, 8))
+  expect([slow.status, (await slow.json()).error.message]).toEqual([400, expect.stringContaining("at 1 Hz, too low for speech")])
+  expect(wavPcm(wav([tone(80, 8000)], 3999))).toEqual({ error: expect.stringContaining("at 3999 Hz") })
+  expect(wavPcm(wav([tone(80, 8000)], 4000)).length).toBe(640)
+  // two hours and a second at 4 kHz: 28.8 MB that would be 230 MB
+  const long = wav([[0]], 4000, 8)
+  const hours = (s) => Buffer.concat([long.subarray(0, 40), Buffer.alloc(4), Buffer.alloc(s * 4000, 128)])
+  const res = await hear(fetch, hours(7201))
+  expect([res.status, (await res.json()).error.message]).toEqual([400, expect.stringContaining("120 minutes long: send it in parts of 120 minutes at most")])
+  expect(wavPcm(hours(60)).length).toBe(60 * 32000)
+  expect([got.opened, got.posts]).toEqual([[], []])
+})
+
 test("any PCM WAV becomes 16 kHz mono PCM16", () => {
   const near = (pcm, n, hz = 200) => {
     expect(Math.abs(pcm.length / 2 - n)).toBeLessThanOrEqual(1)

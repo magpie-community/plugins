@@ -664,10 +664,10 @@ voice is all there is, and `voice` and `speed` are ignored.
   mono WAV.
 - Transcription on WorkBuddy AI: its server fails every file posted to the
   route above (502, code 15053; #3152), so the recording goes over the
-  WebSocket its app opens. It takes PCM only: a PCM WAV of any rate and
-  channels is converted, and any other file is refused unsent with a message
-  asking for WAV. It is sent at ten times the speed it was spoken, since 40
-  seconds sent at once lost the connection.
+  WebSocket its app opens. It takes PCM only: a PCM WAV of 4 kHz or more, up
+  to two hours long, is converted whatever its channels, and any other file
+  is refused unsent with a message asking for WAV. It is sent at ten times
+  the speed it was spoken, since 40 seconds sent at once lost the connection.
 - On both, `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
   are refused, since WorkBuddy gives no timings. `/v1/audio/translations`
   is refused.
