@@ -11,6 +11,7 @@ import type { Gateway } from "../ws/gateway.js";
 import { log } from "../log.js";
 import { tr } from "../util/i18n.js";
 import { OutputDecoder } from "../util/decode.js";
+import { winCmd, winPowerShell, winTaskkill } from "../util/winSystem.js";
 
 type Pty = {
   write(data: string): void;
@@ -68,10 +69,9 @@ export function pickShell(o: ShellEnv = {}): string {
       const hit = find(s);
       if (hit) return hit;
     }
-    const sysRoot = env.SystemRoot || env.SYSTEMROOT || env.windir || "C:\\Windows";
-    const ps = `${sysRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+    const ps = winPowerShell(env);
     if (isExec(ps)) return ps;
-    return env.ComSpec || env.COMSPEC || "cmd.exe";
+    return winCmd(env);
   }
   if (env.SHELL && env.SHELL.startsWith("/") && isExec(env.SHELL)) return env.SHELL;
   const order = platform === "darwin" ? ["/bin/zsh", "/bin/bash", "/bin/sh"] : ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/sh"];
@@ -243,8 +243,8 @@ export class TerminalService {
     }
     const args = ["/pid", String(pid), "/T", "/F"];
     try {
-      if (sync) execFileSync("taskkill", args, { windowsHide: true, stdio: "ignore", timeout: 5000 });
-      else spawn("taskkill", args, { windowsHide: true, stdio: "ignore" }).on("error", () => {});
+      if (sync) execFileSync(winTaskkill(), args, { windowsHide: true, stdio: "ignore", timeout: 5000 });
+      else spawn(winTaskkill(), args, { windowsHide: true, stdio: "ignore" }).on("error", () => {});
     } catch {}
   }
 
