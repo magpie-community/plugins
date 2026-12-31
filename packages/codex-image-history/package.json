@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/middleware-codex-image-history",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Reduce redundant historical image payload transmission and upstream bandwidth for Codex while preserving current-turn uploads and rereads",
   "type": "module",
   "files": ["codex-image-history.middleware.js", "README.md"],

@@ -1669,9 +1669,9 @@ function nameCallAt(text, ls, j, nl, line, spec, memo, strict) {
   if (close === -1) return { open: true }
   // `)` (and a `;`) ends the line; until the line ends it may still come
   const after = text.indexOf("\n", close + 1)
-  const rest = text.slice(close + 1, after === -1 ? text.length : after)
-  if (after === -1 && /^\s*\)?\s*;?\s*$/.test(rest)) return { open: true }
-  if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
+  const rest = text.slice(close + 1, after === -1 ? text.length : after).trim()
+  if (after === -1 && /^\)?\s*;?$/.test(rest)) return { open: true }
+  if (!/^\)\s*;?$/.test(rest)) return null
   const end = after === -1 ? text.length : after + 1
   const name = m[1].replace(/^functions\./i, "")
   return { start: ls, end, calls: nameCallArgs(text.slice(brace, close + 1), name, spec, strict), broken: null }
@@ -2364,11 +2364,11 @@ function nameCallAtBuf(buf, wantEnd, newlinePositions, ls, j, nl, line, spec, he
   const close = objectEndInBuf(buf, brace, memo, wantEnd)
   if (close === -1) return { open: true }
   const after = firstAtOrAfter(newlinePositions, close + 1, wantEnd)
-  const rest = buf.slice(close + 1, after === -1 ? wantEnd : after)
-  if (after === -1 && /^\s*\)?\s*;?\s*$/.test(rest)) return { open: true }
+  const rest = buf.slice(close + 1, after === -1 ? wantEnd : after).trim()
+  if (after === -1 && /^\)?\s*;?$/.test(rest)) return { open: true }
   const readBound = after === -1 ? wantEnd : after + 1
   if (readBound > horizon.max) horizon.max = readBound
-  if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
+  if (!/^\)\s*;?$/.test(rest)) return null
   const name = m[1].replace(/^functions\./i, "")
   return { start: ls, end: readBound, calls: nameCallArgs(buf.slice(brace, close + 1), name, spec, strict), broken: null }
 }

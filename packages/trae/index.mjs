@@ -3241,7 +3241,7 @@ class TextTools {
       const i = om ? om.index : -1
       const d = this.buf.search(DSML_AT)
       const r = this.buf.search(REASON_AT)
-      const sm = this.buf.match(STRAY_AT)
+      const sm = strayAt(this.buf)
       const s = sm ? sm.index : -1
       const x = this.buf.search(XML_AT)
       const j = jsonCallAt(this.buf, this.sent + text)
@@ -3480,8 +3480,8 @@ class TextTools {
       const pt = this.buf.slice(0, this.buf.length - keep).match(PIPE_HOLD)
       if (pt) keep = this.buf.length - pt.index
       // and braces, brackets, quotes or a > a close may still come after
-      const sh = this.buf.slice(0, this.buf.length - keep).match(STRAY_HOLD)
-      if (sh) keep = this.buf.length - sh.index
+      const sh = strayHold(this.buf.slice(0, this.buf.length - keep))
+      if (sh >= 0) keep = this.buf.length - sh
       text += this.buf.slice(0, this.buf.length - keep)
       this.buf = this.buf.slice(this.buf.length - keep)
     }
@@ -3735,9 +3735,25 @@ const OPEN_HOLD = /<tool_?call(?:\s[^<>{}\n]{0,200})?$/
 const TAIL_JUNK = /^[\s}\]"'>]*/
 // a close with no call open, and that leftover before it: the tail of a
 // call Trae's service read itself, or of one already read (magpie#1945)
-const STRAY_AT = /[}\]"'>]*\s*<\/tool_?calls?>/
-// the end of text that may be such a tail still being written
-const STRAY_HOLD = /[}\]"'>][\s}\]"'>]*$/
+// read back from the close: a pattern that starts with what may come before
+// it tries every place in a long run of blanks
+const STRAY_CLOSE = /<\/tool_?calls?>/
+const STRAY_MARK = /[}\]"'>]/
+function strayAt(s) {
+  const m = STRAY_CLOSE.exec(s)
+  if (!m) return null
+  let i = m.index
+  while (i > 0 && /\s/.test(s[i - 1])) i--
+  while (i > 0 && STRAY_MARK.test(s[i - 1])) i--
+  return { index: i, 0: s.slice(i, m.index + m[0].length) }
+}
+// where the end of text may be such a tail still being written, or -1
+function strayHold(s) {
+  let i = s.length
+  while (i > 0 && /[\s}\]"'>]/.test(s[i - 1])) i--
+  while (i < s.length && !STRAY_MARK.test(s[i])) i++
+  return i < s.length ? i : -1
+}
 // closeAt is where the next close is from i, </tool_call> or </toolcall>,
 // and its length: [-1, 0] when there is none
 function closeAt(s, i = 0) {
@@ -3748,8 +3764,8 @@ function closeAt(s, i = 0) {
 }
 // DeepSeek's half-and-half call: {"name":"x"} (or its brace or > left
 // out), then <parameter name="k">v</parameter> or Qwen's <parameter=k>
-const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*\}?\s*>?\s*(?=<parameter\b)/
-const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"(?:\s+\w+\s*=\s*"[^"]*")*|=([^\s>]+))\s*>/g
+const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*(?:\}\s*)?(?:>\s*)?(?=<parameter\b)/
+const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"(?:\s+\w+\s*=\s*"[^"]*")*|=([^\s<>]+))\s*>/g
 
 // quoted says text ends inside a code fence, inline code or a block quote:
 // what comes next is shown, not done
@@ -3883,7 +3899,23 @@ function quoteFix(s) {
 
 // GLM's call template: the tool's name, then each argument as
 // <arg_key>k</arg_key><arg_value>v</arg_value>
-const GLM_ARG = /<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/g
+const GLM_SEP = /<\/arg_key>\s*<arg_value>/g
+
+// glmArgs lists the arguments s writes as [name, value]. Read tag by tag:
+// one pattern over the lot takes time with the cube of a run of spaces the
+// model writes (4,000 of them held every plugin for 13 seconds).
+function glmArgs(s) {
+  const out = []
+  for (let k = s.indexOf("<arg_key>"); k >= 0; ) {
+    GLM_SEP.lastIndex = k + "<arg_key>".length
+    const sep = GLM_SEP.exec(s)
+    const end = sep ? s.indexOf("</arg_value>", GLM_SEP.lastIndex) : -1
+    if (end < 0) break
+    out.push([s.slice(k + "<arg_key>".length, sep.index).trim(), s.slice(sep.index + sep[0].length, end)])
+    k = s.indexOf("<arg_key>", end)
+  }
+  return out
+}
 
 // glmCall is a call GLM wrote in its template ({name, arguments}), null
 // when s isn't one. A value is its text where the tool's schema says
@@ -3898,16 +3930,15 @@ function glmCall(s, tools = []) {
   if (k < 0 && !tools.some((t) => (t.function ?? t)?.name === name)) return null
   const props = (tools.find((t) => (t.function ?? t)?.name === name)?.function ?? {}).parameters?.properties ?? {}
   const args = {}
-  for (const m of s.matchAll(GLM_ARG)) {
-    const raw = m[2]
-    if (props[m[1]]?.type === "string") {
-      args[m[1]] = raw
+  for (const [arg, raw] of glmArgs(s)) {
+    if (props[arg]?.type === "string") {
+      args[arg] = raw
       continue
     }
     try {
-      args[m[1]] = JSON.parse(raw.trim())
+      args[arg] = JSON.parse(raw.trim())
     } catch {
-      args[m[1]] = raw
+      args[arg] = raw
     }
   }
   if (k >= 0 && !Object.keys(args).length) return null
@@ -3932,7 +3963,7 @@ const NAMETAG = /<\/?arg_(?:key|value)\s*>/
 // string="true">ls -la` (DeepSeek's DSML parameters, seen on
 // trae-cn/DeepSeek-V4.1-Flash-1214-max, 2026-12-31). The tool must be one
 // the request has and a parameter must be read from it.
-const CUTNAME = /^([A-Za-z_][\w.:-]*)"\s*>\s*(<?\s*parameter\s+name\s*=\s*"[^"]+"(?:\s+\w+\s*=\s*"[^"]*")*\s*>)/
+const CUTNAME = /^([A-Za-z_][\w.:-]*)"\s*>\s*((?:<\s*)?parameter\s+name\s*=\s*"[^"]+"(?:\s+\w+\s*=\s*"[^"]*")*\s*>)/
 function cutNameCall(s, tools = []) {
   const text = String(s ?? "")
   const m = CUTNAME.exec(text)
@@ -4014,7 +4045,7 @@ function nameFields(body) {
       value = rest.slice(0, stop).replace(/^[\s,:]+/, "")
       // the field's own close: the structure that follows it, and a quote
       // the service cut it at where an escape isn't what stands before it
-      value = value.replace(/[\s,}\]]+$/, "").replace(/(?<!\\)"$/, "").replace(/[\s,}\]]+$/, "")
+      value = bareEnd(bareEnd(value).replace(/(?<!\\)"$/, ""))
       i += stop
       // nothing introduced a value (no colon, no quote, no tag) and none
       // stands: the wrapper is cut at the key, and an empty call read out
@@ -4024,6 +4055,13 @@ function nameFields(body) {
     out.push([key.text, value])
   }
   return out
+}
+
+// bareEnd is s without the structure and the blanks at its end
+function bareEnd(s) {
+  let i = s.length
+  while (i > 0 && /[\s,}\]]/.test(s[i - 1])) i--
+  return s.slice(0, i)
 }
 
 // endsValue is what may stand after a string's closing quote: the structure
@@ -4039,7 +4077,7 @@ function endsValue(rest) {
 // model's own (sed -n 1,9p), so only a brace or a bracket closes a field.
 function valueEnd(rest) {
   const stops = [
-    rest.search(/"(?:(?:[^"\\<>]*)"\s*(?::|,|\s*<\/?[a-z_]+\s*>)|[^"\\<>]*<\/?[a-z_]+\s*>)/),
+    rest.search(/"(?:(?:[^"\\<>]*)"\s*(?::|,|<\/?[a-z_]+\s*>)|[^"\\<>]*<\/?[a-z_]+\s*>)/),
     rest.search(/<\/?[a-z_]+\s*>/),
     rest.search(/[}\]]/),
   ].filter((x) => x >= 0)
@@ -6090,7 +6128,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
     // (yetone/magpie#808). Other pages go with the chat's headers.
     const ug = ugPage(url)
     let sent = method === "GET" || method === "HEAD" ? undefined : typeof body === "string" ? body : "{}"
-    if (ug && sent !== undefined && /^\s*(\{\s*\})?\s*$/.test(sent)) sent = JSON.stringify({ req_source: 1 })
+    if (ug && sent !== undefined && /^(?:\{\s*\})?$/.test(sent.trim())) sent = JSON.stringify({ req_source: 1 })
     // the account this machine's own Trae CN client is signed in as checks
     // in on the client's device, the one Trae registered: on one account
     // the client's own claim went through while the plugin's, on a device

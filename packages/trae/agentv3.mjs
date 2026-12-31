@@ -588,6 +588,12 @@ const STARTS_AGENT = /(?:^|__)(?:task|(?:(?:spawn|run|start|launch)[_-]?)?(?:sub
 // and the words that say the agent carries the conversation along
 const CARRIES = /(?<!\b(?:not|never|without) |n't )(?:\bfork|\binherit|\balready sees)/i
 
+// omitsFork says a sentence says to omit something and then names a fork
+function omitsFork(sentence) {
+  const at = sentence.search(/\bomit/i)
+  return at >= 0 && /\bfork/i.test(sentence.slice(at + 3))
+}
+
 // startsFresh says whether a declared tool starts an agent that knows only
 // its prompt, as Trae's Task does: not a fork (DeepSeek Harness's
 // subagent_fork), nor a tool that can fork by an argument (fork_turns) or
@@ -597,7 +603,7 @@ function startsFresh(fn) {
   const { prompt } = props
   if (!STARTS_AGENT.test(fn.name) || !prompt || !takes({ type: prompt.type }, "") || Object.keys(props).some((k) => /fork/i.test(k))) return false
   const about = String(fn.description ?? "")
-  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !/\bomit[^.\n]*\bfork/i.test(about)
+  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !about.split(/[.\n]/).some(omitsFork)
 }
 
 // the agents Trae's Task starts, which are no other agent's

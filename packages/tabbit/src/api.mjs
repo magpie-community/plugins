@@ -276,7 +276,7 @@ export function replySaid(text, creds, max = 200) {
   for (const form of secretForms(secrets)) said = said.replaceAll(form, "…")
   said = said
     .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
-    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+    .replace(/\b(bearer)(?:\s|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
   return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
 }
 

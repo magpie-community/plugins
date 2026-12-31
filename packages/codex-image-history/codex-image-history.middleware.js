@@ -102,14 +102,42 @@ function isCompaction(body) {
   return false;
 }
 
+// imagePaths are the image files a text names: from a / or a drive (C:\) to
+// the first image ending. A / path takes the folders of its first word whole,
+// so a dotted folder doesn't end it. It is read by hand because a pattern with
+// a repeated folder in it takes twice as long with each folder more.
+const IMAGE_ENDING = /\.(?:png|jpe?g|webp|gif|bmp|tiff?)(?=$|[\s<>"`；。，)\]])/gi;
+function imagePaths(text) {
+  const found = [];
+  for (const line of text.split(/[\n<>"`]/)) {
+    const endings = [...line.matchAll(IMAGE_ENDING)];
+    const start = /\/|[A-Za-z]:[\\/]/g;
+    let next = 0;
+    for (let m; next < endings.length && (m = start.exec(line)); ) {
+      let from = m.index + m[0].length;
+      const last = endings[endings.length - 1].index;
+      if (m[0] === "/" && last >= from) {
+        const blank = line.slice(m.index).search(/\s/);
+        const word = blank < 0 ? line.length : m.index + blank;
+        from = line.lastIndexOf("/", Math.min(word - 1, last)) + 1;
+      }
+      while (next < endings.length && endings[next].index < from) next++;
+      if (next === endings.length) break;
+      const end = endings[next].index + endings[next][0].length;
+      found.push(line.slice(m.index, end));
+      start.lastIndex = end;
+    }
+  }
+  return found;
+}
+
 function historicalNotice(item) {
   const paths = [];
   for (const field of ["content", "output"]) {
     if (!Array.isArray(item[field])) continue;
     for (const part of item[field]) {
       if (!part || typeof part.text !== "string") continue;
-      const matches = part.text.match(/(?:\/(?:[^\s<>"`]+\/)*[^\n<>"`]*?|[A-Za-z]:[\\/][^\n<>"`]*?)\.(?:png|jpe?g|webp|gif|bmp|tiff?)(?=$|[\s<>"`；。，)\]])/gi) || [];
-      for (const path of matches) if (paths.indexOf(path) < 0 && path.indexOf("://") < 0) paths.push(path);
+      for (const path of imagePaths(part.text)) if (paths.indexOf(path) < 0 && path.indexOf("://") < 0) paths.push(path);
     }
   }
   if (paths.length) return "[Historical image omitted. To inspect visual details, read the original file: " + paths.join("; ") + "]";

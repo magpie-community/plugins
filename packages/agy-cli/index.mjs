@@ -12827,13 +12827,23 @@ const CONTEXT_NOTICE_RE = new RegExp(
   `<(${NOTICE_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1>|(?:\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\][^<]*)?<task-notification>[\\s\\S]*?<\\/task-notification>`,
   "g",
 )
-const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^>]*)?>/g
+const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^<>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^<>]*)?>/g
 const PROTOCOL_NOTICE_START_RE = new RegExp(
   `^(?:<(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)|\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\])`,
 )
 const UNCLOSED_NOTICE_RE = new RegExp(
   `<\\/?(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)`,
 )
+
+// wrappedReminder is the text inside a <system-reminder> that is all of s, or
+// null. Only the two ends are matched: blanks on both sides of a lazy match
+// take cubic time when the end tag isn't there.
+function wrappedReminder(s) {
+  const open = /^<system-reminder(?:\s[^>]*)?>/.exec(s)?.[0]
+  const close = "</system-reminder>"
+  if (open === undefined || !s.endsWith(close) || s.length < open.length + close.length) return null
+  return s.slice(open.length, -close.length).trim()
+}
 
 // Forward complete protocol-generated context notices, Claude Code hook outputs,
 // and tool-companion blocks without turning arbitrary inline user instructions
@@ -12954,14 +12964,14 @@ function inspectToolTurn(results, body) {
         // message that quotes <system-reminder>, a user typing one, a hook's
         // context) is routed by who wrote it, never refused and never dropped.
         // A notice that opens and is cut short is still turned away.
-        const wrapped = /^<system-reminder(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/system-reminder>$/.exec(trimmed)
-        if (!wrapped && PROTOCOL_NOTICE_START_RE.test(rest)) {
+        const wrapped = wrappedReminder(trimmed)
+        if (wrapped === null && PROTOCOL_NOTICE_START_RE.test(rest)) {
           // a protocol notice that starts and is cut short: not a mention
           throw new UnsupportedContent("text beside a live tool_result; send it after the tool response completes")
         }
-        if (wrapped || message.role === "system" || message.role === "developer") {
+        if (wrapped !== null || message.role === "system" || message.role === "developer") {
           // the gateway's wrapper for a developer message, or a system one
-          const inner = wrapped ? wrapped[1] : rest
+          const inner = wrapped ?? rest
           if (extractQueuedPrompt(inner) !== null || userInterruption.test(inner)) userSteered = true
           else if (!isNoise(inner)) notices.push(outgoing(inner))
         } else if (message.role === "user") {

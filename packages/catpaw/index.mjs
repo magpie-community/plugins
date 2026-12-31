@@ -1509,8 +1509,9 @@ function splitReply(text, tools, toolChoice) {
   if (!Array.isArray(tools) || tools.length === 0) return none
   const whole = raw.trim()
   if (!whole) return none
-  const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  const own = callsOfBody(fenced ? fenced[1].trim() : whole, tools, toolChoice)
+  const fence = whole.match(/^```(?:json)?/i)?.[0].length
+  const fenced = fence && whole.length >= fence + 3 && whole.endsWith("```")
+  const own = callsOfBody(fenced ? whole.slice(fence, -3).trim() : whole, tools, toolChoice)
   if (own.calls.length) return { calls: own.calls, prose: "", broken: null }
   const among = callsAmongProse(raw, tools, toolChoice)
   return among.calls.length ? among : { ...among, broken: own.broken ?? among.broken }
