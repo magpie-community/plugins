@@ -1,13 +1,8 @@
-// The page: reads the live snapshot (what the plugin's host part wrote) as JSON
-// over the host bridge asset channel rather than re-executing a script, works out
-// each agent's status (model.js), and draws the office (scene.js) or the grouped
-// workbench. It reads nothing of magpie's but its own options and bridge.
-//
-// Interaction, kept calm on purpose: nothing opens because the pointer
-// passes over it. Hovering only highlights. A click on a worker, its name
-// tag, a list row or a side-rail row opens that agent's panel at the side,
-// which stays put until it's closed or another agent is clicked. The DOM is
-// updated in place: nothing is rebuilt each second unless it really changed.
+// The page: reads live.js (what the plugin's host part wrote) and updates it.
+// With a host bridge (parent !== window), bytes are read via the host bridge
+// "asset" RPC and JSON.parse only: less main-thread time than compiling a
+// script and never executed as code. Without a host bridge (parent === window),
+// loads the fixed-URL <script src="live.js"> directly at 1s cadence.
 (async () => {
   const M = globalThis.AgentOfficeModel
   const I = globalThis.AgentOfficeIcons
@@ -116,19 +111,13 @@
   }
 
   // ---- reading live.js ---------------------------------------------------
-  // Read live snapshot bytes over the host bridge asset RPC instead of inserting a
-  // <script> tag: re-executing a changing live.js script compiles fresh V8 bytecode on
-  // every poll and accumulates WebView2 script code-cache entries even at a fixed URL.
-  // Removing ?t= only changes HTTP cache keys, not V8 compilation. Page CSP forbids
-  // network and eval, while postMessage to the host bridge is allowed. The host
-  // bridge "asset" RPC returns files inside this page's own folder as an ArrayBuffer
-  // over structured-clone postMessage. Decode with TextDecoder and JSON.parse ONLY
-  // the balanced JSON object: no <script> tag is added or executed, so V8 emits no
-  // new bytecode and WebView2 writes no script code cache.
-  // Keep globalThis.AgentOfficeLive updated for in-page readers.
-  const LIVE_POLL_MS = 1500 // matches host write cadence (office.hooks.mjs EVERY = 1500)
-  const SCRIPT_FALLBACK_INTERVAL_MS = 5000 // only for ancient hosts without asset RPC
-  const ASSET_RPC_TIMEOUT_MS = 2500 // bridge answers in milliseconds; short probe timeout lets non-bridge hosts fall back quickly
+  // With a host bridge (parent !== window), read live.js bytes over the bridge
+  // "asset" RPC and JSON.parse only the balanced JSON object: no <script> added
+  // or executed and lower main-thread cost. Without a host bridge
+  // (parent === window, e.g. the CLI page), load fixed-URL <script src="live.js">
+  // directly at 1s cadence without waiting on any bridge timeout.
+  const LIVE_POLL_MS = 1000 // 1s poll cadence (host write tick is 1.5s)
+  const ASSET_RPC_TIMEOUT_MS = 2500 // safety timeout for unresponsive bridge RPCs (bridge hosts only)
   const LIVE_URL = new URL("live.js", location.href).href
   const LIVE_PREFIX = "globalThis.AgentOfficeLive"
   let loading = false
@@ -139,9 +128,8 @@
   let shown = magpie.visible !== false
   const looking = () => shown && !document.hidden
   let lastRawLiveText = null
-  let assetChannelBroken = false // sticky fallback: set on "No such call" or repeated asset failures
+  let assetChannelBroken = false // sticky fallback when host lacks asset RPC or repeated asset failures
   let consecutiveAssetFails = 0
-  let lastScriptLoadAt = -Infinity
   let assetSeq = 0
   const pendingAssetCalls = new Map()
   const liveLoadStats = { channel: "bridge-asset", polls: 0, parsed: 0, unchanged: 0, assetErrors: 0, lastError: null, scriptLoads: 0 }
@@ -239,36 +227,31 @@
   }
 
   function loadViaScriptTag() {
-    const now = performance.now()
-    // Release the loading lock on a throttled fallback so the next look is not skipped forever.
-    if (now - lastScriptLoadAt < SCRIPT_FALLBACK_INTERVAL_MS) { loading = false; return }
-    lastScriptLoadAt = now
-    liveLoadStats.scriptLoads++
-    liveLoadStats.channel = "script-fallback"
-    const s = document.createElement("script")
-    // One address for the page's whole life, never a fresh `?t=` per look: a
-    // WebView2 keeps a compiled code-cache entry for every script URL it runs,
-    // and a look every second left it tens of thousands a day until the page
-    // stopped refreshing (plugins#3032, 30,040 entries in 8h22m). Both hosts
-    // answer live.js with `no-cache` (magpie, revalidated by Last-Modified) or
-    // `no-store` (the CLI server), so the same address still reads the file as
-    // it is now; lib/watch.mjs moves Last-Modified on after each read.
-    s.src = "live.js"
-    const done = () => { loading = false; s.remove() }
-    s.onload = () => {
-      try {
-        const snap = globalThis.AgentOfficeLive || null
-        if (snap && typeof snap === "object") {
-          const changed = applyLiveSnapshot(snap, !state.loaded)
-          done()
-          if (changed) refresh()
-          return
-        }
-      } catch {}
-      const first = !state.loaded; state.loaded = true; done(); if (first) refresh()
-    }
-    s.onerror = () => { const first = !state.loaded; state.loaded = true; done(); if (first) refresh() }
-    document.head.append(s)
+    return new Promise((resolve) => {
+      liveLoadStats.scriptLoads++
+      liveLoadStats.channel = "script-fallback"
+      const s = document.createElement("script")
+      // One address for the page's whole life, never a fresh `?t=` per look:
+      // upstream fixed-address script URL keeps a single code-cache entry, and
+      // hosts answer live.js with no-cache / no-store while lib/watch.mjs moves
+      // Last-Modified on after each read.
+      s.src = "live.js"
+      const done = () => { loading = false; s.remove(); resolve() }
+      s.onload = () => {
+        try {
+          const snap = globalThis.AgentOfficeLive || null
+          if (snap && typeof snap === "object") {
+            const changed = applyLiveSnapshot(snap, !state.loaded)
+            done()
+            if (changed) refresh()
+            return
+          }
+        } catch {}
+        const first = !state.loaded; state.loaded = true; done(); if (first) refresh()
+      }
+      s.onerror = () => { const first = !state.loaded; state.loaded = true; done(); if (first) refresh() }
+      document.head.append(s)
+    })
   }
 
   async function loadInner() {
@@ -283,12 +266,12 @@
       if (!state.loaded) { state.loaded = true; refresh() }
       return
     }
+    consecutiveAssetFails = 0 // bridge returned bytes: reset on success, including unchanged content
     if (text === lastRawLiveText && !isInitialLoad) {
       liveLoadStats.unchanged++
       loading = false
       return
     }
-    consecutiveAssetFails = 0 // bridge responded with bytes
     const jsonText = extractLiveJsonText(text)
     let snap = null
     try { if (jsonText !== null) snap = JSON.parse(jsonText) } catch (err) { liveLoadStats.lastError = "json:" + String(err && err.message || err) }
@@ -310,17 +293,17 @@
   function load() {
     if (loading || !looking()) return Promise.resolve()
     loading = true
-    if (assetChannelBroken) { loadViaScriptTag(); return Promise.resolve() }
+    // Standalone page with no host bridge: use the original script path directly, no bridge RPC timeout.
+    if (parent === window) return loadViaScriptTag()
+    if (assetChannelBroken) return loadViaScriptTag()
     return loadInner().catch((err) => {
       loading = false
       liveLoadStats.assetErrors++
       consecutiveAssetFails++
       const msg = String(err && err.message || err)
       liveLoadStats.lastError = msg
-      // Switch permanently when host lacks asset RPC or never answers it; also load
-      // immediately via script fallback when we have no initial snapshot yet so the page renders.
       if (/No such call/i.test(msg) || consecutiveAssetFails >= 3) assetChannelBroken = true
-      if (assetChannelBroken || !state.loaded) loadViaScriptTag()
+      if (assetChannelBroken || !state.loaded) return loadViaScriptTag()
     }).catch(() => {})
   }
 
@@ -1574,81 +1557,9 @@
   select("dims", "dim", view.dim)
   words()
   setMode(view.mode)
-  // ---- long-run auto reload fallback ----
-  // Safety net for long-lived pages: after 6h continuous uptime, reload this frame
-  // once it is quiet (no settings/today menu, picker or agent panel open, no text input focused,
-  // and no pointer/key/wheel input in the last 30s). Uses only in-memory state and monotonic
-  // performance.now() (never touches storage in the opaque sandbox), and never throws to window
-  // (bridge.js forwards uncaught window errors to magpie's "page stopped working" error card).
-  const AUTO_RELOAD_UPTIME_MS = 6 * 60 * 60 * 1000
-  const AUTO_RELOAD_INPUT_QUIET_MS = 30 * 1000
-  // Hard ceiling (default 7h, always >= soft threshold): no avoidance condition applies past it.
-  const AUTO_RELOAD_HARD_MAX_MS = 7 * 60 * 60 * 1000
-  const optUptimeMs = Number(globalThis.__AgentOfficeAutoReloadMs)
-  const optQuietMs = Number(globalThis.__AgentOfficeAutoReloadQuietMs)
-  const maxUptimeMs = Number.isFinite(optUptimeMs) && optUptimeMs > 0 ? optUptimeMs : AUTO_RELOAD_UPTIME_MS
-  const inputQuietMs = Number.isFinite(optQuietMs) && optQuietMs >= 0 ? optQuietMs : AUTO_RELOAD_INPUT_QUIET_MS
-  const optHardMs = Number(globalThis.__AgentOfficeAutoReloadHardMs)
-  // hardMaxMs is always finite and >= maxUptimeMs so soft threshold never exceeds hard ceiling
-  const hardMaxMs = Number.isFinite(optHardMs) && optHardMs >= maxUptimeMs ? optHardMs : Math.max(AUTO_RELOAD_HARD_MAX_MS, maxUptimeMs)
-  const bootPerfMs = performance.now()
-  let lastInputPerfMs = bootPerfMs
-  const maintenance = {
-    maxUptimeMs, hardMaxMs, inputQuietMs, reloadAttempts: 0, lastUptimeMs: 0, lastCheckAtMs: 0, lastDeferReason: null, reloaded: false,
-    checkNow: null, getDeferReason: null,
-  }
-  for (const ev of ["pointerdown", "keydown", "wheel"]) addEventListener(ev, () => { lastInputPerfMs = performance.now() }, { passive: true, capture: true })
-  function autoReloadDeferReason() {
-    const nowPerf = performance.now()
-    const upMs = nowPerf - bootPerfMs
-    maintenance.lastUptimeMs = Math.round(upMs)
-    maintenance.lastCheckAtMs = Date.now()
-    // Beyond hardMaxMs no avoidance condition (menu-open, input, panel, etc.) may defer
-    if (upMs >= hardMaxMs) return null
-    if (upMs < maxUptimeMs) return "below-threshold"
-    if (nowPerf - lastInputPerfMs < inputQuietMs) return "recent-user-input"
-    const ae = document.activeElement
-    if (ae) {
-      const tag = String(ae.tagName || "").toUpperCase()
-      if (tag === "TEXTAREA" || tag === "SELECT" || ae.isContentEditable) return "input-focused"
-      if (tag === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(String(ae.type || "").toLowerCase())) return "input-focused"
-    }
-    if (($("settings") && !$("settings").hidden) || ($("todayMenu") && !$("todayMenu").hidden)) return "menu-open"
-    if (openPicker) return "picker-open"
-    if (state.open) return "agent-panel-open"
-    return null
-  }
-  function checkAutoReload() {
-    try {
-      if (maintenance.reloaded) return false
-      const defer = autoReloadDeferReason()
-      maintenance.lastDeferReason = defer
-      if (defer) return false
-      maintenance.reloadAttempts += 1
-      maintenance.reloaded = true
-      try {
-        globalThis.location.reload()
-      } catch (err) {
-        maintenance.reloadError = String(err && err.message || err)
-        maintenance.reloaded = false
-      }
-      return true
-    } catch (err) {
-      maintenance.checkError = String(err && err.message || err)
-      return false
-    }
-  }
-  maintenance.checkNow = checkAutoReload
-  maintenance.getDeferReason = () => { try { return autoReloadDeferReason() } catch (e) { return "error:" + String(e && e.message || e) } }
-  try { Object.defineProperty(globalThis, "__AgentOfficeMaintenance", { value: maintenance, configurable: true }) } catch {}
-  const autoReloadTickMs = Math.max(250, Math.min(30000, Math.floor(maxUptimeMs / 6)))
-
   void load()
-  // the host writes live.js within about a second and a half of a change;
-  // poll its bytes over the bridge asset channel at that cadence (no script compile)
+  // Poll live.js once per second: bridge asset JSON in bridged hosts, fixed-URL script otherwise.
   setInterval(() => { void load() }, LIVE_POLL_MS)
   // Time-based states must move even when a stalled file never changes.
   setInterval(() => { if (looking()) refresh() }, 1000)
-  // Long-run self-heal timer (soft threshold defers on activity; hard ceiling never defers).
-  setInterval(checkAutoReload, autoReloadTickMs)
 })()

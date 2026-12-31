@@ -23,6 +23,7 @@ function makeHarness(opts = {}) {
   const ctxRef = { ctx: null }
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
+    window: null,
     URL, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer,
     performance: { now: () => fakePerf },
     setTimeout, clearTimeout,
@@ -66,6 +67,8 @@ function makeHarness(opts = {}) {
   } else {
     sandbox.parent = parentObj
   }
+  if (opts.noBridge) sandbox.parent = sandbox // standalone page: parent === window
+  sandbox.window = sandbox
   sandbox.globalThis = sandbox
   const ctx = vm.createContext(sandbox)
   ctxRef.ctx = ctx
@@ -109,13 +112,33 @@ test("bridge asset channel loads JSON without adding <script> tags and skips unc
   expect(h.rpcRequests.every((r) => r.method === "asset" && r.magpie === 1)).toBe(true)
 })
 
-test("self-echo outgoing request is ignored when window equals parent", async () => {
-  const h = makeHarness({ selfEcho: true })
+test("no host bridge (parent === window) loads fixed-URL script directly without RPC timeout and at 1s cadence", async () => {
+  const h = makeHarness({ noBridge: true })
+  expect(vm.runInContext("parent === window", h.ctx)).toBe(true)
+  expect(vm.runInContext("LIVE_POLL_MS", h.ctx)).toBe(1000)
+
+  const t0 = Date.now()
   await h.load()
-  expect(h.sandbox.state.snap.written).toBe(1000)
-  expect(h.stats().parsed).toBe(1)
-  expect(h.stats().assetErrors).toBe(0)
-})
+  const dt = Date.now() - t0
+  expect(dt).toBeLessThan(500) // must NOT wait for the 2.5s asset RPC timeout on standalone pages
+  expect(h.rpcRequests.length).toBe(0) // never attempts asset RPC when there is no host bridge
+  expect(h.appendedScripts.length).toBe(1)
+  expect(h.appendedScripts[0].src).toBe("live.js") // fixed address, no ?t= cache buster
+  expect(h.sandbox.state.snap.written).toBe(4000)
+  expect(h.sandbox.state.loaded).toBe(true)
+  expect(vm.runInContext("loading", h.ctx)).toBe(false)
+
+  // Subsequent looks 1s apart each load the script immediately: no 5s throttle
+  h.advancePerf(1000)
+  await h.load()
+  h.advancePerf(1000)
+  await h.load()
+  expect(h.appendedScripts.length).toBe(3)
+  expect(h.stats().scriptLoads).toBe(3)
+  expect(h.stats().channel).toBe("script-fallback")
+  expect(h.rpcRequests.length).toBe(0)
+  expect(vm.runInContext("loading", h.ctx)).toBe(false)
+}, 8000)
 
 test("only the balanced JSON object is parsed; trailing script text is never executed", async () => {
   const h = makeHarness()
@@ -147,7 +170,7 @@ test("asset fallback: No such call or repeated failures switch to fixed-URL scri
   expect(h3.appendedScripts.length).toBe(1)
 })
 
-test("throttled script fallback releases loading lock so subsequent polls are not wedged", async () => {
+test("script fallback path has no 5s throttle and loads on each 1s poll without wedging loading", async () => {
   const h = makeHarness()
   h.setRpc(() => ({ error: "No such call: asset" }))
   await h.load()
@@ -156,19 +179,17 @@ test("throttled script fallback releases loading lock so subsequent polls are no
   expect(h.sandbox.state.loaded).toBe(true)
   expect(vm.runInContext("loading", h.ctx)).toBe(false)
 
-  // Next look 1.5s later lands inside the 5s script fallback throttle window
-  h.advancePerf(1500)
-  await h.load()
-  expect(vm.runInContext("loading", h.ctx)).toBe(false)
-
-  // Once past the throttle window the script fallback must still poll again
-  h.advancePerf(3600)
+  // Once sticky fallback is on (No such call), every subsequent poll loads script without 5s throttle
+  h.advancePerf(1000)
   await h.load()
   await sleep(20)
-  expect(h.appendedScripts.length).toBe(2)
-  expect(h.stats().scriptLoads).toBe(2)
-  expect(h.appendedScripts[0].src).toBe("live.js")
-  expect(h.appendedScripts[1].src).toBe("live.js")
+  expect(vm.runInContext("loading", h.ctx)).toBe(false)
+  h.advancePerf(1000)
+  await h.load()
+  await sleep(20)
+  expect(h.appendedScripts.length).toBe(3)
+  expect(h.stats().scriptLoads).toBe(3)
+  expect(h.appendedScripts.every((s) => s.src === "live.js")).toBe(true)
   expect(vm.runInContext("loading", h.ctx)).toBe(false)
 }, 8000)
 
@@ -177,25 +198,27 @@ test("sticky fallback after 3 consecutive asset failures stops asset RPCs and ne
   h.setRpc(() => ({ error: "disk busy" }))
   await h.load()
   await sleep(20)
-  expect(h.appendedScripts.length).toBe(1) // immediate fallback on initial failure
-  h.advancePerf(6000)
-  await h.load() // fail 2: not sticky yet
-  h.advancePerf(6000)
-  await h.load() // fail 3: sticky fallback engaged
+  expect(h.appendedScripts.length).toBe(1) // immediate fallback on initial failure (no prior snapshot)
+  expect(vm.runInContext("assetChannelBroken", h.ctx)).toBe(false)
+  h.advancePerf(1000)
+  await h.load() // fail 2: not sticky yet, state.loaded already true so stays on bridge for now
+  h.advancePerf(1000)
+  await h.load() // fail 3: sticky fallback engaged and immediately loads via script
   await sleep(20)
   expect(h.appendedScripts.length).toBe(2)
   expect(vm.runInContext("assetChannelBroken", h.ctx)).toBe(true)
   expect(vm.runInContext("loading", h.ctx)).toBe(false)
 
-  // Throttled poll while sticky must release loading and must not send asset RPCs
+  // Sticky fallback polls load script every 1s and never send more asset RPCs
   const rpcBefore = h.rpcRequests.length
-  h.advancePerf(100)
-  await h.load()
-  expect(vm.runInContext("loading", h.ctx)).toBe(false)
-  h.advancePerf(6000)
+  h.advancePerf(1000)
   await h.load()
   await sleep(20)
-  expect(h.appendedScripts.length).toBe(3)
+  expect(vm.runInContext("loading", h.ctx)).toBe(false)
+  h.advancePerf(1000)
+  await h.load()
+  await sleep(20)
+  expect(h.appendedScripts.length).toBe(4)
   expect(h.rpcRequests.length).toBe(rpcBefore)
   expect(vm.runInContext("pendingAssetCalls.size", h.ctx)).toBe(0)
 }, 8000)
@@ -302,3 +325,43 @@ test("load() never rejects when bridge throws synchronously, and skips polling w
   expect(h3.rpcRequests.length).toBe(0)
   expect(h3.stats().polls).toBe(0)
 }, 8000)
+test("point4 counter resets on unchanged success between isolated timeouts (no sticky latch)", async () => {
+  const h = makeHarness() // bridge host, initial load succeeds first
+  await h.load()
+  expect(h.sandbox.state.loaded).toBe(true)
+  expect(vm.runInContext("consecutiveAssetFails", h.ctx)).toBe(0)
+  const unchangedBefore = h.stats().unchanged
+
+  // One timeout (counter -> 1), then a SUCCESSFUL read returning the SAME bytes as last time (unchanged branch)
+  h.setRpc(() => ({ error: "disk busy" }))
+  await h.load()
+  await sleep(10)
+  expect(vm.runInContext("consecutiveAssetFails", h.ctx)).toBe(1)
+  // restore default good response with identical host text (unchanged content!)
+  h.setRpc(() => ({ result: { type: "text/javascript", data: new TextEncoder().encode("globalThis.AgentOfficeLive = " + JSON.stringify({ written: 1000, seq: 1 }) + "\n").buffer } }))
+  await h.load()
+  expect(h.stats().unchanged).toBe(unchangedBefore + 1) // proves we hit the unchanged early-return branch
+  expect(vm.runInContext("consecutiveAssetFails", h.ctx)).toBe(0) // point 4: counter must reset on unchanged success
+
+  // Repeat 4 more separated timeout+unchanged-success cycles: counter must never accumulate to 3
+  for (let i = 0; i < 4; i++) {
+    h.setRpc(() => ({ error: "disk busy" }))
+    await h.load()
+    await sleep(10)
+    expect(vm.runInContext("consecutiveAssetFails", h.ctx)).toBe(1)
+    expect(vm.runInContext("assetChannelBroken", h.ctx)).toBe(false)
+    h.setRpc(() => ({ result: { type: "text/javascript", data: new TextEncoder().encode("globalThis.AgentOfficeLive = " + JSON.stringify({ written: 1000, seq: 1 }) + "\n").buffer } }))
+    await h.load()
+    expect(vm.runInContext("consecutiveAssetFails", h.ctx)).toBe(0)
+    expect(vm.runInContext("assetChannelBroken", h.ctx)).toBe(false)
+  }
+  expect(vm.runInContext("assetChannelBroken", h.ctx)).toBe(false)
+}, 8000)
+
+test("auto reload (6h soft / 7h hard ceiling and maintenance hooks) is completely removed", () => {
+  for (const sym of ["AUTO_RELOAD", "autoReload", "checkAutoReload", "__AgentOfficeMaintenance", "__AgentOfficeAutoReload", "location.reload", "hardMaxMs"]) {
+    expect(appCode).not.toContain(sym)
+  }
+  expect(appCode).not.toContain("SCRIPT_FALLBACK_INTERVAL_MS")
+  expect(appCode).not.toContain("lastScriptLoadAt")
+})
