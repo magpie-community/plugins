@@ -101,7 +101,8 @@ reply where you can see it.
 When the assistant answers with its own tool action envelope (a `review` with a `tool` payload)
 instead of an answer, the plugin retries once with a text-only instruction. If the retry still
 answers with one, the turn ends as an error rather than sending the protocol object out as text. A
-leading tool envelope followed by prose is dropped, leaving the prose answer.
+leading tool envelope followed by prose is dropped, leaving the prose answer. A `review` envelope
+whose `system`/`ui` tool names one the request declared becomes that tool call instead.
 
 ## Sign-in
 
@@ -279,9 +280,9 @@ arguments, so an example the model explains is left as text; a string written as
 into the tool's one property (`apply_patch`'s `input`). A call in a sentence or in backticks is
 prose. With no tools, or `tool_choice: "none"`, nothing is read as a call.
 
-The models still write other calls into the answer text sometimes — DeepSeek's `<｜｜DSML｜｜ invoke name="…">`
-blocks, or the `<tool_call>` shape — because the request declares no tools for them to be a call to.
-That block is not an answer: the text stops where it begins, and the turn ends with an error frame
+When tools are declared, a DeepSeek DSML block (`<｜｜DSML｜｜ invoke name="…">`) or `<tool_call>` block
+naming one of them is lifted out and returned as a normal tool call instead. A block naming no
+declared tool is not an answer: the text stops where it begins, and the turn ends with an error frame
 (the stream) or a 502 (a request that isn't streamed). Sending it on as prose is what the agent then
 reads as its reply, and what the user sees as a turn that stops inside a tag.
 
@@ -340,10 +341,11 @@ bun test
 | `leak.test.mjs` | #564: the reported envelope, hand-written envelopes that aren't JSON, an envelope sent as thinking or kept in the history, a new upstream conversation on every request, and nothing added to another provider's request |
 | `renew.test.mjs` | #675: under magpie's renewal rule, an account used once an hour is renewed before its 2h token expires, and a fresh token is not renewed again |
 | `textcall.test.mjs` | DSML, `<tool_call>` and the other written-out call blocks ending the turn with `text_tool_call`, and a shown one (fenced, backticked) staying prose |
+| `dsml.test.mjs` | a DSML call naming a declared tool lifted out as a normal tool call, streamed and buffered, with prose kept; an undeclared name still refused |
 | `jsoncall.test.mjs` | plugins#1114: `{"tool_calls":[…]}` written as the answer, with no tools to be a call to, ending the turn the same way |
 | `refresh-token.test.mjs` | #675: renewal from the desktop client's refresh token |
 | `toolcall.test.mjs` | aaron0x10's report: Codex's `exec_command({…"yield_time_ms":30000})` after prose, cut at every character; the JSON payload bare and fenced; the envelope; thinking; `apply_patch`'s string; the plugin's own `fetch` streamed and not; prose that only looks like a call; the transcript's tool instructions and past calls |
-| `review.test.mjs` | the cases the reviews turned up: a reply containing `{"action": …}` is not truncated (including one character at a time, and one that ends mid-envelope); the JSON 429 is a 429; pacers are per account; only nine models are listed; a chat makes exactly one request and it is not `/conversation`; and `/cb` refuses a foreign `Origin`, a rebinding page, and a `state` it did not issue |
+| `review.test.mjs` | the cases the reviews turned up: a reply containing `{"action": …}` is not truncated (including one character at a time, and one that ends mid-envelope); the JSON 429 is a 429; pacers are per account; only ten models are listed; a chat makes exactly one request and it is not `/conversation`; and `/cb` refuses a foreign `Origin`, a rebinding page, and a `state` it did not issue |
 
 `chunks.test.mjs`'s cancel case fails if `releaseUpstream()` is removed, so the leak stays fixed.
 

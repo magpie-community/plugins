@@ -836,6 +836,14 @@ function fullToDelta(full, sent) {
  * front of it — because the assistant formats its own JSON and does not always
  * write it the same way.
  */
+/** An empty review envelope: protocol bookkeeping with only action/ph_* keys. */
+function isEmptyActionEnvelope(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false
+  if (obj.action !== "review") return false
+  const keys = Object.keys(obj)
+  return keys.some((k) => k.startsWith("ph_")) && keys.every((k) => k === "action" || k.startsWith("ph_"))
+}
+
 function stripTrailingEnvelope(text) {
   const raw = String(text ?? "")
   const unfenced1 = raw.trimEnd().replace(/\s*```$/, "").trimEnd()
@@ -856,7 +864,11 @@ function stripTrailingEnvelope(text) {
       const tail = unfenced1.slice(startAt).trimStart()
       try {
         const obj = JSON.parse(tail)
-        if (isActionEnvelope(obj) && raw.slice(0, idx).trim()) return proseWithTrailingEnvelope(raw.slice(0, idx), tail)
+        const emptyReview = isEmptyActionEnvelope(obj)
+        if ((isActionEnvelope(obj) || emptyReview) && (raw.slice(0, idx).trim() || emptyReview)) {
+          if (emptyReview && !isActionEnvelope(obj)) return raw.slice(0, idx).replace(/\s+$/, "")
+          return proseWithTrailingEnvelope(raw.slice(0, idx), tail)
+        }
         continue
       } catch {
         /* fall through to loose check */
@@ -1513,6 +1525,133 @@ function missesRequired(rawName, name, args, tools, strict) {
   return required.some((k) => args[k] === undefined)
 }
 
+// ---- DSML tool calls written as text (DeepSeek's markup) ---------------------
+// DeepSeek models sometimes ignore the instructed JSON shape and write their
+// native DSML tool call instead: a full-width-bar calls block with invoke and
+// parameter tags. When the named tool is one the request declared, lift it out
+// and hand it to the agent as a normal tool call instead of cutting the answer.
+const DSML_BAR = String.raw`<\s*[|｜][\s|｜]*DSML[\s|｜]*`
+const DSML_CLOSE_CALLS = /<\/\s*[|｜][\s|｜]*DSML[\s|｜]*calls\s*>/i
+const DSML_CLOSE_INVOKE = /<\/\s*[|｜][\s|｜]*DSML[\s|｜]*invoke\s*>/i
+
+function dsmlTagAt(s) {
+  if (!s.startsWith("<")) return null
+  const m = /^<\s*(\/?)\s*[|｜][\s|｜]*DSML[\s|｜]*([A-Za-z][\w-]*)?([^>]*)>/i.exec(s)
+  if (!m) return null
+  return { raw: m[0], close: m[1] === "/", keyword: (m[2] || "").toLowerCase(), attrs: m[3] || "", length: m[0].length }
+}
+
+function couldBeDsmlTagStart(s) {
+  if (!s.startsWith("<") || s.includes(">")) return false
+  let rest = s.slice(1).replace(/^\s+/, "")
+  if (rest.startsWith("/")) rest = rest.slice(1).replace(/^\s+/, "")
+  if (!rest) return true
+  return rest.startsWith("|") || rest.startsWith("｜")
+}
+
+function parseDsmlCalls(block, spec) {
+  if (!spec) return []
+  const invokeRe = new RegExp(`${DSML_BAR}invoke\\b([^>]*)>([\\s\\S]*?)</\\s*[|｜][\\s|｜]*DSML[\\s|｜]*invoke\\s*>`, "gi")
+  const paramRe = new RegExp(`${DSML_BAR}parameter\\b([^>]*)>([\\s\\S]*?)</\\s*[|｜][\\s|｜]*DSML[\\s|｜]*parameter\\s*>`, "gi")
+  const choice = normalizeToolChoice(spec.toolChoice)
+  const out = []
+  let m
+  while ((m = invokeRe.exec(block))) {
+    const nameMatch = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[1])
+    const rawName = nameMatch ? nameMatch[1] ?? nameMatch[2] : ""
+    const name = resolveToolName(rawName, spec.tools)
+    if (!name || (choice.mode === "named" && choice.name !== name)) continue
+    const args = {}
+    let pm
+    paramRe.lastIndex = 0
+    while ((pm = paramRe.exec(m[2]))) {
+      const keyMatch = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(pm[1])
+      if (!keyMatch) continue
+      const key = keyMatch[1] ?? keyMatch[2]
+      if (!key) continue
+      const stringMatch = /\bstring\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(pm[1])
+      const isString = stringMatch ? String(stringMatch[1] ?? stringMatch[2]).toLowerCase() === "true" : false
+      let value = pm[2]
+      if (!isString) {
+        try {
+          value = JSON.parse(value)
+        } catch {
+          /* keep raw text */
+        }
+      }
+      args[key] = value
+    }
+    out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(argsObject(args, name, spec.tools)) } })
+  }
+  return out
+}
+
+/** A streaming filter: DSML calls matching declared tools are lifted out; the rest flows to the extractor. */
+function createDsmlCallFilter(spec) {
+  let pending = ""
+  const calls = []
+  return {
+    push(text) {
+      pending += String(text ?? "")
+      let out = ""
+      for (;;) {
+        const lt = pending.indexOf("<")
+        if (lt < 0) {
+          out += pending
+          pending = ""
+          break
+        }
+        if (lt > 0) {
+          out += pending.slice(0, lt)
+          pending = pending.slice(lt)
+        }
+        const tag = dsmlTagAt(pending)
+        if (!tag) {
+          if (couldBeDsmlTagStart(pending)) break
+          out += pending[0]
+          pending = pending.slice(1)
+          continue
+        }
+        if (!tag.close && tag.keyword === "calls") {
+          const rest = pending.slice(tag.length)
+          const close = DSML_CLOSE_CALLS.exec(rest)
+          if (!close) break
+          const end = tag.length + close.index + close[0].length
+          const block = pending.slice(0, end)
+          const parsed = parseDsmlCalls(block, spec)
+          if (parsed.length) calls.push(...parsed)
+          else out += block
+          pending = pending.slice(end)
+          continue
+        }
+        if (!tag.close && tag.keyword === "invoke") {
+          const rest = pending.slice(tag.length)
+          const close = DSML_CLOSE_INVOKE.exec(rest)
+          if (!close) break
+          const end = tag.length + close.index + close[0].length
+          const block = pending.slice(0, end)
+          const parsed = parseDsmlCalls(block, spec)
+          if (parsed.length) calls.push(...parsed)
+          else out += block
+          pending = pending.slice(end)
+          continue
+        }
+        out += tag.raw
+        pending = pending.slice(tag.length)
+      }
+      return out
+    },
+    finish() {
+      const rest = pending
+      pending = ""
+      return rest
+    },
+    calls() {
+      return calls
+    },
+  }
+}
+
 /**
  * One parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, {"tool_uses":[…]},
  * an array of calls, or one bare {name, arguments}. A name no declared tool
@@ -1520,6 +1659,37 @@ function missesRequired(rawName, name, args, tools, strict) {
  * calls only when every one of them names a tool it may call and has an object
  * for its arguments: a mend that read any of it wrong reads as no call.
  */
+/** A declared tool call carried by OrcaTerm's own review envelope (system/ui systems only). */
+function declaredCallFromToolEnvelope(obj, spec) {
+  if (!spec || !obj || typeof obj !== "object") return null
+  if (obj.action !== "review") return null
+  const tool = obj.tool
+  if (!tool || typeof tool !== "object" || Array.isArray(tool)) return null
+  if (tool.type !== "system" && tool.type !== "ui") return null
+  const name = resolveToolName(tool.name, spec.tools)
+  if (!name) return null
+  const choice = normalizeToolChoice(spec.toolChoice)
+  if (choice.mode === "named" && choice.name !== name) return null
+  const rawArgs = tool.args ?? tool.arguments ?? tool.parameters ?? {}
+  const args = argsObject(rawArgs, name, spec.tools)
+  return { id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } }
+}
+
+/** Parse the tool envelope starting at or after at, and map it to a declared tool call when possible. */
+function declaredCallAt(s, at, spec) {
+  const raw = String(s ?? "")
+  const brace = raw.indexOf("{", at)
+  if (brace < 0) return null
+  const end = objectEnd(raw, brace)
+  if (end < 0) return null
+  try {
+    const obj = JSON.parse(raw.slice(brace, end + 1))
+    return isToolActionEnvelope(obj) ? declaredCallFromToolEnvelope(obj, spec) : null
+  } catch {
+    return null
+  }
+}
+
 function callsOfPayload(parsed, { tools, toolChoice }, strict, repaired = false) {
   if (!parsed || typeof parsed !== "object") return []
   let items = Array.isArray(parsed)
@@ -1971,6 +2141,7 @@ function isToolActionEnvelope(obj) {
 function stripLeadingToolEnvelopes(s) {
   let rest = String(s ?? "")
   let found = false
+  const objects = []
   for (;;) {
     const t = rest.replace(/^\s+/, "")
     let body = t
@@ -1998,9 +2169,10 @@ function stripLeadingToolEnvelopes(s) {
     const next = after.replace(/^\s+/, "")
     if (next && couldBeEnvelope(next)) break
     found = true
+    objects.push(obj)
     rest = after
   }
-  return found ? { text: rest.trimStart(), found: true } : { text: s, found: false }
+  return found ? { text: rest.trimStart(), found: true, objects } : { text: s, found: false, objects: [] }
 }
 
 /**
@@ -3254,8 +3426,17 @@ function createAnswerExtractor(spec = null) {
   const answerFinal = (raw) => {
     const leading = stripLeadingToolEnvelopes(raw)
     if (leading.found) {
+      let allMapped = true
+      for (const obj of leading.objects ?? []) {
+        const call = declaredCallFromToolEnvelope(obj, spec)
+        if (call) scanCalls.push(call)
+        else allMapped = false
+      }
       if (!leading.text.trim()) {
-        toolEnvelope = true
+        if (!allMapped) {
+          toolEnvelope = true
+          return ""
+        }
         return ""
       }
       raw = leading.text
@@ -3310,7 +3491,9 @@ function createAnswerExtractor(spec = null) {
     // (TOOL_ENVELOPE) — the same cut a DSML block written after prose gets
     const toolAt = toolEnvelopeAt(raw)
     if (toolAt >= 0) {
-      toolEnvelope = true
+      const call = declaredCallAt(raw, toolAt, spec)
+      if (call) scanCalls.push(call)
+      else toolEnvelope = true
       return raw.slice(0, toolAt)
     }
     // The stream can end inside a later member of a run instead: complete
@@ -3796,6 +3979,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
       try {
         for (;;) {
           const answer = createAnswerExtractor(tools)
+          const dsml = tools ? createDsmlCallFilter(tools) : null
           let sentContent = ""
           let sentReasoning = ""
           let buf = ""
@@ -3821,10 +4005,13 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
             const textDelta = typeof ev.full === "string" ? fullToDelta(ev.full, sentContent) : (ev.content ?? "")
             if (textDelta) {
               sentContent += textDelta
-              const visible = answer.push(textDelta)
-              if (visible) {
-                emitText += visible.length
-                push(chunk({ content: visible }))
+              const cleaned = dsml ? dsml.push(textDelta) : textDelta
+              if (cleaned) {
+                const visible = answer.push(cleaned)
+                if (visible) {
+                  emitText += visible.length
+                  push(chunk({ content: visible }))
+                }
               }
             }
             const reasonDelta = ev.reasoning ?? ""
@@ -3861,9 +4048,19 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = nu
           // Whatever the extractor is still holding belongs to the answer, and it
           // has to go out before the "thinking but no text" fallback decides there
           // was no text at all.
+          if (dsml) {
+            const flushed = dsml.finish()
+            if (flushed) {
+              const visible = answer.push(flushed)
+              if (visible) {
+                emitText += visible.length
+                push(chunk({ content: visible }))
+              }
+            }
+          }
           const held = answer.finish()
           let written = answer.textCall()
-          let calls = answer.calls()
+          let calls = dsml && dsml.calls().length ? [...dsml.calls(), ...answer.calls()] : answer.calls()
           let broken = answer.broken()
           let tail = held
           let failedReply = answer.rawAnswer()
@@ -4073,11 +4270,14 @@ async function upstreamToJSON(upstreamBody, { model, pacer, tools = null, retry 
 
     // The text is the assistant's action envelope, not plain prose: it is decoded
     // by the same extractor the streaming path uses, so the two can't drift apart.
+    const dsml = content && tools ? createDsmlCallFilter(tools) : null
+    const cleanContent = dsml ? dsml.push(content) + dsml.finish() : content
+    const dsmlCalls = dsml ? dsml.calls() : []
     const extractor = createAnswerExtractor(tools)
-    const visible = extractor.push(content) + extractor.finish()
+    const visible = extractor.push(cleanContent) + extractor.finish()
     let written = extractor.textCall()
     let finalContent = visible.trimEnd()
-    let calls = extractor.calls()
+    let calls = dsmlCalls.length ? [...dsmlCalls, ...extractor.calls()] : extractor.calls()
     let broken = extractor.broken()
     let failedReply = extractor.rawAnswer()
     if (!written && !finalContent && !calls.length && !broken && reasoning) {

@@ -52,13 +52,18 @@ const pieces = (s, n) => {
 function read(text) {
   let content = ""
   let error = null
+  let finish = null
+  const calls = []
   for (const line of text.split("\n")) {
     if (!line.startsWith("data: ") || line.trim() === "data: [DONE]") continue
     const j = JSON.parse(line.slice(6))
     if (j.error) error = j.error
-    content += j.choices?.[0]?.delta?.content ?? ""
+    const ch = j.choices?.[0]
+    content += ch?.delta?.content ?? ""
+    for (const c of ch?.delta?.tool_calls ?? []) calls.push(c)
+    if (ch?.finish_reason) finish = ch.finish_reason
   }
-  return { content, error }
+  return { content, error, finish, calls }
 }
 
 async function asked(content) {
@@ -310,4 +315,51 @@ test("with tools declared, the envelope is no call to one of them", async () => 
   expect(streamed.error.code).toBe("text_tool_call")
   const buffered = await (await _internal.upstreamToJSON(sse([frame(ENVELOPE)]), { model: "glm-5.3", tools })).json()
   expect(buffered.error.code).toBe("text_tool_call")
+})
+
+// OrcaTerm's own review envelope can carry a system/ui tool call the agent
+// declared (for example the agent's powershell/read tool). Map that to a
+// normal tool call instead of refusing the turn.
+const DECLARED_TOOLS = {
+  tools: [
+    {
+      type: "function",
+      function: {
+        name: "pwsh",
+        description: "Run PowerShell",
+        parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+      },
+    },
+  ],
+}
+const DECLARED_ENVELOPE = JSON.stringify({
+  action: "review",
+  ph_1: "--",
+  tool: { type: "system", name: "pwsh", description: "Run PowerShell", args: { command: "Get-ChildItem" } },
+})
+
+test("a system tool envelope naming a declared tool becomes that tool call", async () => {
+  const res = _internal.upstreamToOpenAI(sse([frame(DECLARED_ENVELOPE)]), {
+    model: "m",
+    tools: DECLARED_TOOLS,
+  })
+  const got = read(await res.text())
+  expect(got.content).toBe("")
+  expect(got.error).toBeNull()
+  expect(got.finish).toBe("tool_calls")
+  expect(got.calls).toHaveLength(1)
+  expect(got.calls[0].function.name).toBe("pwsh")
+  expect(JSON.parse(got.calls[0].function.arguments)).toEqual({ command: "Get-ChildItem" })
+})
+
+test("a system tool envelope naming a declared tool maps through upstreamToJSON", async () => {
+  const res = await _internal.upstreamToJSON(sse([frame(DECLARED_ENVELOPE)]), {
+    model: "m",
+    tools: DECLARED_TOOLS,
+  })
+  const body = await res.json()
+  expect(res.status).toBe(200)
+  expect(body.choices[0].finish_reason).toBe("tool_calls")
+  expect(body.choices[0].message.tool_calls).toHaveLength(1)
+  expect(body.choices[0].message.tool_calls[0].function.name).toBe("pwsh")
 })
