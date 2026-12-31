@@ -355,7 +355,7 @@ export function toolsOf(req) {
 // placeholders the model must not call; v3Parts drops a call to one.
 const AGENT_TASK_MIN_TOOLS = 16
 const SLOT = "__trae_client_tool_slot_"
-const SLOT_CALL = new RegExp(`^(?:client_)?${SLOT}\\d+$`)
+export const SLOT_CALL = new RegExp(`^(?:client_)?${SLOT}\\d+$`)
 
 // fillTaskTools pads the task's tool declarations up to AGENT_TASK_MIN_TOOLS
 // and returns available_tool_list: every name as client_<name> (its MCP
