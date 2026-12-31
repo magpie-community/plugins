@@ -78,6 +78,14 @@ The agent is always the default 「墨宝」 (13).
   `210`. The desktop client stores `110`, which `appIdForApi()` maps to `200`/`210`. Bots are scoped
   by it.
 
+## Chat endpoint
+
+A chat goes to the `baseUrl` that the account's own API key configuration (`getApiKeyConfigDetail`) names, today
+`https://autoroute.mobook.me/v1`. `model-gateway`, used up to 0.9.7, answers chats whose `User-Agent` names magpie with HTTP 405
+(measured by a user on 2026-12-24). An account signed in before 0.9.8 has its `baseUrl` read on the next chat, with no new sign-in.
+Only an https address of `mobook.me` or `shuwenda.com` is taken; without one, chats go to `model-gateway` as before.
+Images, TTS, ASR and the model list stay on `model-gateway`.
+
 ## Models
 
 - The catalog is the 23 models the site sells, each with its multiplier and a context window
@@ -235,6 +243,13 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - bot 查询在进程内缓存 60 秒，键是 `(uid, appId, platform)`；登记客户端会清缓存。
 - `appId` 是每个签名请求都带的“产品 × 接入端”编号：网页 `40`、Windows `200`、macOS `210`；
   桌面客户端存的 `110` 由 `appIdForApi()` 映射。bot 也按它分作用域。
+
+### 对话地址
+
+对话发到账号自己的 API Key 配置（`getApiKeyConfigDetail`）里的 `baseUrl`，目前是 `https://autoroute.mobook.me/v1`。
+0.9.7 及以前用的 `model-gateway` 对 `User-Agent` 里带 magpie 的对话回 HTTP 405（用户 2026-12-24 实测）。0.9.8 之前登录的账号会在下一次对话时
+自动补读 `baseUrl`，不用重新登录。只认 `mobook.me` 与 `shuwenda.com` 的 https 地址；取不到时仍走 `model-gateway`。
+图片、TTS、ASR 与模型目录仍走 `model-gateway`。
 
 ### 模型
 
