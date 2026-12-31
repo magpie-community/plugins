@@ -64,8 +64,8 @@ OrcaTerm's user agreement reserves everything it has not explicitly granted:
 
 - **2.3** — "本条及本协议其他条款未明示授权的其他一切权利仍由腾讯保留，您在行使这些权利时须另外取得腾讯的书面许可。"
 - **2.1** — defines the service as OrcaTerm itself (remote connection, sign-in, file management).
-  The built-in AI allowance (1000 questions a month on the basic edition, 6000 on professional) is a
-  resource entitlement attached to the product; it is never described as an API callable from
+  The built-in AI allowance (1,000 AI credits a month on the basic edition, 3,000 on professional) is
+  a resource entitlement attached to the product; it is never described as an API callable from
   elsewhere.
 
 Related clauses that this use touches: 3.5.3 (using data without permission), 3.5.5 (probing or
@@ -300,10 +300,13 @@ answer without a usage block.
 
 ## Quota
 
-`auth.usage` reads `DescribeUserBillingStatus` and reports the `hunyuan_ai` row — the AI answer
-allowance, 1000 questions a month on the basic edition — as `amount / limit` with its reset date.
-The other rows there (session sharing, secrets, space) are not shown: they are unrelated resources,
-and session sharing's unlimited `-1` would read as an exhausted account.
+`auth.usage` reads `DescribeUserBillingStatus` and reports the `ai_credits` row — the monthly AI
+credit allowance shown in OrcaTerm's member center (1,000 credits a month on the basic edition,
+3,000 on professional) — as `amount / limit` with its reset date. Responses without `ai_credits`
+fall back to the legacy `hunyuan_ai` row. The other rows there (session sharing, secrets, space)
+are not shown: they are unrelated resources, and session sharing's unlimited `-1` would read as an
+exhausted account. `ai_credits` can return its start and end date equal, so the reset window is
+taken from `hunyuan_ai` when it has a real span.
 
 QR accounts use the same access token as the official client's `ot_session` cookie, sent only to
 `https://orcaterm.com/cgi/api`. Console-cookie accounts use `api.orcaterm.cloud.tencent.com`.

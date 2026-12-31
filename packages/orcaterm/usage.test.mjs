@@ -1,5 +1,6 @@
-// The quota magpie shows comes from DescribeUserBillingStatus's usageStats,
-// where only hunyuan_ai is the AI-answer allowance. The other rows there
+// The quota magpie shows comes from DescribeUserBillingStatus's usageStats.
+// Since 2026-12-09 the monthly AI credits are the ai_credits row; older
+// responses only carry the legacy hunyuan_ai allowance. The other rows there
 // (session sharing, secrets, space) are unrelated, and reporting one of
 // them as the AI window would show a number that never moves.
 import { afterEach, expect, test } from "bun:test"
@@ -25,7 +26,7 @@ const billing = (usageStats) =>
     headers: { "content-type": "application/json" },
   })
 
-test("the AI allowance is reported as used out of its limit", async () => {
+test("the legacy hunyuan_ai allowance is reported when ai_credits is absent", async () => {
   const u = await usage(() =>
     billing([
       { feature: "session_share", quotaLimit: -1, quotaUsed: 0 },
@@ -38,6 +39,36 @@ test("the AI allowance is reported as used out of its limit", async () => {
   expect(u.windows[0].limit).toBe(1000)
   expect(u.windows[0].used).toBe(37)
   expect(u.plan).toContain("basic")
+})
+
+test("the monthly AI credits window wins over the legacy hunyuan_ai allowance", async () => {
+  const u = await usage(() =>
+    billing([
+      { feature: "session_share", quotaLimit: -1, quotaUsed: 0 },
+      {
+        feature: "hunyuan_ai",
+        quotaLimit: 6000,
+        quotaUsed: 0,
+        quotaStartDate: "2026-12-15T16:23:25.000Z",
+        quotaEndDate: "2027-01-15T16:23:25.000Z",
+      },
+      {
+        feature: "ai_credits",
+        quotaLimit: 3000,
+        quotaUsed: 120,
+        quotaStartDate: "2026-12-15T16:23:25.000Z",
+        quotaEndDate: "2026-12-15T16:23:25.000Z",
+      },
+    ]),
+  )
+  expect(u.windows).toHaveLength(1)
+  expect(u.windows[0].name).toBe("AI 积分")
+  expect(u.windows[0].amount).toBe(120)
+  expect(u.windows[0].limit).toBe(3000)
+  expect(u.windows[0].used).toBe(4)
+  expect(u.windows[0].unit).toBe("积分/月")
+  expect(u.windows[0].resetsAt).toBe("2027-01-15T16:23:25.000Z")
+  expect(u.windows[0].span).toBe(31 * 24 * 60 * 60)
 })
 
 // The unrelated rows must not be shown: session sharing's -1 limit would

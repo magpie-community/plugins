@@ -4674,32 +4674,42 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
           }
 
           const stats = Array.isArray(resp?.usageStats) ? resp.usageStats : []
+          // ai_credits = the monthly AI credit allowance shown in OrcaTerm's
+          // member center since the 2026-12-09 credit system. Fall back to the
+          // legacy hunyuan_ai row for older accounts that only expose that one.
+          const credits = stats.find((st) => st?.feature === "ai_credits")
+          const legacy = stats.find((st) => st?.feature === "hunyuan_ai")
+          const stat = credits ?? legacy
+          // ai_credits' quotaEndDate is unset upstream (same as start), so take
+          // the reset window from hunyuan_ai when it has a real start/end span.
+          const dated =
+            [stat, legacy].find((st) => {
+              if (!st?.quotaStartDate || !st?.quotaEndDate) return false
+              return Date.parse(st.quotaEndDate) > Date.parse(st.quotaStartDate)
+            }) ?? stat
           const windows = []
-          for (const st of stats) {
-            const feature = st?.feature ?? ""
-            // hunyuan_ai = the AI Q&A turn quota; the other features are session
-            // sharing / keys / storage, which aren't what we want
-            if (feature !== "hunyuan_ai") continue
-            const limit = Number(st.quotaLimit)
-            const used = Number(st.quotaUsed)
-            if (!Number.isFinite(limit) || limit < 0) continue
-            windows.push({
-              name: "AI Q&A",
-              used: limit > 0 ? Math.min(999, Math.round((used / limit) * 100)) : 0,
-              display: `${used} / ${limit}`,
-              amount: used,
-              limit,
-              unit: "questions",
-              ...(st.quotaEndDate ? { resetsAt: toIso(st.quotaEndDate) } : {}),
-              ...(st.quotaStartDate && st.quotaEndDate
-                ? {
-                    span: Math.max(
-                      1,
-                      Math.round((Date.parse(st.quotaEndDate) - Date.parse(st.quotaStartDate)) / 1000),
-                    ),
-                  }
-                : {}),
-            })
+          if (stat) {
+            const limit = Number(stat.quotaLimit)
+            const used = Number(stat.quotaUsed)
+            if (Number.isFinite(limit) && limit >= 0) {
+              windows.push({
+                name: credits ? "AI 积分" : "AI Q&A",
+                used: limit > 0 ? Math.min(999, Math.round((used / limit) * 100)) : 0,
+                display: `${used} / ${limit}`,
+                amount: used,
+                limit,
+                unit: credits ? "积分/月" : "questions",
+                ...(dated?.quotaEndDate ? { resetsAt: toIso(dated.quotaEndDate) } : {}),
+                ...(dated?.quotaStartDate && dated?.quotaEndDate
+                  ? {
+                      span: Math.max(
+                        1,
+                        Math.round((Date.parse(dated.quotaEndDate) - Date.parse(dated.quotaStartDate)) / 1000),
+                      ),
+                    }
+                  : {}),
+              })
+            }
           }
 
           // also pick up the account name, so the account card reads clearly
