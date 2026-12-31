@@ -309,7 +309,7 @@ magpie plugin add @magpie-community/opencode-agy-tui-auth
 
 ## 平台
 
-- **macOS、Linux**：支持。
+- **macOS、Linux**：支持。Linux 桌面上 agy 把登录存在系统密钥环里，插件用 `secret-tool`（软件包 `libsecret-tools` 或 `libsecret`）读取；没装它，插件只能读 agy 留下的登录文件，那可能还是上一个账号。
 - **原生 Windows**：支持 `.exe`、`.cmd`、`.bat` 的查找与启动，后台更新检查不弹控制台窗口，
   并支持 `magpie quota`。目前只有命令构造的单元测试，尚未在 Windows 实机完成端到端验证。
 
