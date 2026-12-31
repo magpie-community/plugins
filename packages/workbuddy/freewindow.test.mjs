@@ -1691,3 +1691,39 @@ test("the shared ledger read keeps kimi-k3.2-flash rows for its window", async (
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// plugins#3096: the WorkBuddy AI switch AI_ESTIMATE. Off, the two free-model
+// windows are set aside (aside: true), shown only — the China build's
+// behaviour before #1806. On, each is routed on the same sum, so routing sees
+// the model's own window and when it resets.
+test("the WorkBuddy AI switch off leaves both windows set aside", () => {
+  expect(_internal.aiWindows(false)).toBe(_internal.AI_WINDOWS)
+  for (const w of _internal.AI_WINDOWS) {
+    expect(w.routed).toBeUndefined()
+    expect(w.name.endsWith("tokens (est.)")).toBe(true)
+  }
+})
+
+test("the WorkBuddy AI switch on routes both windows on the measured caps (plugins#3096)", () => {
+  const [deepseek, kimi] = _internal.aiWindows(true)
+  expect(deepseek).toMatchObject({ provider: "workbuddy-ai", model: "deepseek-v4.1-flash", cap: 5e7, routed: true })
+  expect(kimi).toMatchObject({ model: "kimi-k3.2-flash", cap: 25e6, routed: true, span: 5 * 3600 * 1000 })
+
+  const now = at("2026-11-02T12:00:00+08:00")
+  // one window opened at 09:00 with 12M of deepseek tokens, and a kimi row
+  // that is not this window's model
+  const rows = [
+    row("2026-11-02T09:00:00+08:00", { in: 2_000_000, cache: 9_000_000, out: 1_000_000 }),
+    row("2026-11-02T10:00:00+08:00", { in: 40_000_000, model: "kimi-k3.2-flash" }),
+  ]
+  const w = _internal.routedWindowOf(rows, "me@example.com", now, deepseek)
+  // routed: not set aside, so magpie counts it as the account's allowance
+  expect(w.aside).toBeUndefined()
+  expect(w.amount).toBe(12_000_000)
+  expect(w.display).toBe("12.0M / ~50M")
+  expect(w.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
+
+  // still off with the switch: the very rows give an aside card
+  const aside = _internal.freeWindowOf(rows, "me@example.com", now, _internal.aiWindows(false)[0])
+  expect(aside.aside).toBe(true)
+})

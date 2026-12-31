@@ -853,6 +853,22 @@ card: the sum is shown and set aside, and a refusal still wins, as above.
 Only `kimi-k3.2-flash` was measured; `kimi-k3.2-flash-paid` (`x0.10`) was
 not, and nothing says it shares this window.
 
+#### Counting them yourself (since 0.2.103, off by default)
+
+WorkBuddy AI has a switch in its provider's editor, **Count free models'
+token windows** (`ai_flash_estimate`, plugins#3096), the AI build's
+counterpart of the China one above (`cn_flash_estimate`). It is for accounts
+used **only through this magpie**, for the same reason: the ledger holds
+this machine's spending alone.
+
+With it on, both cards are routed, not set aside: magpie counts them as the
+account's allowance, so a window can be capped ("cap at 90%"), a window
+about to reset can be spent first, and a routing group sees which of several
+Free-plan accounts has the most of a window left. Their names, sizes and
+lengths do not change — `(est.)` already says they are estimates — and a
+vendor's refusal still wins, as it does with the switch off. With it off
+(the default), both are shown and set aside exactly as above.
+
 ### The China build's windows (measured, shown only when refused)
 
 The China build (`copilot.tencent.com`) carries the same kind of window,

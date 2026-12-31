@@ -5402,6 +5402,17 @@ const CN_WINDOWS = [
 // a plugin to declare. A refusal still wins, as it does with the switch off.
 const CN_ESTIMATE = "cn_flash_estimate"
 
+// AI_ESTIMATE is the WorkBuddy AI build's own switch (plugins#3096): its two
+// free token windows (deepseek's ~50M a day, kimi-k3.2-flash's ~25M in 5
+// hours) are set aside, shown only, so routing never sees them — an account
+// whose window resets soonest can't be preferred, a window that resets can't
+// be spent first, and a Free plan's only routed window is Credits, which every
+// account resets at the same month end. On, each is counted from this
+// machine's ledger against its measured cap and routed, as the China build's
+// are with CN_ESTIMATE (plugins#1806). Off by default: the ledger is this
+// machine's only, so an account also spent in WorkBuddy's app reads short.
+const AI_ESTIMATE = "ai_flash_estimate"
+
 // cnWindows are the China build's windows as the switch has them: off,
 // CN_WINDOWS as they are (refusedOnly); on, each counted and routed.
 function cnWindows(estimate) {
@@ -5416,6 +5427,17 @@ function cnWindows(estimate) {
     // cards cut a unit short ("tok…") beside the nine-digit numbers
     unit: "",
   }))
+}
+
+// aiWindows are WorkBuddy AI's windows as AI_ESTIMATE has them: off, the two
+// as they are — each card set aside, shown only (plugins#641); on, each
+// routed on the same sum, so routing sees the model's own window and its
+// reset (plugins#3096). The card's own words already say "(est.)", so
+// nothing is renamed here, and a vendor's refusal still wins either way
+// (windowCard).
+function aiWindows(estimate) {
+  if (!estimate) return AI_WINDOWS
+  return AI_WINDOWS.map((w) => ({ ...w, routed: true }))
 }
 
 // WorkBuddy AI's window is deepseek-v4.1-flash's while WorkBuddy AI serves
@@ -7466,6 +7488,31 @@ function cnEstimateOption() {
   }
 }
 
+// aiEstimateOption is AI_ESTIMATE as magpie shows it in the provider's
+// editor, beside the China build's cnEstimateOption: the two windows it
+// counts, their sizes and lengths, and whom it is for (plugins#3096).
+function aiEstimateOption() {
+  const days = `${FREE_WINDOW_AI.cap / 1e6}M`
+  const hours = `${KIMI_WINDOW_AI.cap / 1e6}M`
+  return {
+    key: AI_ESTIMATE,
+    label: "Count free models' token windows",
+    description: `For accounts used only through this magpie. Counts WorkBuddy AI's two free-model windows from this computer's usage — deepseek-v4.1-flash's ${days} a day, kimi-k3.2-flash's ${hours} in 5 hours, as measured — and routes on them, so an account cap can sit on one. Use elsewhere isn't counted.`,
+    labels: {
+      zh: "统计免费模型的 token 窗口",
+      "zh-TW": "統計免費模型的 token 窗口",
+      ja: "無料モデルの token ウィンドウを数える",
+      de: "Token-Fenster der kostenlosen Modelle zählen",
+    },
+    descriptions: {
+      zh: `只适用于仅通过本机 magpie 使用的账号。按本机用量统计 WorkBuddy AI 的两个免费模型 token 窗口——实测 deepseek-v4.1-flash 每日 ${days}、kimi-k3.2-flash 每 5 小时 ${hours}——并让路由看到它们，于是可以把账号上限设在这些窗口上，或先花掉即将重置的窗口。在别处的用量不计入。`,
+      "zh-TW": `只適用於僅透過本機 magpie 使用的帳號。依本機用量統計 WorkBuddy AI 的兩個免費模型 token 窗口——實測 deepseek-v4.1-flash 每日 ${days}、kimi-k3.2-flash 每 5 小時 ${hours}——並讓路由看到它們，於是可以在這些窗口上設定帳號上限，或先花掉即將重置的窗口。在別處的用量不計入。`,
+      ja: `この magpie だけで使うアカウント向けです。このコンピューターの使用量から WorkBuddy AI の 2 つの無料モデル token ウィンドウ（実測で deepseek-v4.1-flash は 1 日 ${days}、kimi-k3.2-flash は 5 時間で ${hours}）を数え、ルーティングから見えるようにします。アカウントの上限をこれらのウィンドウに置いたり、リセットが近いウィンドウを先に使ったりできます。ほかでの使用は数えません。`,
+      de: `Nur für Konten, die allein über dieses magpie genutzt werden. Zählt WorkBuddy AIs zwei kostenlose Token-Fenster aus der Nutzung dieses Computers (gemessen: ${days} pro Tag für deepseek, ${hours} in 5 Stunden für kimi-k3.2-flash) und routet darauf. Nutzung anderswo zählt nicht.`,
+    },
+  }
+}
+
 // FREE_ONLY is the switch that keeps an account off credits (#430): its
 // list holds only the models WorkBuddy serves at no cost (priceOf's free),
 // and a request for any other is answered here, never sent. A price that
@@ -8118,6 +8165,8 @@ function makePlugin(site) {
   // the China build's switch, off unless the user turns it on; the AI
   // build declares none (its window is counted already)
   const cnEstimate = () => !site.ai && magpie?.option?.(site.id, CN_ESTIMATE) === true
+  // WorkBuddy AI's free token windows counted and routed (AI_ESTIMATE)
+  const aiEstimate = () => site.ai && magpie?.option?.(site.id, AI_ESTIMATE) === true
   // on by default: magpie hands over the user's value, else the default;
   // OpenCode, with no magpie, has it on
   const dshOff = () => magpie?.option?.(site.id, HIDE_DSH) !== false
@@ -8352,7 +8401,7 @@ function makePlugin(site) {
         },
         // the China build's deepseek-v4.1-flash window counted from this
         // machine's ledger and routed on (CN_ESTIMATE, plugins#1806)
-        ...(site.ai ? [] : [cnEstimateOption()]),
+        ...(site.ai ? [aiEstimateOption()] : [cnEstimateOption()]),
       ],
       async loader(getAuth) {
         const auth = await getAuth()
@@ -8827,7 +8876,7 @@ function makePlugin(site) {
             // known is the list spareFree read for this poll: no request
             // of its own (none read: shown, as the card names its model and
             // says it is an estimate)
-            const wins = site.ai ? AI_WINDOWS.filter((w) => aiWindowApplies(known, w)) : cnWindows(cnEstimate())
+            const wins = site.ai ? aiWindows(aiEstimate()).filter((w) => aiWindowApplies(known, w)) : cnWindows(cnEstimate())
             for (const win of wins) {
               const rows = await freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
               // CN_ESTIMATE on: a routed card from the sum, or unknown
@@ -9139,4 +9188,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, AI_ESTIMATE, aiWindows, aiEstimateOption, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

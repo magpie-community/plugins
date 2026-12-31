@@ -1254,3 +1254,22 @@ test("only the China build declares the deepseek switch, off by default", async 
   for (const l of Object.values(o.labels)) expect(l.length).toBeLessThanOrEqual(60)
   expect(ai.some((x) => x.key === "cn_flash_estimate")).toBe(false)
 })
+
+// plugins#3096: the WorkBuddy AI build's own switch, off by default, and the
+// China build doesn't offer it (each build declares only its own).
+test("only the WorkBuddy AI build declares the free-window switch, off by default", async () => {
+  const cn = (await WorkBuddyAuthPlugin({ client: {} })).auth.options
+  const ai = (await WorkBuddyAIAuthPlugin({ client: {} })).auth.options
+  const o = ai.find((x) => x.key === "ai_flash_estimate")
+  expect(o).toBeDefined()
+  expect(o.default).toBeUndefined()
+  expect(o.description).toContain("only through this magpie")
+  expect(o.descriptions.zh).toContain("仅通过本机 magpie")
+  // the two windows it counts, at the sizes they were measured at
+  expect(o.description).toContain("50M")
+  expect(o.description).toContain("25M")
+  for (const d of [o.description, ...Object.values(o.descriptions)]) expect(d.length).toBeLessThanOrEqual(300)
+  for (const l of Object.values(o.labels)) expect(l.length).toBeLessThanOrEqual(60)
+  expect(o.label.length).toBeLessThanOrEqual(60)
+  expect(cn.some((x) => x.key === "ai_flash_estimate")).toBe(false)
+})
