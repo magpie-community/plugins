@@ -2394,6 +2394,9 @@ function accountDisplayName(profile, fallback) {
 // 刷新（refresh token 轮换；host 必须与账号来源匹配）
 // ---------------------------------------------------------------------------
 
+/** 400000 是通用错误码；带上这句才是说登录没了。 */
+const NOT_SIGNED_IN = /用户未登录|请重新登录|not (?:logged|signed) in/i;
+
 async function refreshTokens(refreshToken, preferredHosts) {
   const deviceId = nonEmptyString(jwtClaim(refreshToken, "device_id")) ?? "";
   const body = JSON.stringify({ source_id: PRODUCT, device_id: deviceId, refresh_token: refreshToken });
@@ -2404,6 +2407,7 @@ async function refreshTokens(refreshToken, preferredHosts) {
 
   let result = null;
   let lastErr = null;
+  let unsaid = false; // 有 host 回了 400000，却没说「未登录」
   for (const base of dedupe(ordered)) {
     try {
       result = await callEnvelope("/userapi/v1/refresh", { method: "POST", body, base });
@@ -2418,13 +2422,18 @@ async function refreshTokens(refreshToken, preferredHosts) {
       continue;
     }
     if (result.code !== 400000) break;
+    if (!NOT_SIGNED_IN.test(String(result.msg ?? ""))) unsaid = true;
   }
   if (!result) throw lastErr ?? new Error("AutoClaw refresh: no host attempted");
   if (result.code !== 0 || !result.data) {
     // a banned account is refused, not signed out: the sign-in is kept
     if (result.banned) throw Object.assign(new Error(`AutoClaw: ${result.banned}`), { signIn: "kept" });
     const dead = result.status === 401 || result.status === 403
-      || /invalid[_ ]?grant|revoked|expired|登录已失效|token 失效/i.test(String(result.msg ?? ""));
+      || /invalid[_ ]?grant|revoked|expired|登录已失效|token 失效/i.test(String(result.msg ?? ""))
+      // 每个 host 都答了，且都说「用户未登录」：这个 refresh token 作废了，再试
+      // 也一样（plugins#3177，每半小时重试一次、一天 693 条警告）。有 host 没答上
+      // 来（超时、断连）或 400000 说的是别的，就不下这个结论。
+      || (result.code === 400000 && !lastErr && !unsaid);
     const err = new Error(`AutoClaw token refresh failed (HTTP ${result.status}): ${result.msg ?? `code ${result.code}`}`);
     if (dead) err.signIn = "expired";
     throw err;
