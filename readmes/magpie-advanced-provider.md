@@ -28,6 +28,7 @@
 | 🔌 | 多协议 | 兼容 OpenAI Responses、Chat Completions、Anthropic Messages |
 | 🗜️ | 自动压缩 | 消息数超限时自动压缩上下文，长对话不中断 |
 | 🧩 | 多供应商 | 模板复用、备用地址、密钥池、接管路由 |
+| 🔐 | Codex TLS | 按供应商启用 Codex rustls TLS 指纹，支持 HTTPS 与 WebSocket |
 | 💰 | 余额查询 | 在 Magpie 侧栏按账号显示余额 |
 | 📅 | 供应商签到 | 内置预设定时签到，也支持自定义代码与 WAF 验证 |
 | 🖥️ | 图形化配置 | 可视化配置页，也可直接导入/导出 JSON |
@@ -50,6 +51,7 @@ flowchart LR
 - [快速上手](#-快速上手)
 - [功能说明](#-功能说明)
   - [多地址与密钥池](#-多地址与密钥池)
+  - [Codex TLS 指纹](#-codex-tls-指纹)
   - [接管路由](#-接管路由)
   - [余额查询](#-余额查询)
   - [自动压缩](#-自动压缩)
@@ -114,6 +116,43 @@ WebSocket 和 Responses 原生压缩（`compaction_trigger`、`/responses/compac
   "models": ["your-model-id"]
 }
 ```
+
+### 🔐 Codex TLS 指纹
+
+在供应商的「连接 → 传输与安全」中开启「使用 Codex TLS 指纹」，或设置 `useCodexTls: true`。默认关闭，支持默认模板、命名模板与供应商覆盖。
+
+```json
+{
+  "baseURL": "https://example.com/v1",
+  "key": "your-api-key",
+  "useCodexTls": true
+}
+```
+
+开启后通过 `codexrequest-node` 使用 Codex 的 rustls/AWS-LC TLS 配置，覆盖推理、压缩、模型发现、图片、原生搜索、余额及签到的 `ctx.fetch`，WSS 握手也使用相应 TLS 配置。摘要遵循目标供应商的开关。HTTP 自动协商 HTTP/2 或 HTTP/1.1，`http1Only: true` 强制 HTTP/1.1，`rejectUnauthorized` 继续控制证书校验。`useCodexHeaders` 独立控制请求头和客户端身份。
+
+HTTP 与 WSS 均遵循供应商的代理设置。运行环境为 Node.js 22.15+ 或 Bun 1.4.5+。依赖包内置平台原生模块；缺少匹配二进制时，安装脚本使用 Rust/Cargo 和 C/C++ 工具链从源码构建。
+
+### 🌐 供应商代理
+
+在供应商的「连接 → 代理」中选择连接方式。默认模板和命名模板也可配置，供应商自身设置优先。
+
+| 方式 | 行为 |
+| --- | --- |
+| 直连 | 直接连接上游，绕过环境变量和系统的应用代理 |
+| 系统代理（默认） | 优先读取服务进程的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，遵循 `NO_PROXY`；未设置代理环境变量时读取 Windows、macOS 的手动系统代理及绕过列表。Linux 使用环境变量 |
+| Magpie 代理 | 读取 `$XDG_CONFIG_HOME/magpie/settings.json` 的 `proxy` 设置；空值沿用系统代理 |
+| 自定义 HTTP 代理 | 使用指定 HTTP(S) 代理，支持用户名密码认证，始终经过此代理 |
+
+```json
+{
+  "baseURL": "https://example.com/v1",
+  "key": "your-api-key",
+  "proxy": { "mode": "custom", "url": "http://127.0.0.1:7890" }
+}
+```
+
+`proxy.mode` 可选 `direct`、`system`、`magpie`、`custom`，`custom` 必须提供 `proxy.url`。带认证的地址写成 `http://用户名:密码@主机:端口`，特殊字符使用 URL 编码。代理作用于推理、原生压缩、图片、搜索、模型列表、余额、签到及相关 WAF 验证请求，也覆盖 HTTP、WebSocket 与 Codex TLS 路径。Telegram 签到遵循所属供应商的代理；独立的 Telegram 扫码登录沿用服务环境代理。跨供应商摘要与接管路由使用实际目标供应商的代理。系统模式支持手动 HTTP(S) 代理；PAC 自动配置脚本请改为自定义 HTTP 代理。
 
 ### 🛣️ 接管路由
 

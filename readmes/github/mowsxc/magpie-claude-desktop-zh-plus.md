@@ -30,11 +30,16 @@ Claude Desktop 中文汉化 magpie 插件。
 
 | 平台 | 官方安装资源 | 支持方式 |
 | --- | --- | --- |
-| Windows | Store/MSIX 与下载页 Setup.exe 的 Appx 包目录（`WindowsApps/Claude_<version>_<arch>__<publisher>`）；兼容旧版 `%LOCALAPPDATA%/AnthropicClaude/app-<version>` | 正式支持：自动看守注入、中文副本 |
-| macOS | 常见路径 `/Applications/Claude.app` 或 `~/Applications/Claude.app` | 实验性：路径发现和手动 CDP attach；未完成 macOS 实机端到端验证 |
-| Linux | 官方 Debian/Ubuntu 常见路径 `/usr/lib/claude-desktop` | 实验性：路径发现和手动 CDP attach；未完成 Linux 实机端到端验证 |
+| Windows | Store/MSIX 与下载页 Setup.exe 的 Appx 包目录（`WindowsApps/Claude_<version>_<arch>__<publisher>`）；兼容旧版 `%LOCALAPPDATA%/AnthropicClaude/app-<version>` | 正式支持：Rattle exe 自动看守注入、中文副本 |
+| macOS | 常见路径 `/Applications/Claude.app` 或 `~/Applications/Claude.app` | Node.js 宿主内 CDP 守护，可轮询连接并在断线后重连；需以调试端口启动 Claude。实验性，尚未完成 macOS 实机端到端验证 |
+| Linux | 官方 Debian/Ubuntu 常见路径 `/usr/lib/claude-desktop` | Node.js 宿主内 CDP 守护，可轮询连接并在断线后重连；需以调试端口启动 Claude。实验性，尚未完成 Linux 实机端到端验证 |
 
-macOS/Linux 不支持自动看守、进程枚举或中文副本；表中路径仅是候选路径，路径发现 fixture 测试不等于目标系统验证。若自行试用 CDP attach，Claude 需先启用 `--remote-debugging-port=9229`，再在插件控制台执行 `ui attach`；该流程目前仍属实验性。
+macOS/Linux 守护运行在现有插件宿主 Node.js 进程内，不启动独立 watcher exe；宿主退出时守护也退出。它只发现启用了 CDP 调试端口的 Claude，不负责启动 Claude 或枚举普通进程。表中安装路径仍是候选布局，fixture 测试不等于目标系统验证。可用 `--remote-debugging-port=9229` 启动 Claude；开启自动汉化后由守护自动 attach，也可在插件控制台执行 `ui attach`。
+
+- macOS：先退出 Claude，再运行 `open -a Claude --args --remote-debugging-port=9229`
+- Linux：运行 `claude-desktop --remote-debugging-port=9229`
+
+保持插件宿主运行，打开界面汉化开关后守护会等待并连接端口；Claude 重启后也会重新连接。
 
 ## magpie 侧栏
 

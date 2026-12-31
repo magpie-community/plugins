@@ -100,7 +100,12 @@ cd G:\AI\Magpie\bun
 
 ## 自动签到
 
-1. 在 Magpie 设置里打开对应插件的「每日签到」开关（本机已代为开启，写在 `~/.config/magpie/settings.json` 的 `pluginCheckins`）：
+**界面在哪**：Magpie → **供应商** → 点开 **BosAgent 国内版 / BosAgent 海外版** → 展开 **高级** → **签到** 分组：
+
+- 第一行「BosAgent 国内版 · 每日自动签到」切到 **开启**（本机已开启）；同组还有「所有供应商的签到时间 09:00」「此供应商的签到时间（跟随所有供应商）」「参与『全部签到』」和 **立即签到**。
+- 若打开供应商弹窗时「高级」里只有「路由 / 备用」而看不到「签到」：这是 Magpie 前端的显示缓存——插件签到栏的 DOM 要等设置页渲染或数据刷新之后才建立。**点一次右上角齿轮（设置）再关掉、点顶部刷新按钮，或重启 Magpie**，重新打开该供应商弹窗就会出现（海外版同理）。
+
+后台开关在 `~/.config/magpie/settings.json` 的 `pluginCheckins`（本机已代为开启）：
 
    ```json
    "pluginCheckins": { "bosagent-cn": true, "bosagent-global": true }

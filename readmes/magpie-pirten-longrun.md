@@ -33,8 +33,10 @@
 
 - 每个账号和线程独立复用上游会话别名，并记录当前会话的本地请求预留次数；压缩保留计数，该计数可能与上游计费或限额统计有差异。远程质量记录缺少可靠的会话 ID，插件不会按轮数或结算时间推断 `pass` 并切换会话。
 - 已生成匹配的压缩摘要、已累计 75 次请求，或已累计 75 轮模型输出时，插件在下一条真实用户请求到来时检查交接条件。旧会话须已有至少 2 条真实用户消息和 15 轮助手输出，且工具调用与结果已配对。当前请求只计入实际接收它的会话。
+- 主会话和已启用的编码子代理都按上游会话分段检查。每段第 50～60 次请求期间，若有 0～1 条用户消息且已有至少 15 轮助手输出，插件在首次完整工具回传后附一条 `developer` 提示，提醒核对目标、验证结果和待办。每个别名最多一次，重启后仍去重。自动审批跳过。
+- 工具交接到新段时，插件在最后一组工具结果后附接续提示，提醒复用摘要和验证结果，从待办继续。后续重放复用同一前缀。两类提示都随客户端请求发送，不增加用户轮次。Codex 标记 `turn_trigger=goal` 时，阶段检查还会提醒在阶段已验收且仍有待办时由客户端自然续跑。
 - 如果当前续问是第二条真实用户消息，原会话先回答它。第 70 次请求时，插件为单用户会话记录交接预警，工具执行遵循客户端的工具策略。
-- 连续工具任务按当前上游会话的累计请求数交接。已有 2 条真实提问和 15 轮助手输出时，累计 75 次请求后在下一组完整工具结果处交接。未达到该条件时，累计 90 次请求后也可在完整工具组处交接。自动审批仅在收到上限错误时尝试交接。
+- 连续工具任务统一等到当前上游会话累计 90 次请求后才在下一组完整工具结果处交接（避免 75～89 次临近收尾时切出无真实用户提问的短尾会话）；若在 75 次之后收到新的真实用户提问，仍按用户边界干净交接。自动审批仅在收到上限错误时尝试交接。
 - 收到 100 次调用或 100 轮上限时，尚未输出且工具配对完整的请求可交接一次。真实续问携带摘要和新问题。工具回传携带本地任务摘要和最后一组调用及结果，保留指令与并行结果顺序。摘要作为历史上下文，独立于真实提问计数。
 - 客户端重放历史时，工具交接指纹忽略 JSON 字段顺序、临时消息引用和空推理。匹配后只追加新内容。交接点失配时，若历史包含原任务、模型输出和配对完整的工具记录，且真实续问位于旧交接点之后，插件会用当前历史摘要和续问开启新段。单独的工具回传、旧压缩摘要、截短到交接点之前的历史和自动审批请求遇到失配时返回 400，并提示核对交接点。旧版状态缺少归一化 `replay` 指纹时，可显式开启 `allowLegacyHandoffRecovery`；它只放开精确 hash 字节级失配，仍要求交接下标指向完整配对的工具记录且历史含真实用户轮或摘要。
 - 同步改写 headers、`prompt_cache_key`、`client_metadata`、`metadata` 和嵌套的 `x-codex-turn-metadata`。
@@ -44,7 +46,9 @@
 ### 75 轮交接与折叠兜底
 
 - 可见历史达到 75 轮模型输出后，满足上述条件的用户请求触发交接。其余请求在原会话内折叠，按固定指令分段，将旧历史归档为 `user` 检查点；默认目标为最近 15 轮，遇到指令边界或交错工具调用时可能保留更多。
-- 同一会话追加消息时，插件校验上次折叠或裁剪时整份脱敏输入的 SHA-256，复用匹配的归档前缀。原输入被编辑、再次达到轮数或预算上限、需要强制恢复时重新计算。上游的实际缓存命中率还取决于模型、工具、指令和缓存键等因素。
+- 同一会话追加消息时，插件校验上次折叠或裁剪时整份脱敏输入的 SHA-256，复用匹配的归档前缀。预算按已发送的工具摘录和新增内容估算，阶段检查只计入当次请求。编辑原输入、再次达到轮数或预算上限、强制恢复时重新计算。
+- 超预算时优先保留最近 15 轮，按归档和原生消息的合计大小争取将每段压到预算的 72%。先保留用户记录，剩余空间最多拿一半给后续追加。预留空间时保留最近 3 轮和已识别的失败诊断。重建检查点后，较早的成功工具输出合计可节省至少 8,000 token 时才使用预览。
+- 离线测试统计相邻请求可复用的输入前缀。实际命中率以 `node scripts/cache-metrics.mjs --live` 汇总的上游用量为准。
 - 出站前将固定 `developer` 指令与稳定的 `# AGENTS.md instructions` 对齐到前部，把 `## Memory`、`<multi_agent_*>`、`<model_switch>`、`<t3_code_runtime>` 等会话特有或易变 developer 上下文后置到固定指令之后；任务、助手、工具调用与结果的顺序及尾部时间提醒保持不变，便于批量新会话共享更长的缓存前缀。
 - 保留工具调用与工具结果的配对，包括 Shell、补丁和工具搜索调用；动态 Codex developer 上下文、重复注入的提示和 `<tools>` / `<model_catalog_change>` 通知不会阻断折叠。
 - Codex Responses Lite 的 `additional_tools`（工具声明）固定在请求开头原样保留，不会进入归档；`agent_message` 作为子代理消息随历史归档，不会阻断折叠。
@@ -57,7 +61,7 @@
 - 发送前按 200K 输入 token 预算估算，对中文和代码留出余量。超过预算时展开旧检查点重新归档，压缩旧推理摘要、工具参数、输出和 `tool_search_output` 工具定义。最近 15 轮优先保留，必要时先摘录工具输出，再缩短超长文本回复并保留首尾。
 - 固定指令两侧的历史共用一份预算。归档时优先保留首末任务和最近的用户消息，必要时截取超长文本的首尾，并记录省略条数。原生工具调用与结果成对保留。
 - 旧 reasoning 密文、内联图片/媒体和体积过大的内联文本不会继续堆在预算归档里；发往 Pirten 前所有媒体块都会替换为文本占位，避免「本站只收文本」400。
-- 撞到 250K 错误时记录该会话的收紧预算，在原会话中重新折叠，最多再试 2 次。
+- 撞到 250K 错误时只为当前请求收紧预算，在原会话中重新折叠并最多再试 2 次。下一条请求恢复正常出站预算。原历史仅追加时，复用成功重试的归档前缀。流式请求收到 `response.completed` 后才保存前缀，且只接受同一会话最新请求的结果。
 - 确定性恢复耗尽返回 HTTP 400 `invalid_request`。网络异常和首字前读流异常返回 503 `upstream_unavailable`。
 
 ### 上下文压缩、无效引用与推理完整性
@@ -125,12 +129,16 @@ Codex 的 `approval_policy = "on-request"` 与 `approvals_reviewer = "auto_revie
 插件不写 Magpie 自己的配置或缓存目录。默认状态位置：
 
 - Windows：`%LOCALAPPDATA%\magpie-pirten-longrun\sessions.json`
-- 其他平台：`$XDG_STATE_HOME/magpie-pirten-longrun/sessions.json`，未设置时为 `~/.local/state/magpie-pirten-longrun/sessions.json`
+- Linux 和 macOS 使用 `$XDG_STATE_HOME/magpie-pirten-longrun/sessions.json`，变量为空或为相对路径时使用 `~/.local/state/magpie-pirten-longrun/sessions.json`。
 
-可用环境变量覆盖：
+插件、账号绑定和 `quality-repair-state.json` 共用该目录。可在启动 Magpie 和脚本的终端设置 `MAGPIE_PIRTEN_LONGRUN_DIR` 覆盖目录。
+
+```powershell
+$env:MAGPIE_PIRTEN_LONGRUN_DIR = Join-Path $HOME "pirten-state"
+```
 
 ```bash
-MAGPIE_PIRTEN_LONGRUN_DIR=/path/to/private/state
+export MAGPIE_PIRTEN_LONGRUN_DIR="$HOME/pirten-state"
 ```
 
 每个插件实例仅在内存中缓存最近写入的 16 份脱敏归档前缀及其校验信息。磁盘状态文件只保存以下内容。
@@ -143,6 +151,8 @@ MAGPIE_PIRTEN_LONGRUN_DIR=/path/to/private/state
 不会保存 API key、请求正文或原始 session ID。状态目录使用 `0700`、状态文件使用 `0600`，拒绝符号链接或非普通文件；写入使用短期锁文件与原子替换，最多 1024 个会话、24 小时过期。如果现有文件损坏，插件会在内存中继续工作但不会覆盖它。
 
 ## 安装与使用
+
+支持 Windows 和 Linux，macOS 仅通过模拟测试验证。脚本需要 Node.js 22.19+（22.x）或 24+。Linux 从 `$XDG_CONFIG_HOME` 或 `~/.config` 查找浏览器配置，macOS 使用 `~/Library/Application Support`。会话裁剪优先使用 `--codex-home`，其次是 `CODEX_HOME`。
 
 本地开发目录可直接加载：
 
@@ -209,7 +219,7 @@ magpie plugin options magpie-pirten-longrun off
 
 `contentGuardMode` 为 `block` / `redact` 时共用内置规则（常见版权/保密声明头、私有仓库标记）与 `contentGuardTerms` / `contentGuardPatterns`；内置规则是启发式的，可能误伤，默认 `redact`；如需阻断而非脱敏可设为 `block`。`redact` 默认将内容守卫命中片段替换为空格，不新增 `{{...}}` 占位符，且不受 `redactSecrets: false` 关闭；`block` 的本地 400 诊断只列出字段路径、规则和字符数。
 
-插件将长会话交接预警（`handoff_warning`）、延后交接（`handoff_deferred`）和实际轮换（`handoff`）写入 `session_handoff` 日志。通过 `session` 关联同一线程，通过 `previousAlias` 和 `alias` 区分新旧会话。会话、账号和别名仅记录摘要前 12 位。
+插件将阶段检查（`stage_check`）、交接预警（`handoff_warning`）、延后交接（`handoff_deferred`）和实际轮换（`handoff`）写入 `session_handoff` 日志。通过 `session` 关联同一线程，通过 `previousAlias` 和 `alias` 区分新旧会话。会话、账号和别名仅记录摘要前 12 位。
 
 ```powershell
 magpie log -n 100 | Select-String '"event":"session_handoff"'
@@ -245,6 +255,8 @@ npm run pirten-quality -- --locate --status 不计入 --judged-at "2026-12-30 00
 
 ## 质量补轮次脚本
 
+长任务结束后可用 `node scripts/quality-repair.mjs --scan-local --client codex --since-hours 24` 预览。脚本按本地线程统计，跨多次交接的线程可能掩盖末段轮次不足。已确认末段需要复核时，用 `node scripts/quality-repair.mjs --direct --session <线程 UUID>` 预览，核对后加 `--apply`。`sessions.json` 保存 alias 节点链，修复节点时会复制 rollout 到临时 `CODEX_HOME` 并固定目标节点 alias；需要从历史节点 fork 时传 `--rewind-at <ISO>`，脚本会在该节点生命周期内最近的 `task_complete` 处截断并续接。分页长会话按 meta 会话 ID 聚合完整 lineage，截断时只保留目标页及其前置页。
+
 `scripts/quality-repair.mjs` 用于把 Pirten 质量页里 `few_user_turns` / `short_trajectory` 的失败会话（以及传 `--include-pending` 时原因相同的判定中会话）补到至少一条新的真实用户轮次。脚本默认干跑，只有 `--apply` 才会调用对应的本地 CLI（仅 Codex / Claude）：
 
 ```bash
@@ -254,6 +266,7 @@ npm run quality-repair -- --scan-local --since-hours 24 --apply --limit 8 --conc
 npm run quality-repair -- --scan-local --any-model --client codex
 npm run quality-repair -- --direct --session 01a2bbd6-1da6-7d73-b79a-e13b64a12ae5
 npm run quality-repair -- --direct --session 01a2bbd6-1da6-7d73-b79a-e13b64a12ae5 --apply
+npm run quality-repair -- --direct --session 01a2bbd6-1da6-7d73-b79a-e13b64a12ae5 --rewind-at 2026-12-28T09:00:00Z --apply
 npm run quality-repair -- --apply --limit 8 --concurrency 4
 npm run quality-repair -- --provider pirten --model gpt-6.3-astra --effort medium --apply
 npm run quality-repair -- --plugin-options-file /path/to/magpie/plugins.json --apply
@@ -264,7 +277,7 @@ npm run quality-repair -- --session 01a2bbd6-1da6-7d73-b79a-e13b64a12ae5 --recor
 - **事前本地精准模式（推荐，零模糊匹配）**：`--scan-local` 不访问质量接口也不需要令牌，默认扫描 Codex / Claude 中使用过 Pirten 模型的 `user` 主会话（自动排除子代理、`isSidechain`、`guardian_review`、续写页与分叉会话）。脚本会按每轮生效模型逐段统计 `pirtenUsers` / `pirtenAssistants`——**即使会话中途切换到了其他模型（例如先用 Pirten 跑 1 轮用户 + 20 轮助手，后续切去 OpenKodo/DeepSeek 发第 2 轮）也能精准检出并标出 `switched=yes`**。本地解析使用工作线程池、`mtime` 预剪枝、模型预筛、大块推理/工具输出快速跳过与 `scan-cache.json` 增量缓存。按最近活跃时间列出风险会话（支持 `--since-hours <H>`、`--min-assistants <N>`、`--max-assistants <N>`、`--min-users <N>`、`--max-users <N>`），并在 `--apply` 时按来源自动调用 `codex exec resume` 或 `claude -p --resume` 补只读追问。
 - **跨模型历史候选扫描（`--any-model`）**：配合 `--scan-local --any-model` 可放开历史模型限制，在 Codex / Claude 历史会话中筛选默认 `1..8` 轮有意义用户、`1..99` 轮助手的候选会话。
 - **单会话直连模式**：`--direct --session <uuid>` 脱离质量接口直接指定任意单个本地会话，干跑核对轮次/模型/`cwd`/首句后加 `--apply` 即可单独补 1 轮随机只读追问（仍执行活跃/封禁/上下文预算/幂等锁校验）。
-- **质量接口事后模式**：批量匹配一次构建完成时间索引与历史快照桶。每条远程记录先查 `task_complete`（±1 秒精确匹配），未命中时再查 ±5 秒近完成候选，并用真实用户轮次与包含注入消息的原始用户轮次共同消歧，候选仍不唯一时按助手轮次唯一收敛；之后按 `(user_turns, assistant_turns)` 与默认 3 分钟时间窗查历史快照。传 `--exact-only` 可禁用近完成与时间窗兜底。自动匹配阶段强制只考虑 `turn_context.model` 含 Pirten 模型的本地主会话，排除子代理、`guardian_review`、续写页和分叉会话；无法唯一匹配时只报告 `unmatched`/`ambiguous`，不会猜测。
+- **质量接口事后模式**：批量匹配一次构建完成时间索引与历史快照桶。每条远程记录先查 `task_complete`（±1 秒精确匹配），未命中时再查 ±5 秒近完成候选，并用真实用户轮次与包含注入消息的原始用户轮次共同消歧，候选仍不唯一时按助手轮次唯一收敛；之后按 `(user_turns, assistant_turns)` 与默认 3 分钟时间窗查历史快照。传 `--exact-only` 可禁用近完成与时间窗兜底。自动匹配阶段强制只考虑 `turn_context.model` 含 Pirten 模型的本地主会话；分页续写页按 meta 会话聚合为完整 lineage 后参与匹配，排除子代理、`guardian_review` 和分叉会话；无法唯一匹配时只报告 `unmatched`/`ambiguous`，不会猜测。
 - **判定中会话**：传 `--include-pending` 时，仅把 `few_user_turns` / `short_trajectory` 的 `pending` 记录纳入候选；`pending/incomplete`、无原因码和其他待核记录仍只报告，不自动补轮。候选继续执行空闲、30 分钟孤立中断、工具配对和唯一匹配门禁。
 - **账号与并发**　`--concurrency <N>` 默认 4，最大 10。已识别的账号各自串行，遇到 429 或账号暂停时推迟该账号的后续会话。账号暂停截止时间写入状态文件，重启后继续生效。`--scan-local --all-accounts` 按 `sessions.json` 归属派发。`--key` 或 `--browser-profile` 限定账号，归属不明或不符时跳过。共享 repair-home 按账号选择 `CODEX_HOME`。
 - 干跑输出会直接展示每条命中的匹配方式（`task_complete` / `window_fallback` 及毫秒误差）、`model`、`cwd` 与首条用户消息摘要，便于 `--apply` 前逐条核对。
@@ -311,18 +324,18 @@ npm run task-runner -- --tasks tasks.json
 npm run task-runner -- --tasks tasks.json --apply --concurrency 2 --model openkodo/deepseek-v4.1-flash-1214 --effort low
 
 # 方式 2：自动扫描本机自有项目根目录（无需手写 tasks.json）
-npm run task-runner -- --scan-repos D:\workspace --preset audit --exclude crawler --out tasks.json
-npm run task-runner -- --scan-repos D:\workspace --preset tests --clean-only --apply --commit-changes --repo-ledger D:\workspace\repo-ledger.json --concurrency 2
+npm run task-runner -- --scan-repos ../workspace --preset audit --exclude crawler --out tasks.json
+npm run task-runner -- --scan-repos ../workspace --preset tests --clean-only --apply --commit-changes --repo-ledger ../workspace/repo-ledger.json --concurrency 2
 
 # 方式 3：使用固定高置信度精选池或指定开源仓库（默认拒绝列表自动跨轮生效）
-npm run task-runner -- --curated-repos --limit 3 --preset engineering --allow-github-verify-cmd --github-workdir D:\workspace\repos --repo-ledger D:\workspace\repo-ledger.json --out tasks.json
+npm run task-runner -- --curated-repos --limit 3 --preset engineering --allow-github-verify-cmd --github-workdir ../workspace/repos --repo-ledger ../workspace/repo-ledger.json --out tasks.json
 npm run task-runner -- --repos colinhacks/zod,pallets/click --reuse-repos --preset engineering --allow-github-verify-cmd --apply
 
 # 方式 4：显式启用动态 GitHub 搜索并浅克隆到持久原始仓库目录（台账过滤已用同仓，自动保存 commit 与质量指标）
-npm run task-runner -- --github-search --github-keyword-preset general --limit 3 --preset audit --github-workdir D:\workspace\repos --repo-ledger D:\workspace\repo-ledger.json --out tasks.json
-npm run task-runner -- --github-search --github-keyword-preset general --limit 1 --preset engineering --model pirten-longrun/gpt-6.3-astra --effort low --github-workdir D:\workspace\repos --repo-ledger D:\workspace\repo-ledger.json --commit-changes --out engineering.json
+npm run task-runner -- --github-search --github-keyword-preset general --limit 3 --preset audit --github-workdir ../workspace/repos --repo-ledger ../workspace/repo-ledger.json --out tasks.json
+npm run task-runner -- --github-search --github-keyword-preset general --limit 1 --preset engineering --model pirten-longrun/gpt-6.3-astra --effort low --github-workdir ../workspace/repos --repo-ledger ../workspace/repo-ledger.json --commit-changes --out engineering.json
 # 核对仓库、提交和验收命令，准备好项目依赖，按需在清单里指定已知问题
-npm run task-runner -- --tasks engineering.json --repo-ledger D:\workspace\repo-ledger.json --commit-changes --apply --verify-session
+npm run task-runner -- --tasks engineering.json --repo-ledger ../workspace/repo-ledger.json --commit-changes --apply --verify-session
 
 # 方式 5：从搜索结果生成独立清单后，分批运行
 npm run task-runner -- --tasks tasks.json --only serve-audit --apply --model openkodo/deepseek-v4.1-flash-1214 --effort low --verify-session
@@ -361,25 +374,27 @@ npm run task-runner -- --tasks tasks.json --quality-mode lenient --apply --verif
 
 ## 多轮无人值守编排器
 
+容器模式先运行 `node scripts/setup-sandbox.mjs --check --json` 查看计划。Windows 支持通过 winget 安装，Podman 可选择 WSL 或 Hyper-V。Linux 和 macOS 需预装 Podman 或 Docker。Linux 直接使用本机引擎，macOS 由 Podman 选择虚拟机后端。若 `plan.blocked` 有内容，先按提示处理。确认计划后运行 `node scripts/setup-sandbox.mjs --authorized` 初始化并构建镜像。
+
 `scripts/quality-orchestrator.mjs`（`npm run quality-orchestrator`）在 `task-runner` 之上提供完整多轮状态机、门禁等待、自动重跑/替换、进程守护与磁盘回收。它不另建 worktree 或干净副本，所有任务直接使用清单里的原项目目录；GitHub 发现只浅克隆到 campaign 的 `repos/`。
 
 ```bash
 # 单次推进：遇到门禁时退出码 2，并写入 orchestrator-state.json / progress.json
-npm run quality-orchestrator -- run --campaign F:\quality-campaign --config campaign.json
+npm run quality-orchestrator -- run --campaign ../quality-campaign --config campaign.json
 
 # 宽松质量门：跳过远程质量接口与账号探针，按本地 1.5 倍门槛验收
-npm run quality-orchestrator -- run --campaign F:\quality-campaign --config campaign.json --quality-mode lenient
+npm run quality-orchestrator -- run --campaign ../quality-campaign --config campaign.json --quality-mode lenient
 
 # 无人值守守护：daemon 持续轮询门禁；supervise 在 daemon 异常退出后重启它
-npm run quality-orchestrator -- supervise --campaign F:\quality-campaign --config campaign.json --max-restarts 0
+npm run quality-orchestrator -- supervise --campaign ../quality-campaign --config campaign.json --max-restarts 0
 
 # 只读查看、优雅停止、手动回收仓库与共享编译缓存
-npm run quality-orchestrator -- status --campaign F:\quality-campaign --json
-npm run quality-orchestrator -- stop --campaign F:\quality-campaign --reason "maintenance"
-npm run quality-orchestrator -- cleanup --campaign F:\quality-campaign --json
+npm run quality-orchestrator -- status --campaign ../quality-campaign --json
+npm run quality-orchestrator -- stop --campaign ../quality-campaign --reason "maintenance"
+npm run quality-orchestrator -- cleanup --campaign ../quality-campaign --json
 
 # 人工处理完 requiresHuman 门禁后，恢复暂停轮并继续推进
-npm run quality-orchestrator -- resume --campaign F:\quality-campaign
+npm run quality-orchestrator -- resume --campaign ../quality-campaign
 
 # 查看或管理全局仓库拒绝列表（默认 ~/pirten-quality-campaigns/repo-denylist.json）
 npm run quality-orchestrator -- denylist list
@@ -420,8 +435,8 @@ npm run quality-orchestrator -- track stop owner/repo --reason "maintenance"
     "perKeyword": 100
   },
   "accounts": {
-    "182b": { "profile": "Chrome/Profile 2", "gatewayKeyFile": "D:\\keys\\gateway-182b.txt" },
-    "a1b2": { "profile": "Chrome/Profile 3", "gatewayKeyFile": "D:\\keys\\gateway-a1b2.txt" }
+    "182b": { "profile": "Chrome/Profile 2", "gatewayKeyFile": "../keys/gateway-182b.txt" },
+    "a1b2": { "profile": "Chrome/Profile 3", "gatewayKeyFile": "../keys/gateway-a1b2.txt" }
   },
   "model": "pirten-longrun/gpt-6.3-astra",
   "effort": "low",
@@ -462,7 +477,7 @@ npm run quality-orchestrator -- track stop owner/repo --reason "maintenance"
 
 - 插件运行时只有 API key 登录；没有 OAuth、刷新令牌、额度查询、签到或浏览器登录。本地质量脚本可只读读取本机浏览器中 `free.pirten.com` 的既有 `auth_token`，不写回、不刷新、不读取其它站点凭据。
 - 模型表是静态的；新增模型需要更新 `src/context.mjs` 并升版本。
-- 上游上下文错误边界约为 250K。200K 预算是保守估算值，固定指令和不可拆分的工具组可能使出站请求超过预算，撞到 250K 时会自动按会话收紧预算并零输出重试。
+- 上游上下文错误边界约为 250K。200K 预算是保守估算值，固定指令和不可拆分的工具组可能使出站请求超过预算，撞到 250K 时会自动为当前请求收紧预算并零输出重试。
 - Pirten 不支持原生压缩，插件侧模型摘要与本地回退摘要都保留用户任务、旧摘要、助手结论和部分工具证据；摘要与预算裁剪都有信息损失。`model` 模式会把脱敏后的指令与会话历史发送到所配置的 Magpie 模型供应商。
 - 会话改写只影响发往 Pirten 的请求，不修改客户端的会话文件或服务端已保存的历史。
 

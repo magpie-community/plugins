@@ -176,8 +176,16 @@ node scripts/catalog.mjs           # regenerate it from the vendor
 node scripts/build-native.mjs      # rebuild native/bin for this machine (needs Go)
 node scripts/build-native.mjs --all  # ...every platform, for a release
 node scripts/native-packages.mjs   # stage the platform packages
-cd native && out=$(gofmt -l .) && test -z "$out" && go vet ./... && go test ./...
+cd native && out=$(gofmt -l .) && test -z "$out" && go vet ./... \
+  && test -f cmd/codar-proxy/main_test.go && go test ./...
 ```
+
+These are **checkout** commands, all three of them: `npm test`,
+`npm run native:test`, and the `go test ./...` above (the published package ships the
+proxy's source but not its `main_test.go`, and no `test/`). From an install the first two
+stop at "not found" and "no such file"; the Go line carries its own `test -f` guard because
+a bare `go test ./...` there answers **exit 0** over `[no test files]` — a check that ran
+nothing must not look like a check that passed (2026-12-31 review).
 
 The suite needs no credential and talks to no vendor host. `CODAR_OFFLINE=1`
 skips its one ask to `registry.npmjs.org`; the local-registry preflight

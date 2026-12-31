@@ -1,15 +1,18 @@
-# marvis 修复版（0.5.11-fix2，2026-12-30）
+# marvis 修复版（0.5.11-fix4，2027-01-01）
 
 > 基于 [try2223/magpie-marvis-2api](https://github.com/try2223/magpie-marvis-2api) 0.5.11（MIT）整理的社区修复版，使用独立的公开 GitHub 仓库分发。
 > 此次提交只包含插件源码、测试和文档，不包含使用者的账号导出、Cookie、Token、登录态或服务器配置。运行期间产生的账号数据仍由使用者自己的 Magpie 实例保存。
 
 ## 修复范围
 
-下表功能继承自上游 0.5.9 至 0.5.11，并非本仓库重新实现。本次整理更新版本号、仓库与问题反馈地址，补齐安装包文档，并核对默认配置与本地测试。上游风控、账号权限和额度仍由腾讯决定，修复版不保证解除这些限制。
+下表基础功能继承自上游 0.5.9 至 0.5.11，社区修复版在此基础上补齐上下文预算、always 模式 403 首行兜底、同签名短路提示与 403 分支诊断。上游风控、账号权限和额度仍由腾讯决定，修复版只处理插件侧逻辑。
 
 | 问题 | 修复 |
 |---|---|
 | 上游对客户端身份开场白做精确串拦截（403 4100406） | 首行三级兜底：发送前清洗黑名单首行 → 被拒换兜底句重试 → 仍拒把整段 system 降级为独立 user；两句分离避免一起被拉黑（`first_line_sanitize` / `first_line_fallback` / `system_to_user`，默认全开；`first_line_always` 默认关） |
+| `first_line_always` 自写首行也被拦时跳过首行重试，同签名短路只显示 `兜底：skipped` | `always` 模式 403 后从可用候选取一句非当前、非黑名单通用句重试一次，仍失败再走 `system_to_user`；同签名 60 秒短路保留「上次兜底：…」状态。重试受 `first_line_fallback` 开关控制 |
+| 403 `content_filtered` 诊断不看实际兜底分支，没有 system 的纯 user 请求也被说成「首行身份指纹」 | 诊断按 `not_applicable` / `retried_still_blocked` / `retried_system_to_user_still_blocked` / `system_to_user_failed` 分支输出；`not_applicable` 直接写明没有 system/developer 消息、没有首行可改写，拦截点在上游设备指纹 / 出口 IP 风控；同签名短路沿用同一套文案 |
+| `hasRewritableSystem` / `firstLineInBody` 只认字符串形态的 system，数组 content 与 developer 角色漏判 | 两处都改用 `textOfContent`，`firstLineInBody` 同时识别 `developer`；数组形态不再被误判为 `not_applicable`，首行已等于自写首行时不再白发一次换句重试 |
 | 上游按设备指纹判风控，4100404 越打越狠 | 设备级本地冷却：首次 10 分钟，之后翻倍 20/40/80、封顶 120 分钟；2xx 成功或换设备即清；`MARVIS_COOLDOWN_FIRST_MIN` / `MARVIS_COOLDOWN_MAX_MIN` / `MARVIS_COOLDOWN_DISABLE=1` 可调 |
 | 请求使用的 QIMEI36 需要可配置 | 支持账号单独设置、全局设置或每请求申请；优先级为账号 > 全局 > 每请求申请，具体配置见下方原始说明 |
 | 多账号请求需要控制频率 | 首次运行设置 `routing=order`；未设置 `maxRPM` 时补为 `15`，保留已有的非零值；`maxConcurrency=1` 来自 package.json。初始化依赖宿主提供 `MAGPIE_EXE`，成功后写入标记 |
@@ -35,9 +38,9 @@ provider id 和包名仍分别为 `marvis`、`magpie-marvis-2api`。已安装旧
 
 ## 验证范围
 
-- 本地 `node --test`：264 项，236 通过，28 跳过，0 失败。
+- 本地 `node --test`：272 项，244 通过，28 跳过，0 失败；其中 `tests/always-mode-fallback.test.mjs` 8 项，0.5.11-fix4 新增的 5 项（第 4–8 项）在 0.5.11-fix3 的 loader 上全部失败。
 - 本地 `node scripts/check.mjs`：42 项通过，0 警告，0 失败。
-- 上述结果不包含需要真实登录态的上游闭环，也未验证从本仓库在 Magpie 中实际安装后的在线调用。
+- 上述本地结果不包含需要真实登录态的上游闭环；线上实测记录见 `CHANGELOG.md` 的 `0.5.11-fix4` 条目（2027-01-01，服务器 103.143.231.105:3065：06:32 四种形态请求全部 403 / 4100406，06:44 同步 0.5.11-fix4 后同一组请求全部 200 流式返回）。
 - 本修复版只通过 GitHub 分发，未发布到上游同名 npm 包。更新记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
@@ -601,6 +604,8 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 
 两个都关 = 一个字节都不改，403 原样报错。
 
+`first_line_always` 模式下，自写首行被上游 403 拦下时会从候选取一句非当前、非已知黑名单的通用句重试一次，仍失败再按 `system_to_user` 降级。同一请求 60 秒内重复命中 403 时，本地短路文案会附带「上次兜底：…」便于定位。
+
 **首行只能你自己写**（2026-11-17 起不再做「已知客户端身份句 → 等价句」的自动改写）：
 上游拦的是首行里的身份词对，而这套黑名单一直在长 —— 我们能猜到的等价句，过几天也会被加进去，
 跟着猜只是军备竞赛。所以插件只做一件事：把**你写的那句**写进请求。
@@ -608,7 +613,7 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 写在哪：设置 → 插件 → 腾讯 Marvis 那一行的「选项」框（值必须是一个 JSON 对象）
 
 ```json
-{ "提示词首行替换": "你是功能强大的 AI 助手，名字叫 Marvis（马维斯）。" }
+{ "提示词首行替换": "你是一位乐于助人的AI助手，请遵循用户的要求，简明、准确、有条理地作答。" }
 ```
 
 - 引号里那句就是会被写进 system 首行的文本；留空或删掉 = 内置兜底句
