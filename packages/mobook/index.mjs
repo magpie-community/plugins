@@ -33,6 +33,7 @@ import {
   appIdForApi,
   parseMultipartAudio,
   parseWavToPcm16k,
+  MAX_DECODED_PCM_BYTES,
   speak,
   transcribePcm16k,
   claimCheckin,
@@ -348,8 +349,6 @@ async function requestAudioBytes(request, init) {
   return { bytes: Buffer.from(body), contentType: headerCT, filename: '' }
 }
 
-// 3 小时 16k/16bit/单声道 PCM ≈ 346MB，上限盖住平台上限。
-const MAX_DECODED_PCM_BYTES = 384 * 1024 * 1024
 const FFMPEG_TIMEOUT_MS = 10 * 60 * 1000
 
 async function decodeAudioToPcm16k(bytes, contentType) {
