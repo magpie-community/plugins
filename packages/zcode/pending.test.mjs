@@ -36,8 +36,8 @@ function serve(route) {
   return calls
 }
 const oauth = (state) => ({ type: "oauth", access: state.key ?? state.jwt ?? "", refresh: JSON.stringify(state), expires: 0 })
-async function usage(auth) {
-  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+async function usage(auth, language) {
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } }, { language })
   return hooks.auth.usage(async () => auth, { id: "zcode" })
 }
 const jwt = (exp) => ["{}", JSON.stringify({ exp })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
@@ -180,6 +180,6 @@ test("a sign-in with no plan at all, or only an expired one, is kept", async () 
     bigmodel(plans)
     const r = await signIn()
     expect(r.type).toBe("success")
-    expect(await usage(oauth(JSON.parse(r.refresh)))).toMatchObject({ plan: "No plan yet", windows: [] })
+    expect(await usage(oauth(JSON.parse(r.refresh)), "zh-CN")).toMatchObject({ plan: "暂无套餐", windows: [] })
   }
 })

@@ -4686,6 +4686,11 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
         const saved = (out) => {
           const plan = s.plan || auth?.plan
           if (plan && !out.plan) out.plan = plan
+          if (out.plan === NO_PLAN_YET) {
+            const lang = String(options?.language || Intl.DateTimeFormat().resolvedOptions().locale).toLowerCase()
+            const labels = { zh: "暂无套餐", ja: "プランなし", de: "Noch kein Tarif", ko: "요금제 없음" }
+            out.plan = /^zh-(tw|hk|hant)(-|$)/.test(lang) ? "暫無方案" : labels[lang.split("-")[0]] ?? NO_PLAN_YET
+          }
           // MCP reads as a footnote: its window goes last on the card
           if (Array.isArray(out.windows) && out.windows.some((w) => w.name === "MCP · Month"))
             out.windows = [...out.windows.filter((w) => w.name !== "MCP · Month"), ...out.windows.filter((w) => w.name === "MCP · Month")]
