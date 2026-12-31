@@ -287,7 +287,13 @@ function errorResponse(error) {
 // streamTurn writes one joined turn out as OpenAI chunk lines. `onCancel`
 // ends the run at Tabbit when the client goes away early: the turn keeps
 // producing for a while otherwise, and the account pays for it.
-function streamTurn(response, { model, plan, body, signal, onEnd, onCancel }) {
+// CUT_SHORT_NOTE ends a streamed Chat reply Tabbit closed before
+// run_completed (the #91 / #2086 rule): only for a client that speaks Chat
+// (speaksChat), because non-Chat callers retry on an error instead (#2685).
+const CUT_SHORT_NOTE = "(The reply was cut short: Tabbit closed the stream before it finished. Ask again to go on.)"
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
+
+function streamTurn(response, { model, plan, body, signal, onEnd, onCancel, noted = true }) {
   const encoder = new TextEncoder()
   const stopReading = new AbortController()
   let stopped = false
@@ -316,21 +322,31 @@ function streamTurn(response, { model, plan, body, signal, onEnd, onCancel }) {
         else signal.addEventListener("abort", stopOnce, { once: true })
       }
       let text = ""
+      let said = false
       try {
         send(chunkLine(model, { role: "assistant", content: "" }))
         for await (const part of turnDeltas(response, {
           signal: signal ? AbortSignal.any([signal, stopReading.signal]) : stopReading.signal,
           onTimeout: stopOnce,
         })) {
-          if (part.type === "thinking" && part.value) send(chunkLine(model, { reasoning_content: part.value }))
-          else if (part.type === "text" && part.value) {
+          if (part.type === "thinking" && part.value) {
+            said = true
+            send(chunkLine(model, { reasoning_content: part.value }))
+          } else if (part.type === "text" && part.value) {
+            said = true
             text += part.value
             send(chunkLine(model, { content: part.value }))
           } else if (part.type === "end") {
             if (part.state.failed) throw new TabbitError(`Tabbit's turn failed: ${JSON.stringify(part.state.failed).slice(0, 300)}`)
             if (part.state.truncated) {
-              // The turn never finished. An empty or half answer reported as
-              // `stop` would be taken as the answer; this says it is not.
+              if (said && noted) {
+                send(chunkLine(model, { content: (text ? "\n\n" : "") + CUT_SHORT_NOTE }))
+                send(chunkLine(model, {}, { finish: "stop" }))
+                send("data: [DONE]\n\n")
+                return
+              }
+              // The turn never finished. An empty reply (or a non-Chat caller
+              // that retries on error) stays an error.
               send(`data: ${JSON.stringify({ error: { message: "Tabbit's turn ended without finishing", type: "tabbit_error" } })}\n\n`)
               send("data: [DONE]\n\n")
               return
@@ -424,6 +440,7 @@ function createPlugin() {
         signal: request.signal,
         onEnd: (state) => remember(roomKey, room, plan.history, state?.assistantMessageId ?? null),
         onCancel: () => stop(creds, room),
+        noted: speaksChat(request.headers),
       })
       return new Response(stream, {
         status: 200,

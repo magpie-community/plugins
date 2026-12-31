@@ -720,3 +720,149 @@ test("a long final message leaves room for the system prompt", () => {
   assert.ok(out.length <= _internal.PROMPT_LIMIT)
   assert.match(out, /\[system\]\nSYS-PROMPT s{3000}/)
 })
+
+// ---- cut-short streams (#2086 / #91) -------------------------------------
+
+function installJoinFetch(joinPayload) {
+  const original = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url)
+    const method = (init.method ?? "GET").toUpperCase()
+    if (url.pathname === "/api/v3/chat/rooms" && method === "POST") {
+      return Response.json({ room_id: "room-cut", chat_session_id: "room-cut" })
+    }
+    if (url.pathname.endsWith("/runs") && method === "POST") {
+      return Response.json({ run_id: "run-cut", status: "QUEUED" })
+    }
+    if (url.pathname.endsWith("/join") && method === "POST") {
+      const encoder = new TextEncoder()
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            if (joinPayload) c.enqueue(encoder.encode(joinPayload))
+            c.close()
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    return new Response("not found", { status: 404 })
+  }
+  return () => (globalThis.fetch = original)
+}
+
+function parseSseData(body) {
+  return body
+    .split("\n\n")
+    .map((block) => block.trim())
+    .filter((block) => block.startsWith("data:"))
+    .map((block) => block.slice(5).trim())
+}
+
+test("cut-short streamed Chat reply with text ends with note, stop, and [DONE]", async () => {
+  const cutText = [
+    frame("assistant_message_started", { payload: { run_id: "r1", message_id: "a1" } }),
+    frame("assistant_message_delta", { payload: { chunk_payload: { content: "partial answer" } } }),
+  ].join("")
+  const restore = installJoinFetch(cutText)
+  try {
+    _internal.rooms.clear()
+    const res = await fetchWith(auth, chatBody("Default", [{ role: "user", content: "hi" }], { stream: true }))
+    assert.equal(res.status, 200)
+    const events = parseSseData(await res.text())
+    assert.equal(events.at(-1), "[DONE]")
+    const parsed = events.slice(0, -1).map((s) => JSON.parse(s))
+    assert.equal(parsed.some((p) => p.error), false)
+    const content = parsed.map((p) => p.choices?.[0]?.delta?.content ?? "").join("")
+    assert.match(content, /^partial answer\n\n\(The reply was cut short:/)
+    assert.equal(parsed.at(-1)?.choices?.[0]?.finish_reason, "stop")
+    assert.equal(_internal.rooms.size, 0)
+  } finally {
+    restore()
+    _internal.rooms.clear()
+  }
+})
+
+test("cut-short streamed Chat reply with reasoning only ends with note (no leading blank lines), stop, and [DONE]", async () => {
+  const cutThinking = [
+    frame("assistant_message_started", { payload: { run_id: "r1", message_id: "a1" } }),
+    frame("event_message_chunk", { payload: { chunk_type: "thinking", chunk_payload: { reasoning_content: "step 1" } } }),
+  ].join("")
+  const restore = installJoinFetch(cutThinking)
+  try {
+    _internal.rooms.clear()
+    const res = await fetchWith(auth, chatBody("Default", [{ role: "user", content: "hi" }], { stream: true }))
+    assert.equal(res.status, 200)
+    const events = parseSseData(await res.text())
+    assert.equal(events.at(-1), "[DONE]")
+    const parsed = events.slice(0, -1).map((s) => JSON.parse(s))
+    assert.equal(parsed.some((p) => p.error), false)
+    const reasoning = parsed.map((p) => p.choices?.[0]?.delta?.reasoning_content ?? "").join("")
+    const content = parsed.map((p) => p.choices?.[0]?.delta?.content ?? "").join("")
+    assert.equal(reasoning, "step 1")
+    assert.match(content, /^\(The reply was cut short:/)
+    assert.equal(parsed.at(-1)?.choices?.[0]?.finish_reason, "stop")
+  } finally {
+    restore()
+    _internal.rooms.clear()
+  }
+})
+
+test("cut-short streamed reply with nothing said still errors", async () => {
+  const cutEmpty = [
+    frame("assistant_message_started", { payload: { run_id: "r1", message_id: "a1" } }),
+  ].join("")
+  const restore = installJoinFetch(cutEmpty)
+  try {
+    _internal.rooms.clear()
+    const res = await fetchWith(auth, chatBody("Default", [{ role: "user", content: "hi" }], { stream: true }))
+    assert.equal(res.status, 200)
+    const events = parseSseData(await res.text())
+    const parsed = events.filter((s) => s !== "[DONE]").map((s) => JSON.parse(s))
+    assert.equal(parsed.some((p) => p.error), true)
+    assert.equal(parsed.some((p) => p.choices?.[0]?.finish_reason === "stop"), false)
+  } finally {
+    restore()
+    _internal.rooms.clear()
+  }
+})
+
+test("cut-short streamed reply for non-chat caller API still errors", async () => {
+  const cutText = [
+    frame("assistant_message_started", { payload: { run_id: "r1", message_id: "a1" } }),
+    frame("assistant_message_delta", { payload: { chunk_payload: { content: "partial answer" } } }),
+  ].join("")
+  const restore = installJoinFetch(cutText)
+  try {
+    _internal.rooms.clear()
+    const res = await fetchWith(
+      auth,
+      chatBody("Default", [{ role: "user", content: "hi" }], { stream: true }),
+      { "x-magpie-caller-api": "messages" },
+    )
+    assert.equal(res.status, 200)
+    const events = parseSseData(await res.text())
+    const parsed = events.filter((s) => s !== "[DONE]").map((s) => JSON.parse(s))
+    assert.equal(parsed.some((p) => p.error), true)
+    assert.equal(parsed.some((p) => p.choices?.[0]?.finish_reason === "stop"), false)
+  } finally {
+    restore()
+    _internal.rooms.clear()
+  }
+})
+
+test("cut-short non-streaming reply with partial text still returns HTTP 502", async () => {
+  const cutText = [
+    frame("assistant_message_started", { payload: { run_id: "r1", message_id: "a1" } }),
+    frame("assistant_message_delta", { payload: { chunk_payload: { content: "partial answer" } } }),
+  ].join("")
+  const restore = installJoinFetch(cutText)
+  try {
+    _internal.rooms.clear()
+    const res = await fetchWith(auth, chatBody("Default", [{ role: "user", content: "hi" }], { stream: false }))
+    assert.equal(res.status, 502)
+  } finally {
+    restore()
+    _internal.rooms.clear()
+  }
+})
