@@ -41,7 +41,7 @@ magpie plugin add /path/to/magpie-agent-plugins
 
 Open **Plugins → Agent Plugins** (`Agent 插件`) in Magpie's sidebar.
 
-Opening the sidebar or returning to it only reads the installed plugins and their status. Existing third-party plugins appear even before you track a source. **Check updates** and scheduled checks can apply updates to tracked plugins with the `auto` policy.
+Opening the sidebar or returning to it only reads the installed plugins and their status. Existing third-party plugins appear even before you track a source. **Check for updates** inspects upstream sources and highlights available updates (**Update N**) without mutating hosts; scheduled background checks apply updates to tracked plugins with the `auto` policy when **Update by themselves** is enabled.
 
 If Magpie still shows a blank sidebar from an older version, restart Magpie once to load the new page. After a service restart, the new sidebar reloads once if its token expires. It waits for open forms to close and pending writes to finish. If authentication still fails, use **Reload**. The sidebar never resubmits a rejected action automatically.
 

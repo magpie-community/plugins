@@ -2,11 +2,18 @@
 
 安装：`magpie plugin add github:Johorion/magpie-workbuddy-Pro`
 
-国内版非 API Key 请求（chat、`/v3/config`、billing meter、speech）会自动注入腾讯图灵盾 `X-Device-Token`；国际版与 API Key 跳过，找不到 WorkBuddy 5.13+ 的 Turing SDK 时自动降级为原行为，设置 `WORKBUDDY_DEVICE_TOKEN=off` 可关闭注入。
+国内版非 API Key 请求（chat、`/v3/config`、billing meter、speech）以及 OAuth 登录/续期（state/token/refresh/login-account）会自动注入腾讯图灵盾 `X-Device-Token`；国际版与 API Key 跳过，找不到 WorkBuddy 5.13+ 的 Turing SDK 时自动降级为原行为，设置 `WORKBUDDY_DEVICE_TOKEN=off` 可关闭注入。
 
-一个包两个供应商：`workbuddy` = 国内版（copilot.tencent.com，5.12.3），`workbuddy-ai` = 国际版（www.workbuddy.ai，5.12.4）。登录方式：浏览器 / 桌面 / API Key；含登录续期、每装机设备身份、X-Trace-ID、qimei36 与请求节流。
+一个包两个供应商：`workbuddy` = 国内版（copilot.tencent.com，5.13.2 / CLI 2.185.0），`workbuddy-ai` = 国际版（www.workbuddy.ai，5.13.4 / CLI 2.185.0）。登录方式：浏览器 / 桌面 / API Key；含登录续期、每装机设备身份、X-Trace-ID、qimei36 与请求节流。
 
-国际版（www.workbuddy.ai / 5.12.4，CLI 2.181.0）。登录方式与社区版一致（浏览器 / 桌面 / API Key），含 access token 到期自动续期（POST /v2/plugin/auth/token/refresh）。
+## 0.3.23 同步上游 0.2.89→0.2.101
+
+- 0.2.90：续期后立即被拒不再直接标成退出（`renewedRefused` / `refusedAnew`，连续 6 次才要求重登）；0.2.100：对话与用量读的 bare 401（无 `invalid_token`、无 WorkBuddy 错误码）不再消耗单次 refresh token。
+- 0.2.92 / 0.2.95：云托管企业账号浏览器登录（企业域名输入）、企业 `displayName` 命名与 enterprise 计费；混合备份只导入所选 build 的登录态。
+- 0.2.98：拒绝措辞改写（`Tokens prefixed by @`、`错误码 11-128`），`reasoning` / `reasoning_content` 一并清洗。
+- 0.2.101：国际版语音转写改走 WebSocket `/v2/audio/asr?model=cloud-asr-3`（WAV → 16 kHz 单声道 PCM16，10 倍速分片）；国内版仍走 `/agenttool/v1/asr`。
+- 其它：WorkBuddy AI 版本号 5.13.4 / CLI 2.185.0；工具 schema 折叠加预算上限（`foldRoom`）；`meterRefusal` 保留计费 401 的 WorkBuddy code。
+- Windows：图灵盾 worker 优先用官方签名的 `WorkBuddy-app.exe`（`ELECTRON_RUN_AS_NODE=1`）托管，保持 win.5 的 apphost 能力。
 
 ## 远程图灵盾签票
 
