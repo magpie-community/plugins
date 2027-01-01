@@ -39,6 +39,7 @@ import {
   executeHostedTool,
   fetchSlots,
   isHostedWebFetchTool,
+  heldToSites,
   isHostedWebSearchTool,
   nativeFetchLimits,
   nativeWebFetchEnabled,
@@ -11129,7 +11130,8 @@ function sanitizeInputSchema(schema) {
 
 // nativeSearch: the client offered its hosted web search and native is on (a
 // magpie that said askedOnlySearches, nativeSearchOn): the model answers it
-// with agy's own search_web, not as a tool of the client's.
+// with agy's own search_web, not as a tool of the client's. One held to some
+// sites is passed over, as search_web has no setting for them.
 // allowNativeFetch (native_web_fetch): such a session also gets magpie's
 // web_fetch, which agy has no tool for, bounded by nativeFetchLimits. A
 // hosted web_fetch the client declared is run as declared and its blocks
@@ -11146,6 +11148,7 @@ function normalizeToolCatalog(body, native = false, allowNativeFetch = false) {
   const seen = new Set()
   const tools = []
   let nativeSearch = false
+  let heldSearch = false
   let nativeName = null
   let clientHostedFetch = false
   const fetchLimits = allowNativeFetch ? nativeFetchLimits() : null
@@ -11155,8 +11158,10 @@ function normalizeToolCatalog(body, native = false, allowNativeFetch = false) {
       if (seen.has(name)) throw new UnsupportedContent(`duplicate tool ${name}`)
       seen.add(name)
       if (selected && name !== selected) continue
-      nativeSearch = true
       nativeName = name
+      // one held to some sites is left out: search_web has no such setting
+      if (heldToSites(tool)) heldSearch = true
+      else nativeSearch = true
       continue
     }
     if (native && isHostedWebFetchTool(tool)) {
@@ -11198,6 +11203,7 @@ function normalizeToolCatalog(body, native = false, allowNativeFetch = false) {
       inputSchema,
     })
   }
+  if (heldSearch) nativeSearch = false
   if (native && allowNativeFetch && nativeSearch && !selected && !clientHostedFetch && !seen.has("web_fetch")) {
     const hosted = buildHostedTool({ type: "web_fetch_20250910", name: "web_fetch" }, { fetchBatch: fetchLimits.maxBatch })
     tools.push(hosted.mcpTool)

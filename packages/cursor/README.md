@@ -537,7 +537,10 @@ own web search and web fetch (`web_search_tool_call` and
 `web_fetch_tool_call`) only when the request carries a non-null
 `web_search_options` or a `web_search*` tool type (function tools named
 `web_search` or `magpie_web_search` do not enable it, so magpie's "Search
-for every model" can still take over). Cursor's other tools stay refused, and
+for every model" can still take over). A search held to some sites
+(`allowed_domains`, `blocked_domains` and the like) doesn't enable it either
+(0.2.94): Cursor's search has no setting for them. Cursor's other tools stay
+refused, and
 writes carrying a search's or fetch's call id are declined with
 `WriteResult.rejected` so Cursor returns the inline results without writing
 files or referencing local spill paths. Cursor runs these searches and

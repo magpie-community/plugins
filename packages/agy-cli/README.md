@@ -166,8 +166,8 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   工作区钩子才放行 `search_web`。客户端收到的是 Anthropic API 回答这个工具的样子：`server_tool_use` 和
   `web_search_tool_result`（结果从 agy 保存的搜索步骤里读出，链接是 Google 的跳转地址），`usage.server_tool_use`
   里计数。需要 Magpie 告诉插件它不会自己挑 agy-cli 替别的模型搜索（`magpie.askedOnlySearches`）；更早的 Magpie
-  仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。`allowed_domains` / `blocked_domains`
-  和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉。
+  仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。带了 `allowed_domains` 或 `blocked_domains`
+  的搜索不交给 `search_web`：它只能搜整个网络，没有限定网站的设置（0.1.304 起）。`max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉。
 - **原生搜索附带网页抓取（可选，默认关闭）**：`agy` 没有读网页的工具。在 Magpie 的
   **Providers › Antigravity (local agy CLI)** 里开启 **「原生搜索附带网页抓取」**（或运行
   `magpie plugin options agy-cli '{"native_web_fetch":true}'`，或设 `AGY_BRIDGE_NATIVE_WEB_FETCH=1`）后，

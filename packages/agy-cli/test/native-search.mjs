@@ -168,6 +168,38 @@ test("a request that offers no web search keeps search_web off", async () => {
   }, { pluginInput: ASKED_ONLY })
 })
 
+// plugins#3224: search_web searches the whole web, so a search the client
+// holds to some sites is left out, with the page reading that goes with one
+for (const [name, more] of [
+  ["allowed_domains", { tools: [READ_TOOL, { ...WEB_SEARCH, allowed_domains: ["docs.example.com"] }] }],
+  ["blocked_domains", { tools: [{ ...WEB_SEARCH, blocked_domains: ["example.com"] }, READ_TOOL] }],
+  ["one name, no list", { tools: [READ_TOOL, { ...WEB_SEARCH, allowed_domains: "docs.example.com" }] }],
+  ["tool_choice naming it", { tools: [READ_TOOL, { ...WEB_SEARCH, allowed_domains: ["docs.example.com"] }], tool_choice: { type: "tool", name: "web_search" } }],
+]) {
+  test(`a web search held to sites (${name}) keeps search_web off`, async () => {
+    await withKit(async (kit) => {
+      const seen = {}
+      kit.defaultPrompt = async (agent) => {
+        const spawn = kit.acpSpawns.at(-1)
+        seen.hooks = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))
+        await agent.text("Hi.")
+        return { stopReason: "end_turn" }
+      }
+      const parsed = await readSse(await kit.request(baseBody(more)))
+      assert.equal(parsed.stopReason, "end_turn")
+      assert.doesNotMatch(gate(seen), /search_web/)
+    }, { pluginInput: ASKED_ONLY })
+  })
+}
+
+test("empty lists of sites hold a web search to nothing", async () => {
+  await withKit(async (kit) => {
+    searchesThenAnswers(kit)
+    const parsed = await readSse(await kit.request(baseBody({ tools: [{ ...WEB_SEARCH, allowed_domains: [], blocked_domains: null }] })))
+    assert.ok(parsed.content.some((b) => b.type === "web_search_tool_result"))
+  }, { pluginInput: ASKED_ONLY })
+})
+
 // AGY_BRIDGE_NATIVE_SEARCH=0, and a magpie before askedOnlySearches, which
 // would pick agy-cli to search for any model by itself
 for (const [name, options] of [

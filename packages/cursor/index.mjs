@@ -1212,13 +1212,30 @@ function allowedTools(search) {
   return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call,web_fetch_tool_call" : "")
 }
 
+// The names a list of sites goes under in the vendors' web search tools:
+// Anthropic's, OpenAI's (in filters), xAI's, OpenRouter's, Perplexity's.
+const SITE_LISTS = new Set(["allowed_domains", "blocked_domains", "excluded_domains", "include_domains", "exclude_domains", "search_domain_filter", "excludeDomains"])
+
+// heldToSites is whether a hosted web search is held to some sites or kept
+// off some (plugins#3224). Cursor's search has no setting for it that this
+// plugin can pass on, so such a search is left out.
+function heldToSites(said, depth = 0) {
+  if (!said || typeof said !== "object" || depth > 3) return false
+  return Object.entries(said).some(([name, v]) => {
+    if (!SITE_LISTS.has(name)) return heldToSites(v, depth + 1)
+    return Array.isArray(v) ? v.some((s) => String(s ?? "").trim()) : v != null && v !== ""
+  })
+}
+
 // chatRequestsSearch is whether a Chat Completions request asks for web search
 // (yetone/magpie#9027): a non-null web_search_options, or a tool whose type
 // starts with "web_search". Function tools (such as magpie's stand-in
-// web_search / magpie_web_search) are never matched by name.
+// web_search / magpie_web_search) are never matched by name. One held to some
+// sites doesn't ask for Cursor's (heldToSites).
 function chatRequestsSearch(chat) {
-  if (chat?.web_search_options != null) return true
-  return Array.isArray(chat?.tools) && chat.tools.some((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
+  const hosted = Array.isArray(chat?.tools) ? chat.tools.filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search")) : []
+  if (heldToSites(chat?.web_search_options) || hosted.some((t) => heldToSites(t))) return false
+  return chat?.web_search_options != null || hosted.length > 0
 }
 
 // enterpriseUsage is the allowance GetCurrentPeriodUsage leaves out on an

@@ -242,14 +242,33 @@ export function isHostedSearchTool(entry) {
   return typeof entry?.type === "string" && entry.type.startsWith("web_search")
 }
 
+// The names a list of sites goes under in the vendors' web search tools:
+// Anthropic's, OpenAI's (in filters), xAI's, OpenRouter's, Perplexity's.
+const SITE_LISTS = new Set(["allowed_domains", "blocked_domains", "excluded_domains", "include_domains", "exclude_domains", "search_domain_filter", "excludeDomains"])
+
+// heldToSites is whether a hosted web search is held to some sites or kept
+// off some (plugins#3224). agy's search_web searches the whole web and has no
+// setting for it, so such a search is left out.
+export function heldToSites(said, depth = 0) {
+  if (!said || typeof said !== "object" || depth > 3) return false
+  return Object.entries(said).some(([name, v]) => {
+    if (!SITE_LISTS.has(name)) return heldToSites(v, depth + 1)
+    return Array.isArray(v) ? v.some((s) => String(s ?? "").trim()) : v != null && v !== ""
+  })
+}
+
+const hostedSearchHeld = (body) => Array.isArray(body?.tools) && body.tools.some((t) => isHostedSearchTool(t) && heldToSites(t))
+
 // chatRequestsSearch says whether a Chat Completions request asks for web
 // search via web_search_options or a hosted web_search* tool (honoring
-// tool_choice "none" or a tool_choice forcing a specific function tool).
+// tool_choice "none" or a tool_choice forcing a specific function tool), one
+// agy's search_web may answer (heldToSites).
 // Function tools are never treated as hosted search.
 export function chatRequestsSearch(body) {
   if (!body || typeof body !== "object") return false
   const choice = body.tool_choice
   if (choice === "none" || choice?.type === "none" || choice?.type === "function") return false
+  if (heldToSites(body.web_search_options) || hostedSearchHeld(body)) return false
   if (body.web_search_options != null && typeof body.web_search_options === "object") return true
   if (Array.isArray(body.tools) && body.tools.some(isHostedSearchTool)) return true
   return false
@@ -261,7 +280,8 @@ export function chatRequestsSearch(body) {
 // twice, a schema that isn't an object) is refused, never dropped. When
 // nativeSearch is true, hosted web_search* entries are skipped (served by
 // agy's own search_web instead of MCP), and a tool_choice forcing hosted
-// web_search* offers no function tools. A name too long for agy's functions
+// web_search* offers no function tools; so too, whatever nativeSearch is,
+// when one is held to sites (heldToSites), which nothing serves. A name too long for agy's functions
 // goes under a short one (tool-names.mjs), with `client`, the name the
 // conversation knows, beside it.
 export function mcpToolsOf(body, { nativeSearch = false } = {}) {
@@ -269,12 +289,13 @@ export function mcpToolsOf(body, { nativeSearch = false } = {}) {
   if (!Array.isArray(list) || !list.length) return []
   const choice = body.tool_choice
   if (choice === "none" || choice?.type === "none") return []
-  if (nativeSearch && isHostedSearchTool(choice)) return []
+  const passSearch = nativeSearch || hostedSearchHeld(body)
+  if (passSearch && isHostedSearchTool(choice)) return []
   const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
   const seen = new Set()
   const tools = []
   for (const entry of list) {
-    if (nativeSearch && isHostedSearchTool(entry)) continue
+    if (passSearch && isHostedSearchTool(entry)) continue
     if (entry?.type && entry.type !== "function") throw unfit(`agy-tui offers function tools only; the request has a ${entry.type} tool`)
     const fn = entry?.function ?? entry
     const name = fn?.name

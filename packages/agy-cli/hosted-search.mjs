@@ -120,6 +120,21 @@ export function isHostedWebSearchTool(tool) {
   )
 }
 
+// The names a list of sites goes under in the vendors' web search tools:
+// Anthropic's, OpenAI's (in filters), xAI's, OpenRouter's, Perplexity's.
+const SITE_LISTS = new Set(["allowed_domains", "blocked_domains", "excluded_domains", "include_domains", "exclude_domains", "search_domain_filter", "excludeDomains"])
+
+// heldToSites is whether a hosted web search is held to some sites or kept
+// off some (plugins#3224). agy's search_web searches the whole web and has no
+// setting for it, so such a search is left out.
+export function heldToSites(said, depth = 0) {
+  if (!said || typeof said !== "object" || depth > 3) return false
+  return Object.entries(said).some(([name, v]) => {
+    if (!SITE_LISTS.has(name)) return heldToSites(v, depth + 1)
+    return Array.isArray(v) ? v.some((s) => String(s ?? "").trim()) : v != null && v !== ""
+  })
+}
+
 export function isHostedWebFetchTool(tool) {
   return Boolean(
     tool &&
