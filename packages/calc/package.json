@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/tools-calc",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Exact arithmetic, unit conversion and calendar date math as tools for every coding agent, through magpie's MCP server",
   "type": "module",
   "main": "./index.mjs",

@@ -1,4 +1,4 @@
-// A fake Chromium for tests: serves the DevTools HTTP + WebSocket endpoints
+// A fake Chromium for tests: serves the DevTools WebSocket endpoint
 // and writes the DevToolsActivePort file, so the plugin's real openSession /
 // waitForToken / CDP cookie read run against it. Modes come from argv:
 //   --headless=new  → serve CDP (the renewal / post-sign-in read)
@@ -18,13 +18,11 @@ const profilePath = /^[A-Za-z]:/.test(profile)
   : join(tmpdir(), profile.split(/[\\/]/).filter(Boolean).pop() ?? "fake-profile")
 const headless = args.includes("--headless=new")
 const url = args.find((a) => a.startsWith("http")) ?? ""
-let pageTargetUrl = ""
 // FAKE_BROWSER_SESSION: "" → the console hands out the session cookie;
 // "none" → the SSO session is gone, the page sits on the login page with
 // no cookie; "offline" → no cookie and, once the plugin has connected, the
 // page is Chromium's network error page
 const session = process.env.FAKE_BROWSER_SESSION || ""
-let connected = false
 
 // Every launch appends one JSON line: which --user-data-dir it was given, and
 // whether a uaa-token cookie row already existed in that profile's store at
@@ -107,41 +105,22 @@ if (!headless) {
       hostname: "127.0.0.1",
       fetch(req, server) {
         const u = new URL(req.url)
-        if (u.pathname === "/json/version") return Response.json({ Browser: "FakeChrome/1.0" })
-        if (u.pathname === "/json/list") {
-          // the plugin's Cdp.connect picks a type:"page" target whose URL
-          // matches the console host and whose webSocketDebuggerUrl it can
-          // open — hand it exactly that, then serve the socket on upgrade
-          pageTargetUrl = `ws://127.0.0.1:${server.port}/devtools/page/1`
-          return Response.json([
-            {
-              type: "page",
-              url:
-                session === "offline" && connected
-                  ? "chrome-error://chromewebdata/"
-                  : session === "none"
-                    ? "https://sso.intern-ai.org.cn/login?redirect=" + encodeURIComponent(url || "https://discovery.intern-ai.org.cn/token-plan/home")
-                    : url || "https://discovery.intern-ai.org.cn/token-plan/home",
-              webSocketDebuggerUrl: pageTargetUrl,
-            },
-          ])
-        }
-        // any /devtools/* request is the WebSocket the plugin opened
         const up = server.upgrade(req, { data: { page: u.pathname } })
         if (up) return undefined
         return new Response("not found", { status: 404 })
       },
       websocket: {
-        open() {
-          connected = true
-        },
         message(ws, raw) {
           const msg = JSON.parse(String(raw))
-          if (msg.method === "Network.clearBrowserCookies") {
-            ws.send(JSON.stringify({ id: msg.id, result: {} }))
-          } else if (msg.method === "Network.getAllCookies" && session) {
+          if (msg.method === "Target.getTargets") {
+            const page = session === "offline" ? "chrome-error://chromewebdata/"
+              : session === "none" ? "https://sso.intern-ai.org.cn/login?redirect=" + encodeURIComponent(url) : url
+            ws.send(JSON.stringify({ id: msg.id, result: { targetInfos: [{ type: "page", url: page }] } }))
+          } else if (msg.method === "Browser.close") {
+            process.exit(0)
+          } else if (msg.method === "Storage.getCookies" && session) {
             ws.send(JSON.stringify({ id: msg.id, result: { cookies: [] } }))
-          } else if (msg.method === "Network.getAllCookies") {
+          } else if (msg.method === "Storage.getCookies") {
             ws.send(
               JSON.stringify({
                 id: msg.id,

@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX, SESSION_AGE } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, fill, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, effortOf, levelOf, namesOf, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX, SESSION_AGE } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -533,16 +533,22 @@ test("the plugin answers an agent that acts with an error, whole and streamed, n
 
 // fakeDom is a page's document as READ and STOP read it: receive_message
 // elements carrying their message on a React fiber, and the mode button.
-function fakeDom({ messages = [], mode = "云电脑", sends = 1, sent = [], buttons = [], dialog = [] }) {
+function fakeDom({ messages = [], mode = "云电脑", mode240 = null, sends = 1, sent = [], buttons = [], dialog = [], device = null }) {
   const pressed = []
   const el = (props) => ({ ...props, dispatchEvent(e) { if (e.type === "click") pressed.push(props.name) }, getAttribute: (k) => (k === "class" ? props.cls ?? "" : null) })
   const fiber = (m) => ({ __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } })
   const received = messages.map((m) => el({ name: "reply", ...fiber(m) }))
-  const modeButton = mode == null ? null : el({ name: "mode", innerText: mode })
+  const modeButton = mode240 == null && mode != null ? el({ name: "mode", innerText: mode }) : null
+  const mode240Button = mode240 == null ? null : el({ name: "mode240", innerText: mode240 })
+  // the device the task runs on, as the 147 build of 豆包工作 mentions it in
+  // the editor (#2618)
+  const mention = device ? { type: "inputEngineMention", attrs: { id: "environment://device?did=&app_id=0&device_class=1", label: device, mentionType: "device" } } : null
   const all = {
+    ".ProseMirror": [{ editor: { getJSON: () => ({ type: "doc", content: mention ? [{ type: "paragraph", content: [mention] }] : [] }) } }],
     "[data-testid=send_message]": Array.from({ length: Math.max(sends, sent.length) }, (_, i) => el({ name: "sent", ...(sent[i] ? fiber(sent[i]) : {}) })),
     "[data-testid=receive_message]": received,
     "[data-testid=chat_input_action_mode]": modeButton ? [modeButton] : [],
+    "[data-testid=config-action-toolbar] button[aria-haspopup=menu]": mode240Button ? [mode240Button] : [],
     "[data-testid=chat_input_local_break_button]": buttons.filter((b) => b.name === "break").map(el),
     "[data-testid=stop_generate]": buttons.filter((b) => b.name === "stop").map(el),
     "[role=dialog] button, [role=alertdialog] button": dialog.map((t) => el({ name: t, innerText: t })),
@@ -574,6 +580,105 @@ test("READ names what the agent did, from every reply of the task, and reads the
   expect(await searching.run(READ)).toMatchObject({ acts: [], reasoning: "hm" })
   // before any reply: still what the mode is
   expect(await fakeDom({ messages: [], mode: "本地电脑", sends: 0 }).run(READ)).toMatchObject({ reply: false, acts: [], mode: "本地电脑" })
+})
+
+// The 147 build of 豆包工作 has no mode button at all: the device the task
+// runs on sits in the editor as a mention (plugins#2618).
+test("READ reads the device the 147 build mentions in the editor where the mode button used to be (#2618)", async () => {
+  const here = await fakeDom({ messages: [], mode: null, device: "本地电脑", sends: 0 }).run(READ)
+  expect(here.mode).toBe("本地电脑")
+  expect(local(here.mode)).toBe(true)
+  const cloud = await fakeDom({ messages: [], mode: null, device: "云电脑", sends: 0 }).run(READ)
+  expect(cloud.mode).toBe("云电脑")
+  expect(local(cloud.mode)).toBe(false)
+  // a build with a mode button keeps reading the button, not the mention
+  const both = await fakeDom({ messages: [], mode: "本地电脑", device: "云电脑", sends: 0 }).run(READ)
+  expect(both.mode).toBe("本地电脑")
+})
+
+// fakeEditor is the 147 build's new task: no mode button, the device a
+// mention in the editor. devices are the labels it reads in turn (the last
+// one kept, null for none); written is what insertContent put there.
+function fakeEditor({ devices, drops = false }) {
+  const mention = (label) => ({ type: "inputEngineMention", attrs: { id: "environment://device?did=&app_id=0&device_class=1", label, mentionType: "device" } })
+  let reads = 0, written = null
+  const editor = {
+    getJSON() {
+      if (written) return { type: "doc", content: written }
+      const label = devices[Math.min(reads++, devices.length - 1)]
+      return { type: "doc", content: [{ type: "paragraph", content: label ? [mention(label)] : [] }] }
+    },
+    getText: () => (written ?? []).map((p) => p.content.map((n) => n.text ?? "").join("")).join("\n"),
+    chain() {
+      const c = { clearContent: () => ((written = []), c), insertContent: (v) => ((written = JSON.parse(JSON.stringify(drops ? v.map((p) => ({ ...p, content: p.content.filter((n) => n.type === "text") })) : v))), c), focus: () => c, run: () => true }
+      return c
+    },
+  }
+  const document = { querySelectorAll: (s) => (s === ".ProseMirror" ? [{ editor }] : []), querySelector: (s) => (s === ".ProseMirror" ? { editor } : null), body: {} }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, setTimeout: (f) => setTimeout(f, 0), Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] } })
+  return { run, written: () => written, mention }
+}
+
+test("CLOUD goes on where the 147 build's editor names 云电脑, and on nothing else (#2618)", async () => {
+  expect(await fakeEditor({ devices: ["云电脑"] }).run(CLOUD)).toBe("")
+  // the mention can come after the editor does, or change as the task opens
+  expect(await fakeEditor({ devices: [null, null, "本地电脑", "云电脑"] }).run(CLOUD)).toBe("")
+  expect(await fakeEditor({ devices: ["云电脑", "本地电脑"] }).run(CLOUD)).toBe("the editor's device is 本地电脑, not 云电脑")
+  expect(await fakeEditor({ devices: ["Mac"] }).run(CLOUD)).toBe("the editor's device is Mac, not 云电脑")
+  expect(await fakeEditor({ devices: [null] }).run(CLOUD)).toBe("no mode button")
+})
+
+test("a request whose device isn't the cloud is refused before anything is typed (#2618)", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "本地电脑", text: "好", reasoning: "", finished: true }], { steps: { cloud: "the editor's device is 本地电脑, not 云电脑" } })
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  await expect(d.ask("hi")).rejects.toThrow("the editor's device is 本地电脑, not 云电脑")
+  expect(page.calls.some((c) => c.includes("insertContent"))).toBe(false)
+  expect(page.calls).not.toContain(SEND)
+})
+
+test("the prompt goes in after the editor's device, which stays (#2618)", async () => {
+  const cloud = fakeEditor({ devices: ["云电脑"] })
+  expect(await cloud.run(fill("one\n\ntwo"))).toBe(8)
+  expect(cloud.written()).toEqual([
+    { type: "paragraph", content: [cloud.mention("云电脑"), { type: "text", text: "one" }] },
+    { type: "paragraph", content: [] },
+    { type: "paragraph", content: [{ type: "text", text: "two" }] },
+  ])
+  // an editor with no device in it is written as before
+  const old = fakeEditor({ devices: [null] })
+  expect(await old.run(fill("one"))).toBe(3)
+  expect(old.written()).toEqual([{ type: "paragraph", content: [{ type: "text", text: "one" }] }])
+  // a device the editor doesn't take back is said, and nothing is sent
+  expect(await fakeEditor({ devices: ["云电脑"], drops: true }).run(fill("one"))).toBe(-2)
+})
+
+// The 147 build renamed the 推理强度 levels (较快 / 均衡 / 深度): the same
+// levels by other names (plugins#2618).
+test("a renamed 推理强度 level is the level it means (#2618)", () => {
+  expect(effortOf("较快")).toBe("low")
+  expect(effortOf("均衡")).toBe("medium")
+  expect(effortOf("深度")).toBe("high")
+  // a level a build kept keeps its own name
+  expect(effortOf("低")).toBe("low")
+  expect(effortOf("最高")).toBe("max")
+  // the client's effort still picks one of the levels the model has, by
+  // whichever name that build uses, and answers the level's own name (what
+  // EFFORT / effortAt then look for, with every name it goes by)
+  expect(effortFor("high", ["较快", "均衡", "深度"])).toBe("高")
+  expect(effortFor("low", ["较快", "均衡", "深度"])).toBe("低")
+  // a build that kept its own names answers them
+  expect(effortFor("high", ["低", "高"])).toBe("高")
+  // a name that is no level is none
+  expect(effortOf("medium-ish")).toBe("")
+});
+
+test("READ reads Doubao 2.40's mode button, labelled 本地运行 / 云端运行 without the old testid", async () => {
+  const cloud = await fakeDom({ messages: [], mode240: "云端运行", sends: 0 }).run(READ)
+  expect(cloud.mode).toBe("云端运行")
+  expect(local(cloud.mode)).toBe(false)
+  const here = await fakeDom({ messages: [], mode240: "本地运行", sends: 0 }).run(READ)
+  expect(here.mode).toBe("本地运行")
+  expect(local(here.mode)).toBe(true)
 })
 
 // A task's messages carry where it runs as the app's own
@@ -631,6 +736,43 @@ test("CLOUD presses the mode button again when its menu didn't open (#1908: no �
   expect(dom.picked()).toBe(true)
 })
 
+// fakeModeDom240 is Doubao 2.40's mode button: no chat_input_action_mode
+// testid, labelled 本地运行 / 云端运行 inside the input's
+// config-action-toolbar, opened on click(), with 在云端运行 / 在本地电脑运行
+// as its menu items.
+function fakeModeDom240({ labels, lost = 0 }) {
+  let reads = 0, open = false, presses = 0, picked = false
+  const shown = () => (picked ? "云端运行" : labels[Math.min(reads++, labels.length - 1)])
+  const button = {
+    get innerText() { return shown() },
+    getAttribute: (k) => (k === "aria-label" ? shown() : null),
+    click() { if (++presses > lost) open = true },
+  }
+  const item = (t, cloud) => ({ innerText: t, dispatchEvent(e) { if (e.type === "pointerdown" && open && cloud) { picked = true; open = false } } })
+  const items = [item("在本地电脑运行", false), item("在云端运行", true)]
+  const all = { "[data-testid=config-action-toolbar] button[aria-haspopup=menu]": [button], "[role=menuitem]": items }
+  const document = { querySelectorAll: (s) => (s === "[role=menuitem]" && !open ? [] : all[s] ?? []), querySelector: (s) => (s === "[role=menuitem]" && !open ? null : (all[s] ?? [])[0] ?? null), body: {} }
+  class MouseEvent { constructor(type) { this.type = type } }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  return { run, presses: () => presses, picked: () => picked }
+}
+
+test("CLOUD switches Doubao 2.40's 本地运行 button to 云端运行 through 在云端运行", async () => {
+  const here = fakeModeDom240({ labels: ["本地运行"] })
+  expect(await here.run(CLOUD)).toBe("")
+  expect(here.presses()).toBe(1)
+  expect(here.picked()).toBe(true)
+  // a task already on 云端运行 is left alone
+  const cloud = fakeModeDom240({ labels: ["云端运行"] })
+  expect(await cloud.run(CLOUD)).toBe("")
+  expect(cloud.presses()).toBe(0)
+  // a click the page lost is tried again
+  const lost = fakeModeDom240({ labels: ["本地运行"], lost: 1 })
+  expect(await lost.run(CLOUD)).toBe("")
+  expect(lost.presses()).toBe(2)
+  expect(lost.picked()).toBe(true)
+})
+
 test("STOP presses the break button a running task shows, the reply's 停止 else, and confirms", async () => {
   const running = fakeDom({ buttons: [{ name: "break", cls: "break-btn !hidden" }, { name: "break", cls: "break-btn" }], dialog: ["取消", "停止"] })
   expect(await running.run(STOP)).toBe("")
@@ -646,6 +788,21 @@ test("STOP presses the break button a running task shows, the reply's 停止 els
 // openChild is what spawn returns for /usr/bin/open in these tests: it
 // reports the exit status open would, and the stderr it printed. hang is an
 // open that never closes (a launch waiting on Gatekeeper's prompt).
+// The copy chooses the port for its DevTools server itself and writes it
+// into its profile (DevToolsActivePort): the fake copy does the same.
+const COPY_PORT = 4321
+const fakeCopy = (dir, port = COPY_PORT) => {
+  const profile = path.join(dir, "profile")
+  fs.mkdirSync(profile, { recursive: true })
+  fs.writeFileSync(path.join(profile, "DevToolsActivePort"), `${port}\n/devtools/browser/fake\n`)
+}
+
+// a copy that comes up a moment later, as a real one does: it writes the
+// port it took into its profile only once it has one
+const fakeCopySoon = (dir, port, ms) => {
+  setTimeout(() => fakeCopy(dir, port), ms)
+}
+
 const openChild = ({ code = 0, signal = null, err = "", hang = false } = {}) => ({
   stderr: { on: (ev, cb) => { if (ev === "data" && err) queueMicrotask(() => cb(err)) } },
   once: (ev, cb) => { if (!hang && ev === "close") queueMicrotask(() => cb(code, signal)) },
@@ -665,7 +822,7 @@ test("App reuses its own running app and never drives a port someone else took",
         binary: bin,
         dataDir: dir,
         owns,
-        spawn: (...a) => { spawned.push(a); return { unref() {} } },
+        spawn: (...a) => { spawned.push(a); fakeCopy(dir); return { unref() {} } },
         others: () => [],
         fetchImpl: async (url) => Response.json(String(url).includes(":4567/") ? pages : [{ type: "page", url: "doubao://doubao-chat/chat" }]),
       })
@@ -673,7 +830,7 @@ test("App reuses its own running app and never drives a port someone else took",
     expect(spawned.length).toBe(0)
     const port = await mk([{ type: "page", url: "https://example.com" }]).start({ timeout: 2000 })
     expect(port).not.toBe(4567)
-    expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+    expect(spawned[0][1]).toEqual(["--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -712,14 +869,14 @@ test("App starts a macOS bundle through LaunchServices, with the profile and por
       owns,
       platform: "darwin",
       others: () => [],
-      spawn: (...a) => { spawned.push(a); return openChild() },
+      spawn: (...a) => { spawned.push(a); fakeCopy(dir); return openChild() },
       fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
     })
     const port = await app.start({ timeout: 2000 })
     expect(spawned[0][0]).toBe("/usr/bin/open")
     expect(spawned[0][1]).toEqual([
       "-n", "-a", bundle,
-      "--args", `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`,
+      "--args", "--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`,
     ])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
     expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`open ${port}`)
@@ -826,7 +983,7 @@ test("App starts a bundle's binary directly where LaunchServices is not there", 
       const mk = (pages) =>
         new App({
           binary: bin, dataDir: dir, owns, platform, others: () => [],
-          spawn: (...a) => { spawned.push(a); return openChild() },
+          spawn: (...a) => { spawned.push(a); fakeCopy(dir); return openChild() },
           fetchImpl: async () => Response.json(pages),
         })
       // a copy already up is reused, with no marker to check
@@ -836,7 +993,7 @@ test("App starts a bundle's binary directly where LaunchServices is not there", 
       fs.rmSync(path.join(dir, "port"), { force: true })
       const port = await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })
       expect(spawned[0][0]).toBe(bin)
-      expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+      expect(spawned[0][1]).toEqual(["--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`])
       expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`spawn ${port}`)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -895,8 +1052,11 @@ test("App says at once that a copy the user opened keeps it from starting", asyn
     const bin = path.join(dir, "app")
     fs.writeFileSync(bin, "")
     const spawned = []
+    // the single-instance rule is macOS's: Windows keeps a copy per profile,
+    // so a copy the user opened there doesn't keep this one from starting
+    // (#1117). Pinned, or this waits out the whole timeout on a Windows host.
     const mk = (others) =>
-      new App({ binary: bin, dataDir: dir, owns, others: () => others, spawn: (...a) => { spawned.push(a); return { unref() {} } }, fetchImpl: async () => { throw Error("refused") } })
+      new App({ binary: bin, dataDir: dir, owns, platform: "darwin", others: () => others, spawn: (...a) => { spawned.push(a); return { unref() {} } }, fetchImpl: async () => { throw Error("refused") } })
     await expect(mk([bin]).start({ timeout: 60000 })).rejects.toMatchObject({ code: "app_busy" })
     await expect(mk([`${bin} --type=gpu --user-data-dir=/elsewhere`]).start({ timeout: 60000 })).rejects.toMatchObject({ code: "app_busy" })
     expect(spawned.length).toBe(0)
@@ -934,6 +1094,109 @@ test("App waits for its own copy on that copy's port instead of starting another
     expect(await app.start({ timeout: 5000 })).toBe(4321)
     expect(spawned.length).toBe(0)
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("4321")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy that crashed leaves the port it took behind in the profile
+// (DevToolsActivePort). That port is not the port of the copy that starts
+// next, and the marker must not name it: a marker naming another port
+// makes the next start refuse the plugin's own copy as app_stale (#2596).
+test("App does not let a leftover DevToolsActivePort poison the copy it starts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const profile = path.join(dir, "profile")
+    fs.mkdirSync(profile, { recursive: true })
+    // a run that crashed: its port is still in the profile, the port file
+    // names a port nothing listens on, and the marker names the old port
+    fs.writeFileSync(path.join(profile, "DevToolsActivePort"), "4321\n/devtools/browser/fake\n")
+    fs.writeFileSync(path.join(dir, "port"), "1111")
+    fs.writeFileSync(path.join(dir, "launched"), "open 4321")
+    const spawned = []
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: (...a) => { spawned.push(a); fakeCopySoon(dir, 5678, 600); return openChild() },
+      fetchImpl: async (url) => {
+        if (!String(url).includes(":5678/")) throw Error("refused")
+        return Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }])
+      },
+    })
+    expect(await app.start({ timeout: 5000 })).toBe(5678)
+    expect(spawned.length).toBe(1)
+    // the marker names the port the copy took, not the one left behind
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe("open 5678")
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("5678")
+    // and the next start finds that copy, instead of refusing it
+    expect(await app.start({ timeout: 5000 })).toBe(5678)
+    expect(spawned.length).toBe(1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A start that timed out leaves the port file behind, while the copy that
+// is really up took a port of its own and wrote it into the profile. The
+// copy is found on the port it took (#2596).
+test("App finds the copy on the port it took, not on a port file left over", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const profile = path.join(dir, "profile")
+    fs.mkdirSync(profile, { recursive: true })
+    fs.writeFileSync(path.join(profile, "DevToolsActivePort"), "5678\n/devtools/browser/fake\n")
+    // the port file of a run that timed out before it was updated
+    fs.writeFileSync(path.join(dir, "port"), "1111")
+    // this version's copy, its port not read yet
+    fs.writeFileSync(path.join(dir, "launched"), "open 0")
+    const spawned = []
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: (...a) => { spawned.push(a); return openChild() },
+      fetchImpl: async (url) => {
+        if (!String(url).includes(":5678/")) throw Error("refused")
+        return Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }])
+      },
+    })
+    expect(await app.start({ timeout: 2000 })).toBe(5678)
+    expect(spawned.length).toBe(0)
+    // the port the copy took is the port file's too
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("5678")
+    // and the marker names it
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe("open 5678")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy of this profile that chose the port for itself
+// (--remote-debugging-port=0) and is still coming up has no port to be
+// waited on yet: that copy is waited for all the same, not started a
+// second time (#2596).
+test("App waits for its own copy that is still coming up, instead of starting a second one", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const mine = `--user-data-dir=${path.join(dir, "profile")}`
+    const booting = `${bin} --remote-debugging-port=0 ${mine}`
+    // this version's copy, through LaunchServices, its port not read yet
+    fs.writeFileSync(path.join(dir, "launched"), "open 0")
+    const spawned = []
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [booting],
+      spawn: (...a) => { spawned.push(a); return openChild() },
+      fetchImpl: async (url) => {
+        if (!String(url).includes(":5678/")) throw Error("refused")
+        return Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }])
+      },
+    })
+    // the copy comes up on a port of its own choosing, a moment later
+    fakeCopySoon(dir, 5678, 300)
+    expect(await app.start({ timeout: 5000 })).toBe(5678)
+    expect(spawned.length).toBe(0)
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("5678")
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe("open 5678")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -984,6 +1247,17 @@ class FakeWS {
       else this.onmessage({ data: JSON.stringify({ id: m.id, result: { result: { value: m.params?.expression === "1+1" ? 2 : null } } }) })
     })
   }
+  close() { this.onclose?.() }
+}
+
+// SilentWS opens, and answers nothing: a renderer busy with a long task
+class SilentWS {
+  constructor(url) {
+    this.url = url
+    this.sent = []
+    queueMicrotask(() => this.onopen?.())
+  }
+  send(s) { this.sent.push(JSON.parse(s)) }
   close() { this.onclose?.() }
 }
 
@@ -1051,7 +1325,10 @@ test("the plugin lists the models models.json has, not only the built-in ones", 
 })
 
 test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP errors", async () => {
-  const fail = (e) => I.createPlugin({ doubao: { ask: async () => { throw e } } })
+  // a 503's words name the app, and the default picker finds that name with
+  // a synchronous probe of this machine: the picker is injected here (#2461)
+  const pick = () => ({ app: { name: "豆包工作（测试）" } })
+  const fail = (e) => I.createPlugin({ pick, doubao: { ask: async () => { throw e } } })
   const out = await fail(Object.assign(Error("signed out"), { signIn: "expired" })).auth.loader(async () => ({}))
   await expect(out.fetch(req({ model: "auto", messages: [] }))).rejects.toMatchObject({ signIn: "expired" })
   const missing = await fail(Object.assign(Error("not installed"), { code: "app_missing" })).auth.loader(async () => ({}))
@@ -1059,7 +1336,9 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const busy = await fail(Object.assign(Error("busy"), { code: "app_busy" })).auth.loader(async () => ({}))
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
-  expect((await rb.json()).error.message).toContain("退出豆包")
+  const bm = (await rb.json()).error.message
+  expect(bm).toContain("退出豆包")
+  expect(bm).toContain("豆包工作（测试）")
   // a copy this version did not start: its TCC subject is unknown, so say
   // to quit it (⌘Q) instead of passing the bare message on
   const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
@@ -1068,6 +1347,7 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const sm = (await rs.json()).error.message
   expect(sm).toContain("不是本版本启动的")
   expect(sm).toContain("⌘Q")
+  expect(sm).toContain("豆包工作（测试）")
   const paid = await fail(Object.assign(Error("upgrade"), { code: "doubao_upgrade", status: 403 })).auth.loader(async () => ({}))
   const r = await paid.fetch(req({ model: "auto", messages: [] }))
   expect(r.status).toBe(403)
@@ -1372,6 +1652,22 @@ test("discover takes brief_list's list over the menu, so the 对话 menu's 快�
   expect(Object.keys(await d2.discover())).toEqual(["auto", "kimi-k3"])
   expect(p2.calls.indexOf(NEW_TASK)).toBeGreaterThan(-1)
   expect(p2.calls.indexOf(NEW_TASK)).toBeLessThan(p2.calls.indexOf(MENU))
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// #1798: brief_list sends a model's tags whole, so tags that no longer carry a
+// 倍率 (小额免费) mean the model costs none: the rate it showed before is not
+// kept. A model whose tags went away entirely still keeps it.
+test("a model whose tags no longer carry a rate loses the rate it showed before", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom([{ label: "GLM 5.4", rate: 0.8 }, { label: "DeepSeek V4.1 Flash", rate: 0.01 }]) }))
+  const list = { status: 200, conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, model_list: { item_list: [
+    { name: "GLM 5.4", model_item_key: "person-glm-5-4", tag_list: [{ text: "小额免费", type: 6 }] },
+    { name: "DeepSeek V4.1 Flash", model_item_key: "person-deepseek-v4-1-flash-261017" }] } }] } } }
+  const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => fakePage([], { steps: { list } }), poll: 1 })
+  const t = await d.discover()
+  expect(t["glm-5.4"].rate).toBeUndefined()
+  expect(t["deepseek-v4.1-flash"].rate).toBe(0.01)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -1841,6 +2137,54 @@ test("a check-in Doubao refuses fails with its words, and one nobody answered th
   const { p, dir } = checkinPlugin(page)
   await expect(p.auth.checkin(async () => ({}), {})).rejects.toThrow("Failed to fetch")
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a 5xx reply is a failure even when its JSON says code 0, and says the status and its words", async () => {
+  const call = async () => ({ status: 500, body: { code: 0, msg: "系统繁忙" }, text: JSON.stringify({ code: 0, msg: "系统繁忙" }) })
+  const r = await checkinOf(call)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("HTTP 500")
+  expect(r.message).toContain("系统繁忙")
+})
+
+test("replay masks short credentials in both HTML and JSON failures", async () => {
+  const session = { cookie: "sessionid=abcdefgh; csrf=abc123456==" }
+  const page = replayOf(session, async () => new Response("<p>bad abc123456==</p>", { status: 502 }))
+  expect((await checkinOf(page)).message).toBe("读取豆包签到的回复不是 JSON（HTTP 502）：bad …")
+  const json = replayOf(session, async () => Response.json({ code: 0, msg: "bad abcdefgh" }, { status: 500 }))
+  expect((await checkinOf(json)).message).toBe("读取豆包签到失败：HTTP 500：bad …")
+})
+
+test("a replayed non-JSON failure says the words of the page as well as the status", async () => {
+  const page = "<html>\n<body><h1>502   Bad Gateway</h1></body>\n</html>"
+  const call = replayOf({}, async () => new Response(page, { status: 502 }))
+  const r = await checkinOf(call)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toBe("读取豆包签到的回复不是 JSON（HTTP 502）：502 Bad Gateway")
+})
+
+test("a non-JSON failure in the open app retains the response text", async () => {
+  const { page } = fakeDoubao({ [LANDING]: { status: 502, body: "<h1>Gateway unavailable</h1>" } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    expect(await p.auth.checkin(async () => ({}), {})).toEqual({
+      outcome: "failed", message: "读取豆包签到的回复不是 JSON（HTTP 502）：Gateway unavailable",
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a non-JSON failure masks a Bearer value and a JWT in the page, and is cut at 200 characters", async () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sigvalue"
+  const call = async () => ({ status: 503, body: null, text: `refused Bearer plainvalue with ${jwt} ${"y".repeat(300)}` })
+  const r = await checkinOf(call)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("refused Bearer … with … ")
+  expect(r.message).not.toContain("plainvalue")
+  expect(r.message).not.toContain("eyJzdWIiOiJhYmMifQ")
+  const prefix = "refused Bearer … with … "
+  expect(r.message).toBe(`读取豆包签到的回复不是 JSON（HTTP 503）：${prefix}${"y".repeat(200 - prefix.length)}…`)
 })
 
 test("a closed window is not opened to check in", async () => {
@@ -2338,4 +2682,224 @@ test("a drawing Doubao refused or couldn't run is an HTTP error, a sign-out pass
   expect((await none.json()).error.message).toContain("没有生成图片")
   const out = await fail(Object.assign(Error("signed out"), { signIn: "expired" }))
   await expect(out.fetch(draw({ model: "seedream", prompt: "x" }))).rejects.toMatchObject({ signIn: "expired" })
+})
+
+// ---- one check-in at a time, and the deadlines around it ----
+
+// SIGNED is the app's own 每日签到 task, already in: the read that answers a
+// check-in without pressing anything
+const SIGNED = { code: 0, data: { tasks: [{ campaign_code: "daily_signin",
+  daily_checkin: { checked_in_today: true, continuous_days: 4, reward: { reward_amount: 200 }, reward_status: 3 } }] } }
+
+test("two check-ins at once press Doubao once, and the second is answered by the first", async () => {
+  const { seen, page } = fakeDoubao({ [LANDING]: { body: MAIN }, [REPORT]: { body: { code: 0 } }, [CHECKIN]: { body: CHECKED } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    const [a, b] = await Promise.all([p.auth.checkin(async () => ({}), {}), p.auth.checkin(async () => ({}), {})])
+    expect(a).toEqual({ outcome: "claimed", streak: 3, message: "签到成功，已连续签到 3 天" })
+    expect(b).toEqual(a)
+    // one detail read, one landing read, one report, one press: not two of each
+    expect(seen.map((s) => s.path)).toEqual([DETAIL, LANDING, REPORT, CHECKIN])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a day that is in is remembered for a minute: a second check-in asks Doubao nothing", async () => {
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: SIGNED } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    const first = await p.auth.checkin(async () => ({}), {})
+    expect(first).toMatchObject({ outcome: "done", streak: 4, credit: 200 })
+    const asked = seen.length
+    expect(asked).toBeGreaterThan(0)
+    expect(await p.auth.checkin(async () => ({}), {})).toEqual(first)
+    expect(seen.length).toBe(asked)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a check-in that failed is not remembered: the next one asks again", async () => {
+  const notIn = { code: 0, data: { tasks: [{ campaign_code: "daily_signin",
+    daily_checkin: { checked_in_today: false, continuous_days: 2, reward: { reward_amount: 200 }, reward_status: 3 } }] } }
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: notIn }, [CHECKIN]: { body: { code: 1, msg: "系统错误" } } })
+  const { p, dir } = checkinPlugin(page)
+  try {
+    expect((await p.auth.checkin(async () => ({}), {})).outcome).toBe("failed")
+    const asked = seen.length
+    expect((await p.auth.checkin(async () => ({}), {})).outcome).toBe("failed")
+    // a failure is a question still open, not a day that is in
+    expect(seen.length).toBeGreaterThan(asked)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("with no memory asked for, each check-in presses again", async () => {
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: SIGNED } })
+  const { p, dir } = checkinPlugin(page, {}, { checkinTtl: 0 })
+  try {
+    await p.auth.checkin(async () => ({}), {})
+    const asked = seen.length
+    await p.auth.checkin(async () => ({}), {})
+    expect(seen.length).toBeGreaterThan(asked)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a DevTools call gives up at its deadline instead of waiting for a page that stopped answering", async () => {
+  const page = await Page.open(1, (t) => t.url.includes("chat"), {
+    fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat", webSocketDebuggerUrl: "ws://x" }]),
+    WebSocketImpl: SilentWS,
+  })
+  await expect(page.eval("1+1", { timeout: 30 })).rejects.toMatchObject({ code: "cdp_timeout" })
+  // a call left in the pending map would hold the next one's answer
+  expect(page.pending.size).toBe(0)
+})
+
+test("a DevTools call stops waiting when its signal aborts, and the run it belongs to goes on", async () => {
+  const page = await Page.open(1, (t) => t.url.includes("chat"), {
+    fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat", webSocketDebuggerUrl: "ws://x" }]),
+    WebSocketImpl: SilentWS,
+  })
+  const ctl = new AbortController()
+  const waiting = page.eval("1+1", { signal: ctl.signal })
+  ctl.abort()
+  expect(await waiting.catch((e) => e)).toBeTruthy()
+  expect(page.pending.size).toBe(0)
+})
+
+test("a read the page could not answer is tried again, not the end of the reply", async () => {
+  const page = fakePage([{ sends: 1, reply: true, text: "Hello", reasoning: "", finished: true, reason: "succeed" }])
+  const read = page.eval.bind(page)
+  // a page being navigated answers no read for a moment, then does
+  let broken = 2
+  page.eval = async (expr, opts) => {
+    if (expr === READ && broken-- > 0) throw Error("page: Error: navigating")
+    return read(expr, opts)
+  }
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  expect((await d.ask("hi")).text).toBe("Hello")
+})
+
+// fakeTrustedPage is Doubao 2.40's page for the node-driven parts: the model
+// menu opens only on a trusted click at the button's centre, hovering a model
+// row opens its card (the 推理强度 row), hovering 推理强度 opens its levels,
+// and a trusted click picks a row or a level. page.eval answers the DOM
+// queries those steps make from that state.
+function fakeTrustedPage({ rows = [{ label: "自动" }, { label: "DeepSeek V4.1 Flash", lines: ["0.65x"] }], model = "自动", effort = "中", targetEffort = "低" } = {}) {
+  const calls = [], keys = []
+  let menuOpen = false, cardOpen = false, subOpen = false
+  let shownModel = model, shownEffort = effort, clickedRow = model
+  const near = (p, x, y) => Math.abs(p.x - x) <= 5 && Math.abs(p.y - y) <= 5
+  const AT = { model: { x: 10, y: 10 }, row: { x: 20, y: 100 }, effortRow: { x: 30, y: 200 }, option: { x: 40, y: 300 } }
+  const close = () => { menuOpen = false; cardOpen = false; subOpen = false }
+  const only = (list) => list.find((r) => (r.label || "").trim())
+  const page = {
+    calls,
+    keys,
+    async eval(expr) {
+      calls.push(expr)
+      if (expr === STOP) return ""
+      if (expr === STATE) return { signedIn: true, name: "yetone", sends: 0 }
+      if (expr === NEW_TASK) return ""
+      if (expr === CLOUD) return ""
+      if (expr === MENU) return { error: "trusted" }
+      if (expr === LIST) return { error: "no list step" }
+      if (expr === SEND) return true
+      if (expr === READ) return { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
+      if (expr.includes('return "trusted"')) return "trusted"
+      if (expr.includes("return { rows };")) return menuOpen ? { rows: rows.map((r) => ({ lines: [], upgrade: false, ...r })) } : { error: "no model menu" }
+      if (expr.includes("if (!it) return { err:") && expr.includes("const label =")) {
+        const m = /const label = (".*?")/.exec(expr)
+        const label = m ? JSON.parse(m[1]) : ""
+        if (menuOpen && only(rows.filter((r) => r.label === label))) { clickedRow = label; return AT.row }
+        return { err: "no " + label + " in the model menu" }
+      }
+      if (expr.includes("return !!(") && expr.includes('const ms = $$("[role=menu]")')) return menuOpen
+      if (expr.includes('const el = ($("[data-testid=chat_input_action_model]"))')) return AT.model
+      if (expr.includes('const el = (') && expr.includes("推理强度")) return cardOpen ? AT.effortRow : null
+      if (expr.includes('const el = (') && expr.includes('querySelectorAll("svg")')) return menuOpen ? AT.row : null
+      if (expr.includes('const el = ((() =>') && expr.includes('const ms = $$("[role=menu]")')) return subOpen ? AT.option : null
+      if (expr.includes("const LEVELS = ") && expr.includes("chat_input_action_model")) return shownEffort
+      if (expr.includes("chat_input_action_model") && expr.includes('split("\\n")[0]') && !expr.includes("const el =")) return shownModel
+      if (expr.includes("insertContent")) return 10
+      throw Error("unexpected eval: " + expr.slice(0, 120))
+    },
+    async key(k) { keys.push(k); if (k === "Escape") close() },
+    async call(method, params) {
+      calls.push(method)
+      if (method !== "Input.dispatchMouseEvent") return {}
+      if (params.type === "mouseMoved") {
+        if (menuOpen && near(params, AT.row.x, AT.row.y)) cardOpen = true
+        if (cardOpen && near(params, AT.effortRow.x, AT.effortRow.y)) subOpen = true
+      }
+      if (params.type === "mousePressed" && params.button === "left") {
+        if (near(params, AT.model.x, AT.model.y)) { close(); menuOpen = true }
+        else if (menuOpen && subOpen && near(params, AT.option.x, AT.option.y)) { shownEffort = targetEffort; close() }
+        else if (menuOpen && near(params, AT.row.x, AT.row.y)) { shownModel = clickedRow; close() }
+      }
+      return {}
+    },
+  }
+  return page
+}
+
+test("ask drives Doubao 2.40's model menu and 推理强度 card with trusted pointer input", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({
+    v: 3,
+    at: Date.now(),
+    models: {
+      auto: MODELS.auto,
+      "deepseek-v4.1-flash": { label: "DeepSeek V4.1 Flash", name: "DeepSeek V4.1 Flash", key: "person-deepseek-v4-1-flash-261017", efforts: ["低", "中", "高", "极高", "最高"], effort: "高" },
+    },
+  }))
+  const page = fakeTrustedPage({ rows: [{ label: "自动" }, { label: "DeepSeek V4.1 Flash" }], model: "自动", effort: "中", targetEffort: "低" })
+  const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
+  try {
+    expect((await d.ask("hi", { model: "deepseek-v4.1-flash", effort: "low" })).text).toBe("ok")
+    expect(page.calls).toContain("Input.dispatchMouseEvent")
+    expect(page.keys.filter((k) => k === "Escape").length).toBeGreaterThan(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("discover reads Doubao 2.40's model list through the trusted menu", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  const page = fakeTrustedPage({ rows: [{ label: "自动" }, { label: "DeepSeek V4.1 Flash", lines: ["0.65x"] }] })
+  const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
+  try {
+    const table = await d.discover()
+    expect(Object.keys(table)).toEqual(["auto", "deepseek-v4.1-flash"])
+    expect(table["deepseek-v4.1-flash"].rate).toBe(0.65)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// plugins#2799 (AlanOpsLab): 710010702 系统错误 with a complete app query
+// reports a Doubao server error with code & logId instead of falsely blaming
+// a closed window; only an incomplete query keeps the window hint.
+test("710010702 with complete query reports Doubao server error and logId, not closed window", async () => {
+  const callComplete = async (p) => (p === DETAIL
+    ? { status: 200, body: { code: 0, data: { tasks: [{ campaign_code: "daily_signin", daily_checkin: { checked_in_today: false, continuous_days: 4, reward: { reward_amount: 200 } } }] } } }
+    : { status: 200, body: { code: 710010702, msg: "系统错误" }, logId: "20261220091908375B058D395F315421C4" })
+  const r1 = await checkinOf(callComplete, { complete: true })
+  expect(r1.outcome).toBe("failed")
+  expect(r1.message).toContain("豆包服务端返回系统错误")
+  expect(r1.message).toContain("710010702")
+  expect(r1.message).toContain("20261220091908375B058D395F315421C4")
+  expect(r1.message).not.toContain("窗口打开后重试")
+  // days of it in this window alone (plugins#2935): the user's own app is the way
+  expect(r1.message).toContain("请在你平时用的豆包客户端里登录同一账号签到")
+
+  const r2 = await checkinOf(callComplete, { complete: false })
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("豆包没有认这次请求")
+  expect(r2.message).toContain("710010702")
+  expect(r2.message).toContain("窗口打开后重试")
 })

@@ -35,7 +35,7 @@ header p { font-size: 11.5px; }
 .panel { padding: 0 0 14px; }
 .section-heading { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
 .section-heading span { color: var(--muted); font-size: 11.5px; }
-.connection-summary { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); }
+.connection-summary { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--magpie-pane, var(--card)); }
 dl { min-width: 0; margin: 0; display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 18px; }
 dl > div { display: grid; gap: 4px; min-width: 0; }
 dt { color: var(--muted); font-size: 12px; }
@@ -116,7 +116,8 @@ footer > span { font-size: 11.5px; color: var(--muted); }
   @keyframes dialog-in { from { opacity: .5; transform: translateY(3px); } }
 }
 
-.data-notice { padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
+.data-notice { padding: 14px 16px; background: var(--magpie-pane, var(--card)); border: 1px solid var(--line); border-radius: 9px; }
+html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
 .data-notice p { margin: 8px 0 0; font-size: 12px; line-height: 1.6; }
 @media(max-width: 560px) { body { padding: 12px; } dl { grid-template-columns: 1fr; gap: 10px; } }
 

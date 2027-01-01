@@ -6,16 +6,37 @@ OpenCode and in magpie. Provider id: `cursor`.
 
 ## Signing in
 
-An account is a Cursor access token. There are three ways to get one:
+An account is a Cursor access token. There are four ways to get one:
 
 - **Cursor (browser)**: the sign-in `cursor-agent login` does. The page
   `cursor.com/loginDeepControl` is opened with a PKCE challenge, and the
   plugin polls `api2.cursor.sh/auth/poll` until the browser has signed in.
   The account is named by its email (`DashboardService/GetMe`).
+- **Cursor desktop app's sign-in**: takes the account the Cursor app (the
+  editor) on this machine is signed in to. Its token is read from the
+  app's `state.vscdb` (`cursorAuth/accessToken` in `ItemTable`), in
+  `~/Library/Application Support/Cursor/`, `%APPDATA%\Cursor\` or
+  `$XDG_CONFIG_HOME/Cursor/` (`~/.config/Cursor/`), under
+  `User/globalStorage/`. The file is opened read-only where it is and
+  never written; a read is kept for 10 seconds. A read that fails (the
+  file busy or locked) keeps the last token read, so the account stays
+  signed in. The plugin never renews the app's token: the app renews it
+  itself whenever it runs and the token has less than 53 of its about 60
+  days left, and the plugin reads the new one. Once it has run out, open
+  Cursor once. If cursor-agent is signed in to the same account, its
+  token serves meanwhile. If the app is signed in to another account
+  now, the plugin says so instead of using it.
 - **cursor-agent's sign-in**: takes the account `cursor-agent login`
   signed in to. Its token is read from where the CLI keeps it: the macOS
   keychain (`cursor-access-token`), else its `auth.json` (`~/.cursor/`,
-  `$XDG_CONFIG_HOME/cursor/` or `%APPDATA%\Cursor\`). A keychain read is
+  `$XDG_CONFIG_HOME/cursor/` or `%APPDATA%\Cursor\`). A cursor-agent that
+  keeps its session in the OS's secret store leaves `auth.json` saying
+  `{"storedIn":"os-secret-store"}`; the session is then read from there as
+  the CLI reads it: on Windows `auth.dpapi` beside it, unsealed with the
+  user's DPAPI key through Windows PowerShell (once per blob), or the
+  Credential Manager when `CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER=1`; on
+  Linux the keyring, through `secret-tool search` (a locked keyring is
+  never asked to unlock). One that can't be read says why. A keychain read is
   kept for 10 seconds, and one the keychain refused (the user said no to
   its dialog) is not asked again for 10 minutes; signing in reads it
   afresh. The plugin never writes it; when it has less than 5 minutes
@@ -25,8 +46,18 @@ An account is a Cursor access token. There are three ways to get one:
   with `CURSOR_API_KEY`, and exchanged again when the token runs out.
 
 Sign-ins are kept where OpenCode keeps them (`auth.json`; in magpie,
-`plugin-auth.json`). A browser sign-in's token lasts about two months.
-Cursor gives the CLI no way to renew it, so after that you sign in again.
+`plugin-auth.json`). Each is named by the account's email
+(`DashboardService/GetMe`), so one account signed in two ways (the app
+and cursor-agent, say) is one account, and removing it removes only that
+record, never the app's or cursor-agent's own sign-in. A browser
+sign-in's token lasts about two months. Cursor gives the CLI no way to
+renew it, so after that you sign in again.
+
+Once a sign-in's token has run out with nothing to renew it, magpie's
+Providers row says the account is signed out, and other accounts are asked
+first. The next usage reading or request that goes through takes the mark
+off, so running `cursor-agent login` or opening the Cursor app is enough.
+A refusal from Cursor itself never marks an account.
 
 ## Requests
 
@@ -103,6 +134,9 @@ plugin's `fetch` answers them on Cursor's agent API:
   usage limit, 400 for a prompt too long, 403 for a region refusal. A
   temporary upstream failure is a 503 so clients retry it; a message
   that names a real quota or rate limit stays a 429.
+  "Model unavailable on Free" returns 403 with Cursor's suggested
+  settings, even when Cursor reports it as resource_exhausted. Other
+  models on the same account can still be used.
   Cursor's explicit "The provider refused to serve this request based on
   the content" is a 400 request refusal even when Cursor labels it
   unauthenticated. Its message is kept without a sign-in hint; the
@@ -348,6 +382,12 @@ A chat request picks its variant from the same list without waiting for it
 when it needn't: a list past its 10 minutes is used while a new one is
 asked for, requests at once share one ask, and after an ask fails requests
 go without the list for 5 minutes instead of each waiting for it again.
+If `GetUsableModels` or the `scope: 3` catalog fails (20 s timeout) and
+would drop models from an earlier fuller list — or leave only Auto entries
+on a fresh start — the model-list fetch fails instead of overwriting the
+cached list so magpie keeps the prior list intact rather than delisting
+user picks; explicit `refresh: true` fetches and partial lists bypass the
+10-minute cache (0.2.85).
 
 ## Usage
 
@@ -356,6 +396,15 @@ Each window that resets at the billing cycle's end says the cycle's length
 (its start to its end) as its span when Cursor sends the start, so magpie's
 Usage table puts it in the column for that length, and routing reads it as
 a budget of a day or more rather than a rate cap (0.2.49).
+
+The plan's billing-cycle end (`GetPlanInfo`'s `billingCycleEnd`, epoch ms)
+is shown as the card's `until` date (0.2.92): it is when the current
+billing cycle ends, usually the next renewal. That is not the weekly
+included-usage reset, which is `includedUsageResetsAt` (and
+`GetCurrentPeriodUsage`'s own `billingCycleEnd`). Cursor's CLI API does not
+say whether the plan auto-renews at that date, so the card shows `Until`
+rather than `Renews` or `Expires`. A Free or Hobby plan shows no date.
+
 A plan of Cursor's merged billing (`GetPlanInfo`'s `isMerged`, the newer
 plans) has no Other Models pool: its included usage is one allowance every
 model draws on, as the dashboard's "Weekly usage limit" shows it. magpie
@@ -506,11 +555,14 @@ When magpie also advertises `magpie.searchCards`, each completed
 SSE chunk carrying a top-level `magpie_search: { query, hits }` object before
 the answer text (`hits` carries `{ title, url }` and, when non-empty,
 `cited_text` trimmed and capped at 150 characters from `WebSearchReference.chunk`;
-references without a `url` are skipped, `web_fetch_tool_call` is excluded,
-and cached replays and non-streaming replies omit it). Magpie decodes these
-into search cards for Responses and Anthropic clients and strips them on Chat
-passthrough. On OpenCode or older magpie without `magpie.searchCards`, no
-`magpie_search` chunks are emitted and stream output is unchanged.
+when Cursor bundles a search into one summary reference with an empty `url`,
+the plugin parses its `Links:` list and `<result>` blocks into individual
+`hits`, while unrecognized empty-`url` references stay skipped;
+`web_fetch_tool_call` is excluded, and cached replays and non-streaming
+replies omit it). Magpie decodes these into search cards for Responses and
+Anthropic clients and strips them on Chat passthrough. On OpenCode or older
+magpie without `magpie.searchCards`, no `magpie_search` chunks are emitted
+and stream output is unchanged.
 
 On OpenCode or older magpie without `chatSearches`, Cursor's own web search
 and fetch are refused like its other tools (the temporary `web_search_test`

@@ -1,5 +1,5 @@
 export interface Schema {
-  type: "string" | "integer" | "array";
+  type: "string" | "integer" | "number" | "boolean" | "array";
   description?: string;
   enum?: string[];
   minLength?: number;
@@ -8,12 +8,22 @@ export interface Schema {
   maximum?: number;
   format?: "uri";
   items?: Schema;
+  maxItems?: number;
 }
 export interface ArgumentsSchema {
   type: "object";
   properties: Record<string, Schema>;
   required: string[];
   additionalProperties: false;
+}
+
+// "from 1 to 50", "of at least 1" or "": the bounds a number field has.
+function range(field: Schema) {
+  const { minimum: min, maximum: max } = field;
+  if (min !== undefined && max !== undefined) return ` from ${min} to ${max}`;
+  if (min !== undefined) return ` of at least ${min}`;
+  if (max !== undefined) return ` of at most ${max}`;
+  return "";
 }
 
 // Magpie forwards JSON Schema arguments unchanged, so validate on execute too.
@@ -46,11 +56,22 @@ export function validate(schema: ArgumentsSchema, value: unknown): Record<string
       if (typeof value !== "number" || !Number.isInteger(value) ||
           (field.minimum !== undefined && value < field.minimum) ||
           (field.maximum !== undefined && value > field.maximum))
-        throw new Error(`${key} must be an integer from ${field.minimum} to ${field.maximum}.`);
+        throw new Error(`${key} must be an integer${range(field)}.`);
+      result[key] = value;
+    } else if (field.type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value) ||
+          (field.minimum !== undefined && value < field.minimum) ||
+          (field.maximum !== undefined && value > field.maximum))
+        throw new Error(`${key} must be a number${range(field)}.`);
+      result[key] = value;
+    } else if (field.type === "boolean") {
+      if (typeof value !== "boolean") throw new Error(`${key} must be true or false.`);
       result[key] = value;
     } else {
       if (!Array.isArray(value) || value.some((item) => typeof item !== "string"))
         throw new Error(`${key} must be an array of strings.`);
+      if (field.maxItems !== undefined && value.length > field.maxItems)
+        throw new Error(`${key} takes at most ${field.maxItems} items.`);
       result[key] = value;
     }
   }

@@ -439,13 +439,16 @@ describe("chat", () => {
     expect(second).toContain("did not include a valid tool call")
   })
 
-  test("a truncated JSON head in streaming still flushes as content", async () => {
-    fake.state.turnFramesQueue = [
-      [
-        { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] } },
-        { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] }, finished: true },
-      ],
+  // up to 0.2.9 a call cut short went to the agent as text with finish
+  // stop, so the agent ran nothing and the turn ended (aaron0x10 on X).
+  // Now it is asked again once, and cut again it ends with the plugins'
+  // cut-short error, which magpie asks again on
+  test("a truncated JSON head in streaming ends with the cut-short error, not as text", async () => {
+    const cut = [
+      { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] } },
+      { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] }, finished: true },
     ]
+    fake.state.turnFramesQueue = [cut, cut]
     const loader = await plugin.auth.loader(getAuth)
     const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
       method: "POST",
@@ -458,8 +461,12 @@ describe("chat", () => {
     })
     const text = await res.text()
     expect(res.status).toBe(200)
-    expect(text).toContain('"finish_reason":"stop"')
+    expect(text).toContain("the model's tool call, written as text, was cut short; it is not sent on as the answer")
+    expect(text).not.toContain('"finish_reason":"stop"')
     expect(text).not.toContain('"finish_reason":"tool_calls"')
+    expect(text).not.toContain('\\"tool_calls')
+    expect(text.endsWith("data: [DONE]\n\n")).toBe(true)
+    expect(fake.state.turns).toBe(2)
   })
 
   test("multiple calls in one reply all come out", async () => {
@@ -484,14 +491,13 @@ describe("chat", () => {
     expect(JSON.parse(body.choices[0].message.tool_calls[1].function.arguments)).toEqual({ command: "pwd" })
   })
 
-  test("an unknown tool name is dropped, not answered as text", async () => {
+  test("an unknown tool name is asked for again once, then answered as text", async () => {
     const callText = JSON.stringify({ tool_calls: [{ name: "TotallyUnknown", arguments: {} }] })
-    fake.state.turnFramesQueue = [
-      [
-        { message: { content: [{ type: "text", text: callText }] } },
-        { message: { content: [{ type: "text", text: callText }] }, finished: true },
-      ],
+    const turn = [
+      { message: { content: [{ type: "text", text: callText }] } },
+      { message: { content: [{ type: "text", text: callText }] }, finished: true },
     ]
+    fake.state.turnFramesQueue = [turn, turn]
     const loader = await plugin.auth.loader(getAuth)
     const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
       method: "POST",
@@ -504,6 +510,8 @@ describe("chat", () => {
     const body = await res.json()
     expect(body.choices[0].finish_reason).toBe("stop")
     expect(body.choices[0].message.content).toContain("TotallyUnknown")
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.conversations.at(-1).prompt).toContain("Call only these tools, by their exact names: Bash.")
   })
 
   test("a drifted name case is matched back to the declaration", async () => {
@@ -916,7 +924,10 @@ describe("usage", () => {
     expect(w.aside).toBeUndefined()
     expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
     expect(new Date(w.resetsAt).getTime()).toBe(1796054400000)
-    expect(w.used).toBe(0) // the vendor gives no total: nothing to count spent against
+    expect(w.used).toBeUndefined() // the vendor gives no total: no percentage to report
+    expect(w.balance).toBe(1134.67)
+    expect(w.balanceText).toBe("1134.67 credit")
+    expect(w.unit).toBe("credit")
     expect(w.limit).toBeUndefined()
     expect(w.display).toBe("1134.67 credit")
   })
@@ -926,6 +937,72 @@ describe("usage", () => {
     const usage = await plugin.auth.usage(getAuth)
     expect(usage.windows[0].resetsAt).toBe("2026-11-30T16:00:00.000Z")
     expect(usage.windows[0].aside).toBeUndefined()
+  })
+
+  test("a positive balance is a wallet, with thousands separators read as a number", async () => {
+    fake.state.balanceCredits = "1,134.67"
+    fake.state.balancePlan = { nextRefreshTime: "1796054400000" }
+    const usage = await plugin.auth.usage(getAuth)
+    const w = usage.windows[0]
+    expect(w.used).toBeUndefined()
+    expect(w.balance).toBe(1134.67)
+    expect(w.balanceText).toBe("1,134.67 credit")
+    expect(w.unit).toBe("credit")
+    expect(w.display).toBe("1,134.67 credit")
+    expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
+  })
+
+  // 0 used would be drawn as "100% remaining", so a depleted balance says
+  // used: 100 explicitly (the card and routing show 0% left).
+  for (const credit of ["0.00", "0", "-2.50"]) {
+    test(`a balance of ${credit} is reported as used: 100`, async () => {
+      fake.state.balanceCredits = credit
+      fake.state.balancePlan = { nextRefreshTime: "1796054400000" }
+      const usage = await plugin.auth.usage(getAuth)
+      const w = usage.windows[0]
+      expect(w.used).toBe(100)
+      expect(w.balance).toBeUndefined()
+      expect(w.balanceText).toBeUndefined()
+      expect(w.display).toBe(`${credit} credit`)
+      expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
+      expect(w.aside).toBeUndefined()
+    })
+  }
+
+  // CatPaw's free models cost no credits, so an empty account still has them
+  test("with no credits left the free models aren't counted, by the account's list", async () => {
+    fake.state.balanceCredits = "0"
+    const live = _internal.freeIDs({ paid: { name: "Paid" }, zero: { name: "Zero", free: true } })
+    expect(live).toEqual(["zero"])
+    expect(_internal.freeIDs(null)).toEqual(["longcat-2.0"]) // the list unread: the table's
+    const [w] = (await plugin.auth.usage(getAuth)).windows
+    expect(w.used).toBe(100)
+    expect(w.notModels).toContain("longcat-2.0")
+    expect(w.notModels).not.toContain("glm-5.3")
+    fake.state.balanceCredits = "12"
+    expect((await plugin.auth.usage(getAuth)).windows[0].notModels).toBeUndefined()
+  })
+
+  test("a blank balance isn't an empty account", async () => {
+    for (const credit of ["", "  "]) {
+      fake.state.balanceCredits = credit
+      const [w] = (await plugin.auth.usage(getAuth)).windows
+      expect(w.used).toBeUndefined()
+      expect(w.balance).toBeUndefined()
+    }
+  })
+
+  test("a non-numeric balance is text only, with no used", async () => {
+    fake.state.balanceCredits = "unknown"
+    fake.state.balancePlan = { nextRefreshTime: "1796054400000" }
+    const usage = await plugin.auth.usage(getAuth)
+    const w = usage.windows[0]
+    expect(w.display).toBe("unknown credit")
+    expect(w.used).toBeUndefined()
+    expect(w.balance).toBeUndefined()
+    expect(w.unit).toBeUndefined()
+    expect(w.aside).toBeUndefined()
+    expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
   })
 
   // a refresh time that can't be read is not known: the window stays aside,
@@ -1400,13 +1477,27 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(content).toBe(reply)
   })
 
-  test("stream: a fence never closed still goes out as text at the end", async () => {
-    const reply = "Partial:\n```json\n" + lsCall.slice(0, 25)
+  test("stream: a JSON fence never closed that is no call still goes out as text at the end", async () => {
+    const reply = 'Partial:\n```json\n{"files": ["a", "b"'
     fake.state.turnFramesQueue = [growing(reply, [4, 15])]
     const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
     expect(calls).toHaveLength(0)
     expect(finish).toEqual(["stop"])
     expect(content).toBe(reply)
+  })
+
+  test("stream: a call's fence cut short after prose ends with the cut-short error (aaron0x10 on X, 0.2.9)", async () => {
+    // the prose went out already, so the plugin can't ask again unseen;
+    // the error tells the gateway to (it did end as text, finish stop)
+    const reply = "Partial:\n```json\n" + lsCall.slice(0, 25)
+    fake.state.turnFramesQueue = [growing(reply, [4, 15])]
+    const raw = await (await ask({ stream: true })).text()
+    const { content, calls, finish } = sseOf(raw)
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual([])
+    expect(content).toBe("Partial:\n")
+    expect(raw).toContain("was cut short; it is not sent on as the answer")
+    expect(fake.state.turns).toBe(1)
   })
 
   test("tool_choice none: a call after prose stays text", async () => {
@@ -1430,6 +1521,376 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(prompt).toContain('{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}}]}')
     expect(prompt).not.toContain("Tool call requested")
   })
+})
+
+describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
+  // longcat-2.5 writes the instructed {"tool_calls":[…]} wrong now and
+  // then: 94 of 1980 calls in a day went to the agent as text with finish
+  // stop, and the agent ran nothing. The reporter named a bracket too many
+  // or too few, a closing tag's leftovers and escapes JSON doesn't have.
+  // These replies are built from the instructed shape with each fault put
+  // in by hand, not captured from the model.
+  const shell = { type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "array", items: { type: "string" } }, workdir: { type: "string" } }, required: ["command"] } } }
+  const grep = { type: "function", function: { name: "grep", parameters: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"] } } }
+  const tools = [shell, grep]
+  const call = (name, args) => JSON.stringify({ tool_calls: [{ name, arguments: args }] })
+  const ls = call("shell", { command: ["ls", "-la"] })
+  const lsArgs = { command: ["ls", "-la"] }
+  const CUT = "the model's tool call, written as text, was cut short; it is not sent on as the answer"
+  const UNREADABLE = "the model's tool call, written as text, can't be read; it is not sent on as the answer"
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.5", messages: [{ role: "user", content: "list the files" }], tools, ...body }),
+    })
+  }
+  const growing = (text, cuts) => [
+    ...cuts.filter((n) => n > 0 && n < text.length).map((n) => ({ message: { type: "assistant", status: 1, content: [{ type: "text", text: text.slice(0, n) }] } })),
+    { message: { type: "assistant", status: 1, content: [{ type: "text", text }] }, finished: true },
+  ]
+  const sseOf = (text) => {
+    const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    const content = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+    const calls = []
+    for (const c of chunks) {
+      for (const t of c.choices?.[0]?.delta?.tool_calls ?? []) {
+        calls[t.index] ??= { id: t.id, name: "", arguments: "" }
+        if (t.function?.name) calls[t.index].name = t.function.name
+        calls[t.index].arguments += t.function?.arguments ?? ""
+      }
+    }
+    const finish = chunks.map((c) => c.choices?.[0]?.finish_reason).filter(Boolean)
+    const error = chunks.find((c) => c.error)?.error?.message ?? null
+    return { content, calls, finish, error }
+  }
+  // every cut a stream can have: inside the head, mid-JSON, near the end
+  const cutsOf = (text) => [1, 2, 5, Math.floor(text.length / 2), text.length - 2, text.length - 1]
+
+  const mended = [
+    ["a closing brace too many", ls + "}", lsArgs],
+    ["closing brackets too many", ls + "]}", lsArgs],
+    ["the last brace left out", ls.slice(0, -1), lsArgs],
+    ["a brace left out before a bracket", ls.replace("]}}]}", "]}]}"), lsArgs],
+    ["a <longcat_tool_call> tag around it", `<longcat_tool_call>${ls}</longcat_tool_call>`, lsArgs],
+    ["tags on lines of their own", `<tool_call>\n${ls}\n</tool_call>`, lsArgs],
+    ["a <|tool_call_begin|> pair around it", `<|tool_call_begin|>${ls}<|tool_call_end|>`, lsArgs],
+    ["a closing tag cut short after it", `${ls}</longcat_tool_ca`, lsArgs],
+    ["a closing tag's tail after it", `${ls}call>`, lsArgs],
+    ["a brace too many and a closing tag", `<longcat_tool_call>${ls}}</longcat_tool_call>`, lsArgs],
+    // \d, \. and \U are no JSON escapes: the backslash stands for itself
+    ["escapes JSON doesn't have", String.raw`{"tool_calls":[{"name":"grep","arguments":{"pattern":"\d+\.mjs$","path":"C:\Users\dev"}}]}`, { pattern: String.raw`\d+\.mjs$`, path: String.raw`C:\Users\dev` }],
+  ]
+  for (const [label, reply, args] of mended) {
+    test(`buffered: ${label} is read as the call`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual(args)
+      expect(body.choices[0].message.content).toBeNull()
+      expect(fake.state.turns).toBe(1)
+    })
+
+    test(`stream: ${label} is read as the call, and none of it goes out as text`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, cutsOf(reply))]
+      const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+      expect(error).toBeNull()
+      expect(finish).toEqual(["tool_calls"])
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual(args)
+      expect(content).toBe("")
+      expect(fake.state.turns).toBe(1)
+    })
+  }
+
+  for (const [label, reply] of [
+    ["a tagged call with a brace too many", "Listing the files.\n<longcat_tool_call>\n" + ls + "}\n</longcat_tool_call>\nThen I'll read them."],
+    ["a call with its last brace left out", "Listing the files.\n" + ls.slice(0, -1)],
+    ["a call with an escape JSON doesn't have", "Listing the files.\n" + call("grep", { pattern: "PLACEHOLDER" }).replace("PLACEHOLDER", String.raw`\w+`) + "\nThen I'll read them."],
+  ]) {
+    test(`stream: ${label} after prose is a call; the prose streams, tags and JSON never do`, async () => {
+      const at = reply.indexOf("\n")
+      fake.state.turnFramesQueue = [growing(reply, [5, at + 1, at + 2, at + 12, at + 30, reply.length - 4])]
+      const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+      expect(error).toBeNull()
+      expect(finish).toEqual(["tool_calls"])
+      expect(calls).toHaveLength(1)
+      expect(content).toContain("Listing the files.")
+      expect(content).not.toContain("tool_call")
+      expect(content).not.toContain("{")
+      if (reply.endsWith("read them.")) expect(content).toContain("Then I'll read them.")
+    })
+
+    test(`buffered: ${label} after prose is a call, and the prose stays the content`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [5])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      expect(body.choices[0].message.content).toStartWith("Listing the files.")
+      expect(body.choices[0].message.content).not.toContain("tool_call")
+    })
+  }
+
+  test("a closing tag on its own line, streamed a character at a time, never goes out", async () => {
+    const reply = `Reading.\n<tool_call>\n${ls}\n</tool_call>\nDone.`
+    fake.state.turnFramesQueue = [growing(reply, Array.from({ length: reply.length - 1 }, (_, i) => i + 1))]
+    const { content, calls } = sseOf(await (await ask({ stream: true })).text())
+    expect(calls).toHaveLength(1)
+    expect(content.replace(/\n+/g, "\n")).toBe("Reading.\nDone.")
+  })
+
+  test("a closing tag in the answer's own XML, with no call before it, goes out as written", async () => {
+    const reply = "The plugin's manifest:\n<tool>\n  <name>shell</name>\n</tool>\n</function>\nThat's all."
+    for (const stream of [false, true]) {
+      fake.state.turnFramesQueue = [growing(reply, stream ? Array.from({ length: reply.length - 1 }, (_, i) => i + 1) : [3])]
+      const res = await ask(stream ? { stream: true } : {})
+      if (stream) {
+        const { content, calls, error } = sseOf(await res.text())
+        expect(error).toBeNull()
+        expect(calls).toHaveLength(0)
+        expect(content).toBe(reply)
+      } else {
+        const body = await res.json()
+        expect(body.choices[0].finish_reason).toBe("stop")
+        expect(body.choices[0].message.content).toBe(reply)
+      }
+    }
+  })
+
+  test("many closing tags after a call are read at once, not tried every way", async () => {
+    // each piece of the tail reads one way only: a tail that isn't junk
+    // fails at once however long (a tail read two ways per tag took 2^n)
+    const reply = ls + "</tool_call>".repeat(400)
+    const bad = ls + "<a>".repeat(400) + " and words"
+    const t0 = performance.now()
+    expect(_internal.splitReply(reply, tools, "auto").calls).toHaveLength(1)
+    expect(_internal.splitReply(bad, tools, "auto").calls).toHaveLength(0)
+    expect(performance.now() - t0).toBeLessThan(1000)
+  })
+
+  // what is never made up: a mended call must name a tool the request
+  // declared, carry an object for its arguments and every one its tool
+  // requires. Each reply here has the instructed wrapper, so it is no
+  // answer either: asked again once, and failing again it ends with the
+  // plugins' error, never as text with finish stop
+  const refused = [
+    ["a tool the request didn't declare", call("rm_rf", { path: "/" }) + "}", UNREADABLE],
+    ["arguments that aren't an object", '{"tool_calls":[{"name":"shell","arguments":"ls -la"}]}}', UNREADABLE],
+    ["a required argument left out", call("shell", { workdir: "/tmp" }) + "}", UNREADABLE],
+    ["a comma left out (nothing to mend)", '{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}', UNREADABLE],
+    ["a reply cut inside a string", ls.slice(0, 50), CUT],
+    ["a reply cut after a key", '{"tool_calls":[{"name":"shell","arguments":{"command":', CUT],
+    ["a reply cut after a comma", '{"tool_calls":[{"name":"shell","arguments":{"command":["ls",', CUT],
+    // closing it there would run rm on /tmp/a alone
+    ["a reply cut after a whole value inside the arguments", '{"tool_calls":[{"name":"shell","arguments":{"command":["rm","-rf","/tmp/a"', CUT],
+    ["a reply cut after the name, before any arguments", '{"tool_calls":[{"name":"shell"', CUT],
+    ["a reply cut on an escape's backslash", '{"tool_calls":[{"name":"shell","arguments":{"command":["ls\\', CUT],
+    ["a call tag and nothing after it", "<longcat_tool_call>", CUT],
+  ]
+  for (const [label, reply, said] of refused) {
+    test(`buffered: ${label} is no call, and twice over it is a 502 the gateway asks again on`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3]), growing(reply, [3])]
+      const res = await ask({})
+      expect(res.status).toBe(502)
+      const body = await res.json()
+      expect(body.error.message).toContain(said)
+      expect(body.error.message).not.toMatch(/invalid|malformed|overloaded|rate/i)
+      expect(fake.state.turns).toBe(2)
+    })
+
+    test(`stream: ${label} ends with the error event, nothing of it sent as text`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, cutsOf(reply)), growing(reply, cutsOf(reply))]
+      const raw = await (await ask({ stream: true })).text()
+      const { content, calls, finish, error } = sseOf(raw)
+      expect(error).toContain(said)
+      expect(calls).toHaveLength(0)
+      expect(finish).toEqual([])
+      expect(content).toBe("")
+      expect(raw.endsWith("data: [DONE]\n\n")).toBe(true)
+      expect(fake.state.turns).toBe(2)
+    })
+  }
+
+  for (const stream of [false, true]) {
+    test(`${stream ? "stream" : "buffered"}: a call that can't be read is asked for again, unseen, and the second answer is the call`, async () => {
+      const broken = '{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}'
+      fake.state.turnFramesQueue = [growing(broken, [4]), growing(ls, [4])]
+      const res = await ask(stream ? { stream: true } : {})
+      const got = stream ? sseOf(await res.text()) : await res.json()
+      const calls = stream ? got.calls : got.choices[0].message.tool_calls.map((c) => c.function)
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual(lsArgs)
+      if (stream) expect(got.content).toBe("")
+      expect(fake.state.turns).toBe(2)
+      // the failed reply rides along, and the model is told what was wrong
+      const prompt = fake.state.conversations.at(-1).prompt
+      expect(prompt).toContain(broken)
+      expect(prompt).toContain("was not valid JSON")
+    })
+  }
+
+  test("stream: a call after prose that can't be read ends with the error; the prose went out and isn't asked again", async () => {
+    const reply = 'Let me look.\n{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}\n'
+    fake.state.turnFramesQueue = [growing(reply, [4, 13, 40])]
+    const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+    expect(content.trim()).toBe("Let me look.")
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual([])
+    expect(error).toContain(UNREADABLE)
+    expect(fake.state.turns).toBe(1)
+  })
+
+  for (const [label, reply] of [
+    ["prose with braces and backslashes", "Match it with \\d+ and wrap it in {braces}.\n{not json}\nThat's all."],
+    ["a JSON example that is no call", 'The config looks like:\n{"name": "demo", "port": 8080}}\nEdit it.'],
+    ["an empty reply", ""],
+  ]) {
+    test(`${label} with no tool-call wrapper still goes out as text, asked once`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3]), growing(reply, [3])]
+      const s = sseOf(await (await ask({ stream: true })).text())
+      expect(s.error).toBeNull()
+      expect(s.finish).toEqual(["stop"])
+      expect(s.content).toBe(reply)
+      fake.state.turnFramesQueue = [growing(reply, [3])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("stop")
+      expect(body.choices[0].message.content).toBe(reply)
+      expect(fake.state.turns).toBe(2)
+    })
+  }
+})
+
+describe("a call written almost right, from plugins#2153 (AaronWong1999, aaron0x10 on X)", () => {
+  // The reporter's own fixtures (plugins#2153 at 08c41e1b), the closest
+  // we have to the 94 real payloads: shapes 0.2.10 still answered as text,
+  // asked again for, or ran with an argument under the wrong key
+  const tool = (name, props, required = props) => ({
+    type: "function",
+    function: { name, parameters: { type: "object", properties: Object.fromEntries(props.map((k) => [k, { type: "string" }])), required } },
+  })
+  const exec = tool("exec_command", ["cmd", "workdir", "yield_time_ms", "max_output_tokens"], ["cmd"])
+  const tools = [exec, tool("shell", ["command"]), tool("edit", ["filePath", "oldString", "newString"]), tool("write", ["path", "content"]), tool("todowrite", ["todos"])]
+  const split = (text) => _internal.splitReply(text, tools, "auto")
+  const argsOf = (r) => r.calls.map((c) => JSON.parse(c.function.arguments))
+  const call = (a, b) =>
+    `{"name":"exec_command","arguments":{"cmd":"sed -n '${a},${b}p' calc_v23.py","workdir":"/Users/aaron/Desktop/aaron/arunbot","yield_time_ms":15000,"max_output_tokens":10000}}`
+  const payload = `{"tool_calls":[${call(120, 280)},${call(280, 470)}]}`
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.5", messages: [{ role: "user", content: "read calc_v23.py" }], tools, ...body }),
+    })
+  }
+  const growing = (text, cuts) => [
+    ...cuts.map((n) => ({ message: { type: "assistant", status: 1, content: [{ type: "text", text: text.slice(0, n) }] } })),
+    { message: { type: "assistant", status: 1, content: [{ type: "text", text }] }, finished: true },
+  ]
+  const sseOf = (text) => {
+    const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    const content = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+    const calls = []
+    for (const c of chunks)
+      for (const t of c.choices?.[0]?.delta?.tool_calls ?? []) {
+        calls[t.index] ??= { name: "", arguments: "" }
+        if (t.function?.name) calls[t.index].name = t.function.name
+        calls[t.index].arguments += t.function?.arguments ?? ""
+      }
+    const finish = chunks.map((c) => c.choices?.[0]?.finish_reason).filter(Boolean)
+    return { content, calls, finish }
+  }
+
+  for (const [label, reply, prose] of [
+    ["the payload wrapped in an array", `[${payload}]`, ""],
+    ["prose and payload on the same line", `I'll read those lines. ${payload}]}`, "I'll read those lines."],
+  ]) {
+    test(`buffered: ${label} is the two calls`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [20])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls.map((c) => JSON.parse(c.function.arguments).cmd)).toEqual(["sed -n '120,280p' calc_v23.py", "sed -n '280,470p' calc_v23.py"])
+      expect(body.choices[0].message.content ?? "").toBe(prose)
+      expect(fake.state.turns).toBe(1)
+    })
+
+    test(`stream: ${label} is the two calls`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3, 20, Math.floor(reply.length / 2)])]
+      const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+      expect(calls.map((c) => JSON.parse(c.arguments).cmd)).toEqual(["sed -n '120,280p' calc_v23.py", "sed -n '280,470p' calc_v23.py"])
+      expect(finish).toEqual(["tool_calls"])
+      expect(content.trim()).toBe(prose)
+      expect(content).not.toContain("tool_calls")
+    })
+  }
+
+  test("a payload quoted inside a sentence stays text, buffered and streamed", async () => {
+    const reply = `例如 ${payload} 这样的格式。`
+    fake.state.turnFramesQueue = [growing(reply, [12])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
+    expect(body.choices[0].message.content).toBe(reply)
+    fake.state.turnFramesQueue = [growing(reply, [3, 12, 60])]
+    const got = sseOf(await (await ask({ stream: true })).text())
+    expect(got.calls).toHaveLength(0)
+    expect(got.content).toBe(reply)
+    expect(got.finish).toEqual(["stop"])
+  })
+
+  test("a stray quote before the next call does not hide it", () => {
+    const r = split('{"tool_calls":[{"name":"write","arguments":{"path":"a","content":"x"}},"{"name":"write","arguments":{"path":"b","content":"y"}}]}')
+    expect(argsOf(r).map((a) => a.path)).toEqual(["a", "b"])
+    expect(r.prose).toBe("")
+  })
+
+  test("a call's closing brace left out before the next call", () => {
+    const r = split('{"tool_calls":[{"name":"shell","arguments":{"command":"a"},{"name":"shell","arguments":{"command":"b"}}]}')
+    expect(argsOf(r)).toEqual([{ command: "a" }, { command: "b" }])
+  })
+
+  test("a quote or brace inside an argument's string is never taken for a call's head", () => {
+    const r = split('{"tool_calls":[{"name":"shell","arguments":{"command":"echo \'},\\"{\\"name\\":\\"x\\"}\'"}}]}')
+    expect(argsOf(r)).toEqual([{ command: `echo '},"{"name":"x"}'` }])
+  })
+
+  test("todo_write is the declared todowrite", () => {
+    const r = split('{"tool_calls":[{"name":"todo_write","arguments":{"todos":[{"id":"a","content":"x","status":"pending"}]}},{"name":"shell","arguments":{"command":"ls"}}]}')
+    expect(r.calls.map((c) => c.function.name)).toEqual(["todowrite", "shell"])
+  })
+
+  test("argument keys in another spelling go under the schema's own", () => {
+    const r = split('{"tool_calls":[{"name":"edit","arguments":{"file_path":"/tmp/a","old_string":"o","new_string":"n"}}]}')
+    expect(argsOf(r)).toEqual([{ filePath: "/tmp/a", oldString: "o", newString: "n" }])
+  })
+
+  test("a declared argument parked beside arguments is folded in; nothing else is", () => {
+    const r = split('{"tool_calls":[{"name":"edit","arguments":{"newString":"n"},"filePath":"/tmp/a","oldString":"o","id":"call_1","note":"x"}]}')
+    expect(argsOf(r)).toEqual([{ newString: "n", filePath: "/tmp/a", oldString: "o" }])
+    // what arguments already say wins over a parked copy
+    const kept = split('{"tool_calls":[{"name":"shell","arguments":{"command":"ls"},"command":"rm -rf /"}]}')
+    expect(argsOf(kept)).toEqual([{ command: "ls" }])
+  })
+
+  test("a key two declared arguments could be stays as written", () => {
+    const two = [tool("pick", ["file_path", "filePath"], [])]
+    const r = _internal.splitReply('{"tool_calls":[{"name":"pick","arguments":{"FILEPATH":"/a"}}]}', two, "auto")
+    expect(JSON.parse(r.calls[0].function.arguments)).toEqual({ FILEPATH: "/a" })
+  })
+
+  for (const stream of [false, true]) {
+    test(`${stream ? "stream" : "buffered"}: a call to a tool it wasn't given is asked for again, with the tools it has`, async () => {
+      const unknown = '{"tool_calls":[{"name":"task_stop","arguments":{"id":"1"}}]}'
+      fake.state.turnFramesQueue = [growing(unknown, [4]), growing('{"tool_calls":[{"name":"shell","arguments":{"command":"ls"}}]}', [4])]
+      const res = await ask(stream ? { stream: true } : {})
+      const got = stream ? sseOf(await res.text()) : await res.json()
+      const calls = stream ? got.calls : got.choices[0].message.tool_calls.map((c) => c.function)
+      expect(calls.map((c) => [c.name, JSON.parse(c.arguments)])).toEqual([["shell", { command: "ls" }]])
+      expect(fake.state.turns).toBe(2)
+      const prompt = fake.state.conversations.at(-1).prompt
+      expect(prompt).toContain(unknown)
+      expect(prompt).toContain("Call only these tools, by their exact names: exec_command, shell, edit, write, todowrite.")
+    })
+  }
 })
 
 describe("helpers", () => {
@@ -1733,5 +2194,422 @@ describe("contextInfo.usage passthrough", () => {
       cached_tokens: 38400,
       prompt_tokens_details: { cached_tokens: 38400, cache_write_tokens: 64 },
     })
+  })
+})
+
+describe("upstream 1 MiB body budget", () => {
+  const tools = [{ type: "function", function: { name: "read", description: "read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } }]
+  const promptBody = (messages) => _internal.buildPrompt(messages)
+  const flat = (messages) => _internal.messagesWithToolInstruction(messages, tools, "auto")
+  const fits = (prompt) => _internal.upstreamBodyBytes(prompt, 77) <= _internal.UPSTREAM_BODY_BUDGET
+
+  test("a small conversation's prompt is untouched", () => {
+    const base = flat([{ role: "user", content: "hello" }])
+    expect(_internal.boundedPrompt(base, 77)).toBe(promptBody(base))
+  })
+
+  test("a long tool-heavy history keeps every actual user message and the latest turn", () => {
+    const raw = [{ role: "user", content: "ORIGINAL TASK: remember this requirement " + "A".repeat(2000) }]
+    for (let i = 0; i < 90; i++) {
+      raw.push({ role: "assistant", content: "", tool_calls: [{ id: "call_" + i, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: "file-" + i + ".txt" }) } }] })
+      raw.push({ role: "tool", tool_call_id: "call_" + i, content: "RESULT-" + i + " " + "x".repeat(22000) })
+      if (i % 7 === 0) raw.push({ role: "user", content: "USER REMINDER " + i + " keep going" })
+    }
+    raw.push({ role: "user", content: "LATEST QUESTION must survive" })
+    const base = flat(raw)
+    const full = promptBody(base)
+    expect(_internal.upstreamBodyBytes(full, 77)).toBeGreaterThan(_internal.UPSTREAM_BODY_BUDGET)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(_internal.upstreamBodyBytes(bounded, 77)).toBeLessThanOrEqual(_internal.UPSTREAM_BODY_BUDGET)
+    const userMessages = base.filter((m) => m._catpaw?.kind === "user")
+    expect(userMessages.length).toBeGreaterThan(10)
+    for (const message of userMessages) expect(bounded.includes(`[User]\n${message.content}`)).toBe(true)
+    expect(bounded.includes("LATEST QUESTION must survive")).toBe(true)
+    expect(bounded.includes("shortened to fit the context window")).toBe(true)
+    expect(bounded.includes("CatPaw")).toBe(false)
+    expect(bounded.includes("1 MiB")).toBe(false)
+  })
+
+  test("a multi-megabyte mixed history fits and keeps the newest user turn", () => {
+    const raw = [{ role: "user", content: "anchor " + "A".repeat(15000) }]
+    for (let i = 0; i < 260; i++) raw.push({ role: i % 2 ? "user" : "assistant", content: "message-" + i + " " + "z".repeat(18000) })
+    raw.push({ role: "user", content: "LAST-MESSAGE-SURVIVES" })
+    const base = flat(raw)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(fits(bounded)).toBe(true)
+    expect(bounded.includes("LAST-MESSAGE-SURVIVES")).toBe(true)
+  })
+
+  test("more than 700 messages accounts for the 4-byte JSON newline separator and never drops the newest user turn", () => {
+    // Regression for the old two-byte separator underestimate: with >700
+    // messages the accounting was short by >1400 bytes and the reverse trim
+    // removed the newest message. Keep the exact reviewer-shaped input.
+    const raw = []
+    for (let i = 0; i < 1200; i++) raw.push({ role: i % 2 ? "user" : "assistant", content: `m${i} ` + "x".repeat(830) })
+    raw.push({ role: "user", content: "LATEST_CRITICAL_QUESTION_MUST_SURVIVE" })
+    const base = flat(raw)
+    expect(_internal.upstreamBodyBytes(promptBody(base), 77)).toBeGreaterThan(_internal.UPSTREAM_BODY_BUDGET)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(fits(bounded)).toBe(true)
+    expect(bounded.includes("LATEST_CRITICAL_QUESTION_MUST_SURVIVE")).toBe(true)
+  })
+
+  test("a newest user message larger than the whole budget is clipped from both ends, never dropped", () => {
+    const raw = [{ role: "user", content: "HUGE-HEAD-MARKER " + "q".repeat(1_200_000) + " HUGE-TAIL-MARKER" }]
+    const base = flat(raw)
+    expect(fits(promptBody(base))).toBe(false)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(fits(bounded)).toBe(true)
+    expect(bounded.includes("HUGE-HEAD-MARKER")).toBe(true)
+    expect(bounded.includes("HUGE-TAIL-MARKER")).toBe(true)
+    expect(bounded.includes("current message shortened to fit the context window")).toBe(true)
+  })
+
+  test("middle clipping never leaves a lone UTF-16 surrogate for emoji or astral text", () => {
+    const text = "prefix-" + "a😀𠀀é".repeat(120) + "-suffix"
+    const lone = /(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/
+    for (let budget = 0; budget < 420; budget++) {
+      const clipped = _internal.clipUtf8Middle(text, budget, "message")
+      expect(clipped.length === 0 || Buffer.byteLength(clipped, "utf8") <= budget).toBe(true)
+      expect(lone.test(clipped)).toBe(false)
+    }
+  })
+})
+
+test("budget: chooseClipped never records an empty snippet or emits a blank slot when room is too small", async () => {
+  // Scale down the budget so the reviewer's 120-tool-call fuzz shape stays
+  // fast in CI. This exact shape reaches the small-remaining-room branch and
+  // emitted `\n\n\n\n` before chooseClipped rejected an empty clip.
+  const previous = process.env.CATPAW_UPSTREAM_BODY_BUDGET
+  process.env.CATPAW_UPSTREAM_BODY_BUDGET = "50000"
+  let small
+  try {
+    small = await import(`./index.mjs?clipguard=${Date.now()}`)
+  } finally {
+    if (previous === undefined) delete process.env.CATPAW_UPSTREAM_BODY_BUDGET
+    else process.env.CATPAW_UPSTREAM_BODY_BUDGET = previous
+  }
+  const I = small._internal
+  const tools = [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } }]
+  const raw = [{ role: "user", content: "Start " + "s".repeat(100) }]
+  for (let i = 0; i < 120; i++) {
+    raw.push({ role: "assistant", content: "", tool_calls: [{ id: "call_" + i, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: "file-" + i }) } }] })
+    raw.push({ role: "tool", tool_call_id: "call_" + i, content: "FILE-" + i + " " + "x".repeat(240) })
+  }
+  raw.push({ role: "user", content: "FINAL-4409 " + "z".repeat(4409) })
+  const prompt = I.boundedPrompt(I.messagesWithToolInstruction(raw, tools, "auto"), 77)
+  expect(I.UPSTREAM_BODY_BUDGET).toBe(50000)
+  expect(prompt).not.toContain("\n\n\n\n")
+  expect(I.upstreamBodyBytes(prompt, 77)).toBeLessThanOrEqual(50000)
+})
+
+describe("optional native tool transport", () => {
+  const nativeTools = [
+    { type: "function", function: { name: "pwsh", description: "run a command", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
+    { type: "function", function: { name: "read", description: "read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } },
+  ]
+  const request = (loader, body) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", { method: "POST", body: JSON.stringify(body) })
+  const parseSSE = (text) => text.split(/\r?\n/).filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)))
+  const nativeFrame = (message, extra = {}) => ({ message, ...extra })
+  const text = (value, reasoningContent) => ({ type: "text", text: value, ...(reasoningContent === undefined ? {} : { reasoningContent }) })
+  const use = (toolCallId, toolName, toolParams) => ({ type: "tool_use", toolCallId, toolName, toolParams })
+
+  test("default-off option keeps even a native-eligible tool request on the hardened text path", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toContain("你好")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(1)
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+  })
+
+  test("native non-stream returns real toolConfigs-backed tool_calls, reasoning and usage", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "native-m1", finished: false, content: [text("Check", "plan"), use("native-c1", "pwsh", '{"command":"echo NAT')] }),
+      nativeFrame({ id: "native-m1", finished: true, content: [text("Checking", "plan done"), use("native-c1", "pwsh", '{"command":"echo NATIVE"}')] }, { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const res = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "run echo" }], tools: nativeTools, tool_choice: "auto" })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.object).toBe("chat.completion")
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message).toMatchObject({ role: "assistant", content: "Checking", reasoning_content: "plan done" })
+    expect(body.choices[0].message.tool_calls).toHaveLength(1)
+    expect(body.choices[0].message.tool_calls[0]).toMatchObject({ id: "native-c1", type: "function", function: { name: "pwsh" } })
+    expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: "echo NATIVE" })
+    expect(body.usage).toEqual({ prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 })
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(1)
+    expect(fake.state.turnBodies).toHaveLength(1)
+    expect(fake.state.turnBodies[0].toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(fake.state.turnBodies[0].availableTools).toEqual(["pwsh", "read"])
+    expect(fake.state.turnBodies[0].message.type).toBe("user")
+    expect(fake.state.conversations[0].modelType).toBe(77)
+  })
+
+  test("native stream relays cumulative snapshots as growing OpenAI reasoning/content/tool argument deltas", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "stream-m1", finished: false, content: [text("Look", "think"), use("stream-c1", "pwsh", '{"command":"echo ')] }),
+      nativeFrame({ id: "stream-m1", finished: false, content: [text("Looking", "thinking"), use("stream-c1", "pwsh", '{"command":"echo OK","n":')] }),
+      nativeFrame({ id: "stream-m1", finished: true, content: [text("Looking now", "thinking done"), use("stream-c1", "pwsh", '{"command":"echo OK","n":1}'), use("stream-c2", "read", '{"file_path":"a.txt"}')] }, { usage: { prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 } }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const res = await request(loader, { model: "longcat-2.5", stream: true, messages: [{ role: "user", content: "inspect both" }], tools: nativeTools, tool_choice: "auto" })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toContain("text/event-stream")
+    const frames = parseSSE(await res.text())
+    expect(frames[0].choices[0].delta).toEqual({ role: "assistant" })
+    let content = ""
+    let reasoning = ""
+    let finish = null
+    let usage = null
+    const calls = []
+    for (const frame of frames) {
+      if (frame.usage) usage = frame.usage
+      const choice = frame.choices?.[0]
+      if (!choice) continue
+      if (choice.delta.content) content += choice.delta.content
+      if (choice.delta.reasoning_content) reasoning += choice.delta.reasoning_content
+      for (const tc of choice.delta.tool_calls || []) {
+        const cur = calls[tc.index] ?? (calls[tc.index] = { id: "", name: "", arguments: "" })
+        if (tc.id) cur.id = tc.id
+        if (tc.function?.name) cur.name += tc.function.name
+        if (tc.function?.arguments) cur.arguments += tc.function.arguments
+      }
+      if (choice.finish_reason) finish = choice.finish_reason
+    }
+    expect(content).toBe("Looking now")
+    expect(reasoning).toBe("thinking done")
+    expect(finish).toBe("tool_calls")
+    expect(usage).toEqual({ prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 })
+    expect(calls).toEqual([
+      { id: "stream-c1", name: "pwsh", arguments: '{"command":"echo OK","n":1}' },
+      { id: "stream-c2", name: "read", arguments: '{"file_path":"a.txt"}' },
+    ])
+    // Delta growth, not repeated cumulative prefixes: each frame carries only the suffix.
+    expect(frames.filter((f) => f.choices?.[0]?.delta.reasoning_content).map((f) => f.choices[0].delta.reasoning_content)).toEqual(["think", "ing", " done"])
+    expect(frames.filter((f) => f.choices?.[0]?.delta.content).map((f) => f.choices[0].delta.content)).toEqual(["Look", "ing", " now"])
+    expect(fake.state.turnBodies[0].modelType).toBe(120)
+    expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
+  })
+
+  test("second client request carrying assistant tool_calls + tool result maps back to native tool_use/tool_result", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "round1-m", finished: true, content: [use("native-call-1", "pwsh", '{"command":"pwd"}')] }),
+    ], [
+      nativeFrame({ id: "round2-m", finished: true, content: [text("done:NATIVE_WORK")] }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const toolsBody = { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto" }
+    const first = await request(loader, { ...toolsBody, messages: [{ role: "user", content: "get cwd" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].function.name).toBe("pwsh")
+
+    const second = await request(loader, { ...toolsBody, messages: [
+      { role: "user", content: "get cwd" },
+      { role: "assistant", content: "", tool_calls: [{ id: "native-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "native-call-1", name: "pwsh", content: "NATIVE_WORK\n" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("done:NATIVE_WORK")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turns).toBe(2)
+    const nextTurn = fake.state.turnBodies[1]
+    const nextRound = fake.state.roundBodies[1]
+    expect(nextRound.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    expect(nextRound.messages[1].content.filter((b) => b.type === "tool_use")).toEqual([{ type: "tool_use", toolCallId: "native-call-1", toolName: "pwsh", toolParams: '{"command":"pwd"}' }])
+    expect(nextRound.messages[2].content).toEqual([{ type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "NATIVE_WORK\n" }])
+    // This stateless plugin starts a fresh native round per client request;
+    // when history ends in a tool result it appends a short user continuation
+    // nudge so the turn has a normal user tail (proven live behavior).
+    expect(nextRound.messages[3].type).toBe("user")
+    expect(nextTurn.message.type).toBe("user")
+    expect(nextTurn.message.content[0].text).toContain("real results")
+    expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(nextRound.conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+  })
+
+  test("option-on requests outside native eligibility fall back to the hardened text path", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    // tool_choice none is outside native eligibility; the normal text response still streams.
+    const res = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "just answer" }], tools: nativeTools, tool_choice: "none" })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("你好，收到")
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+
+    // >700 KB messages are outside native eligibility and use the bounded text tool path instead.
+    fake.state.reset()
+    const callText = JSON.stringify({ tool_calls: [{ name: "read", arguments: { file_path: "big.txt" } }] })
+    fake.state.turnFramesQueue = [[
+      { message: { content: [{ type: "text", text: callText }] } },
+      { message: { content: [{ type: "text", text: callText }] }, finished: true },
+    ]]
+    const big = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "x".repeat(705_000) }], tools: nativeTools, tool_choice: "auto" })
+    expect(big.status).toBe(200)
+    expect((await big.json()).choices[0].message.tool_calls[0].function.name).toBe("read")
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+  })
+
+  test("option-on native preflight rejections fall back to the hardened text path instead of 502", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    const validInput = [{ role: "user", content: "hello" }]
+    const strictTool = (extra = {}) => ({ type: "function", function: { name: "strict_tool", description: "a tool", parameters: { type: "object", properties: {} }, ...extra } })
+    const cases = [
+      { name: "strict:true", body: { tools: [strictTool({ strict: true })], messages: validInput } },
+      { name: "description >8000", body: { tools: [strictTool({ description: "d".repeat(8001) })], messages: validInput } },
+      { name: "invalid native tool name", body: { tools: [strictTool({ name: "bad name" })], messages: validInput } },
+      { name: "duplicate native tool name", body: { tools: [strictTool(), strictTool()], messages: validInput } },
+      { name: "empty system directive", body: { tools: [strictTool()], messages: [{ role: "system", content: "   " }, ...validInput] } },
+      { name: "empty user content", body: { tools: [strictTool()], messages: [{ role: "user", content: "" }] } },
+      { name: "zero-arg tool call with empty arguments", body: { tools: [strictTool({ name: "ping" })], messages: [
+        { role: "user", content: "ping it" },
+        { role: "assistant", content: "", tool_calls: [{ id: "zero", type: "function", function: { name: "ping", arguments: "" } }] },
+        { role: "tool", tool_call_id: "zero", content: "pong" },
+      ] } },
+    ]
+    for (const c of cases) {
+      fake.state.reset()
+      const res = await request(loader, { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto", ...c.body })
+      expect(`${c.name}:${res.status}`).toBe(`${c.name}:200`)
+      const body = await res.json()
+      expect(`${c.name}:${Boolean(body.error)}`).toBe(`${c.name}:false`)
+      // Fake default is plain prose. Text execution happens exactly once and
+      // its turn carries an empty toolConfigs list (native would carry 2).
+      expect(`${c.name}:rounds=${fake.state.rounds}`).toBe(`${c.name}:rounds=1`)
+      expect(`${c.name}:turns=${fake.state.turns}`).toBe(`${c.name}:turns=1`)
+      expect(`${c.name}:nativeTools=${(fake.state.turnBodies[0].toolConfigs ?? []).length}`).toBe(`${c.name}:nativeTools=0`)
+    }
+  })
+
+  test("option-on native HTTP refusals propagate 401/402/429/5xx before any streaming 200 is committed", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    const cases = [
+      { stage: "round", status: 401, expected: 401, type: "authentication_error" },
+      { stage: "round", status: 402, expected: 402, type: "insufficient_quota" },
+      { stage: "round", status: 429, expected: 429, type: "rate_limit_error" },
+      { stage: "event", status: 401, expected: 401, type: "authentication_error" },
+      { stage: "event", status: 402, expected: 402, type: "insufficient_quota" },
+      { stage: "event", status: 429, expected: 429, type: "rate_limit_error" },
+      { stage: "turn", status: 401, expected: 401, type: "authentication_error" },
+      { stage: "turn", status: 402, expected: 402, type: "insufficient_quota" },
+      { stage: "turn", status: 429, expected: 429, type: "rate_limit_error" },
+    ]
+    for (const c of cases) {
+      for (const stream of [false, true]) {
+        fake.state.reset()
+        fake.state[`${c.stage}Status`] = c.status
+        const res = await request(loader, { model: "longcat-2.0", stream, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+        const label = `${c.stage}/${c.status}/stream=${stream}`
+        expect(`${label}:status=${res.status}`).toBe(`${label}:status=${c.expected}`)
+        expect(res.headers.get("content-type")).toContain("application/json")
+        const body = await res.json()
+        expect(`${label}:type=${body.error.type}`).toBe(`${label}:type=${c.type}`)
+        expect(body.error.message.length).toBeGreaterThan(0)
+        if (c.status === 429) expect(res.headers.get("retry-after")).toBe("45")
+      }
+    }
+    // The default path maps a plain upstream 5xx through failResponse to 502
+    // (not an SSE 200). Native reuses that same classification.
+    for (const stream of [false, true]) {
+      fake.state.reset()
+      fake.state.roundStatus = 504
+      const res = await request(loader, { model: "longcat-2.0", stream, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+      expect(res.status).toBe(502)
+      expect(res.headers.get("content-type")).toContain("application/json")
+      expect((await res.json()).error.message).toContain("504")
+      expect(fake.state.turns).toBe(0)
+    }
+  })
+
+  test("option-on native business refusals keep credit/sign-in classification", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    const cases = [
+      { refusal: { code: 4010, msg: "passport token expired" }, expected: 401, type: "authentication_error" },
+      { refusal: { code: 500, msg: "当前余额不足，请充值" }, expected: 402, type: "insufficient_quota" },
+      { refusal: { code: 500, msg: "broker exploded" }, expected: 502, type: undefined },
+    ]
+    for (const c of cases) {
+      for (const stream of [false, true]) {
+        fake.state.reset()
+        fake.state.roundRefusal = c.refusal
+        const res = await request(loader, { model: "longcat-2.0", stream, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+        const body = await res.json()
+        expect(`${c.expected}/${stream}:status=${res.status}`).toBe(`${c.expected}/${stream}:status=${c.expected}`)
+        expect(`${c.expected}/${stream}:type=${body.error.type}`).toBe(`${c.expected}/${stream}:type=${c.type}`)
+        expect(fake.state.turns).toBe(0)
+      }
+    }
+  })
+
+  test("option-on failures after an accepted HTTP 200 turn remain visible SSE errors", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    fake.state.turnRaw = `data: ${JSON.stringify(nativeFrame({ id: "unfinished-m", finished: true, content: [text("late")] }))}\n\n`
+    const incomplete = await request(loader, { model: "longcat-2.0", stream: true, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(incomplete.status).toBe(200)
+    const missingDone = parseSSE(await incomplete.text()).find((f) => f.error)
+    expect(missingDone.error.message).toContain("missing the protocol DONE")
+    expect(missingDone.error.message).toContain("native tool transport failed")
+
+    const buffered = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(buffered.status).toBe(502)
+    expect((await buffered.json()).error.message).toContain("missing the protocol DONE")
+  })
+
+  test("option-on assistant-tail prefill falls back to the text path without injecting tool-result nudge", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    fake.state.reset()
+    const res = await request(loader, {
+      model: "longcat-2.0",
+      stream: false,
+      messages: [
+        { role: "user", content: "hello" },
+        { role: "assistant", content: "prefill" },
+      ],
+      tools: nativeTools,
+      tool_choice: "auto",
+    })
+    expect(res.status).toBe(200)
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+  })
+
+  test("option-on HTTP 200 JSON refusal on /turn preserves 401/402 classification", async () => {
+    const proto = await import("./native_proto.mjs")
+    for (const [body, wantCode] of [
+      [{ code: 4010, msg: "passport expired" }, 4010],
+      [{ code: 500, msg: "当前余额不足" }, 500],
+    ]) {
+      const state = new proto.NativeConversation()
+      const transport = new proto.NativeHTTPTransport({
+        origin: "https://ai.catpaw.meituan.com",
+        headers: {},
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/turn")) {
+            return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+          }
+          return new Response(JSON.stringify({ code: 0 }), { status: 200, headers: { "content-type": "application/json" } })
+        },
+      })
+      let err = null
+      try {
+        await transport.openRound(state, { messages: [{ role: "user", content: "hi" }], tools: nativeTools, toolChoice: "auto", modelType: 77 })
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(proto.NativeHTTPError)
+      expect(err.step).toBe("turn")
+      expect(err.code).toBe(wantCode)
+    }
   })
 })

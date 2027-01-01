@@ -33,7 +33,7 @@ async function models(reply) {
   globalThis.fetch = async (url, init = {}) => {
     const path = new URL(String(url)).pathname
     const h = new Headers(init.headers)
-    if (path === "/alpha/billing/subscriptions") return Response.json({ success: true, data: { planId: "individual-go-monthly", status: "active" } })
+    if (path === "/v1/billing/subscriptions") return Response.json({ success: true, data: { planId: "individual-go-monthly", status: "active" } })
     if (path === "/provider/v1/models") {
       asked.push({ auth: h.get("Authorization"), key: h.get("x-api-key") })
       return typeof reply === "number" ? new Response("", { status: reply }) : new Response(reply, { status: 200 })
@@ -62,7 +62,7 @@ test("Go lists Command Code's models less those Go is refused, asked without the
   expect(k3.capabilities.attachment).toBe(true)
   expect(k3.limit.context).toBe(1_000_000)
   expect(ms[Symbol.for("magpie.fellBack")]).toBeUndefined()
-  // every Go model on chat completions, which the fetch sends to /alpha/generate
+  // every Go model on chat completions, which the fetch sends to /v1/generate
   expect(new Set(Object.values(ms).map((m) => m.api.npm))).toEqual(new Set(["@ai-sdk/openai-compatible"]))
 })
 
@@ -100,7 +100,7 @@ test("a model says it takes pictures when known, and nothing when not", async ()
   const pro = { type: "api", key: "max-key", metadata: { plan: "Max" } }
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return Response.json({ success: true, data: { planId: "individual-max-monthly", status: "active" } })
+    if (path === "/v1/billing/subscriptions") return Response.json({ success: true, data: { planId: "individual-max-monthly", status: "active" } })
     if (path === "/provider/v1/models") return new Response(list, { status: 200 })
     return new Response("", { status: 404 })
   }
@@ -123,7 +123,7 @@ test("a model says it takes pictures when known, and nothing when not", async ()
   // a list that says, is taken at its word
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return Response.json({ success: true, data: { planId: "individual-max-monthly", status: "active" } })
+    if (path === "/v1/billing/subscriptions") return Response.json({ success: true, data: { planId: "individual-max-monthly", status: "active" } })
     return Response.json({ data: [{ id: "claude-opus-5-5", modalities: { input: ["text"] } }, { id: "x/seer", modalities: { input: ["text", "image"] } }] })
   }
   _internal.subsSeen.clear()

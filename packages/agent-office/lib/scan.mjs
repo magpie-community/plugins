@@ -2,12 +2,13 @@
 // and byte cursor: a normal tick reads only appended bytes. A replacement,
 // truncation or same-size rewrite starts a fresh replay. Calendar-day usage
 // is refreshed even when the log has not changed.
-import { closeSync, existsSync, openSync, fstatSync, readFileSync, readSync, readdirSync, statSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, fstatSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { pathToFileURL } from "node:url"
+import { deserialize, serialize } from "node:v8"
 import { Database, constants } from "bun:sqlite"
 import { createSessionReader, finalizeUsage, readAgy, readClaude, readCodex, readCopilot, readCursor, readDsh, readGemini, readGrok, readKimi, readPi } from "./readers.mjs"
 import { processExists } from "./proc.mjs"
@@ -18,7 +19,7 @@ const GUARD_BYTES = 64 // bounded prefix/end witnesses catch truncate-and-regrow
 // decoding all of it each 1.5 s tick is wasteful while it is being written.
 // The cap keeps a pathological file from stalling a tick, and an active one
 // is decoded at most once every ZSTD_EVERY: its last facts stand meanwhile.
-const ZSTD_MAX = 8 * 1024 * 1024
+export const ZSTD_MAX = 64 * 1024 * 1024
 const ZSTD_EVERY = 4000
 const META_MAX = 256 * 1024 // state.json / summary.json remain small
 const USAGE_MAX = 32 * 1024 * 1024 // usage.json grows with every recorded turn
@@ -28,6 +29,18 @@ const USAGE_MAX = 32 * 1024 * 1024 // usage.json grows with every recorded turn
 // this recently is told apart by a digest of its bytes as well; one older
 // than this cannot be rewritten without its stamp moving.
 const RACY_MS = 2500
+// Checkpoints: a session file read this far has its reader's state and
+// cursor kept on disk (opts.checkpoint), so the next process (a restart, an
+// update, a recycled plugin host) reads on from there instead of replaying
+// the file from its first byte. Long Claude Code sessions run to gigabytes:
+// the files of the last two days held 25.5 GB on one Mac, read and parsed in
+// 35 s of CPU at every start. A checkpoint is written at most every
+// CP_EVERY, or at once after CP_BYTES more were read; a start replays at
+// most what was read since.
+const CP_FORMAT = 1
+const CP_MIN = 1024 * 1024
+const CP_EVERY = 120e3
+const CP_BYTES = 64 * 1024 * 1024
 // Claude Code keeps one file per running process, <config>/sessions/<pid>.json.
 // A mid-turn session with no live process has stopped, even when the file
 // ends before a turn-ending event: `claude -p` killed from another agent.
@@ -142,6 +155,9 @@ export function sources() {
   const qoder = home(".qoder")
   const qodercn = home(".qoder-cn")
   const workbuddy = home(".workbuddy")
+  // WorkBuddy AI, the overseas build, runs the same agent with its data in
+  // ~/.workbuddy-ai (its cli/product.json's dataFolderName) (#2452)
+  const workbuddyAi = home(".workbuddy-ai")
   const codebuddy = home(".codebuddy")
   const cursorData = agentHome("CURSOR_DATA_DIR", ".cursor")
   const cursorMeta = cursorMetas(cursorConfig())
@@ -149,7 +165,7 @@ export function sources() {
   const srcs = [
     { agent: "claude", kind: "claude", root: join(claude, "projects"), depth: 1, match: jsonl, live: join(claude, "sessions") },
     // a subagent's file sits project/<session>/subagents/<agent>.jsonl
-    { agent: "claude", kind: "claude", root: join(claude, "projects"), depth: 3, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "subagents", subagent: true },
+    { agent: "claude", kind: "claude", root: join(claude, "projects"), depth: 3, dirs: { 2: "subagents" }, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "subagents", subagent: true },
     { agent: "codex", kind: "codex", root: join(codex, "sessions"), depth: 3, match: (n) => n.startsWith("rollout-") && n.endsWith(".jsonl") },
     { agent: "dsh", kind: "dsh", root: join(dsh, "sessions"), depth: 2, match: (n) => n === "session.v4.jsonl.zstd" || n === "session.v4.jsonl" },
     { agent: "gemini", kind: "gemini", root: home(".gemini", "tmp"), depth: 2, match: (n) => n.startsWith("session-") && (n.endsWith(".json") || n.endsWith(".jsonl")) },
@@ -158,18 +174,23 @@ export function sources() {
     { agent: "omp", kind: "pi", root: join(omp, "agent", "sessions"), depth: 1, match: jsonl },
     { agent: "omp", kind: "pi", root: join(omp, "agent", "sessions"), depth: 2, match: (n) => n.endsWith(".jsonl") && n !== "changes.jsonl", subagent: true },
     ...ompProfiles(omp),
-    { agent: "agy", kind: "agy", root: join(agy, "brain"), depth: 3, match: (n, p) => n === "transcript.jsonl" && basename(dirname(p)) === "logs" && basename(dirname(dirname(p))) === ".system_generated", db: join(agy, "conversation_summaries.db") },
+    { agent: "agy", kind: "agy", root: join(agy, "brain"), depth: 3, dirs: { 1: ".system_generated", 2: "logs" }, match: (n, p) => n === "transcript.jsonl" && basename(dirname(p)) === "logs" && basename(dirname(dirname(p))) === ".system_generated", db: join(agy, "conversation_summaries.db") },
     { agent: "kimi", kind: "kimi", root: join(kimi, "sessions"), depth: 4, match: (n) => n === "wire.jsonl", meta: (p) => join(dirname(dirname(dirname(p))), "state.json") },
     { agent: "grok", kind: "grok", root: join(grok, "sessions"), depth: 2, match: (n) => n === "updates.jsonl", meta: (p) => join(dirname(p), "summary.json"), usage: (p) => join(dirname(p), "usage.json") },
     { agent: "copilot", kind: "copilot", root: join(copilot, "session-state"), depth: 1, match: (n) => n === "events.jsonl" },
-    { agent: "qoder", kind: "claude", root: join(qoder, "projects"), depth: 1, match: jsonl, live: join(qoder, "sessions") },
-    { agent: "qoder-cn", kind: "claude", root: join(qodercn, "projects"), depth: 1, match: jsonl, live: join(qodercn, "sessions") },
-    { agent: "workbuddy", kind: "claude", root: join(workbuddy, "projects"), depth: 1, match: jsonl, live: join(workbuddy, "sessions") },
-    { agent: "codebuddy", kind: "claude", root: join(codebuddy, "projects"), depth: 1, match: jsonl, live: join(codebuddy, "sessions") },
+    // Desktop / IDE builds of Qoder, WorkBuddy and CodeBuddy write transcripts
+    // under projects/ without writing a <pid>.json into sessions/; stale CLI
+    // process files left in sessions/ must not mark those running sessions
+    // aborted after GONE_AFTER (#2444).
+    { agent: "qoder", kind: "claude", root: join(qoder, "projects"), depth: 1, match: jsonl, live: join(qoder, "sessions"), livePartial: true },
+    { agent: "qoder-cn", kind: "claude", root: join(qodercn, "projects"), depth: 1, match: jsonl, live: join(qodercn, "sessions"), livePartial: true },
+    { agent: "workbuddy", kind: "claude", root: join(workbuddy, "projects"), depth: 1, match: jsonl, live: join(workbuddy, "sessions"), livePartial: true },
+    { agent: "workbuddy", kind: "claude", root: join(workbuddyAi, "projects"), depth: 1, match: jsonl, live: join(workbuddyAi, "sessions"), livePartial: true },
+    { agent: "codebuddy", kind: "claude", root: join(codebuddy, "projects"), depth: 1, match: jsonl, live: join(codebuddy, "sessions"), livePartial: true },
     // Cursor: the editor's chats ("cursor-app") and cursor-agent's ("cursor",
     // told by its meta.json) both write projects/<slug>/agent-transcripts/
-    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 3, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === n.slice(0, -6) && basename(dirname(dirname(p))) === "agent-transcripts", meta: cursorMeta },
-    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 2, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "agent-transcripts", meta: cursorMeta },
+    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 3, dirs: { 1: "agent-transcripts" }, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === n.slice(0, -6) && basename(dirname(dirname(p))) === "agent-transcripts", meta: cursorMeta },
+    { agent: "cursor-app", kind: "cursor", root: join(cursorData, "projects"), depth: 2, dirs: { 1: "agent-transcripts" }, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "agent-transcripts", meta: cursorMeta },
   ]
   return srcs
 }
@@ -183,6 +204,12 @@ export function sources() {
 // stat'ed again: only its subfolders and its recent files are kept. A file
 // that old being appended to (a resumed session) is seen at the next full
 // walk, at most FULL_EVERY later.
+//
+// A source whose files sit under a folder of one known name says so in
+// `dirs`: the folder's level under root -> its name. It is gone into by that
+// name and its siblings are never listed: Antigravity keeps a folder for
+// every step beside the one transcript, and listing those was ~150,000 calls
+// a walk on a machine with 1,900 conversations (#3131).
 const FULL_EVERY = 30e3
 
 function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
@@ -193,10 +220,17 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
 
   function stamp(st) { return { mtime: st.mtimeMs, ctime: st.ctimeMs, ino: st.ino } }
 
-  // the files under root, `depth` folders down, changed since `since`
-  function walk(folders, root, depth, match, since, out, full) {
+  // the files under root, `level` folders below src.root, changed since
+  // `since`
+  function walk(folders, src, root, level, since, out, full) {
+    const depth = src.depth - level
+    const only = depth > 0 && src.dirs?.[level]
+    if (only) return walk(folders, src, join(root, only), level + 1, since, out, full)
     let st
-    try { st = stat(root) } catch { folders.delete(root); return }
+    // most of a source's folders have no folder of the name it goes into:
+    // said without an error thrown for each
+    try { st = stat(root, { throwIfNoEntry: false }) } catch {}
+    if (!st) { folders.delete(root); return }
     const was = folders.get(root)
     const same = !full && was && !was.racy && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && was.ino === st.ino
     // a folder stamped within racyMs can take another entry without its
@@ -204,7 +238,7 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
     const next = { ...stamp(st), racy: Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < racyMs, subs: [], hot: [] }
     if (same) {
       next.subs = was.subs
-      for (const name of was.subs) walk(folders, join(root, name), depth - 1, match, since, out, full)
+      for (const name of was.subs) walk(folders, src, join(root, name), level + 1, since, out, full)
       for (const name of was.hot) if (file(join(root, name), since, out)) next.hot.push(name)
     } else {
       let names
@@ -214,8 +248,8 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
         if (depth > 0) {
           if (!e.isDirectory()) continue
           next.subs.push(e.name)
-          walk(folders, p, depth - 1, match, since, out, full)
-        } else if (e.isFile() && match(e.name, p) && file(p, since, out)) next.hot.push(e.name)
+          walk(folders, src, p, level + 1, since, out, full)
+        } else if (e.isFile() && src.match(e.name, p) && file(p, since, out)) next.hot.push(e.name)
       }
     }
     folders.set(root, next)
@@ -232,16 +266,19 @@ function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
   }
 
   return {
-    // full is decided once a tick, for every source alike
-    tick(now) {
-      const full = now - fullAt >= FULL_EVERY || now < fullAt
+    // full is decided once a tick, for every source alike. An idle tick
+    // (nobody has the page open) comes minutes apart, so each would be a
+    // full one: it keeps the listings, and the first tick after the page
+    // opens is full (#3131)
+    tick(now, idle = false) {
+      const full = (!idle && now - fullAt >= FULL_EVERY) || now < fullAt
       if (full) { fullAt = now; bySource.clear() }
       return full
     },
     walk(src, since, out, full) {
       let folders = bySource.get(src)
       if (!folders) bySource.set(src, folders = new Map())
-      walk(folders, src.root, src.depth, src.match, since, out, full)
+      walk(folders, src, src.root, 0, since, out, full)
     },
     bySource,
   }
@@ -367,9 +404,9 @@ const pidAlive = processExists
 // held one, an empty folder means no process runs.
 export function createProcesses() {
   const dirs = new Map()
-  function running(dir) {
+  function read(dir) {
     let d = dirs.get(dir)
-    if (!d) { d = { kept: false, files: new Map() }; dirs.set(dir, d) }
+    if (!d) { d = { kept: false, files: new Map(), seenIds: new Set() }; dirs.set(dir, d) }
     let names
     try { names = readdirSync(dir) } catch { return null }
     const seen = new Set()
@@ -388,15 +425,21 @@ export function createProcesses() {
         f = { mtime: st.mtimeMs, pid: Number(j.pid), id: String(j.sessionId || ""), here }
         d.files.set(n, f)
       }
-      if (f.id && Number.isInteger(f.pid) && f.pid > 0) d.kept = true
+      if (f.id && Number.isInteger(f.pid) && f.pid > 0) {
+        d.kept = true
+        d.seenIds.add(f.id)
+      }
     }
     for (const n of d.files.keys()) if (!seen.has(n)) d.files.delete(n)
     if (!d.kept) return null
-    const ids = new Set()
-    for (const f of d.files.values()) if (f.id && (!f.here || pidAlive(f.pid))) ids.add(f.id)
-    return ids
+    const alive = new Set()
+    for (const f of d.files.values()) if (f.id && (!f.here || pidAlive(f.pid))) alive.add(f.id)
+    return { alive, seen: d.seenIds }
   }
-  return { running }
+  return {
+    read,
+    running(dir) { return read(dir)?.alive ?? null },
+  }
 }
 
 function readerFor(kind, agent, src = {}) {
@@ -588,6 +631,68 @@ function agySummaries(was, dbPath, ids, stat = statSync) {
   return { path: dbPath, sig, map, queried }
 }
 
+// The checkpoint file: one serialized Map, path -> the file's identity, the
+// cursor's offset and witnesses, and the reader's snapshot. Written whole
+// through a temp file and a rename; one that can't be read or is from
+// another format or plugin version is ignored, and every file is replayed.
+function checkpoints(path, version = "") {
+  let stored = new Map()
+  let savedAt = 0
+  const saved = new Map() // path -> offset in the file on disk
+  if (path) {
+    try {
+      const got = deserialize(readFileSync(path))
+      if (got?.format === CP_FORMAT && got.version === version && got.files instanceof Map) stored = got.files
+    } catch {}
+  }
+  // a reader and cursor resumed at a checkpoint of this very file, or null
+  function resume(f, id, read) {
+    const k = stored.get(f.path)
+    if (!k) return null
+    stored.delete(f.path)
+    if (k.dev !== f.dev || k.ino !== f.ino || k.birthtime !== f.birthtime || f.size < k.offset) return null
+    if (k.kind !== f.src.kind || k.agent !== f.src.agent || k.subagent !== !!f.src.subagent || k.id !== id) return null
+    const c = { ...cursor(), offset: k.offset, prefix: k.prefix, tail: k.tail }
+    try { if (!appendWitnessMatches(f, c, read)) return null } catch { return null }
+    let reader
+    try { reader = createSessionReader(f.src.kind, f.src.agent, id, { subagent: !!f.src.subagent, restore: k.snap }) } catch { return null }
+    saved.set(f.path, k.offset)
+    return { reader, cursor: c }
+  }
+  function save(files, now) {
+    if (!path) return
+    // what the first scan didn't resume is not held for later
+    stored.clear()
+    let dirty = 0
+    const keep = []
+    for (const [p, c] of files) {
+      const u = c.cursor
+      // only at a line's end: nothing half-read in the cursor or decoder
+      if (!c.reader?.snapshot || !u || u.offset < CP_MIN || u.parts.length || u.committedTail || u.tail[u.tail.length - 1] !== 0x0a) continue
+      keep.push([p, c])
+      dirty += Math.abs(u.offset - (saved.get(p) ?? 0))
+    }
+    for (const p of saved.keys()) if (!files.has(p)) { saved.delete(p); dirty++ }
+    if (!dirty || (dirty < CP_BYTES && now - savedAt < CP_EVERY && now >= savedAt)) return
+    savedAt = now
+    const out = new Map()
+    for (const [p, c] of keep) {
+      const r = c.reader
+      out.set(p, { dev: c.dev, ino: c.ino, birthtime: c.birthtime, offset: c.cursor.offset, prefix: c.cursor.prefix, tail: c.cursor.tail,
+        kind: r.kind, agent: r.agent, subagent: r.subagent, id: r.id, snap: r.snapshot() })
+    }
+    const tmp = `${path}.${process.pid}.tmp`
+    try {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(tmp, serialize({ format: CP_FORMAT, version, files: out }), { mode: 0o600 })
+      renameSync(tmp, path)
+      saved.clear()
+      for (const [p, k] of out) saved.set(p, k.offset)
+    } catch { try { unlinkSync(tmp) } catch {} }
+  }
+  return { resume, save }
+}
+
 export function createScanner(opts = {}) {
   const o = { days: 2, max: 40, zstdMax: ZSTD_MAX, zstdEvery: ZSTD_EVERY, ...opts }
   const files = new Map() // path -> file identity, JSONL cursor/reader, published session
@@ -598,12 +703,13 @@ export function createScanner(opts = {}) {
   let titleCache = null
   let agyCache = null
   const tree = walker(o.statPath, o.readdir, o.racyMs)
+  const cp = checkpoints(o.checkpoint, o.checkpointVersion)
 
   // One pass: append-only JSONL changes reuse reader state; latest sessions first.
-  function scan(now = Date.now()) {
+  function scan(now = Date.now(), { idle = false } = {}) {
     const since = now - o.days * 86400e3
     const found = []
-    const full = tree.tick(now)
+    const full = tree.tick(now, idle)
     for (const src of srcs) {
       if (!existsSync(src.root)) continue
       const got = []
@@ -665,9 +771,12 @@ export function createScanner(opts = {}) {
         }
       }
       if (f.src.live && MIDTURN.has(s.phase) && now - f.mtime >= GONE_AFTER) {
-        if (!running.has(f.src.live)) running.set(f.src.live, procs.running(f.src.live))
-        const ids = running.get(f.src.live)
-        if (ids && !ids.has(s.id)) { out.push({ ...s, phase: "aborted", pending: [], gone: true }); continue }
+        if (!running.has(f.src.live)) running.set(f.src.live, procs.read(f.src.live))
+        const state = running.get(f.src.live)
+        if (state && !state.alive.has(s.id) && (!f.src.livePartial || state.seen.has(s.id))) {
+          out.push({ ...s, phase: "aborted", pending: [], gone: true })
+          continue
+        }
       }
       if (f.src.kind === "cursor" && s.agent === "cursor-app" && !s.cursorEnds && s.cursorLast === "text" && s.phase === "thinking" && now - f.mtime >= CURSOR_QUIET) {
         out.push({ ...s, phase: "done" })
@@ -675,6 +784,7 @@ export function createScanner(opts = {}) {
       }
       out.push(s)
     }
+    cp.save(files, now)
     return out
   }
 
@@ -695,7 +805,7 @@ export function createScanner(opts = {}) {
     const sameFile = was && was.dev === f.dev && was.ino === f.ino && was.birthtime === f.birthtime
     const rewritten = sameFile && f.size === was.size && (f.mtime !== was.mtime || f.ctime !== was.ctime)
     const reusable = sameFile && was.reader && was.cursor && f.size >= was.cursor.offset && !rewritten && (f.size === was.cursor.offset || appendWitnessMatches(f, was.cursor, readBytes))
-    let c = reusable ? was : {
+    let c = reusable ? was : (!was && cp.resume(f, id, readBytes)) || {
       reader: createSessionReader(f.src.kind, f.src.agent, id, { subagent: !!f.src.subagent }),
       cursor: cursor(),
     }

@@ -4,8 +4,8 @@
 // Signs in with a Loomy account (SMS code or a pasted session), forwards
 // chat completions, image generations and videos to its OpenAI-compatible
 // model gateway, lists its models,
-// reads its two point wallets, and presses its daily first-login grant (the
-// 每日赠送积分 refresh). Request shapes are ported from aimod-cc/agent2api
+// reads its two point wallets, and checks in for the day's grant (每日签到)
+// on the website with its session cookie, when the account has one. Request shapes are ported from aimod-cc/agent2api
 // (MIT), providers/loomy, rewritten for magpie's plugin API.
 
 import { createHash, createHmac, randomUUID } from "node:crypto"
@@ -29,6 +29,12 @@ const accessKeyId = () => env("LOOMY_XFYUN_ACCESS_KEY_ID", "2thryby66wxi53sk")
 const accessKeySecret = () => env("LOOMY_XFYUN_ACCESS_KEY_SECRET", "zsak6eadrbawz683wf5r3m2snrwj868r")
 const appId = () => env("LOOMY_XFYUN_APP_ID", "GM3LOOMY")
 const modelBase = () => `${integrationBase()}/api/v1`
+// the Loomy website (loomy.xunfei.cn): the daily check-in that credits the
+// day's grant lives here, behind the website's own session cookie,
+// loomy_web_session (plugins#2489). The gateway session above is not that
+// cookie, and the reporter found no endpoint that trades one for the other
+// (401/404), so the account keeps the cookie the user pastes beside it
+const webBase = () => env("LOOMY_WEB_BASE_URL", "https://loomy.xunfei.cn")
 
 // business codes (agent2api client.rs): 000000 ok; 020002/100002 sign-in gone
 const OK = "000000"
@@ -104,8 +110,23 @@ const makeBase = () => ({
 // TurnId (which the service adds a turn's points up by) and the install's
 // X-Loomy-Device-ID, `desktop-<uuid>` (official-provider-headers.js,
 // device-id-store.js); a draw names its purpose (images/provider.js). The
-// plugin had none of these (#1970). The device id here is one per account,
-// made from its user id, so an account always looks like the same install.
+// plugin had none of these (#1970). The device id is one per account, made
+// from its user id. It is never the Loomy install's own (~/.loomy/device-id),
+// which 0.1.23 and 0.1.24 sent: the client sends that id with the install's
+// device evidence, which a plugin can't have, and the plugin sent it for
+// every account, so what Loomy holds against these requests would land on
+// the user's own client too (#2779).
+//
+// Loomy 2.0.2 also names the conversation and the reply on a chat (#2779,
+// read from the reporter's LOOMY_LLM_DEBUG_PROXY log): chatid, the same for
+// every turn of a conversation, and msgid, new for each reply. chatid here is
+// made from the conversation magpie or the agent names (x-magpie-session),
+// hashed with the account, so it says nothing of the id it came from.
+//
+// Not sent: X-Loomy-Device-Token and X-Loomy-Risk-Authorized. The token is
+// the client's device evidence, made by a risk-check SDK in a browser window
+// for that install; a plugin can't have one, and claiming it was checked
+// without one would be a false statement to Loomy's risk control.
 const CLIENT_VERSION = "2.0.0"
 const KERNEL = "pi/1.4.0"
 const hex = (n) => randomUUID().replaceAll("-", "").slice(0, n)
@@ -129,6 +150,40 @@ function clientHeaders(a, { kernel = true, purpose } = {}) {
   }
 }
 
+// the headers an agent or magpie names its conversation in, first magpie's
+const CONVERSATIONS = ["x-magpie-session", "x-magpie-conversation", "x-session-id", "x-session-affinity"]
+// chats of each account that name no conversation share one chatid for as
+// long as this runs, as one open conversation in the client does
+const loneChats = new Map() // account → UUID
+// uuidOf is a version 4 UUID made of the hash of s and the account
+function uuidOf(s, who) {
+  const b = createHash("sha256").update("loomy chat\0").update(String(who)).update("\0").update(String(s)).digest().subarray(0, 16)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const x = b.toString("hex")
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`
+}
+// chatHeaders are chatid and msgid for a chat of account a that came with
+// headers h (a Headers)
+function chatHeaders(a, h) {
+  const who = String(a?.userId || a?.uid || a?.accountId || a?.access || "")
+  const named = CONVERSATIONS.map((k) => h?.get(k)?.trim()).find(Boolean)
+  let chatid
+  if (named) chatid = uuidOf(named, who)
+  else {
+    if (!loneChats.has(who)) loneChats.set(who, randomUUID())
+    chatid = loneChats.get(who)
+  }
+  return { chatid, msgid: randomUUID() }
+}
+function headersOf(input, init) {
+  try {
+    return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+  } catch {
+    return new Headers()
+  }
+}
+
 // ── small helpers ──────────────────────────────────────────────────────────
 
 const toNum = (v) => {
@@ -139,6 +194,41 @@ const codeOf = (payload) => String(payload?.code ?? "").trim()
 const messageOf = (payload) => String(payload?.desc ?? payload?.message ?? "").trim()
 
 const beijingMidnight = () => Math.floor((Date.now() + 8 * 3600e3) / 86400e3) * 86400e3 + 86400e3 - 8 * 3600e3
+
+// the vendor's business day, YYYY-MM-DD in Asia/Shanghai (UTC+8 all year),
+// as the check-in's businessDate: worked from the instant, never from the
+// machine's own zone, so a computer in UTC or UTC-11 asks for Beijing's day
+const businessDate = (now = Date.now()) => new Date(now + 8 * 3600e3).toISOString().slice(0, 10)
+
+// the website session as kept: the value of the loomy_web_session cookie. A
+// paste of `loomy_web_session=…` or of a whole Cookie header is cut to that
+// value; anything that can't sit in a Cookie header is no session ("")
+function webSessionOf(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s) return ""
+  const named = /(?:^|;\s*)loomy_web_session=([^;]*)/.exec(s)
+  const v = (named ? named[1] : s).trim()
+  if (!v || /[\s;,"\\\x00-\x1f\x7f]/.test(v)) return ""
+  return v
+}
+
+// what a refused check-in's reply said: its error code and message as
+// fields, else the first ~200 characters of its body
+function webSaid(payload, text) {
+  const e = payload?.error
+  const words = [typeof e === "string" ? e : e?.code, e?.message, payload?.code, payload?.message, payload?.msg]
+    .filter((x) => (typeof x === "string" && x.trim()) || typeof x === "number")
+    .map((x) => String(x).trim())
+  if (words.length) return [...new Set(words)].join(" ")
+  const said = String(text ?? "").replace(/\s+/g, " ").trim()
+  return said.length > 200 ? said.slice(0, 200).trimEnd() + "…" : said
+}
+
+// where a web session goes in for an account signed in already: its row's
+// ⋯ › 重新登录 in magpie, the web session only, the sign-in kept (#2764)
+const WEB_ONLY_WAY = "在 magpie 这个账号那一行的 ⋯ › 重新登录 里选「只更新网页会话」填入，账号和登录不变"
+const NO_WEB_SESSION =
+  `未签到：Loomy 的每日签到要用网页会话 loomy_web_session，这个账号没有。请在 loomy.xunfei.cn 网页登录，从浏览器 Cookie 复制 loomy_web_session 的值，${WEB_ONLY_WAY}（客户端登录的 session 不能代替它）`
 
 // totalOf is the account's whole credits as the window routing reads: the
 // daily wallet (spent of its limit when the vendor tells the pair, else only
@@ -215,6 +305,97 @@ function retryableRefusal(status, body) {
     status,
     headers: { "content-type": "application/json", "x-loomy-vendor-status": String(status) },
   })
+}
+
+/**
+ * Loomy's gateway refuses a request over its size limit with a 400 whose words
+ * say nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」
+ * ("the request is wrong, try again; if it keeps happening update the app").
+ *
+ * Measured against loomyad.xunfei.cn on 2026-12-11 and 12-12, four accounts,
+ * every rate-limited 429 retried rather than counted:
+ *
+ * - Everything given to the model is counted: the messages' contents (the
+ *   system message among them) and the tools' schemas. A request of 3,000,000
+ *   bytes of message content alone is answered; the same content with ~1.9 MB
+ *   of tool schemas beside it is refused. An agent that writes large files
+ *   puts most of its bytes in `tool_calls[].function.arguments`, and those
+ *   count too — a session refused at ~4.5 MB of body had 35K tokens of system
+ *   prompt and 17K of tool schemas in it.
+ * - It is not the characters: 1M CJK characters (three times the bytes of the
+ *   same ASCII ones) are refused where the ASCII are answered.
+ * - It is not the JSON that wraps it: the same request, pretty-printed so the
+ *   body is the same size but the content shorter, is answered.
+ * - One message of 3,145,476 bytes of content is answered and one of
+ *   3,145,477 is refused, every time; a body of that content is 3,145,623
+ *   bytes.
+ *
+ * magpie reads such a 400 as the request's own fault and ends the turn with
+ * it: the words match neither of the host's patterns — not `tooLongRe` (the
+ * conversation's length) nor `bodyCapWords` (the body's bytes) — so the agent
+ * is never told to compact and the group's other members are never asked,
+ * while a member that holds the request would have answered it. A session
+ * whose tool results, tool schemas and images carry it past the limit loses
+ * every turn that way (#2083).
+ *
+ * So a 400 that came with a request over the limit is said as what it is: the
+ * request's bytes over Loomy's ~3 MiB, in Loomy's own words beside them. The
+ * status is 413, the one the host reads as a body's bytes being over a cap
+ * (`byteCapRefusal`), so magpie does what it does for any provider's cap: it
+ * learns the cap, fits later requests under it (the oldest images of the
+ * history left out), and asks the group's other members for a request this
+ * one can't take.
+ *
+ * `sent` is the body this plugin sends — everything the gateway counts plus
+ * the JSON around it, a few hundred bytes more. The cap is 3 MiB less a
+ * little room, so a request the gateway refuses is counted and one it answers
+ * is not; the room costs nothing, a session over the limit being over it by
+ * megabytes.
+ *
+ * A 400 under that size is something else — a model that is gone, a tool
+ * schema the gateway can't read — and is left as it came, and a refusal that
+ * names its own cause is left as it came whatever the size.
+ */
+const BODY_CAP = 3 * 1024 * 1024 - 4096 // bytes of body Loomy still answers, with room
+// the refusal Loomy answers a request over its limit with, and the one it
+// answers a request it can't read with; the first is told as what it is, the
+// second only when the request was over the limit
+const CAP_SAID = /请求有误，请重试|若多次出现请更新应用版本/
+
+// vendorSaid is the message Loomy's own envelope carries: 「请求有误，请重试；
+// 若多次出现请更新应用版本」, so the agent is told what it said as well as the
+// size. The envelope is the one Loomy answers with: {"error":{"message":…}}.
+function vendorSaid(body) {
+  try {
+    const said = JSON.parse(body)?.error?.message
+    if (typeof said === "string" && said.trim()) return said.trim()
+  } catch {}
+  return "no reason given"
+}
+
+function bodyCapRefusal(status, body, sent) {
+  if (status !== 400 && status !== 413 && status !== 422) return null
+  if (sent <= BODY_CAP) return null
+  if (!CAP_SAID.test(body)) return null
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB, over the 3 MB Loomy takes in one request (Loomy said: ${vendorSaid(body)})`,
+        type: "request_too_large",
+        param: null,
+        code: 413,
+        metadata: { provider_name: "iflytek-spark-loomy-2" },
+      },
+    }),
+    {
+      status: 413,
+      headers: {
+        "content-type": "application/json",
+        "x-loomy-vendor-status": String(status),
+        "x-loomy-body-bytes": String(sent),
+      },
+    },
+  )
 }
 
 // The gateway refuses a session with HTTP 200 and a business code, on the
@@ -349,24 +530,43 @@ async function signedPost(pathname, body) {
   return payload
 }
 
+// readReply is the body, or why it could not be read. "" is a body that
+// arrived empty. A thrown read is not that, and must not be reported as
+// one (plugins#2342).
+async function readReply(res) {
+  try {
+    return { text: await res.text() }
+  } catch (e) {
+    const unread = e instanceof Error && e.message ? e.message : String(e)
+    return { text: "", unread }
+  }
+}
+
 // one request on the integration gateway with the session's double headers
 // (the model and points gateways prefer different header names; the client
 // sends both, and so does this)
-async function tokenRequest(method, path, session, body) {
+async function tokenRequest(method, path, session, body, signal) {
   if (!session?.trim()) throw new SignedOut("Loomy 账号缺少 session")
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT)
   const init = {
     method,
     headers: { token: session, Authorization: `Bearer ${session}` },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   }
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json"
     init.body = JSON.stringify(body)
   }
   const res = await fetch(integrationBase() + path, init)
+  const { text, unread } = await readReply(res)
+  // a read that threw is not an empty body: reporting "" made a failed
+  // points or models read look like the vendor said nothing (plugins#2342)
+  // A 401/403 that could not be read has no sign-in code either, so it is
+  // still the gateway's refusal, not a lapsed sign-in (deniedText).
+  if (unread && (res.status === 401 || res.status === 403)) throw new Error(deniedText(res.status, `响应读不出来：${unread}`))
+  if (unread) throw new Error(`Loomy 接口返回 HTTP ${res.status}，响应读不出来：${unread}`)
   if (res.status === 401 || res.status === 403) {
     // only a sign-in code says the session ended (deniedStatus)
-    const text = await res.text().catch(() => "")
     let payload = null
     try {
       payload = JSON.parse(text)
@@ -374,8 +574,23 @@ async function tokenRequest(method, path, session, body) {
     if (AUTH_CODES.has(codeOf(payload))) throw expired(messageOf(payload) || `code=${codeOf(payload)}`)
     throw new Error(deniedText(res.status, messageOf(payload) || text))
   }
-  const payload = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(`Loomy 接口返回 HTTP ${res.status}`)
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!res.ok) {
+    // what the reply says, when it has no message field: the first ~200
+    // characters of a body that isn't JSON, so a failed check-in's card and
+    // magpie's log say more than the status (plugins#2342)
+    let said = messageOf(payload)
+    if (!said && !payload) {
+      const head = text.trim().slice(0, 16384)
+      said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+        .replace(/\s+/g, " ").trim()
+      if (said.length > 200) said = said.slice(0, 200).trimEnd() + "…"
+    }
+    throw new Error(`Loomy 接口返回 HTTP ${res.status}${said ? `：${said}` : ""}`)
+  }
   if (!payload) throw new Error("Loomy 接口返回了无法解析的内容")
   return payload
 }
@@ -394,6 +609,122 @@ function normalizePhone(raw) {
   if (digits.length === 13 && digits.startsWith("86")) digits = digits.slice(2)
   if (/^1[3-9]\d{9}$/.test(digits)) return digits
   return null
+}
+
+function maskPhone(phone) {
+  return `${phone.slice(0, 3)}****${phone.slice(-4)}`
+}
+
+// ── JSON import & account matching (yetone/magpie#10795) ───────────────────
+
+function epochMs(v) {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v < 1e11 ? Math.round(v * 1000) : Math.round(v)
+  if (typeof v === "string" && v.trim()) {
+    const n = Number(v.trim())
+    if (Number.isFinite(n) && n > 0) return n < 1e11 ? Math.round(n * 1000) : Math.round(n)
+    const t = Date.parse(v.trim())
+    if (Number.isFinite(t) && t > 0) return t
+  }
+  return 0
+}
+
+function firstStr(obj, keys) {
+  for (const k of keys) {
+    const v = obj?.[k]
+    if (typeof v === "string" && v.trim()) return v.trim()
+  }
+  return ""
+}
+
+// parseLoomyEntry normalizes one JSON object (Loomy desktop auth-session.json,
+// dsh-connect-loomy / dsh-connect-desktop export record, magpie plugin-auth
+// record, or a custom account JSON), returning null when it carries no session.
+function parseLoomyEntry(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const session = firstStr(raw, ["session", "access", "material", "token", "access_token", "accessToken"])
+  if (!session) return null
+  const userId = firstStr(raw, ["userId", "userid", "uid"])
+  const phoneRaw = firstStr(raw, ["phone"])
+  const phone = phoneRaw ? normalizePhone(phoneRaw) : null
+  const label = firstStr(raw, ["accountId", "label", "name"])
+  const accountId = phone ? maskPhone(phone) : label || phoneRaw || pastedName(session)
+  const webRaw = firstStr(raw, ["webSession", "loomy_web_session", "web_session"])
+  const webSession = webRaw ? webSessionOf(webRaw) : ""
+  const signedInAt = epochMs(raw.signedInAt) || epochMs(raw.loginAt) || epochMs(raw.updatedAt) || epochMs(raw.addedAt)
+  const expires = epochMs(raw.expires) || (signedInAt ? signedInAt + SESSION_TTL : 0)
+  return { session, userId, accountId, webSession, signedInAt, expires }
+}
+
+// parseLoomyImportText accepts single account objects, arrays, {accounts:[…]},
+// {bundle:{accounts:[…]}} (dsh-connect-loomy / dsh-connect-desktop), or a
+// magpie plugin-auth.json map (taking only "loomy" and "loomy#…" entries).
+function parseLoomyImportText(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return { error: "JSON 内容为空" }
+  let doc
+  try {
+    doc = JSON.parse(raw)
+  } catch (e) {
+    return { error: `JSON 解析失败：${e?.message ?? e}` }
+  }
+  const entries = []
+  const collect = (node) => {
+    if (!node || typeof node !== "object") return
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const e = parseLoomyEntry(item)
+        if (e) entries.push(e)
+      }
+      return
+    }
+    if (node.bundle && typeof node.bundle === "object") {
+      collect(node.bundle)
+      return
+    }
+    if (Array.isArray(node.accounts)) {
+      collect(node.accounts)
+      return
+    }
+    const single = parseLoomyEntry(node)
+    if (single) {
+      entries.push(single)
+      return
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k !== ID && !k.startsWith(`${ID}#`)) continue
+      const e = parseLoomyEntry(v)
+      if (e) entries.push(e)
+    }
+  }
+  collect(doc)
+  if (!entries.length) {
+    return {
+      error: "没有从 JSON 中识别出 Loomy 账号（支持 Loomy 桌面端 auth-session.json、dsh-connect-loomy 导出的账号 JSON、单个或数组形式的 {session/access/material/token}）",
+    }
+  }
+  return { entries }
+}
+
+const IMPORT_FROM = {
+  en: "Loomy desktop auth-session.json, dsh-connect-loomy exported JSON, or Loomy account JSON (object, array, or {accounts: [...]})",
+  froms: {
+    zh: "Loomy 桌面端 auth-session.json、dsh-connect-loomy 导出的账号 JSON，或自定义 Loomy 账号 JSON（单个对象、数组或 {accounts: [...]}）",
+    "zh-TW": "Loomy 桌面端 auth-session.json、dsh-connect-loomy 匯出的帳號 JSON，或自訂 Loomy 帳號 JSON（單一物件、陣列或 {accounts: [...]}）",
+  },
+}
+
+// sameAccount tells magpie's host when two Loomy records are the same account
+// (matched by userId/uid, or by identical gateway session token) so pasting or
+// re-importing a session updates the existing account in place instead of
+// creating a duplicate under pastedName.
+function sameAccount(a, b) {
+  if (!a || !b) return false
+  const uidA = String(a.userId || a.uid || "").trim()
+  const uidB = String(b.userId || b.uid || "").trim()
+  if (uidA && uidB) return uidA === uidB
+  const tokA = String(a.access || "").trim()
+  const tokB = String(b.access || "").trim()
+  return !!tokA && tokA === tokB
 }
 
 // ── chat body adaptation ───────────────────────────────────────────────────
@@ -709,16 +1040,36 @@ function publicHttps(href) {
 
 // ── the plugin ─────────────────────────────────────────────────────────────
 
+// the website session, asked beside either sign-in and kept on the account
+// for the daily check-in alone (chat, draws and points use the gateway
+// session). Optional: an account without it signs in and chats as before,
+// and its check-in says what it lacks instead of claiming one (plugins#2489)
+const WEB_SESSION_PROMPT = {
+  type: "password",
+  key: "webSession",
+  message: "网页会话 loomy_web_session（可选，每日签到要用：loomy.xunfei.cn 网页登录后从浏览器 Cookie 复制）",
+  required: false,
+  validate: (v) => (!String(v ?? "").trim() || webSessionOf(v) ? undefined : "这不像 loomy_web_session 的值：只填 Cookie 里它的值"),
+}
+function webSessionInput(inputs) {
+  const raw = String(inputs?.webSession ?? "").trim()
+  if (!raw) return { session: "" }
+  const session = webSessionOf(raw)
+  return session ? { session } : { error: "这不像 loomy_web_session 的值：只填 Cookie 里它的值" }
+}
+
 export async function LoomyAuthPlugin({ client } = {}) {
   const methods = []
 
   methods.push({
     type: "oauth",
     label: "短信验证码登录（SMS sign-in）",
-    prompts: [{ type: "text", key: "phone", message: "手机号（中国大陆 11 位）", validate: (v) => (normalizePhone(v) ? undefined : "请填写 11 位中国大陆手机号") }],
+    prompts: [{ type: "text", key: "phone", message: "手机号（中国大陆 11 位）", validate: (v) => (normalizePhone(v) ? undefined : "请填写 11 位中国大陆手机号") }, WEB_SESSION_PROMPT],
     authorize: async (inputs) => {
       const phone = normalizePhone(inputs?.phone)
       if (!phone) return { type: "failed", error: "请填写 11 位中国大陆手机号" }
+      const web = webSessionInput(inputs)
+      if (web.error) return { type: "failed", error: web.error }
       // send the code now; the code the user pastes next completes it
       let msgid
       try {
@@ -760,6 +1111,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
               ...(userId ? { uid: userId } : {}),
               userId,
               source: "sms",
+              ...(web.session ? { webSession: web.session } : {}),
             }
           } catch (e) {
             return { type: "failed", error: String(e?.message ?? e) }
@@ -770,22 +1122,85 @@ export async function LoomyAuthPlugin({ client } = {}) {
   })
   methods.push({
     type: "oauth",
-    label: "手动粘贴 session（Paste token）",
-    prompts: [{ type: "text", key: "session", message: "session（token 头的值，14 天有效）", validate: (v) => (v && v.trim() ? undefined : "必填") }],
+    label: "手动粘贴 session 或 JSON（Paste token / JSON）",
+    prompts: [
+      {
+        type: "text",
+        key: "session",
+        message: "session（token 头的值，14 天有效）或单个账号 JSON（auth-session.json / dsh-connect-loomy）",
+        validate: (v) => (v && v.trim() ? undefined : "必填"),
+      },
+      WEB_SESSION_PROMPT,
+    ],
     // an oauth authorize() hands back {url, method, instructions, callback}
     // and the host finishes the sign-in by calling callback() — returning
     // the account directly leaves the host on a callback that doesn't exist
-    authorize: async (inputs) => {
-      const session = String(inputs?.session ?? "").trim()
-      if (!session) return { type: "failed", error: "session 必填" }
+    authorize: async (inputs, ctx) => {
+      const raw = String(inputs?.session ?? "").trim()
+      if (!raw) return { type: "failed", error: "session 必填" }
+      const web = webSessionInput(inputs)
+      if (web.error) return { type: "failed", error: web.error }
+      let parsed = null
+      if (raw.startsWith("{") || raw.startsWith("[")) {
+        const got = parseLoomyImportText(raw)
+        if (got.error) return { type: "failed", error: got.error }
+        if (got.entries.length > 1) {
+          return {
+            type: "failed",
+            error: `这段 JSON 包含 ${got.entries.length} 个账号，请使用「从文件导入账号…」一次批量导入`,
+          }
+        }
+        parsed = got.entries[0]
+      }
+      const session = parsed ? parsed.session : raw
+      const was = ctx?.account
+      const keepWeb = !web.session && !parsed?.webSession && was?.webSession && sameAccount(was, { access: session, userId: parsed?.userId }) ? was.webSession : ""
+      const webSession = web.session || parsed?.webSession || keepWeb
       return {
         url: "",
-        instructions: "已取到粘贴的 session，确认即完成登录。",
+        instructions: parsed ? `已解析账号 JSON（${parsed.accountId}），确认即完成登录。` : "已取到粘贴的 session，确认即完成登录。",
         method: "auto",
         // each pasted session its own name: magpie's host keeps one account
         // per name, so one name for every paste put a second pasted account
-        // over the first, and signing one in again dropped another
-        callback: async () => ({ type: "success", refresh: "", access: session, expires: 0, accountId: pastedName(session), source: "manual" }),
+        // over the first, and signing one in again dropped another; auth.same
+        // matches an existing account by userId or identical session token
+        callback: async () => ({
+          type: "success",
+          refresh: "",
+          access: session,
+          expires: parsed?.expires || 0,
+          ...(parsed?.signedInAt ? { signedInAt: parsed.signedInAt } : {}),
+          accountId: parsed ? parsed.accountId : pastedName(session),
+          ...(parsed?.userId ? { uid: parsed.userId, userId: parsed.userId } : {}),
+          source: parsed ? "json" : "manual",
+          ...(webSession ? { webSession } : {}),
+        }),
+      }
+    },
+  })
+
+  // the web session alone, for an account signed in already (#2764): its
+  // web session goes stale on its own while the gateway session chat runs
+  // on still works, and the only way in was a whole new sign-in by SMS.
+  // magpie hands a sign-in again its account's saved sign-in (ctx.account,
+  // magpie's own field); this keeps every field of it and puts the new web
+  // session in, so the account stays the same one
+  methods.push({
+    type: "oauth",
+    label: "只更新网页会话（Web session only）",
+    prompts: [{ ...WEB_SESSION_PROMPT, message: "网页会话 loomy_web_session（loomy.xunfei.cn 网页登录后从浏览器 Cookie 复制）", required: true, validate: (v) => (webSessionOf(v) ? undefined : "这不像 loomy_web_session 的值：只填 Cookie 里它的值") }],
+    authorize: async (inputs, ctx) => {
+      const web = webSessionInput(inputs)
+      if (web.error || !web.session) return { type: "failed", error: web.error || "请填写网页会话 loomy_web_session" }
+      const was = ctx?.account
+      if (was?.type !== "oauth" || !was.access)
+        return { type: "failed", error: "这个方式只给已登录的 Loomy 账号换网页会话：请在 magpie 这个账号那一行的 ⋯ › 重新登录 里选它（magpie 太旧没有这一项时先更新 magpie）；新账号请用短信或粘贴 session 登录" }
+      const { type: _type, ...kept } = was
+      return {
+        url: "",
+        instructions: "已取到新的网页会话，确认即保存到这个账号。",
+        method: "auto",
+        callback: async () => ({ ...kept, type: "success", webSession: web.session }),
       }
     },
   })
@@ -963,6 +1378,10 @@ export async function LoomyAuthPlugin({ client } = {}) {
               foldReasoning(chat)
               if (prefersTagFormat(chat.model)) rewriteImagesToTags(chat)
             } catch {}
+            // the body as it goes on the wire: everything the gateway counts
+            // (messages, system, tools, tool calls) and the JSON around it
+            const body = JSON.stringify(chat)
+            const sent = Buffer.byteLength(body, "utf8")
             let res
             try {
               res = await fetch(`${modelBase()}/chat/completions`, {
@@ -975,8 +1394,9 @@ export async function LoomyAuthPlugin({ client } = {}) {
                   token: session,
                   Authorization: `Bearer ${session}`,
                   ...clientHeaders(now),
+                  ...chatHeaders(now, headersOf(input, init)),
                 },
-                body: JSON.stringify(chat),
+                body,
                 signal: init.signal,
               })
             } catch (e) {
@@ -987,6 +1407,8 @@ export async function LoomyAuthPlugin({ client } = {}) {
               const raw = await res.text().catch(() => "")
               const refusal = retryableRefusal(res.status, raw)
               if (refusal) return refusal
+              const capped = bodyCapRefusal(res.status, raw, sent)
+              if (capped) return capped
               return errorResponse(res.status, `Loomy 上游返回 ${res.status}: ${raw.slice(0, 4096) || "无错误说明"}`)
             }
             // the answer streams through as it came (OpenAI-shaped); a 200
@@ -1061,43 +1483,108 @@ export async function LoomyAuthPlugin({ client } = {}) {
           return { error: String(e?.message ?? e), signIn: "kept" }
         }
       },
-      // the daily grant: the first login of the vendor's day refreshes the
-      // daily wallet; the same call pressed here keeps it refreshed for an
-      // account that isn't logging in (agent2api checkin.rs). The endpoint
-      // answers success whether it granted or not, so claimed vs done is
-      // decided by the daily balance around the call: up means the day's
-      // grant landed, flat means it was already in (or carries no daily
-      // wallet) — "done", with the refreshed balance in the message either way
+      // the daily check-in (plugins#2489, AyzRuoshui): the website's
+      // POST /api/workspace/points/daily-check-in with the loomy_web_session
+      // cookie and {"businessDate":"YYYY-MM-DD"} in Beijing's day is what
+      // credits the day's grant. The gateway's /api/v1/points/first-login
+      // this pressed before answers success on every call and credits
+      // nothing, so its success was shown as 「已签到」 while the day's
+      // credits never came; it is no longer sent. Without the cookie nothing
+      // is sent and the check-in fails saying so.
+      //
+      // The reply names the day's state, not what this call did: a repeat
+      // answers the same {"status":"claimed","amount":5000,...} and moves no
+      // balance. So a confirmed day is "done" (in for today), never
+      // "claimed" with a credit this call can't be shown to have given
       async checkin(getAuth) {
         const a = await getAuth()
         if (a?.type !== "oauth" || !a.access) throw new SignedOut("Loomy：未登录")
-        const readDaily = async () => {
-          const rec = await tokenRequest("GET", "/api/v2/points/records?pageNo=1&pageSize=1&direction=debit&granularity=chat", a.access)
-          return toNum(rec?.data?.data?.dailyBalance ?? rec?.data?.dailyBalance)
-        }
-        let before
+        const cookie = webSessionOf(a.webSession)
+        if (!cookie) return { outcome: "failed", message: NO_WEB_SESSION }
+        const date = businessDate()
+        let res
         try {
-          before = await readDaily()
+          res = await fetch(`${webBase()}/api/workspace/points/daily-check-in`, {
+            method: "POST",
+            headers: { Cookie: `loomy_web_session=${cookie}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ businessDate: date }),
+            // a login page's redirect is an answer, not the check-in
+            redirect: "manual",
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+          })
         } catch (e) {
-          if (e?.signIn === "expired" || e instanceof SignedOut) throw expired("Loomy 登录态已失效，无法刷新每日积分（请重新登录）")
-          // without the pre-read there is no honest claimed/done verdict —
-          // say failed with the reason rather than "already done"
-          return { outcome: "failed", message: `无法读取签到前余额，未执行每日刷新：${e?.message ?? e}` }
+          return { outcome: "failed", message: `每日签到请求失败：${e?.message ?? e}` }
         }
-        let payload
+        const text = await res.text().catch(() => "")
+        let payload = null
         try {
-          payload = await tokenRequest("POST", "/api/v1/points/first-login", a.access, {})
-        } catch (e) {
-          if (e?.signIn === "expired" || e instanceof SignedOut) throw expired("Loomy 登录态已失效，无法刷新每日积分（请重新登录）")
-          return { outcome: "failed", message: `每日积分刷新失败：${e?.message ?? e}` }
+          payload = JSON.parse(text)
+        } catch {}
+        const said = webSaid(payload, text)
+        // the website's cookie ending says nothing of the gateway session
+        // chat runs on, so it leaves the sign-in as it is
+        if (res.status === 401 || (res.status >= 300 && res.status < 400))
+          return {
+            outcome: "failed",
+            message: `未签到：Loomy 网页签到返回 HTTP ${res.status}，网页会话 loomy_web_session 多半已失效，请在网页重新登录后复制新的值，${WEB_ONLY_WAY}${said ? `（${said}）` : ""}`,
+          }
+        if (!res.ok) return { outcome: "failed", message: `未签到：Loomy 网页签到返回 HTTP ${res.status}${said ? `：${said}` : ""}` }
+        const day = payload?.data?.dailyCheckIn
+        if (payload?.success !== true || day?.status !== "claimed" || day?.businessDate !== date)
+          return { outcome: "failed", message: `未确认今日（${date}）签到：Loomy 回答 ${text.replace(/\s+/g, " ").trim().slice(0, 200) || "空"}` }
+        const amount = toNum(day.amount)
+        return {
+          outcome: "done",
+          message: `今日（${date}）签到已确认${amount != null ? `：每日赠送 ${amount} 积分` : ""}`,
+          ...(typeof day.resetsAt === "string" && day.resetsAt ? { until: day.resetsAt } : {}),
         }
-        const code = codeOf(payload)
-        if (AUTH_CODES.has(code)) throw expired("Loomy 登录态已失效，无法刷新每日积分（请重新登录）")
-        if (code !== OK) return { outcome: "failed", message: `每日积分刷新失败：${messageOf(payload) || `code=${code}`}` }
-        const after = toNum(payload?.data?.dailyBalance ?? payload?.data?.data?.dailyBalance) ?? (await readDaily().catch(() => null))
-        const dailyMsg = after != null ? `每日赠送积分已刷新（当前 ${after}）` : "每日赠送积分已刷新"
-        if (before != null && after != null && after > before) return { outcome: "claimed", credit: after - before, message: `${dailyMsg}；今日首登奖励 +${after - before}` }
-        return { outcome: "done", message: dailyMsg }
+      },
+      same: sameAccount,
+      importFrom: IMPORT_FROM.en,
+      importFroms: IMPORT_FROM.froms,
+      async import(texts, { signal } = {}) {
+        const files = Array.isArray(texts) ? texts : [texts]
+        const results = []
+        const seenSessions = new Set()
+        for (const text of files) {
+          const parsed = parseLoomyImportText(text)
+          if (parsed.error) {
+            results.push({ type: "failed", error: parsed.error })
+            continue
+          }
+          for (const entry of parsed.entries) {
+            if (seenSessions.has(entry.session)) continue
+            seenSessions.add(entry.session)
+            try {
+              const payload = await tokenRequest("GET", "/api/v1/models", entry.session, undefined, signal)
+              const code = codeOf(payload)
+              if (AUTH_CODES.has(code)) {
+                results.push({ type: "failed", accountId: entry.accountId, error: `Loomy 登录态已失效（${messageOf(payload) || `code=${code}`}）` })
+                continue
+              }
+              if (code && code !== OK) {
+                results.push({ type: "failed", accountId: entry.accountId, error: `Loomy 校验失败（${messageOf(payload) || `code=${code}`}）` })
+                continue
+              }
+            } catch (e) {
+              if (signal?.aborted) throw e
+              results.push({ type: "failed", accountId: entry.accountId, error: String(e?.message ?? e) })
+              continue
+            }
+            results.push({
+              type: "success",
+              refresh: "",
+              access: entry.session,
+              expires: entry.expires,
+              ...(entry.signedInAt ? { signedInAt: entry.signedInAt } : {}),
+              accountId: entry.accountId,
+              ...(entry.userId ? { uid: entry.userId, userId: entry.userId } : {}),
+              source: "import",
+              ...(entry.webSession ? { webSession: entry.webSession } : {}),
+            })
+          }
+        }
+        return results
       },
       methods,
     },
@@ -1159,6 +1646,9 @@ function fellBack(models) {
 // for tests
 export const _internal = {
   retryableRefusal,
+  bodyCapRefusal,
+  vendorSaid,
+  BODY_CAP,
   businessRefusal,
   ID,
   NAME,
@@ -1175,12 +1665,18 @@ export const _internal = {
   makeBase,
   toNum,
   beijingMidnight,
+  businessDate,
+  webSessionOf,
   totalOf,
   deviceId,
   clientHeaders,
+  chatHeaders,
   modalitiesOf,
   listedModel,
   loomyVideoBody,
   asOpenAIVideo,
   publicHttps,
+  tokenRequest,
+  parseLoomyImportText,
+  sameAccount,
 }

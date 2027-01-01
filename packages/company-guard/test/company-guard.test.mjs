@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, {after} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -210,6 +210,31 @@ test("authorization cannot cross sessions or workspaces; altered seals do not au
   const altered = request("responses"); prepareRequest(altered, ctx); assert(!JSON.stringify(altered).includes(NAME));
 });
 
+// An installation test points the process-wide XDG_CONFIG_HOME at its own
+// folder, and initializeOptions reads it again after every await. A test the
+// runner gives up on keeps writing (a write in flight can't be cancelled), so
+// these tests run one at a time: each starts once the one before has ended,
+// its cleanup included, and the file waits for the last one (Bun holds a
+// file's after hook to its 5s hook budget). Their fsyncs can take seconds
+// each on a busy disk, so they get INSTALLATION_TIMEOUT instead of the
+// runner's default 5s (#2294).
+const INSTALLATION_TIMEOUT = 120_000;
+let installations = Promise.resolve();
+after(() => installations);
+function installationTest(name, fn) {
+  test(name, {timeout:INSTALLATION_TIMEOUT}, async () => {
+    const previous = installations, cleanups = [];
+    let ended;
+    installations = new Promise(resolve => { ended = resolve; });
+    try {
+      await previous;
+      await fn({after:cleanup => { cleanups.push(cleanup); }});
+    } finally {
+      try { for (const cleanup of cleanups.reverse()) await cleanup(); }
+      finally { ended(); }
+    }
+  });
+}
 async function installation(t, supplied = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "company-guard-test-"));
   const previous = process.env.XDG_CONFIG_HOME;
@@ -221,7 +246,7 @@ async function installation(t, supplied = {}) {
   await fs.writeFile(configFile, JSON.stringify(config), {mode:0o600});
   return {options:{...config.plugins[0].options}, configFile, keyFile:path.join(configDirectory, "company-guard", "keys.json"), config};
 }
-test("fresh install generates three private persistent keys and preserves unrelated settings", async t => {
+installationTest("fresh install generates three private persistent keys and preserves unrelated settings", async t => {
   const setup = await installation(t);
   const options = await initializeOptions(setup.options);
   for (const field of keyFields) assert.match(options[field], /^[a-f0-9]{64}$/);
@@ -239,7 +264,7 @@ test("fresh install generates three private persistent keys and preserves unrela
   for (const field of keyFields) assert.equal(again[field], options[field]);
   assert.equal((await fs.stat(setup.configFile)).mode & 0o777, 0o600);
 });
-test("a pinned GitHub installation initializes without a local-path registration", async t => {
+installationTest("a pinned GitHub installation initializes without a local-path registration", async t => {
   const setup = await installation(t);
   setup.config.plugins[0].spec = "github:cyanask/magpie-company-guard#main";
   await fs.writeFile(setup.configFile, JSON.stringify(setup.config));
@@ -248,7 +273,7 @@ test("a pinned GitHub installation initializes without a local-path registration
   for (const field of keyFields) assert.equal(saved.plugins[0].options[field], options[field]);
 });
 for (const spec of ["@magpie-community/middleware-company-guard", "@magpie-community/middleware-company-guard@0.4.7"]) {
-  test("community installation initializes: " + spec, async t => {
+  installationTest("community installation initializes: " + spec, async t => {
     const setup = await installation(t);
     setup.config.plugins[0].spec = spec;
     await fs.writeFile(setup.configFile, JSON.stringify(setup.config));
@@ -257,14 +282,14 @@ for (const spec of ["@magpie-community/middleware-company-guard", "@magpie-commu
     for (const field of keyFields) assert.equal(saved.plugins[0].options[field], options[field]);
   });
 }
-test("duplicate installations are rejected instead of changing both entries", async t => {
+installationTest("duplicate installations are rejected instead of changing both entries", async t => {
   const setup = await installation(t);
   setup.config.plugins.push({spec:"github:cyanask/magpie-company-guard"});
   const before = JSON.stringify(setup.config); await fs.writeFile(setup.configFile, before);
   await assert.rejects(initializeOptions(setup.options), /installation_not_unique/);
   assert.equal(await fs.readFile(setup.configFile, "utf8"), before);
 });
-test("existing keys, explicit port and signed authorizations survive initialization", async t => {
+installationTest("existing keys, explicit port and signed authorizations survive initialization", async t => {
   const keys = newKeys(), ctx = context("responses", keys), approved = authorization(ctx);
   const setup = await installation(t, {...keys, receiptPort:3478, sessionAuthorizations:[approved]});
   const before = await fs.readFile(setup.configFile, "utf8");
@@ -275,27 +300,27 @@ test("existing keys, explicit port and signed authorizations survive initializat
   const body = request("responses"); prepareRequest(body, context("responses", options));
   assert(JSON.stringify(body).includes(NAME));
 });
-test("partial configuration retains its existing protection key", async t => {
+installationTest("partial configuration retains its existing protection key", async t => {
   const authKey = randomBytes(32).toString("hex"), setup = await installation(t, {authKey});
   const options = await initializeOptions(setup.options);
   assert.equal(options.authKey, authKey);
   assert.match(options.receiptReadKey, /^[a-f0-9]{64}$/);
   assert.match(options.authorizationKey, /^[a-f0-9]{64}$/);
 });
-test("concurrent initializers share one complete key file", async t => {
+installationTest("concurrent initializers share one complete key file", async t => {
   const setup = await installation(t);
   const results = await Promise.all(Array.from({length:6}, () => initializeOptions({...setup.options})));
   for (const options of results) for (const field of keyFields) assert.equal(options[field], results[0][field]);
   assert.deepEqual(JSON.parse(await fs.readFile(setup.keyFile)), Object.fromEntries(keyFields.map(field => [field, results[0][field]])));
 });
-test("invalid existing options are rejected without overwriting configuration", async t => {
+installationTest("invalid existing options are rejected without overwriting configuration", async t => {
   const setup = await installation(t, {authKey:"invalid"});
   const before = await fs.readFile(setup.configFile, "utf8");
   await assert.rejects(initializeOptions(setup.options), /invalid_existing_key/);
   assert.equal(await fs.readFile(setup.configFile, "utf8"), before);
   await assert.rejects(fs.stat(setup.keyFile), {code:"ENOENT"});
 });
-test("corrupt or conflicting stored keys are preserved and rejected", async t => {
+installationTest("corrupt or conflicting stored keys are preserved and rejected", async t => {
   const setup = await installation(t); await initializeOptions(setup.options);
   const original = await fs.readFile(setup.keyFile, "utf8");
   await assert.rejects(initializeOptions({...setup.options, authKey:randomBytes(32).toString("hex")}), /key_conflict/);
@@ -304,7 +329,7 @@ test("corrupt or conflicting stored keys are preserved and rejected", async t =>
   await assert.rejects(initializeOptions(setup.options), /invalid_key_file/);
   assert.equal(await fs.readFile(setup.keyFile, "utf8"), "invalid-json");
 });
-test("symlinked or permissive key files are rejected", async t => {
+installationTest("symlinked or permissive key files are rejected", async t => {
   const setup = await installation(t); await initializeOptions(setup.options);
   await fs.chmod(setup.keyFile, 0o644);
   await assert.rejects(initializeOptions(setup.options), /invalid_key_file/);
@@ -312,7 +337,7 @@ test("symlinked or permissive key files are rejected", async t => {
   const target = setup.keyFile + ".saved"; await fs.rename(setup.keyFile, target); await fs.symlink(target, setup.keyFile);
   await assert.rejects(initializeOptions(setup.options), /invalid_key_file/);
 });
-test("fresh hook preparation and native middleware share keys and remove the private envelope", async t => {
+installationTest("fresh hook preparation and native middleware share keys and remove the private envelope", async t => {
   const setup = await installation(t), body = request("responses"), hook = context("responses", setup.options);
   hook.options = setup.options;
   await hookRequest(body, hook);
@@ -378,7 +403,7 @@ test("receipt requests require a verified Codex directory and session states sur
   const pending=receiptAuthorizationSessions([row],[],ctx.options.authKey,[{session:SESSION,workspace:ctx.cwd}]);assert(pending[0].pending);assert.equal(pending[0].receiptId,TURN);
   assert(receiptAuthorizationSessions([row],[{...all,mac:"0".repeat(64)}],ctx.options.authKey).every(r=>r.authorizationState!=="all"));
 });
-test("receipt application reuses the pending queue and cannot grant authorization",async t=>{
+installationTest("receipt application reuses the pending queue and cannot grant authorization",async t=>{
   const setup=await installation(t),root=path.dirname(setup.keyFile),before=await fs.readFile(setup.configFile,"utf8");
   const first=await queueAuthorizationRequest(root,{session:SESSION,turn:TURN},ROOT);
   const again=await queueAuthorizationRequest(root,{session:SESSION,turn:SESSION},ROOT);
@@ -395,7 +420,7 @@ test("receipt application reuses the pending queue and cannot grant authorizatio
   assert(receiptAuthorizationSessions([{...stale,authorizationWorkspace:ROOT+'/other'}],[],setup.options.authKey,[],rejected).every(r=>r.workspace!==ROOT+'/other'||!r.reapplyRequestId),'a different verified workspace never reuses the rejected scope');
   const renewed=await queueAuthorizationRequest(root,{session:SESSION,turn:SESSION},ROOT);assert.notEqual(renewed.id,first.id);assert.equal((await listAuthorizationRequests(root)).length,1);assert.equal(await fs.readFile(setup.configFile,'utf8'),before);
 });
-test("full-session approval suppresses ordinary receipts; partial approvals and failures remain visible",async t=>{
+installationTest("full-session approval suppresses ordinary receipts; partial approvals and failures remain visible",async t=>{
   const setup=await installation(t),options=await initializeOptions(setup.options),root=path.dirname(setup.keyFile);
   const all=context("responses",options);all.options.sessionAuthorizations=[authorization(all,"active","all")];
   await hookRequest(request("responses"),all);assert.equal(all.state.receiptSuppressed,true);all.success=true;

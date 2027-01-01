@@ -13,6 +13,10 @@ function fill(schema, depth) {
     if (group && typeof group === "object") for (const name in group) fill(group[name], depth + 1)
   }
   if (schema.items) fill(schema.items, depth + 1)
+  // additionalProperties is one schema; patternProperties is a map of them (plugins#2036)
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object") fill(schema.additionalProperties, depth + 1)
+  const patterns = schema.patternProperties
+  if (patterns && typeof patterns === "object") for (const name in patterns) fill(patterns[name], depth + 1)
   for (const key of ["oneOf", "anyOf", "allOf"]) {
     if (Array.isArray(schema[key])) for (const branch of schema[key]) fill(branch, depth + 1)
   }

@@ -16,8 +16,11 @@ import { join, resolve } from "node:path"
 // unbumped lists "<dir>@<version>: files…" for each package whose shipped
 // files changed with its version the same. changed: repo paths changed
 // since base. versionAt(dir, "base"|"head"): the version, or null when
-// the package isn't there. packed(dir): the paths npm packs, relative to
-// dir.
+// the package isn't there. packed(dir): the paths npm packs at head or
+// packed at base, relative to dir — the base side matters because a
+// deleted shipped file is in no head tarball, and deleting one under the
+// same version changes what that version should contain just as editing
+// one does.
 export function unbumped(changed, versionAt, packed) {
   const byDir = new Map()
   for (const p of changed) {
@@ -36,6 +39,34 @@ export function unbumped(changed, versionAt, packed) {
     if (hit.length) out.push(`${dir}@${head}: ${hit.join(", ")}`)
   }
   return out.sort()
+}
+
+// shippedAt is what npm packed from a tree at some ref: the paths a
+// package.json "files" list names (a file, a folder, or a glob, with
+// "!…" taking one back out), plus package.json, README.md and LICENSE,
+// which npm always packs. No "files" list packs the tree as it stands.
+// paths are relative to the package folder, as packed() gives them.
+export function shippedAt(files, paths) {
+  if (!Array.isArray(files)) return [...paths]
+  const match = (entry, p) => {
+    const e = entry.replace(/^\.\//, "").replace(/\/$/, "")
+    if (!e) return false
+    if (!/[*?]/.test(e)) return p === e || p.startsWith(e + "/")
+    const re = new RegExp("^" + e.split("**").map((part) =>
+      part.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")).join(".*") + "$")
+    return re.test(p)
+  }
+  const out = new Set(paths.filter((p) => ["package.json", "README.md", "LICENSE"].includes(p)))
+  for (const p of paths) {
+    let ships = false
+    for (const entry of files) {
+      if (typeof entry !== "string") continue
+      if (entry.startsWith("!")) { if (match(entry.slice(1), p)) ships = false }
+      else if (match(entry, p)) ships = true
+    }
+    if (ships) out.add(p)
+  }
+  return [...out]
 }
 
 if (import.meta.main) {
@@ -57,7 +88,16 @@ if (import.meta.main) {
   }
   const packed = (dir) => {
     const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: join(root, dir), encoding: "utf8" })
-    return JSON.parse(out)[0].files.map((f) => f.path)
+    const head = JSON.parse(out)[0].files.map((f) => f.path)
+    // and what the base shipped, so a file deleted since then still counts
+    let was = []
+    try {
+      const files = JSON.parse(git("show", `${base}:${dir}/package.json`)).files
+      const tree = git("ls-tree", "-r", "--name-only", base, "--", dir).split("\n").filter(Boolean)
+        .map((p) => p.slice(dir.length + 1))
+      was = shippedAt(files, tree)
+    } catch {}
+    return [...new Set([...head, ...was])]
   }
   const problems = unbumped(changed, versionAt, packed)
   if (problems.length) {

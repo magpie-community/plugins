@@ -36,6 +36,7 @@
     remote: opts.remote === true,
     hideAfter: M.HIDE[opts.hideAfter] !== undefined ? opts.hideAfter : M.DEFAULTS.hideAfter,
     text: opts.text !== false,
+    interchat: opts.interchat === true,
     approvalAfterSec: Number(opts.approvalAfterSec) > 0 ? Number(opts.approvalAfterSec) : M.DEFAULTS.approvalAfterSec,
     showSub: opts.showSub !== false,
     showIdle: opts.showIdle !== false,
@@ -47,6 +48,7 @@
     preferredJumpHost: typeof opts.preferredJumpHost === "string" ? opts.preferredJumpHost : "",
   }
   let manualLang = opts.lang === "auto" || M.LANG_NAMES[opts.lang] ? opts.lang : "auto"
+  const activityMemo = new Map()
   const state = {
     snap: null, loaded: false, all: [], list: [], open: "", hover: "", showText: true,
     alerts: new Map(), alertsSeeded: false, scene3Failed: false,
@@ -87,8 +89,9 @@
     if (typeof scene2 !== "undefined") scene2.lang = lang
   }
 
+  const LEGEND_TONES = ["thinking", "executing", "replying", "waiting", "done", "stopped", "idle", "error"]
   function statusLegend() {
-    $("statusLegend").replaceChildren(...M.STATUSES.map((s) => {
+    $("statusLegend").replaceChildren(...LEGEND_TONES.map((s) => {
       const e = el("span", "lg")
       const dot = el("i")
       dot.style.background = M.COLORS[s]
@@ -124,12 +127,20 @@
     if (loading || !looking()) return
     loading = true
     const s = document.createElement("script")
-    s.src = "live.js?t=" + Date.now()
+    // One address for the page's whole life, never a fresh `?t=` per look: a
+    // WebView2 keeps a compiled code-cache entry for every script URL it runs,
+    // and a look every second left it tens of thousands a day until the page
+    // stopped refreshing (plugins#3032, 30,040 entries in 8h22m). Both hosts
+    // answer live.js with `no-cache` (magpie, revalidated by Last-Modified) or
+    // `no-store` (the CLI server), so the same address still reads the file as
+    // it is now; lib/watch.mjs moves Last-Modified on after each read.
+    s.src = "live.js"
     const done = () => { loading = false; s.remove() }
     s.onload = () => {
       const snap = globalThis.AgentOfficeLive || null
       const changed = snap?.written !== state.snap?.written
       state.snap = snap
+      globalThis.AgentOfficeAvatar?.apply?.(snap?.avatar ?? null)
       state.loaded = true
       done()
       if (changed) refresh()
@@ -206,14 +217,15 @@
       $("tags").append(e)
       tags.set(a.key, e)
     }
-    const sig = [a.brand.icon, a.brand.name, a.title, a.status, a.sub].join("|")
+    const tone = M.tone(a)
+    const sig = [a.brand.icon, a.brand.name, a.title, tone, a.sub].join("|")
     if (e.dataset.sig !== sig) {
       e.dataset.sig = sig
       const name = el("span", "tn", a.title)
       const dot = el("i", "td")
-      dot.style.background = M.COLORS[a.status]
+      dot.style.background = M.COLORS[tone]
       e.replaceChildren(I.mark(a.brand, 15), name, dot)
-      e.dataset.status = a.status
+      e.dataset.status = tone
       e._w = 0 // measured again on the next frame
       e._h = 0
     }
@@ -371,6 +383,8 @@
     P.err = el("div", "perr")
     P.reply = el("div", "pr")
     P.ctx = el("div", "pctx")
+    P.interHead = el("div", "inter-head")
+    P.inter = el("div", "inter")
     P.convoHead = el("div", "pconvo-h")
     P.msgs = el("div", "pmsgs")
     const foot = el("div", "pf")
@@ -379,13 +393,13 @@
     P.jumpWrap.hidden = true
     P.copy = el("button", "pc")
     P.copy.type = "button"
-    P.copy.addEventListener("click", (e) => { e.stopPropagation(); showCommand(P.copy.dataset.value, P.copy) })
+    P.copy.addEventListener("click", (e) => { e.stopPropagation(); copyCommand(P.copy) })
     P.clear = el("button", "pc")
     P.clear.type = "button"
     P.clear.addEventListener("click", (e) => { e.stopPropagation(); clearAgent(P.clear.dataset.key) })
     foot.append(P.meta, P.jumpWrap, P.copy, P.clear)
     P.src = el("div", "psrc")
-    panel.replaceChildren(head, P.title, P.status, P.query, P.step, P.err, P.reply, P.ctx, P.convoHead, P.msgs, foot, P.src)
+    panel.replaceChildren(head, P.title, P.status, P.query, P.step, P.err, P.reply, P.ctx, P.interHead, P.inter, P.convoHead, P.msgs, foot, P.src)
   })()
   panel.addEventListener("click", (e) => e.stopPropagation())
 
@@ -409,7 +423,22 @@
     }))
   }
 
-  const ICON = { done: "✓", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
+  function renderInter(events) {
+    const sig = JSON.stringify(events)
+    if (P.inter.dataset.sig === sig) return
+    P.inter.dataset.sig = sig
+    P.inter.replaceChildren(...events.map((e) => {
+      const row = el("div", "inter-row")
+      row.append(el("span", "inter-dir", e.dir === "out" ? "→" : "←"))
+      row.append(el("span", "inter-peer", e.peer || ""))
+      row.append(el("span", "inter-kind", e.kind || ""))
+      if (e.workRef) row.append(el("span", "inter-ref", e.workRef))
+      return row
+    }))
+  }
+
+  const ICON = { done: "✓", stopped: "■", idle: "–", error: "!", waiting: "?", thinking: "…", executing: "⟳", replying: "✎" }
+  let copiedTimer = 0 // the copy button's "Copied", for copyCommand
   function fillPanel(a) {
     const w = t()
     const setText = (node, s) => { if (node.textContent !== s) node.textContent = s }
@@ -420,8 +449,9 @@
     setText(P.agent, a.brand.name)
     setText(P.when, M.ago(Date.now() - a.at, lang))
     setText(P.title, a.title)
-    P.status.className = "ps " + a.status
-    setText(P.stIcon, ICON[a.status] || "")
+    const tone = M.tone(a)
+    P.status.className = "ps " + tone
+    setText(P.stIcon, ICON[tone] || "")
     setText(P.stText, label(a))
     const more = a.sub === "noprog" || a.sub === "stuck" ? M.duration(Date.now() - a.at, lang)
       : a.status === "executing" && a.since > 3000 ? M.fill(w.ran, M.duration(a.since, lang))
@@ -435,6 +465,10 @@
     // context fullness, when the agent's files carry usage
     P.ctx.hidden = !a.ctx
     if (a.ctx) P.ctx.replaceChildren(ctxBar(a.ctx, w.context))
+    const inter = view.interchat && Array.isArray(a.inter) ? a.inter.slice(-3) : []
+    P.interHead.hidden = P.inter.hidden = !inter.length
+    setText(P.interHead, inter.length ? w.interTitle : "")
+    if (inter.length) renderInter(inter)
     // the conversation: only when text is on and the session has messages
     const msgs = state.showText && !a.private && Array.isArray(a.messages) ? a.messages.slice(-8) : []
     P.convoHead.hidden = P.msgs.hidden = !msgs.length
@@ -473,10 +507,15 @@
       P.jumpWrap.dataset.sig = ""
     }
     const copy = a.resume || a.session
-    P.copy.hidden = !copy
-    const box = P.copy.nextElementSibling
-    if (box?.classList.contains("pcopy")) box.remove()
+    // a command shown to select stays through each second's refresh, until
+    // it is no longer this agent's (it vanished at once, enocxzlw on X)
+    let box = P.copy.nextElementSibling
+    if (!box?.classList.contains("pcopy")) box = null
+    else if (box.value !== copy) { box.remove(); box = null }
+    P.copy.hidden = !copy || !!box
     if (copy && P.copy.dataset.value !== copy) {
+      clearTimeout(copiedTimer)
+      P.copy.classList.remove("done")
       P.copy.dataset.value = copy
       P.copy.dataset.label = a.resume ? w.copyResume : w.copySession
       P.copy.textContent = P.copy.dataset.label
@@ -560,10 +599,11 @@
     for (const b of $("railGroups").querySelectorAll(".rail-row")) b.classList.toggle("on", b.dataset.key === key)
   }
   function clearPanelText() {
-    for (const n of [P.title, P.query, P.step, P.err, P.reply, P.convoHead, P.msgs, P.meta, P.src]) n.replaceChildren()
+    for (const n of [P.title, P.query, P.step, P.err, P.reply, P.interHead, P.inter, P.convoHead, P.msgs, P.meta, P.src]) n.replaceChildren()
     P.copy.nextElementSibling?.classList.contains("pcopy") && P.copy.nextElementSibling.remove()
     delete P.copy.dataset.value
     msgSig = ""
+    delete P.inter.dataset.sig
   }
   function close() {
     if (!state.open) return
@@ -579,8 +619,25 @@
   }
 
   // magpie frames a page with allow="", so a page cannot reach the
-  // clipboard. Show the command selected instead: ⌘C / Ctrl+C copies it
-  // without a step that can only fail.
+  // clipboard: magpie copies it (magpie.copy), as its own copy buttons do,
+  // and the button says it's copied. A magpie without it, or a copy it
+  // refuses, shows the command selected instead, for ⌘C / Ctrl+C.
+  async function copyCommand(btn) {
+    const s = btn.dataset.value
+    if (!s) return
+    if (typeof magpie.copy === "function") {
+      try {
+        await magpie.copy(s)
+        if (btn.dataset.value !== s) return
+        btn.textContent = t().copied
+        btn.classList.add("done")
+        clearTimeout(copiedTimer)
+        copiedTimer = setTimeout(() => { btn.classList.remove("done"); btn.textContent = btn.dataset.label || "" }, 1500)
+        return
+      } catch {}
+    }
+    if (btn.dataset.value === s && !btn.hidden) showCommand(s, btn)
+  }
   function showCommand(s, btn) {
     const box = el("input", "pcopy")
     box.readOnly = true
@@ -620,8 +677,9 @@
     const sub = a.sub === "noprog" || a.sub === "stuck" ? label(a)
       : a.status === "waiting" || a.status === "done" || a.status === "error" ? a.error || a.reply || a.step || a.query
         : a.step || a.query
-    set(r.sub, sub)
-    r.badge.style.setProperty("--c", M.COLORS[a.status])
+    const interNote = a.interSummary?.length ? `⇄ ${a.interSummary.length}` : ""
+    set(r.sub, sub + (interNote ? (sub ? " · " : "") + interNote : ""))
+    r.badge.style.setProperty("--c", M.COLORS[M.tone(a)])
     set(r.badge, label(a))
     set(r.dir, a.project)
     set(r.model, a.model)
@@ -687,7 +745,7 @@
     btn.setAttribute("aria-pressed", String(view.side))
     $("railCount").textContent = state.list.length
     const groups = M.groups(state.list)
-    const sig = JSON.stringify([lang, state.showText, groups.map(g => [g.key, g.list.map(a => [a.key, a.title, label(a), a.status, a.at])])])
+    const sig = JSON.stringify([lang, state.showText, groups.map(g => [g.key, g.list.map(a => [a.key, a.title, label(a), M.tone(a), a.at])])])
     if (sig === railSig) return
     railSig = sig
     const kids = []
@@ -702,7 +760,7 @@
         row.append(I.mark(a.brand, 15))
         row.append(el("span", "rn", a.title || a.project || a.brand.name))
         const st = el("span", "rs", label(a))
-        st.style.color = M.COLORS[a.status]
+        st.style.color = M.COLORS[M.tone(a)]
         row.append(st)
         row.title = `${a.brand.name} · ${label(a)}`
         row.addEventListener("click", (e) => { e.stopPropagation(); open(a.key) })
@@ -1023,6 +1081,8 @@
       if (wasText) $("toasts").replaceChildren()
       if (!state.open) clearPanelText()
     }
+    // a worker walks to where its work settles, not to each tool for a second
+    state.list = M.settleActivity(activityMemo, state.list, now)
     const c = M.counts(state.list)
     const set = (id, v) => { const n = $(id); if (n.textContent !== String(v)) n.textContent = v }
     set("nNeed", c.needYou)
@@ -1083,7 +1143,7 @@
     delete base.jumpRequest
     return {
       ...base, mode: view.mode, dim: view.dim, demo: view.demo, showDone: view.showDone, remote: view.remote, hideAfter: view.hideAfter,
-      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle,
+      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle, interchat: view.interchat,
       side: view.side, sideV: 2, lang: manualLang, scene: view.scene, quality: view.quality,
       cleared: { ...view.cleared }, preferredJumpHost: view.preferredJumpHost || "",
     }
@@ -1179,6 +1239,7 @@
   $("optDone").checked = view.showDone
   $("optRemote").checked = view.remote
   $("optText").checked = opts.text !== false
+  $("optInter").checked = view.interchat
   $("optSub").checked = view.showSub
   $("optIdle").checked = view.showIdle
   select("optHide", "hide", view.hideAfter)
@@ -1186,6 +1247,7 @@
   $("optDone").addEventListener("change", (e) => { view.showDone = e.target.checked; refresh(); save() })
   $("optRemote").addEventListener("change", (e) => { view.remote = e.target.checked; refresh(); save() })
   $("optText").addEventListener("change", (e) => { view.text = e.target.checked; refresh(); save() })
+  $("optInter").addEventListener("change", (e) => { view.interchat = e.target.checked; refresh(); save() })
   $("optSub").addEventListener("change", (e) => { view.showSub = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optIdle").addEventListener("change", (e) => { view.showIdle = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optHide").addEventListener("click", (e) => {

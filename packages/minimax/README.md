@@ -233,6 +233,15 @@ names no model, so the request's model is added to its message
 (`… (2056) (model: MiniMax-M4)`), and magpie rests that model alone, not
 the whole account.
 
+MiniMax's 1008 ("insufficient balance") on a chat is one model's refusal.
+An account without an M Plan gets it for DeepSeek-Flash, while
+MiniMax-M3.1-Flash still answers on the same account. It goes on as a 403
+that says the model isn't available to the account (`model DeepSeek-Flash
+is not available to this MiniMax Code account (MiniMax 1008): …`). magpie
+rests that model alone, and the account's other models are asked as
+before. MiniMax Code's own model list shows DeepSeek-Flash to every
+account, so the plugin lists it too.
+
 ## The international site from mainland China
 
 `minimax-code-global` needs a network outside mainland China. From a
@@ -282,6 +291,13 @@ M4 is given 1,048,536 and 262,144: on MiniMax Code's endpoint an input of
 max_tokens of 262,144 is accepted where 262,145 is refused. Its config
 declares 400,000/128,000 and offers 1,000,000 at higher usage.
 
+Where the config offers a longer window than the one it gives
+(`context_window_options`), magpie is told it as the most the model's
+window may be raised to (`maxContext`): DeepSeek-Flash is told 400K, as
+MiniMax Code's picker defaults to, and can be raised to 1M in magpie,
+which MiniMax Code bills at higher usage. M4's measured window is already
+above its 1M option.
+
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes
   `output_config.effort`;
@@ -294,7 +310,10 @@ The usage card shows:
 - a Credits window: how much of the credits not yet expired is used, and
   when the soonest of them runs out, from the credit details MiniMax's own
   client lists (`/minimax-cloud/api/v1/credit/details`); beside an M Plan
-  it is aside, since the plan's windows come first;
+  it is aside, since the plan's windows come first. While a check-in batch
+  (credit_type 2) not yet expired has credits left, the window says `free`
+  (since 0.2.20), so a magpie group spending free quota first spends the
+  account first, whatever its plan;
 - the plan: Free, or the subscription's name as the console says it (else
   its tier) and when it ends; none when the
   site has no membership API (the international site answers both of its
@@ -309,6 +328,10 @@ The usage card shows:
   isn't held as used up; with no credits left it is.
 
 These are read the way MiniMax Code reads them, with its signed account API.
+A read with no error says the sign-in works (`signIn: "renewed"`), so a
+"sign in again" mark magpie set before, from a request's 401 or a refresh
+that failed, goes (0.2.24; before, the account stayed signed out in magpie
+while its credits read fine). A read with an error leaves the mark as it is.
 
 ## Reset cards
 
@@ -335,13 +358,22 @@ the plugin reads the panel (`/minimax-cloud/api/v1/signin/status`) and
 claims the day's credits (`/minimax-cloud/api/v1/signin/claim`) with the
 same signed account API, asked as MiniMax Code's own `/checkin` asks them:
 as the account (its MiniMax user id, looked up first when the sign-in
-didn't keep it), from the desktop client, on MiniMax Code's own hosts
-(agent.minimax.io, agent.minimaxi.com). A check-in turned away with 401 is
-renewed and asked once more, with the user id read again, as MiniMax Code
-does. magpie can run it once a day per account, when its
+didn't keep it), on MiniMax Code's own hosts (agent.minimax.io,
+agent.minimaxi.com). The international site is asked as the desktop client
+asks. The China site is asked as MiniMax Code's web page asks, its query and
+its browser request headers (User-Agent, Origin, Referer, Accept-Language),
+and the panel is read again after the claim: since 2027-01-01 that site
+answers a desktop client's claim as made and pays nothing (#3195), and a
+web query with the desktop client's headers pays nothing either. A claim the panel doesn't
+show is never reported as claimed: it says to check in in MiniMax Code
+yourself. A check-in turned away with 401 is renewed and asked once more,
+with the user id read again, as MiniMax Code does. magpie can run it once a day per account, when its
 MiniMax check-in switch is on; Settings → Usage → Plugins has that switch
 and a *Check in now* button, and the outcome — claimed, done, inactive,
-ineligible, with the streak — lands on the account's Usage card.
+ineligible, with the streak — lands on the account's Usage card. A failed
+check-in says which call failed (`check-in status` or `check-in claim`) and
+what MiniMax answered: the reply's error and message fields, or the start of
+its text, never the request's token or headers.
 OpenCode doesn't call this hook: there, check in from MiniMax Code or
 MiniMax's site.
 

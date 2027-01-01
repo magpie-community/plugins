@@ -19,12 +19,14 @@
 // nobody reads live.js the files are read once in five minutes only
 // (lib/watch.mjs).
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { homedir } from "node:os"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
 import { createScanner } from "./lib/scan.mjs"
 import { createJumper, judgeJump } from "./lib/jump.mjs"
 import { createReadWatch, due } from "./lib/watch.mjs"
+import { materializeAvatarImages } from "./lib/avatar-images.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 // the page's folder, where live.js goes; a test points this elsewhere so it
@@ -43,10 +45,12 @@ const IDLE_EVERY = 300e3
 // a folder, or the short name alone
 let packageName = ""
 let packageOptions = {}
+let packageVersion = ""
 try {
   const own = JSON.parse(readFileSync(join(here, "package.json"), "utf8"))
   packageName = own.name || ""
   packageOptions = own.magpie?.options || {}
+  packageVersion = String(own.version || "")
 } catch {}
 const ownDir = (() => { try { return realpathSync(here) } catch { return here } })()
 
@@ -114,16 +118,17 @@ function fromFiles(s, text) {
     tokensToday: Number(s.tokensToday) || 0, turnsToday: Number(s.turnsToday) || 0,
     context: Number(s.context) || 0, contextWindow: Number(s.contextWindow) || 0,
     target: s.target || null,
+    ...(options.interchat === true && Array.isArray(s.inter) ? { inter: s.inter.slice(-12).map((e) => ({ dir: e.dir, kind: e.kind, peer: e.peer, workRef: e.workRef, at: e.at })) } : {}),
   }
 }
 
-export function snapshot(now = Date.now()) {
+export function snapshot(now = Date.now(), idle = false) {
   const text = options.text !== false
   const sessions = []
   const seen = new Set()
   const fileAgents = new Set()
   if (scanner) {
-    for (const s of scanner.scan(now)) {
+    for (const s of scanner.scan(now, { idle })) {
       fileAgents.add(s.agent)
       if (seen.has(s.key)) continue
       seen.add(s.key)
@@ -140,16 +145,19 @@ export function snapshot(now = Date.now()) {
       sessions.push({ ...g, source: "gateway" })
     }
   }
-  return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions }
+  const avatar = options.avatarEnabled === true && options.avatarMap && typeof options.avatarMap === "object" && !Array.isArray(options.avatarMap)
+    ? { enabled: true, map: materializeAvatarImages(options.avatarMap, options.avatarImageRoots, PAGE) } : null
+  return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 
 export function write(now = Date.now(), read = false) {
   timer = null
   checkJumpOption()
-  if (!due(now, scannedAt, read || reading(now), IDLE_EVERY)) return
+  const open = read || reading(now)
+  if (!due(now, scannedAt, open, IDLE_EVERY)) return
   scannedAt = now
   let body
-  try { body = JSON.stringify(snapshot(now)) } catch { return }
+  try { body = JSON.stringify(snapshot(now, !open)) } catch { return }
   // only a change is written; the time alone is no change
   const same = body.replace(/"written":\d+,/, "")
   if (same === last) return
@@ -172,7 +180,11 @@ function soon() {
 // the files are read from the moment the host loads this module
 export function start(opts = {}) {
   options = { ...options, ...opts }
-  if (!scanner) scanner = createScanner({ days: 2, max: 40, ...(opts.scanner || {}) })
+  // where each big session file was read to, so a new host (magpie's start
+  // or update, a recycled host) reads on from there instead of from the
+  // first byte; a page run on its own keeps no checkpoint
+  const checkpoint = process.env.MAGPIE_AGENT_OFFICE_PAGE ? {} : { checkpoint: join(cacheDir(), "checkpoints.bin"), checkpointVersion: packageVersion }
+  if (!scanner) scanner = createScanner({ days: 2, max: 40, ...checkpoint, ...(opts.scanner || {}) })
   if (!jumper && (opts.jumper || !process.env.MAGPIE_AGENT_OFFICE_PAGE)) {
     jumper = createJumper({ onUpdate: soon, ...(opts.jumper || {}) })
     void jumper.refreshState(Date.now(), options.preferredJumpHost || "herdr-app")
@@ -230,7 +242,7 @@ function matchSpec(spec) {
   const pathLike = raw.startsWith("/") || raw.startsWith(".") || raw.startsWith("~") || raw.startsWith("file:")
   if (pathLike) {
     let p = raw.replace(/^file:\/\//, "").replace(/^file:/, "")
-    if (p === "~" || p.startsWith("~/")) p = join(process.env.HOME || "", p === "~" ? "" : p.slice(2))
+    if (p === "~" || p.startsWith("~/")) p = join(userHome(), p === "~" ? "" : p.slice(2))
     try { return realpathSync(resolve(p)) === ownDir } catch { return false }
   }
   // an npm spec keeps a tag or version after its last @; a scheme's @ is
@@ -252,7 +264,7 @@ const RACY_MS = 2500
 let optionsRead = null // { file, sig, value }
 
 function readOptions() {
-  const cfg = process.env.XDG_CONFIG_HOME || join(process.env.HOME || "", ".config")
+  const cfg = process.env.XDG_CONFIG_HOME || join(userHome(), ".config")
   // magpie starts the host in its config folder, which covers portable and
   // overridden installs; the XDG path stays as the fallback
   for (const file of [join(process.cwd(), "plugins.json"), join(cfg, "magpie", "plugins.json")]) {
@@ -272,9 +284,19 @@ function readOptions() {
   return null
 }
 
+// Windows sets no HOME: joined to nothing, ".cache" landed in whatever
+// folder the host was started in (#3131)
+function userHome() {
+  return process.env.HOME || homedir()
+}
+
+export function cacheDir() {
+  const cache = process.env.XDG_CACHE_HOME || join(userHome(), ".cache")
+  return join(cache, "agent-office")
+}
+
 function jumpCacheFile() {
-  const cache = process.env.XDG_CACHE_HOME || join(process.env.HOME || "", ".cache")
-  return join(cache, "agent-office", "last-jump.json")
+  return join(cacheDir(), "last-jump.json")
 }
 
 function readLastJumpAt() {

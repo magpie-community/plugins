@@ -145,6 +145,29 @@ test("agy: transcript states, <USER_REQUEST>, ask_question, tokens, error, and i
   expect(r.session.error).toBe("429 quota exceeded")
 })
 
+test("agy: an empty final planner reply finishes the turn", () => {
+  const base = Date.now() - 10_000
+  const r = createSessionReader("agy", "agy", "empty-reply", { now: base + 8000 })
+  const append = (n, event) => r.update([j({ step_index: n, created_at: T(base, n), ...event })])
+  const planner = { source: "MODEL", type: "PLANNER_RESPONSE" }
+
+  append(0, { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\nHi\n</USER_REQUEST>" })
+  append(1, { ...planner, status: "RUNNING", content: "" })
+  expect(r.session.phase).toBe("thinking")
+  append(2, { ...planner, status: "DONE", thinking: "Working" })
+  expect(r.session.phase).toBe("thinking")
+
+  append(3, { ...planner, status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "\"pwd\"" } }] })
+  append(4, { ...planner, status: "DONE", content: "" })
+  expect(r.session.phase).toBe("tool")
+  append(5, { source: "MODEL", type: "GENERIC", status: "DONE", content: "ok" })
+  expect(r.session.phase).toBe("thinking")
+
+  append(6, { ...planner, status: "DONE", content: "", tool_calls: [] })
+  expect(r.session.phase).toBe("done")
+  expect(r.session.reply).toBe("")
+})
+
 test("agy: SQLite conversation_summaries.db metadata and missing-DB fallback", () => {
   const h = tmp()
   const base = Date.now() - 20_000
@@ -445,6 +468,15 @@ test("agy: a recovered planner step clears a retry error; a terminal error stays
   ])
   expect(empty.phase).toBe("error")
   expect(empty.error).toBe("429 quota exceeded")
+
+  const blankThinking = run([
+    user,
+    err(1, "429 quota exceeded"),
+    ev(2, { source: "MODEL", type: "PLANNER_RESPONSE", status: "RUNNING", thinking: " \n " }),
+    ev(3, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE" }),
+  ])
+  expect(blankThinking.phase).toBe("error")
+  expect(blankThinking.error).toBe("429 quota exceeded")
 
   const thinking = run([
     user,

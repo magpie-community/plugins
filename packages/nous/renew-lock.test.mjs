@@ -120,14 +120,13 @@ test("a magpie without the lock answers with a stub that never runs fn: the rene
   assert.equal(m.sets, 1)
 })
 
-test("a lock that fails before fn runs leaves the renewal as before", async () => {
+test("a lock that fails before fn runs renews nothing", async () => {
   const v = vendor()
   const m = magpie()
   const client = m.client()
   client.auth.lock = async () => { throw new Error("no such route") }
-  const a = await createAuth(client, opts(v.request)).fresh(m.get)
-  assert.deepEqual(v.spent, ["r1"])
-  assert.equal(metadata(a).token, "r2")
+  await assert.rejects(createAuth(client, opts(v.request)).fresh(m.get), /no such route/)
+  assert.deepEqual(v.spent, [])
 })
 
 test("magpie's renewal, holding the account's lock, and a request waiting on it spend the token once", async () => {

@@ -29,6 +29,15 @@ const require = createRequire(import.meta.url)
 export const REPO_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 // AGY_BRIDGE_TEST_INDEX 只用于反向验证（让同一套用例跑修复前的旧副本，确认能抓到旧缺陷）。
 export const INDEX_FILE = process.env.AGY_BRIDGE_TEST_INDEX || path.join(REPO_DIR, "index.mjs")
+// What agy 1.5.28 logs of a session's MCP servers, from kkunkunya's
+// agy-acp.log in plugins#2297: the preload, then, 5s later, its failure
+export const SESSION_MCP_PRELOAD_LINE = "I1210 09:18:41.330000     712 session_handlers.go:681] Preloading 1 MCP servers of the session"
+export const SESSION_MCP_FAILED_LINE = "E1210 09:18:46.330000     712 session_handlers.go:685] Failed to preload the session's MCP servers: context deadline exceeded"
+// What agy 1.6.1 logs of the ide-tools MCP server at a process's first
+// session/new, and 15s later when the server hadn't answered (measured with
+// a server whose initialize answer was held back 60s; GoldenLoaf12h on X)
+export const IDE_TOOLS_PRELOAD_LINE = "I1219 19:10:40.940136      28 launcher.go:332] Preloading the ide-tools MCP server on port 45999"
+export const IDE_TOOLS_FAILED_LINE = "W1219 19:10:55.945668     270 launcher.go:337] Failed to preload the ide-tools MCP server: context deadline exceeded"
 export const USAGE_FILE = path.join(REPO_DIR, "usage.mjs")
 export const MODEL_IDS_FILE = path.join(REPO_DIR, "model-ids.mjs")
 export const PLATFORM_FILE = path.join(REPO_DIR, "platform.mjs")
@@ -243,25 +252,19 @@ class FakeAgy {
     // Whether this agy reaches the bridge's MCP server and lists the tools;
     // listTools(env) false stands in for an `nc` agy never runs (nc.cmd
     // under agy 1.5 on Windows, plugins#1239).
-    this.listsTools = () => typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false
-    // agy starts its --log-file afresh and says there, some seconds after
-    // it starts, that it has the experiments it fetches after signing in
-    // (plugins#2297); experimentsDelayMs null: it never says so
+    this.listsTools = () => !this.ideToolsGaveUp && (typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false)
+    // agy starts its --log-file afresh, and says there, seconds after a
+    // session opens, that it is loading the session's MCP servers, and if
+    // they missed its 5s, that they did (plugins#2297; kit.sessionMcp)
     const logAt = child.args.indexOf("--log-file")
     this.logFile = logAt >= 0 ? child.args[logAt + 1] : null
-    this.experimented = false
+    this.sessionMcpFailed = false
+    this.sessionMcpTimers = new Set()
     if (this.logFile) {
       try { fs.writeFileSync(this.logFile, "I1210 00:00:00.000000       1 serve.go:30] Starting ACP server (fake)\n") } catch {}
-      const say = () => {
-        if (child.closed) return
-        this.experimented = true
-        try { fs.appendFileSync(this.logFile, `I1210 00:00:04.000000      50 experiment_manager.go:120] ${kit.experimentsLine}\n`) } catch {}
-      }
-      if (kit.experimentsDelayMs === 0) say()
-      else if (kit.experimentsDelayMs != null) this.experimentsTimer = setTimeout(say, kit.experimentsDelayMs).unref()
     }
     child.onKill = () => {
-      clearTimeout(this.experimentsTimer)
+      for (const timer of this.sessionMcpTimers) clearTimeout(timer)
       this.watchSocket?.close()
       for (const waiter of this.cancelWaiters.splice(0)) waiter()
     }
@@ -300,6 +303,64 @@ class FakeAgy {
     })
   }
 
+  // what agy logs of the session's MCP servers after it opened a session:
+  // kit.sessionMcp({ spawn, method, open }) gives { preloadMs, failMs }
+  // (failMs null: they loaded, which agy doesn't log) or null (no line);
+  // the lines are the reporter's (plugins#2297), in agy's glog format
+  preloadSessionMcp(method) {
+    if (!this.logFile) return
+    const open = this.kit.sessionMcpOpens++
+    const drops = this.kit.dropsTools?.({ spawn: this.spawnIndex, method, open })
+    if (drops) setImmediate(() => this.dropTools(drops))
+    const plan = typeof this.kit.sessionMcp === "function"
+      ? this.kit.sessionMcp({ spawn: this.spawnIndex, method, open })
+      : this.kit.sessionMcp
+    if (!plan) return
+    this.sessionMcpFailed = false
+    const later = (ms, fn) => {
+      const timer = setTimeout(() => {
+        this.sessionMcpTimers.delete(timer)
+        if (!this.child.closed) fn()
+      }, ms)
+      timer.unref?.()
+      this.sessionMcpTimers.add(timer)
+    }
+    // a workspace the bridge already removed (an agy ended without a kill
+    // the fake sees, as windowsTreeKill does) takes no more lines
+    const append = (line) => {
+      try { fs.appendFileSync(this.logFile, `${line}\n`); return true } catch { return false }
+    }
+    later(plan.preloadMs ?? 0, () => {
+      if (!append(SESSION_MCP_PRELOAD_LINE) || plan.failMs == null) return
+      later(plan.failMs, () => {
+        if (append(SESSION_MCP_FAILED_LINE)) this.sessionMcpFailed = true
+      })
+    })
+  }
+
+  // agy 1.6 starts the ide-tools MCP server once, at the process's first
+  // session/new: kit.ideTools({ spawn }) gives { failMs } (the 15s it gave
+  // up after, scaled; null: it listed them) or null (agy 1.5: no line).
+  // One that gave up lists no tool again.
+  preloadIdeTools() {
+    if (this.ideToolsStarted || !this.logFile || typeof this.kit.ideTools !== "function") return
+    this.ideToolsStarted = true
+    const plan = this.kit.ideTools({ spawn: this.spawnIndex })
+    if (!plan) return
+    const append = (line) => {
+      try { fs.appendFileSync(this.logFile, `${line}\n`); return true } catch { return false }
+    }
+    append(IDE_TOOLS_PRELOAD_LINE)
+    if (plan.failMs == null) return
+    this.ideToolsGaveUp = true
+    const timer = setTimeout(() => {
+      this.sessionMcpTimers.delete(timer)
+      if (!this.child.closed) append(IDE_TOOLS_FAILED_LINE)
+    }, plan.failMs)
+    timer.unref?.()
+    this.sessionMcpTimers.add(timer)
+  }
+
   onMessage(message) {
     const { id, method, params } = message
     this.kit.acpLog.push({ method, params, sessionId: this.sessionId, spawn: this.spawnIndex })
@@ -335,21 +396,39 @@ class FakeAgy {
     } else if (method === "session/resume" && this.kit.sessionResume && params?.sessionId) {
       this.sessionId = params.sessionId
       if (this.token && this.listsTools()) this.listAndWatch()
-      const models = { currentModelId: this.kit.initialAgyModel }
+      const models = this.kit.initialAgyModel == null ? {} : { currentModelId: this.kit.initialAgyModel }
       if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
-      this.respond(id, { sessionId: this.sessionId, models })
+      this.configOptions = Array.isArray(this.kit.sessionConfig) ? structuredClone(this.kit.sessionConfig) : null
+      this.respond(id, {
+        sessionId: this.sessionId,
+        models,
+        ...(this.kit.sessionConfig !== undefined ? { configOptions: this.configOptions } : {}),
+      })
+      this.preloadSessionMcp(method)
     } else if (method === "session/new") {
+      // and when agy started its session anyway (a turn's 401 comes later)
+      if (this.kit.sessionNewLog && this.logFile) {
+        try { fs.appendFileSync(this.logFile, this.kit.sessionNewLog) } catch {}
+      }
       this.sessionId = `fake-session-${++this.kit.sessionSerial}`
+      if (this.token) this.preloadIdeTools()
       // Only the bridge's own processes carry a control token; the catalog's
       // model probe runs agy without one, as real agy does without --ide-mcp-port.
       if (this.token && this.listsTools()) this.listAndWatch()
-      const models = { currentModelId: this.kit.initialAgyModel }
+      const models = this.kit.initialAgyModel == null ? {} : { currentModelId: this.kit.initialAgyModel }
       // What agy offers this client in the session; unset, the session names none.
       if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
+      this.configOptions = Array.isArray(this.kit.sessionConfig) ? structuredClone(this.kit.sessionConfig) : null
       // A real signed-in agy takes ~3s to open a session (#1064).
       const sendNew = () => {
         // the tier agy acp names for the signed-in account (agy 1.5.18)
-        this.respond(id, { sessionId: this.sessionId, models, ...(this.kit.sessionTier ? { _meta: { antigravity: { tier: this.kit.sessionTier } } } : {}) })
+        this.respond(id, {
+          sessionId: this.sessionId,
+          models,
+          ...(this.kit.sessionConfig !== undefined ? { configOptions: this.configOptions } : {}),
+          ...(this.kit.sessionTier ? { _meta: { antigravity: { tier: this.kit.sessionTier } } } : {}),
+        })
+        this.preloadSessionMcp(method)
         if (Array.isArray(this.kit.availableCommands)) {
           this.send({
             method: "session/update",
@@ -366,10 +445,20 @@ class FakeAgy {
       else sendNew()
     } else if (method === "session/close" && this.kit.sessionClose) {
       this.respond(id, {})
+    } else if (method === "session/set_config_option" && Array.isArray(this.configOptions)) {
+      this.kit.setConfigs.push({ configId: params.configId, value: params.value })
+      const option = this.configOptions.find(item => item.id === params.configId)
+      if (!option) {
+        this.send({ id, error: { code: -32602, message: `Unknown config option: ${params.configId}` } })
+      } else {
+        option.currentValue = params.value
+        this.respond(id, { configOptions: structuredClone(this.configOptions) })
+      }
     } else if (method === "session/set_model") {
       this.kit.setModels.push(params.modelId)
       // agy whose account Google turned away offers no model: every one is unknown
-      if (this.kit.setModelError) this.send({ id, error: this.kit.setModelError })
+      const err = typeof this.kit.setModelError === "function" ? this.kit.setModelError(params) : this.kit.setModelError
+      if (err) this.send({ id, error: err })
       else this.respond(id, {})
     } else if (method === "session/prompt") {
       this.runPrompt(id, params)
@@ -384,8 +473,8 @@ class FakeAgy {
 
   async runPrompt(id, params) {
     const index = this.kit.promptSerial++
-    // what agy had of its experiments as the prompt came
-    this.kit.promptExperimented.push({ spawn: this.spawnIndex, experimented: this.experimented })
+    // whether agy had logged that this session's MCP servers failed to load
+    this.kit.promptSessionMcp.push({ spawn: this.spawnIndex, failed: this.sessionMcpFailed })
     this.cancelPending = false
     const handler = this.kit.prompts[index] ?? this.kit.defaultPrompt
     if (typeof handler !== "function") {
@@ -408,18 +497,36 @@ class FakeAgy {
 
   // As mcp-server.mjs does: list the tools, and keep a watch open that
   // lists them again on each tools_changed the bridge pushes.
-  listAndWatch() {
-    this.list()
+  listAndWatch({ listed = false } = {}) {
+    this.toolsDropped = false
+    if (!listed) this.list()
     if (this.watchSocket || this.kit.watchTools === false) return
     const socket = new FakeSocket()
     socket.write = (data) => {
       socket.written += data
-      if (String(data).includes("tools_changed") && !this.child.closed) setImmediate(() => this.list())
+      if (String(data).includes("tools_changed") && !this.child.closed && !this.toolsDropped) setImmediate(() => this.list())
       return true
     }
     this.watchSocket = socket
     this.kit.connectControl(socket, this.env)
     socket.emit("data", JSON.stringify({ token: this.token, kind: "watch" }) + "\n")
+  }
+
+  // What agy 1.6.1 does now and then once the account is signed in, with
+  // nothing in its log: the new MCP session it begins has no ide-tools
+  // server, and the old one is closed (kit.dropsTools({ spawn, method,
+  // open }), GoldenLoaf12h on X). "deaf": its watch stays open a while, and
+  // agy lists nothing on its word. "restarts": it starts the server anew,
+  // which lists the tools and opens its watch a moment later.
+  dropTools(how = true) {
+    this.toolsDropped = true
+    if (how === "deaf") return
+    this.watchSocket?.close()
+    this.watchSocket = null
+    if (how !== "restarts") return
+    this.toolsDropped = false
+    this.list()
+    setTimeout(() => this.listAndWatch({ listed: true }), 1000)
   }
 
   // kit.listings records, per agy, the tool names each tools/list returned.
@@ -580,6 +687,8 @@ export async function createBridgeKit(options = {}) {
     children: new Set(),
     modelsSpawns: [],
     acpSpawns: [],
+    // the fake agy of each spawn, in the same order
+    agents: [],
     otherSpawns: [],
     helpSpawns: [],
     topHelpSpawns: [],
@@ -591,8 +700,9 @@ export async function createBridgeKit(options = {}) {
     defaultPrompt: null,
     availableCommands: options.availableCommands ?? null,
     sessionSerial: 0,
-    initialAgyModel: options.initialAgyModel ?? "gemini-3.8-flash-low",
+    initialAgyModel: options.initialAgyModel === undefined ? "gemini-3.8-flash-low" : options.initialAgyModel,
     offeredModels: options.offeredModels ?? null,
+    sessionConfig: options.sessionConfig,
     sessionNewError: options.sessionNewError ?? null,
     sessionNewLog: options.sessionNewLog ?? "",
     sessionTier: options.sessionTier ?? null,
@@ -607,15 +717,18 @@ export async function createBridgeKit(options = {}) {
     sessionClose: options.sessionClose ?? false,
     promptImages: options.promptImages ?? false,
     bootDelayMs: options.bootDelayMs ?? 0,
-    experimentsDelayMs: options.experimentsDelayMs === undefined ? 0 : options.experimentsDelayMs,
-    experimentsLine: options.experimentsLine ?? "Experiments refreshed after login",
-    promptExperimented: [],
+    sessionMcp: options.sessionMcp === undefined ? { preloadMs: 0, failMs: null } : options.sessionMcp,
+    sessionMcpOpens: 0,
+    promptSessionMcp: [],
     appendable: options.appendable ?? false,
     listTools: options.listTools ?? true,
     watchTools: options.watchTools ?? true,
+    dropsTools: options.dropsTools ?? null,
+    ideTools: options.ideTools ?? null,
     listings: [],
     agentVersion: options.agentVersion ?? "1.5.19",
     setModels: [],
+    setConfigs: [],
     acpLog: [],
     controlHandler: null,
     turns: [],
@@ -637,6 +750,9 @@ export async function createBridgeKit(options = {}) {
     ...(options.storedSignIn === undefined ? { AGY_BRIDGE_STORED_SIGNIN: "skip" } : {}),
     // no spare agy unless a test asks: suites count spawns and ACP calls
     AGY_BRIDGE_SPARE: "0",
+    // agy's preload of a session's MCP servers is waited for this long
+    // (6s for real): a suite's sessions open in milliseconds
+    AGY_BRIDGE_SESSION_MCP_MS: "20",
     ...(options.env || {}),
   }
   for (const [key, value] of Object.entries(kit.env)) {
@@ -665,6 +781,11 @@ export async function createBridgeKit(options = {}) {
       })
       return child
     }
+    if (options.onSignIn && (sub === "models" || (sub === "acp" && args.includes("--login")))) {
+      const child = new FakeChild(kit, file, args)
+      options.onSignIn(child, opts)
+      return child
+    }
     if (sub === "models") return spawnModels(kit, file, args)
     if (args[0] === "acp" && args.includes("--help")) {
       // agy's flag usage goes to stderr; an older agy doesn't list the flag
@@ -679,7 +800,7 @@ export async function createBridgeKit(options = {}) {
     if (args[0] === "acp") {
       const child = new FakeChild(kit, file, args)
       kit.acpSpawns.push({ file, args, env: opts.env, cwd: opts.cwd, child })
-      new FakeAgy(kit, child, opts)
+      kit.agents.push(new FakeAgy(kit, child, opts))
       return child
     }
     kit.otherSpawns.push({ file, args, opts })
@@ -838,6 +959,14 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./history-gc.mjs") module = sourceModule(HISTORY_GC_FILE, "", pathToFileURL(HISTORY_GC_FILE).href)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    }
+    else if (key === "./tempdirs.mjs") {
+      const file = path.join(REPO_DIR, "tempdirs.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    }
+    else if (key === "./unc.mjs") {
+      const file = path.join(REPO_DIR, "unc.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
     } else if (key.startsWith("node:")) module = builtinModule(key, overrides[key])
     else throw new Error(`testkit: 未登记的依赖 ${specifier}`)

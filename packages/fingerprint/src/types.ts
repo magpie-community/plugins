@@ -1,5 +1,7 @@
-import type { Analysis, Challenge, Sample, Api } from '../vendor/lmfpd-sdk/index.js';
-export type { Analysis, Challenge, Sample, Api };
+import type { Analysis, Challenge, Sample as SdkSample, Api } from '../vendor/lmfpd-sdk/index.js';
+export type { Analysis, Challenge, Api };
+/** `failure` tells a sample the service ended apart from one its provider failed. */
+export type Sample = SdkSample & { failure?: 'over_limit' | 'deadline' };
 export interface Model {
   id: string;
   name: string;
@@ -30,8 +32,12 @@ export interface RunConfig {
   strict: boolean;
   targetParallel: number;
   sampleParallel: number;
+  /** Per target, from when its first sample may start; waiting for a turn doesn't count. */
   deadlineSeconds: number;
+  /** History records names only; header values stay in the active run. */
+  headerNames?: string[];
 }
+export type RunRequest = RunConfig & { headers?: Record<string, string> };
 export interface Provenance {
   session: string;
   requestedModel: string;
@@ -64,6 +70,8 @@ export interface Job {
   error?: string;
   demo?: boolean;
 }
+export type BankUpdate =
+  { state: 'idle' | 'local' | 'current' | 'updated' } | { state: 'failed'; error: string };
 export interface Bootstrap {
   version: string;
   demo: boolean;
@@ -72,6 +80,11 @@ export interface Bootstrap {
   jobs: Job[];
   bank: { builtAt: string; modelCount?: number } | null;
   bankStatus: { state: 'missing' | 'cached' | 'ready' };
+  bankUpdate: BankUpdate;
+  localBank: boolean;
+  autoCheckBank: boolean;
   gateway: { url: string; reachable: boolean; error?: string };
-  bankError?: string;
 }
+export type BankCheckResponse = Pick<Bootstrap, 'bank' | 'bankStatus' | 'bankUpdate'> & {
+  checkAgainInMs: number | null;
+};

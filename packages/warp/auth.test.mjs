@@ -168,7 +168,7 @@ test("a refresh token turned away while another process saves its renewal goes o
     const p = await _internal.createPlugin({ client: { auth: { set: async () => writes++ } } }, { readUser: async () => null })
     const u = await p.auth.usage(async () => current)
     expect(u.error).toBeUndefined()
-    expect(u.signIn).toBe("kept")
+    expect(u.signIn).toBe("renewed")
     expect(u.windows[0].display).toBe("1/150 requests")
     expect(exchanges).toBe(1)
     expect(sent).toEqual([`Bearer ${theirs}`])

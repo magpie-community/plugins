@@ -53,8 +53,9 @@ async function rig({ answer, auth, validate = () => ok({ name: "张三", phone: 
     {
       now: () => r.clock,
       quotaTtlMs: 1,
-      renewSession: async () => {
+      renewSession: async ({ browserPath }) => {
         r.launches++
+        r.renewedBrowser = browserPath
         return answer(r)
       },
     },
@@ -248,4 +249,14 @@ test("a sign-in in progress or no plugin browser profile opens nothing and holds
   await r.read()
   await r.read()
   expect(r.launches).toBe(4 * once)
+})
+
+test("the stored browser reaches the silent renewal", async () => {
+  const expired = token(T0 - 30 * MIN)
+  const r = await rig({
+    auth: account(expired, { metadata: { browser: "/opt/edge/msedge" } }),
+    answer: () => ({ token: "", reason: "gone" }),
+  })
+  await r.read()
+  expect(r.renewedBrowser).toBe("/opt/edge/msedge")
 })

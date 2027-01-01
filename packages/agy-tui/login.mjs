@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import os from "node:os"
 import { oldAgyError } from "./agy-version.mjs"
+import { agySpawnSpec } from "./platform.mjs"
 
 // The Google sign-in, run by agy itself (from the agy-cli plugin's
 // login.mjs): `agy acp --login` prints Google's sign-in link, then reads
@@ -39,7 +40,10 @@ export function startLogin(agy, env, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_S
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(agy, ["acp", "--login"], { env, cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+      // a .cmd on Windows goes through cmd.exe, which refuses to spawn it
+      // directly (EINVAL) (#2602)
+      const spec = agySpawnSpec(agy, ["acp", "--login"], process.platform, env ?? process.env)
+      child = spawn(spec.file, spec.args, { env, cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...spec.options })
     } catch (err) {
       resolve({ error: `couldn't run agy: ${err.message}` })
       return

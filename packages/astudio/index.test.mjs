@@ -2,6 +2,11 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
+import { browserArgs, browserCandidates, windowsBrowserPath } from "./browser-runtime.mjs"
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 const {
   createPlugin,
@@ -16,6 +21,10 @@ const {
   exchangeModelToken,
   migrateModelCredential,
   uidFromModelToken,
+  modelFetch,
+  modelHeaders,
+  NO_ORDER_HINT,
+  CLIENT_TYPE,
   BILLING_MIGRATION_URL,
   MODEL_GATEWAY_BASE,
   MODEL_MANAGER_URL,
@@ -25,6 +34,7 @@ const {
   OFFICIAL_SITE,
   DESKTOP_WAIT_MS,
   BOOTSTRAP,
+  EXTRA_CATALOG,
   sparkModelIds,
   ID,
 } = _internal
@@ -92,7 +102,7 @@ test("rowFromCatalogEntry degrades safely on sparse entries", () => {
 
 test("bootstrap table covers the observed catalog", () => {
   const rows = bootstrapRows()
-  assert.equal(Object.keys(rows).length, 8)
+  assert.equal(Object.keys(rows).length, 12)
   for (const id of ["astronclaw-auto", "spark-x2.6", "spark-x2.6-4b", "xopglm52", "xopdeepseekv4pro0813"]) {
     assert.ok(rows[id], `missing ${id}`)
   }
@@ -100,6 +110,8 @@ test("bootstrap table covers the observed catalog", () => {
   assert.equal(rows["xopglm52"].limit.context, 1048576)
   // 目录接口尚未上、网关已接受的模型：目录读不到时也要能选到。
   assert.equal(rows["xdeepseek-flash-in"].name, "DeepSeek-V4.1-Flash")
+  // 与 EXTRA_CATALOG 同步（plugins#2734）：补位表的每个 slug 启动表里都有。
+  for (const m of EXTRA_CATALOG) assert.equal(rows[m.slug]?.name, m.display_name, `bootstrap missing ${m.slug}`)
 })
 
 test("readAcodeConfigToken parses the astron-spark section", () => {
@@ -217,7 +229,8 @@ test("loader hands the key to the OpenAI provider; no auth yields empty", async 
   const plugin = createPlugin()
   assert.deepEqual(await plugin.auth.loader(async () => undefined), {})
   const out = await plugin.auth.loader(async () => ({ type: "api", key: "k" }))
-  assert.deepEqual(out, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k" })
+  assert.equal(typeof out.fetch, "function")
+  assert.deepEqual({ ...out, fetch: undefined }, { baseURL: MODEL_GATEWAY_BASE, apiKey: "k", headers: modelHeaders(), fetch: undefined })
 })
 
 // 模型凭据的形状：HS256 JWT，载荷 { uid, iat, exp }（签名部分测试里无所谓）。
@@ -309,14 +322,114 @@ test("loader migrates each key once before handing it over, and a failed migrati
   // uid 以凭据里的为准，粘贴时手填的（这里是手机号）不用。
   const auth = { type: "api", key, metadata: { uid: "18800000000" } }
   const [a, b] = await Promise.all([plugin.auth.loader(async () => auth), plugin.auth.loader(async () => auth)])
-  assert.deepEqual(a, { baseURL: MODEL_GATEWAY_BASE, apiKey: key })
-  assert.deepEqual(b, a)
-  assert.deepEqual(await plugin.auth.loader(async () => auth), a)
+  const plain = (o) => ({ ...o, fetch: typeof o.fetch })
+  assert.deepEqual(plain(a), { baseURL: MODEL_GATEWAY_BASE, apiKey: key, headers: modelHeaders(), fetch: "function" })
+  assert.deepEqual(plain(b), plain(a))
+  assert.deepEqual(plain(await plugin.auth.loader(async () => auth)), plain(a))
   assert.deepEqual(bodies, [{ user_id: "30812345" }], "one migration for the key, however many loads")
 
   // 不是 JWT 的凭据退回账号 metadata 里的 uid。
   await plugin.auth.loader(async () => ({ type: "api", key: "opaque", metadata: { uid: "u-meta" } }))
   assert.deepEqual(bodies.at(-1), { user_id: "u-meta" })
+})
+
+// plugins#2535（wangliangmu）：magpie 的模型测试显示「200 · no valid authorization: …」，
+// 即网关以 200 开流、流里给 error。下面是那句原文。
+const NO_ORDER_SAID = "no valid authorization: the account lacks an active order, has insufficient quota, or the order is invalid"
+
+const sse = (events, { split = 0 } = {}) => {
+  const text = events.map((e) => (e.event ? `event: ${e.event}\n` : "") + `data: ${JSON.stringify(e.data)}\n\n`).join("")
+  const bytes = new TextEncoder().encode(text)
+  const parts = split ? Array.from({ length: Math.ceil(bytes.length / split) }, (_, i) => bytes.slice(i * split, (i + 1) * split)) : [bytes]
+  let cancelled = false
+  const body = new ReadableStream({
+    pull(c) {
+      const next = parts.shift()
+      if (next) c.enqueue(next)
+      else c.close()
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const res = new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "x-request-id": "rq-1" } })
+  return { res, text, cancelled: () => cancelled }
+}
+
+const created = { event: "response.created", data: { type: "response.created", response: { id: "resp_1", status: "in_progress" } } }
+
+test("model requests carry the desktop's clientType, studioVersion and body user", async () => {
+  assert.deepEqual(modelHeaders(), { clientType: CLIENT_TYPE, studioVersion: STUDIO_VERSION })
+  const seen = []
+  const send = modelFetch("30812345", async (url, init) => {
+    seen.push({ url, body: JSON.parse(init.body) })
+    return new Response("{}", { headers: { "content-type": "application/json" } })
+  })
+  await send(`${MODEL_GATEWAY_BASE}/responses`, { method: "POST", body: JSON.stringify({ model: "xopdeepseekv4pro0813", input: "hi", user: "someone" }) })
+  assert.deepEqual(seen[0].body, { model: "xopdeepseekv4pro0813", input: "hi", user: "30812345" }, "the account's uid, as the desktop's builtinUid wins")
+  // 没有 uid、不是 /responses：请求体不动
+  await modelFetch("", async (url, init) => (seen.push({ url, body: JSON.parse(init.body) }), new Response("{}")))(`${MODEL_GATEWAY_BASE}/responses`, { body: '{"a":1}' })
+  assert.deepEqual(seen[1].body, { a: 1 })
+  await send(`${MODEL_GATEWAY_BASE}/models`, { body: '{"a":1}' })
+  assert.deepEqual(seen[2].body, { a: 1 })
+})
+
+test("the gateway's 200 stream that says no valid authorization reads as the desktop's 429 insufficient_quota", async () => {
+  for (const [name, failure] of [
+    ["error event", { event: "error", data: { type: "error", code: "", message: NO_ORDER_SAID } }],
+    ["nested error", { event: "error", data: { type: "error", error: { message: NO_ORDER_SAID } } }],
+    ["response.failed", { event: "response.failed", data: { type: "response.failed", response: { id: "resp_1", status: "failed", error: { code: "server_error", message: NO_ORDER_SAID } } } }],
+  ]) {
+    for (const split of [0, 7]) {
+      const s = sse([created, failure], { split })
+      const res = await modelFetch("u", async () => s.res)(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+      assert.equal(res.status, 429, `${name} split=${split}`)
+      assert.equal(res.headers.get("x-request-id"), "rq-1")
+      const { error } = await res.json()
+      assert.equal(error.type, "insufficient_quota")
+      assert.equal(error.code, "insufficient_quota")
+      assert.ok(error.message.startsWith(NO_ORDER_SAID), error.message)
+      assert.ok(error.message.endsWith(NO_ORDER_HINT))
+      // the reporter's every model said it, and re-adding the account from
+      // the desktop's sign-in made them work (#2535): the hint says that way
+      assert.match(error.message, /Spark-X2\.6-Lite 也这样报.*「读取 AStudio 桌面端登录态」重新添加/)
+    }
+  }
+})
+
+test("a stream with an answer, or another error, goes through byte for byte", async () => {
+  const answer = [
+    created,
+    { event: "response.output_text.delta", data: { type: "response.output_text.delta", delta: "no valid authorization is just words here" } },
+    { event: "response.completed", data: { type: "response.completed", response: { id: "resp_1", status: "completed" } } },
+  ]
+  const other = [created, { event: "error", data: { type: "error", message: "upstream busy" } }]
+  for (const events of [answer, other]) {
+    for (const split of [0, 5]) {
+      const s = sse(events, { split })
+      const res = await modelFetch("u", async () => s.res)(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get("content-type"), "text/event-stream")
+      assert.equal(await res.text(), s.text)
+    }
+  }
+})
+
+test("an error body that says no valid authorization is the 429 too, another error is left as it came", async () => {
+  for (const status of [200, 403]) {
+    const res = await modelFetch("u", async () => new Response(JSON.stringify({ error: { message: NO_ORDER_SAID, code: "no valid authorization" } }), { status, headers: { "content-type": "application/json" } }))(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+    assert.equal(res.status, 429)
+    const { error } = await res.json()
+    assert.equal(error.type, "insufficient_quota")
+    assert.equal(error.upstream_code, "no valid authorization")
+  }
+  const body = JSON.stringify({ error: { message: "Astron points exhausted.", code: "astron_points_exhausted" } })
+  const res = await modelFetch("u", async () => new Response(body, { status: 429, headers: { "content-type": "application/json" } }))(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+  assert.equal(res.status, 429)
+  assert.equal(await res.text(), body)
+  const page = await modelFetch("u", async () => new Response("<html>502</html>", { status: 502, headers: { "content-type": "text/html" } }))(`${MODEL_GATEWAY_BASE}/responses`, { body: "{}" })
+  assert.equal(page.status, 502)
+  assert.equal(await page.text(), "<html>502</html>")
 })
 
 const okRes = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body })
@@ -329,7 +442,15 @@ test("models hook maps the live catalog and keeps the old list on network failur
     },
   })
   const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
-  assert.deepEqual(Object.keys(rows), ["spark-x2.6-4b", "xopglm52", "xdeepseek-flash-in"])
+  assert.deepEqual(Object.keys(rows), [
+    "spark-x2.6-4b",
+    "xopglm52",
+    "xdeepseek-flash-in",
+    "zhipu/glm-5.4",
+    "zhipu/glm-5.3",
+    "zhipu/glm-5.3-flash",
+    "moonshot/kimi-k2.8-preview",
+  ])
   assert.equal(rows["spark-x2.6-4b"].free, true)
   // 目录没上的模型由 EXTRA_CATALOG 补位，形状与目录行一致（context/推理档位都在）。
   assert.equal(rows["xdeepseek-flash-in"].name, "DeepSeek-V4.1-Flash")
@@ -351,6 +472,43 @@ test("models hook maps the live catalog and keeps the old list on network failur
 
   const malformed = createPlugin({ fetchImpl: async () => okRes({ data: {} }) })
   await assert.rejects(malformed.provider.models({ models: {} }, { auth: { type: "api", key: "k" } }))
+})
+
+// plugins#2734（bibibiu-84）：2026-12-19 目录只给这 6 个，桌面端列 11 个；差的是
+// xdeepseek-flash-in 和智谱、月之暗面经网关转发的 4 个第三方 id。
+const REPORTED_CATALOG = ["xopglm52", "astronclaw-auto", "xopdsv4flash0731in", "xopdeepseekv4pro0813", "spark-x2.6", "spark-x2.6-4b"]
+const THIRD_PARTY = ["zhipu/glm-5.4", "zhipu/glm-5.3", "zhipu/glm-5.3-flash", "moonshot/kimi-k2.8-preview"]
+const catalogRow = (slug) => ({ slug, display_name: `${slug}（目录）`, context_window: 4096, max_output_tokens: 512, input_modalities: ["text"], visibility: "list", supported_in_api: true, supported_reasoning_levels: [{ effort: "high" }] })
+
+test("the reporter's 6-model catalog lists the desktop's 11, the third-party ids included (#2734)", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async () => okRes({ code: 0, data: { models: REPORTED_CATALOG.map(catalogRow) } }),
+  })
+  const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  assert.deepEqual(Object.keys(rows), [...REPORTED_CATALOG, "xdeepseek-flash-in", ...THIRD_PARTY])
+  const names = { "zhipu/glm-5.4": "GLM-5.4", "zhipu/glm-5.3": "GLM-5.3", "zhipu/glm-5.3-flash": "GLM-5.3-Flash", "moonshot/kimi-k2.8-preview": "Kimi-K2.8-Preview" }
+  for (const id of THIRD_PARTY) {
+    assert.equal(rows[id].id, id)
+    assert.equal(rows[id].name, names[id])
+    assert.equal(rows[id].reasoning, true)
+    // 档位只放报告人实测网关收下的三档。
+    assert.deepEqual(Object.keys(rows[id].variants), ["none", "high", "max"])
+    assert.deepEqual(rows[id].limit, { context: 1048576, output: 100000 })
+  }
+})
+
+test("a third-party id the catalog returns is listed once, from the catalog's row (#2734)", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async () => okRes({ code: 0, data: { models: [...REPORTED_CATALOG, "zhipu/glm-5.4"].map(catalogRow) } }),
+  })
+  const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  const ids = Object.keys(rows)
+  assert.equal(ids.filter((id) => id === "zhipu/glm-5.4").length, 1)
+  assert.equal(ids.length, new Set(ids).size)
+  assert.equal(ids.length, 11)
+  assert.equal(rows["zhipu/glm-5.4"].name, "zhipu/glm-5.4（目录）")
+  assert.equal(rows["zhipu/glm-5.4"].limit.context, 4096)
+  assert.equal(rows["zhipu/glm-5.3"].name, "GLM-5.3")
 })
 
 test("catalog rows win over EXTRA_CATALOG for the same slug", async () => {
@@ -377,7 +535,8 @@ test("EXTRA_CATALOG does not revive a slug the catalog delisted", async () => {
     }),
   })
   const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
-  assert.deepEqual(Object.keys(rows), ["xopglm52"])
+  // 目录没提过的第三方 id 照常补位，被标 hidden 的那个不补。
+  assert.deepEqual(Object.keys(rows), ["xopglm52", ...THIRD_PARTY])
 })
 
 test("an empty catalog is still an error, EXTRA_CATALOG does not mask it", async () => {
@@ -660,6 +819,71 @@ test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
   )
 })
 
+// plugins#2342：失败应答以前只留 desc，message/msg 与不是 JSON 的正文都被丢掉，
+// 卡片和 magpie 日志里只剩一个状态码。应答自己说的话要带上；desc 优先、空 body、
+// 登录失效判定一字不改。
+test("a failed reply says what its body said", async () => {
+  const session = { token: "T", ssoSessionId: "S", accountId: "A" }
+  const textRes = (text, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => text })
+  const call = (text, status) => studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => textRes(text, status) })
+
+  // 没有 desc 时补 message / msg。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, message: "参数无效" })),
+    (e) => e.message === "测试 失败（HTTP 200：参数无效）",
+  )
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 11001001, msg: "服务繁忙" }), 503),
+    (e) => e.message === "测试 失败（HTTP 503：服务繁忙）" && e.transient === true,
+  )
+  // desc 在就照旧用它，message 不抢。
+  await assert.rejects(
+    call(JSON.stringify({ flag: false, code: 7, desc: "拒绝", message: "别的" })),
+    (e) => e.message === "测试 失败（HTTP 200：拒绝）",
+  )
+
+  // 不是 JSON：正文开头约 200 字，HTML 标签去掉、空白折叠。
+  await assert.rejects(
+    call("<html><body>\n  <p>网关超时，请稍后再试</p>\n</body></html>", 502),
+    (e) => e.message === "测试 返回的不是 JSON（HTTP 502：网关超时，请稍后再试）" && e.signIn === undefined,
+  )
+  await assert.rejects(call("x".repeat(500), 502), (e) => /x{200}…/.test(e.message))
+
+  // 空 body、没有可说的话：消息和以前完全一样。
+  await assert.rejects(call("", 502), (e) => e.message === "测试 返回的不是 JSON（HTTP 502）")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7 }), 500), (e) => e.message === "测试 失败（HTTP 500）")
+
+  // code 80000 / desc 里的「重新登录」仍是登录失效，不看 message。
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 80000, message: "别的" })), (e) => e.signIn === "expired")
+  await assert.rejects(call(JSON.stringify({ flag: false, code: 7, desc: "登录异常，请重新登录" })), (e) => e.signIn === "expired")
+
+  // 应答里像令牌的一串要打码，请求里的会话值更不能回显。
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "c2lnbmF0dXJl"].join(".")
+  const real = { token: "tok-1234567890", ssoSessionId: "sso-1234567890", accountId: "18800000000" }
+  await assert.rejects(
+    studioJson("points/balance", { session: real, operation: "测试", fetchImpl: async () => textRes(`拒绝：${jwt} / tok-1234567890`, 500) }),
+    (e) => /拒绝/.test(e.message) && !/eyJhbGci/.test(e.message) && !/tok-1234567890/.test(e.message),
+  )
+})
+
+// 签到走的是同一个 studioJson：失败消息里也要有应答说的话。
+test("a failed check-in says what the reply's body said", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes("membership/plan-config")) {
+        return { ok: false, status: 502, text: async () => JSON.stringify({ flag: false, code: 11001001, message: "签到配置服务不可用" }) }
+      }
+      throw new Error(`unexpected ${url}`)
+    },
+    sleepImpl: async () => {},
+  })
+  const out = await plugin.auth.checkin(async () => checkinAuth)
+  assert.equal(out.outcome, "failed")
+  assert.match(out.message, /HTTP 502/)
+  assert.match(out.message, /签到配置服务不可用/)
+})
+
 test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
   const seen = []
   const plugin = createPlugin({
@@ -730,7 +954,7 @@ test("usage spark window omits expiry when the ledger query fails", async () => 
   assert.deepEqual(out.windows[1], { name: "星火积分", balance: 35000, aside: false, models: ["spark-x2.5", "spark-x2.6"] })
 })
 
-const checkinFetch = (balanceSequence, { popups = [], identityAssert, popupFails = false, onComplete, completeFails = false, ledger, ledgerSequence, ledgerFails = false, sparkLedger, sparkPages } = {}) => {
+const checkinFetch = (balanceSequence, { popups = [], identityAssert, popupFails = false, onComplete, completeFails = false, ledger, ledgerSequence, ledgerFails = false, sparkLedger, sparkPages, sparkTotalBalance } = {}) => {
   let balanceCalls = 0
   let ledgerCalls = 0
   return async (input, init) => {
@@ -742,7 +966,8 @@ const checkinFetch = (balanceSequence, { popups = [], identityAssert, popupFails
     if (url.includes("points/balance")) {
       balanceCalls += 1
       const total = balanceSequence[Math.min(balanceCalls - 1, balanceSequence.length - 1)]
-      return jsonRes({ flag: true, code: 0, data: { totalBalance: total, activityBalance: total } })
+      // 星火余额单给：到期提示说的是「某批还剩多少」，没有余额就说不出来。
+      return jsonRes({ flag: true, code: 0, data: { totalBalance: total, activityBalance: total, ...(sparkTotalBalance === undefined ? {} : { sparkTotalBalance }) } })
     }
     if (url.includes("points/details")) {
       if (ledgerFails) return jsonRes({ flag: false, code: 11001001, desc: "参数无效" })
@@ -897,6 +1122,7 @@ test("check-in message warns about spark points expiring within 7 days", async (
     fetchImpl: checkinFetch([8000, 8000], {
       ledger: [dailyGrantRow()],
       sparkLedger: [sparkGrantRow(35000, stamp)],
+      sparkTotalBalance: 35000,
     }),
     sleepImpl: async () => {},
   })
@@ -913,6 +1139,7 @@ test("check-in message stays quiet when spark expiry is far away", async () => {
     fetchImpl: checkinFetch([8000, 8000], {
       ledger: [dailyGrantRow()],
       sparkLedger: [sparkGrantRow(35000, stamp)],
+      sparkTotalBalance: 35000,
     }),
     sleepImpl: async () => {},
   })
@@ -1170,6 +1397,42 @@ test("paste login method stores key plus cookie session inputs", async () => {
   assert.match(missing.error, /必填/)
 })
 
+// plugins#2745: magpie names an account by usage's user. The paste sign-in
+// asks for 「账号 uid（可选，用于显示…）」, so what was typed there is the
+// name, not membership.uid (the reporter's row read their accountId).
+test("a pasted account is named by the optional display value it was given", async () => {
+  const membershipUid = "22150598376"
+  const plugin = createPlugin({
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes("points/balance")) return jsonRes({ flag: true, code: 0, data: { totalBalance: 1300, sparkTotalBalance: 0 } })
+      if (url.includes("membership/me")) return jsonRes({ flag: true, code: 0, data: { uid: Number(membershipUid), active: true, planCode: "TRIAL", planName: "体验版" } })
+      if (url.includes("points/details")) return jsonRes({ flag: true, code: 0, data: { total: 0, items: [] } })
+      if (url === MODEL_MANAGER_URL) return jsonRes({ data: [CATALOG_ENTRY] })
+      throw new Error(`unexpected ${url}`)
+    },
+  })
+  const signIn = await pasteMethod(plugin).authorize({ modelBearerToken: "tok-p", uid: " 主号 ", sessionToken: "tok-36", accountId: membershipUid, ssoSessionId: "sso-7" })
+  const stored = { type: "api", key: signIn.key, metadata: signIn.metadata }
+  const out = await plugin.auth.usage(async () => stored)
+  assert.equal(out.plan, "体验版")
+  assert.equal(out.user, "主号")
+
+  // no cookie session: still named by it
+  const bare = await pasteMethod(plugin).authorize({ modelBearerToken: "tok-p", uid: "主号" })
+  const bareOut = await plugin.auth.usage(async () => ({ type: "api", key: bare.key, metadata: bare.metadata }))
+  assert.equal(bareOut.user, "主号")
+
+  // left empty, the account's own uid names it, as before
+  const blank = await pasteMethod(plugin).authorize({ modelBearerToken: "tok-p", sessionToken: "tok-36", accountId: membershipUid })
+  const blankOut = await plugin.auth.usage(async () => ({ type: "api", key: blank.key, metadata: blank.metadata }))
+  assert.equal(blankOut.user, membershipUid)
+
+  // a desktop sign-in's uid is read from the account: membership.uid stays
+  const desktop = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { uid: "u9", method: "desktop", session: { token: "T", ssoSessionId: "S", accountId: membershipUid } } }))
+  assert.equal(desktop.user, membershipUid)
+})
+
 test("fallback discovery honors the injected homedir", () => {
   const cred = readDesktopCredential({
     env: {},
@@ -1205,7 +1468,7 @@ test("module export is a plugin factory", async () => {
 
 // 假浏览器模块：startBrowserHarvest 立刻给出一个收割结果，removeProfile 记账。
 function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSessionId: "sso-web" }, profilePath = "C:/tmp/astudio-profile" } = {}) {
-  const calls = { started: 0, closed: 0, released: 0, removed: [] }
+  const calls = { started: 0, closed: 0, removed: [] }
   return {
     calls,
     startBrowserHarvest() {
@@ -1214,7 +1477,6 @@ function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSess
         promise: Promise.resolve({
           session,
           profilePath,
-          release: async () => { calls.released++ },
           close: async () => { calls.closed++ },
         }),
         abort: async () => {},
@@ -1267,7 +1529,6 @@ test("web login harvests cookies, exchanges the model token, and drops the brows
   })
   assert.equal(browser.calls.started, 1)
   assert.equal(browser.calls.closed, 1)
-  assert.equal(browser.calls.released, 1)
   // 会话已进 metadata.session，浏览器目录不留第二份凭据。
   assert.deepEqual(browser.calls.removed, ["C:/tmp/astudio-profile"])
 })
@@ -1414,44 +1675,38 @@ test("the same account signed in both ways lands on one accountId", async () => 
 // ---------------------------------------------------------------- browser.mjs
 
 const fakeChrome = (cookies = []) => ({
-  connection: { send: async () => ({ cookies }), closed: false },
+  cookies: async () => cookies,
+  exited: false,
   close: async () => {},
 })
 
 test("browserExecutable uses the Windows default browser command", async () => {
   const expected = "D:\\Portable Chrome++\\chrome.exe"
-  const runs = []
   const executable = await astroBrowser.browserExecutable({
     platform: "win32",
     env: {},
-    run: (file, args) => {
-      runs.push({ file, args })
-      return `"${expected}" --single-argument %1`
-    },
-    accessImpl: async (path) => {
-      if (path !== expected) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
-    },
+    defaultBrowser: `"${expected}" --single-argument %1`,
+    exists: path => path === expected,
   })
   assert.equal(executable, expected)
-  assert.equal(runs.length, 1)
-  assert.equal(runs[0].file, "powershell.exe")
 })
 
 test("browserExecutable parses quoted and bare Windows browser commands", () => {
-  assert.equal(astroBrowser.executableFromWindowsCommand('"C:\\Chrome\\chrome.exe" --single-argument %1'), "C:\\Chrome\\chrome.exe")
-  assert.equal(astroBrowser.executableFromWindowsCommand("C:\\Edge\\msedge.exe --single-argument %1"), "C:\\Edge\\msedge.exe")
-  assert.equal(astroBrowser.executableFromWindowsCommand(""), null)
+  assert.equal(windowsBrowserPath('"C:\\Chrome\\chrome.exe" --single-argument %1'), "C:\\Chrome\\chrome.exe")
+  assert.equal(windowsBrowserPath("C:\\Edge\\msedge.exe --single-argument %1"), "C:\\Edge\\msedge.exe")
+  assert.equal(windowsBrowserPath(""), undefined)
 })
 
-test("browserLaunchArgs adds --portable for a Chrome++ portable directory", async () => {
-  const executable = "D:\\Chrome++\\chrome.exe"
-  const args = await astroBrowser.browserLaunchArgs(executable, ["--user-data-dir=C:\\profile"], {
-    platform: "win32",
-    accessImpl: async (path) => {
-      if (path !== "D:\\Chrome++\\chrome++.ini") throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
-    },
-  })
-  assert.deepEqual(args, ["--portable", "--user-data-dir=C:\\profile"])
+test("browserArgs adds --portable for a Chrome++ portable directory", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "astudio-portable-"))
+  try {
+    await writeFile(join(directory, "chrome++.ini"), "")
+    const args = browserArgs({ browser: join(directory, "chrome.exe"), profile: directory, transport: "pipe" })
+    assert.equal(args[0], "--portable")
+    assert.ok(args.includes(`--user-data-dir=${directory}`))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test("harvestAstronSession prefers the most specific domain and needs ssoSessionId plus account_id", async () => {
@@ -1480,11 +1735,7 @@ test("harvestAstronSession prefers the most specific domain and needs ssoSession
 test("startBrowserHarvest rejects, closes the window, and removes the profile on abort", async () => {
   let closed = 0
   const removed = []
-  const open = async ({ profilePath }) => ({
-    browser: { ...fakeChrome(), close: async () => { closed++ } },
-    profilePath,
-    release: async () => {},
-  })
+  const open = async () => ({ ...fakeChrome(), close: async () => { closed++ } })
   const harvest = astroBrowser.startBrowserHarvest({
     startUrl: "https://example.com",
     profilePath: "C:/tmp/astudio-abort-profile",
@@ -1503,7 +1754,7 @@ test("startBrowserHarvest rejects, closes the window, and removes the profile on
 
 test("startBrowserHarvest times out when no sign-in appears", async () => {
   const removed = []
-  const open = async ({ profilePath }) => ({ browser: fakeChrome(), profilePath, release: async () => {} })
+  const open = async () => fakeChrome()
   const harvest = astroBrowser.startBrowserHarvest({
     startUrl: "https://example.com",
     deadlineMs: 0,
@@ -1628,7 +1879,7 @@ test("check-in ignores a GRANT row that is not the daily login grant", async () 
   assert.equal(out.outcome, "inactive")
 })
 
-test("spark expiry sums one batch, skips expired rows, and caps at the balance", async () => {
+test("spark expiry sums one batch, skips expired rows, and reports the batch's remainder", async () => {
   const plugin = createPlugin({
     nowMsImpl: () => Date.parse("2026-11-06T00:00:00+08:00"),
     fetchImpl: async (input) => {
@@ -1648,7 +1899,7 @@ test("spark expiry sums one batch, skips expired rows, and caps at the balance",
     },
   })
   const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { session: { token: "T", accountId: "A" } } }))
-  // 同批 10000+25000=35000，但余额只剩 20000 ⇒ 提示按余额封顶。
+  // 同批 10000+25000=35000，但余额只剩 20000 ⇒ 这批还剩 20000（余额摊到批次上）。
   const spark = out.windows.find((w) => w.name === "星火积分")
   assert.equal(spark.runsOut, 20000)
   assert.equal(spark.runsOutAt, "2026-11-22T13:34:30.000Z")
@@ -1689,6 +1940,7 @@ test("check-in counts days to expiry by Beijing calendar days", async () => {
     fetchImpl: checkinFetch([8000, 8000], {
       ledger: [dailyGrantRow()],
       sparkLedger: [sparkGrantRow(35000, "2026-11-07T00:30:00")],
+      sparkTotalBalance: 35000,
     }),
     sleepImpl: async () => {},
   })
@@ -1760,6 +2012,53 @@ const gating = (windows, model) =>
   windows.filter((w) => !w.aside && (!w.models || w.models.map((m) => m.toLowerCase()).includes(model.toLowerCase())))
 const exhaustedFor = (windows, model) => gating(windows, model).some((w) => typeof w.balance === "number" && w.balance <= 0)
 
+// 额度优先的路由按账号最早到期的窗口排（Allowance.Lapse）：到期时间指着一个
+// 花光的批次，账号就一直排第一（plugins#2076）。
+const lapseAt = (windows, model) => {
+  const at = gating(windows, model).map((w) => w.runsOutAt).filter(Boolean).sort()
+  return at.length ? at[0] : null
+}
+
+// 两批星火积分：先到期的那批 2026-11-22，后到期的那批 2026-12-22。
+const sparkUsage = (sparkTotalBalance) => createPlugin({
+  nowMsImpl: () => Date.parse("2026-11-06T00:00:00+08:00"),
+  fetchImpl: async (input) => {
+    const url = String(input)
+    if (url.includes("points/balance")) {
+      return jsonRes({ flag: true, code: 0, data: { totalBalance: 0, activityBalance: 0, sparkTotalBalance } })
+    }
+    if (url.includes("membership/me")) return jsonRes({ flag: true, code: 0, data: {} })
+    if (url.includes("points/details")) {
+      return jsonRes({ flag: true, code: 0, data: { items: [
+        sparkGrantRow(10000, "2026-11-22T21:34:30"),
+        sparkGrantRow(20000, "2026-12-22T21:34:30"),
+      ] } })
+    }
+    throw new Error(`unexpected ${url}`)
+  },
+})
+
+test("spark expiry reports what is left of a partly spent batch, not its face value (#2076)", async () => {
+  // 先到期的那批发了 10000、已经花掉 6000，只剩 4000；后到期的那批 20000 没动过。
+  // 流水只给发放额（面值），到期提示要说的是「这批还剩多少」。
+  const plugin = sparkUsage(24000)
+  const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { session: { token: "T", accountId: "A" } } }))
+  const spark = out.windows.find((w) => w.name === "星火积分")
+  assert.equal(spark.runsOut, 4000)
+  assert.equal(spark.runsOutAt, "2026-11-22T13:34:30.000Z")
+})
+
+test("a spent Spark batch is passed over instead of steering routing to it (#2076)", async () => {
+  // 先到期的那批 10000 已经花光：余额 20000 全在后到期那批里。到期提示不能
+  // 再指着花光那批——额度优先的路由按最早到期排，指着空批次会让账号一直排第一。
+  const plugin = sparkUsage(20000)
+  const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { session: { token: "T", accountId: "A" } } }))
+  const spark = out.windows.find((w) => w.name === "星火积分")
+  assert.equal(spark.runsOut, 20000)
+  assert.equal(spark.runsOutAt, "2026-12-22T13:34:30.000Z")
+  assert.notEqual(lapseAt(out.windows, "spark-x2.6"), "2026-11-22T13:34:30.000Z")
+})
+
 const poolsFetch = (totalBalance, sparkTotalBalance) => async (input) => {
   const url = String(input)
   if (url.includes("points/balance")) return jsonRes({ flag: true, code: 0, data: { totalBalance, activityBalance: 0, sparkTotalBalance } })
@@ -1815,4 +2114,62 @@ test("a Spark window with no model to count is shown only", async () => {
   assert.equal(spark.aside, true)
   assert.equal(spark.models, undefined)
   assert.equal(exhaustedFor(out.windows, "xopdsv4flash0731in"), false)
+})
+
+const chromium = ["1", "true"].includes(process.env.BROWSER_TEST)
+  ? browserCandidates({ explicit: process.env.ASTUDIO_CHROME_PATH })[0] : process.env.BROWSER_TEST
+
+test("AStudio reads HttpOnly cookies from the login window and removes its profile on cancellation", { skip: !chromium }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "astudio-login-"))
+  const env = { ...process.env, XDG_CACHE_HOME: root, ASTUDIO_CHROME_PATH: `"${chromium}"` }
+  const apiRequests = []
+  const server = createServer((req, res) => {
+    if (req.url === "/api") {
+      apiRequests.push(req.url)
+      res.writeHead(401).end()
+      return
+    }
+    res.setHeader("Set-Cookie", ["account_id=A7; Domain=xfyun.cn; HttpOnly", "ssoSessionId=S7; HttpOnly"])
+    res.end("ok")
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const profilePath = join(root, "profile")
+  const launch = () => astroBrowser.startBrowserHarvest({
+    startUrl: `http://agent.xfyun.cn:${server.address().port}/`,
+    deadlineMs: 6000,
+    profilePath,
+    open: options => astroBrowser.openBrowser({
+      ...options, env, headless: true,
+      args: ["--no-proxy-server", "--host-resolver-rules=MAP agent.xfyun.cn 127.0.0.1"],
+    }),
+  })
+  let harvest
+  const plugin = createPlugin({
+    browserModule: { ...astroBrowser, browserExecutable: () => astroBrowser.browserExecutable({ env }), startBrowserHarvest: () => harvest = launch() },
+    fetchImpl: (_, init) => fetch(`http://127.0.0.1:${server.address().port}/api`, init),
+  })
+  try {
+    const flow = await webMethod(plugin).authorize({})
+    const { session } = await harvest.promise
+    assert.deepEqual(session, { accountId: "A7", ssoSessionId: "S7" })
+    const locks = join(root, "magpie", "astudio", "profiles")
+    assert.equal((await readdir(locks)).length, 1)
+    const controller = new AbortController()
+    controller.abort()
+    const result = await flow.callback(undefined, { signal: controller.signal })
+    assert.equal(result.type, "failed")
+    assert.deepEqual(apiRequests, [])
+    assert.match(result.error, /取消/)
+    assert.deepEqual(await readdir(locks), [])
+    await assert.rejects(readdir(profilePath), { code: "ENOENT" })
+  } finally {
+    await harvest?.abort()
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("package.json declares AStudio ban risk for magpie", async () => {
+  const pkg = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.magpie?.providers?.astudio?.risk, true)
 })

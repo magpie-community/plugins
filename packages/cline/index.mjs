@@ -249,21 +249,21 @@ async function storedNewer(getAuth, ...spent) {
 // inLock runs fn(stored) holding magpie's renewal lock of the account
 // (client.auth.lock), stored being its sign-in as saved now. Without one
 // (OpenCode, a magpie before it, whose client answers a method it lacks
-// with a stub that never calls fn, or a lock that failed before fn ran) fn
+// with a stub that never calls fn) fn
 // runs as before, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+// the sign-in as saved now) is thrown on, and nothing is renewed: run without
+// it, fn could spend a refresh token another host spent and saved a moment
+// before (plugins#2156).
 async function inLock(client, id, fn) {
 	const lock = client?.auth?.lock
 	if (typeof lock !== "function") return fn(undefined)
 	let ran = false
 	let out
-	try {
-		await lock.call(client.auth, { path: { id } }, async (stored) => {
-			ran = true
-			out = await fn(stored)
-		})
-	} catch (e) {
-		if (ran) throw e
-	}
+	await lock.call(client.auth, { path: { id } }, async (stored) => {
+		ran = true
+		out = await fn(stored)
+	})
 	return ran ? out : fn(undefined)
 }
 
@@ -1113,8 +1113,11 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			)
 			let me = null
 			let lastErr = null
+			let meRead = false
+			let balanceRead = false
 			try {
 				me = await clineApi(`${API}/users/me`, { headers: authz })
+				meRead = true
 			} catch (e) {
 				if (e?.expired) throw e
 				lastErr = e
@@ -1124,6 +1127,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			for (const id of ids) {
 				try {
 					balance = await clineApi(`${API}/users/${encodeURIComponent(id)}/balance`, { headers: authz })
+					balanceRead = true
 					break
 				} catch (e) {
 					lastErr = e
@@ -1137,7 +1141,15 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 				const why = String(lim.e?.message ?? lim.e).replace(/^Cline(?: request failed)?:?\s*/, "")
 				out.error = "ClinePass limits couldn't be read" + (why.startsWith("(") ? " " : ": ") + why
 			}
-			return { ...out, user: firstOf(cred.accountId, cred.email, cred.uid, ids[0]), signIn: renewed(cred) ? "renewed" : "kept" }
+			// users/me, the balance and the limits (or ClinePass's 404) all
+			// answered just now for the bearer requests send (fresh()), so the
+			// sign-in works: "renewed" takes off a lapse magpie marked before
+			// (a request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96)
+			// do. "kept" left the account signed out in magpie while it read
+			// fine. A read that failed in part still says "kept", unless this
+			// read renewed the token.
+			const clean = meRead && balanceRead && !lim.e
+			return { ...out, user: firstOf(cred.accountId, cred.email, cred.uid, ids[0]), signIn: clean || renewed(cred) ? "renewed" : "kept" }
 		} catch (e) {
 			return { windows: [], error: e?.message ?? String(e), signIn: e?.expired ? "expired" : "kept" }
 		}

@@ -62,3 +62,43 @@ test("an image added to or taken out of an earlier message is still a changed hi
   const placeholderOnly = [U([text("look at it"), text(SLIM)]), expected[1], expected[2]]
   assert.equal(sameHistoryUpToImages(expected, placeholderOnly), true, "the image swapped for its placeholder")
 })
+
+// What Hermes Agent writes where it took the image out of an older tool
+// result (agent/compaction/media.py, plugins#3108).
+const REMOVED = "[screenshot removed to save context]"
+const QUESTION = "Image loaded into your context — you can see it natively now. Use your built-in vision to answer the user.\n\nQuestion: what is on the page?"
+const FLAT = "[screenshot removed] Image attached natively for the main model (87.4 KB). Answer using built-in vision."
+
+test("an older tool image Hermes swapped for its text is the same history", () => {
+  const expected = [U("look at it"), A([call("a")]), U([result("a", [text("saved /tmp/a.png"), image(), image("aW1hZ2VC")])]), A([text("the button is misaligned")]), U("and now?")]
+  const swapped = (content) => [expected[0], expected[1], U([result("a", content)]), expected[3], expected[4]]
+  assert.equal(sameHistoryUpToImages(expected, swapped([text("saved /tmp/a.png"), text(REMOVED), text(REMOVED)])), true)
+  assert.equal(sameHistoryUpToImages(expected, swapped([text("saved /tmp/a.png"), text(REMOVED)])), false, "one image gone with nothing in its place")
+  assert.equal(sameHistoryUpToImages(expected, swapped([text("saved /tmp/OTHER.png"), text(REMOVED), text(REMOVED)])), false, "a changed text")
+})
+
+test("a tool result with an image Hermes flattened to one string is the same history", () => {
+  const read = result("b", [text("package.json")])
+  const expected = [U("look at it"), A([call("a"), call("b")]), U([result("a", [text(QUESTION), image()]), read]), A([text("a login form")]), U("and now?")]
+  const flat = (content, other = read) => [expected[0], expected[1], U([result("a", content), other]), expected[3], expected[4]]
+  for (const content of [FLAT, [text(FLAT)], `[screenshot removed] ${REMOVED}`, `[screenshot removed] ${"字".repeat(200)}`]) {
+    assert.equal(sameHistoryUpToImages(expected, flat(content)), true, JSON.stringify(content).slice(0, 80))
+  }
+  // one image already gone before Hermes flattened the result
+  const slimmed = [expected[0], expected[1], U([result("a", [text(QUESTION), text(SLIM)]), read]), expected[3], expected[4]]
+  assert.equal(sameHistoryUpToImages(slimmed, flat(FLAT)), true, "its image already a placeholder")
+  assert.equal(sameHistoryUpToImages(expected, flat(FLAT, result("b", [text("other.json")]))), false, "another result changed")
+  assert.equal(sameHistoryUpToImages(expected, [...flat(FLAT).slice(0, 3), A([text("a settings page")]), expected[4]]), false, "the answer changed")
+  assert.equal(sameHistoryUpToImages(expected, flat(FLAT.slice(1))), false, "not Hermes' text")
+  assert.equal(sameHistoryUpToImages(expected, flat(FLAT + "x".repeat(200))), false, "longer than Hermes writes")
+  assert.equal(sameHistoryUpToImages(expected, flat([text(FLAT), text("more")])), false, "a text beside it")
+})
+
+test("Hermes' text where there was no tool image is still a changed history", () => {
+  const plain = [U("look at it"), A([call("a")]), U([result("a", [text("saved /tmp/a.png")])]), A([text("done")])]
+  assert.equal(sameHistoryUpToImages(plain, [plain[0], plain[1], U([result("a", FLAT)]), plain[3]]), false, "a text result")
+  const user = [U([text("look at it"), image()]), A([text("a cat")]), U("and now?")]
+  assert.equal(sameHistoryUpToImages(user, [U([text(FLAT)]), user[1], user[2]]), false, "a user's message")
+  const failed = [U("look"), A([call("a")]), U([{ ...result("a", [text("half"), image()]), is_error: true }]), A([text("done")])]
+  assert.equal(sameHistoryUpToImages(failed, [failed[0], failed[1], U([result("a", FLAT)]), failed[3]]), false, "a failed call now passed")
+})

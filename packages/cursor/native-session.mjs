@@ -691,6 +691,94 @@ function trimCited(s) {
   const chars = Array.from(t)
   return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
 }
+function collapseCited(s) {
+  const t = String(s ?? "").trim().replace(/\s+/g, " ")
+  if (!t) return ""
+  const chars = Array.from(t)
+  return chars.length > CITED_TEXT_MAX ? chars.slice(0, CITED_TEXT_MAX).join("") : t
+}
+function httpUrl(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s || /\s/.test(s)) return null
+  try {
+    const u = new URL(s)
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null
+    if (!u.hostname) return null
+    return { url: s, host: u.hostname }
+  } catch {
+    return null
+  }
+}
+// parseSearchChunk extracts individual source hits from Cursor's summary
+// WebSearchReference (url === "", title === "Web search results"), whose chunk
+// lists "Links:\n1. [title](url)..." followed by "<result id=\"N\">" blocks.
+function parseSearchChunk(chunk) {
+  const text = String(chunk ?? "")
+  if (!text) return []
+  const results = []
+  const byUrl = new Map()
+  const resultRe = /<result\b[^>]*>([\s\S]*?)<\/result>/g
+  let m
+  while ((m = resultRe.exec(text))) {
+    const body = m[1]
+    const parsed = httpUrl(/<url>([\s\S]*?)<\/url>/.exec(body)?.[1] ?? "")
+    if (!parsed) continue
+    const title = (/<title>([\s\S]*?)<\/title>/.exec(body)?.[1] ?? "").trim()
+    const content = /<content>([\s\S]*)<\/content>/.exec(body)?.[1] ?? ""
+    const cited = collapseCited(content)
+    const entry = { url: parsed.url, host: parsed.host, title, cited }
+    if (!byUrl.has(parsed.url)) {
+      byUrl.set(parsed.url, entry)
+      results.push(entry)
+    }
+  }
+  const links = []
+  // The list sits before the first <result>, in every capture so far. A block
+  // that isn't closed yet stays in the text, so a "Links:" line found after
+  // <result would be one a page's own <content> quotes, not the search's list.
+  const firstResult = text.search(/<result\b/)
+  const outside = firstResult < 0 ? text : text.slice(0, firstResult)
+  let inLinks = false
+  let sawLink = false
+  for (const line of outside.split(/\r?\n/)) {
+    if (!inLinks) {
+      if (/^\s*Links:\s*$/.test(line)) inLinks = true
+      continue
+    }
+    if (!line.trim()) {
+      if (sawLink) break
+      continue
+    }
+    const lead = /^\s*\d+\.\s+\[/.exec(line)
+    if (!lead) break
+    const trimmed = line.trimEnd()
+    if (!trimmed.endsWith(")")) break
+    const sep = trimmed.lastIndexOf("](")
+    if (sep < lead[0].length) break
+    sawLink = true
+    const parsed = httpUrl(trimmed.slice(sep + 2, -1))
+    if (!parsed) continue
+    const title = trimmed.slice(lead[0].length, sep).trim()
+    links.push({ url: parsed.url, host: parsed.host, title })
+  }
+  const hits = []
+  const seen = new Set()
+  for (const item of links) {
+    if (seen.has(item.url)) continue
+    seen.add(item.url)
+    const res = byUrl.get(item.url)
+    const title = item.title || res?.title || item.host
+    const cited = res?.cited ?? ""
+    hits.push(cited ? { title, url: item.url, cited_text: cited } : { title, url: item.url })
+  }
+  for (const res of results) {
+    if (seen.has(res.url)) continue
+    seen.add(res.url)
+    const title = res.title || res.host
+    hits.push(res.cited ? { title, url: res.url, cited_text: res.cited } : { title, url: res.url })
+  }
+  return hits
+}
 // readWebSearchCall reads a ToolCall.web_search_tool_call (18) payload:
 // WebSearchToolCall { args (1): WebSearchArgs { search_term (1), tool_call_id (2) },
 // result (2): WebSearchResult oneof { success (1): WebSearchSuccess { references (1):
@@ -717,7 +805,10 @@ function readWebSearchCall(data, parse) {
               if (r.num !== 1 || r.wire !== 2) continue
               const rf = parse(r.data)
               const url = str(rf, 2)
-              if (!url) continue
+              if (!url) {
+                for (const h of parseSearchChunk(str(rf, 3))) hits.push(h)
+                continue
+              }
               const title = str(rf, 1)
               const cited = trimCited(str(rf, 3))
               hits.push(cited ? { title, url, cited_text: cited } : { title, url })
@@ -740,6 +831,7 @@ export class StepCalls {
     this.partial = new Set() // calls the model is writing in this step
     this.mcp = new Set() // MCP calls announced by a partial or started update
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
+    this.sawMcpList = false // whether this Run announced get_mcp_tools_tool_call (44) updates
     this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
     this.webSearches = new Set() // web_search_tool_call (18) call_ids seen in this Run
     this.searchTerms = new Map() // web_search_tool_call (18) search_term by call_id seen in this Run
@@ -775,12 +867,15 @@ export class StepCalls {
       if (ws?.query) this.searchTerms.set(id, ws.query)
     }
     if (ws18 || kinds?.some((f) => f.num === 37)) this.searches.add(id)
-    if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
+    if (kinds?.some((f) => f.num === 44)) {
+      this.mcpList.add(id)
+      this.sawMcpList = true
+    }
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
     if (n !== 3) return false
     if (this.mcpList.has(id)) {
-      if (!this.partial.has(id) || this.completed44.has(id)) return false
+      if (this.completed44.has(id)) return false
       const before = this.completed
       this.completed44.add(id)
       return this.completed > before
@@ -863,6 +958,22 @@ export class StepCalls {
       return null
     }
   }
+  // mcpState reads an ExecServerMessage (2) carrying mcp_state_exec_args (36)
+  // in a Run that announces get_mcp_tools_tool_call (44) updates: one 44 call
+  // can trigger 0, 1 or multiple 36 queries, so 36 stays out of answered/execs
+  // and tool_call_completed (3) counts the 44 call once.
+  mcpState(data) {
+    if (!this.sawMcpList) return false
+    try {
+      const es = this.parse(data)
+      if (es.some((e) => e.num === 11 || e.num === 10)) return false
+      if (!es.some((e) => e.wire === 2 && e.num === 36)) return false
+      this.listedAfter = false
+      return true
+    } catch {
+      return false
+    }
+  }
   // exec notes an exec's args, whatever its kind: each kind keeps its
   // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3),
   // except mcp_state_exec_args (36), which is empty and paired by count with
@@ -907,7 +1018,7 @@ export class StepCalls {
   // Cursor's own still running, or one still to be sent
   get writing() {
     let n = 0
-    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
+    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id) || this.mcpList.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
     return n
   }
   // takeSearches returns how many web_search_tool_call (18) calls Cursor
@@ -2398,10 +2509,11 @@ class NativeSession {
               break
             case 2: {
               const sw = this.search ? this.stepCalls.searchWrite(m.data) : null
-              if (!sw) this.stepCalls.exec(m.data)
+              const ms = !sw && this.stepCalls.mcpState(m.data)
+              if (!sw && !ms) this.stepCalls.exec(m.data)
               const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true, sw)
               if (c) this.acceptCall(c)
-              else if (sw) { if (this.batchTimer) this.waitForBatch() }
+              else if (sw || ms) { if (this.batchTimer) this.waitForBatch() }
               // request_context is Cursor asking for the environment, not a call
               else if (!nativeFields(m.data).some((e) => e.num === 10)) this.answeredCall()
               break

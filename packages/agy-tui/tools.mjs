@@ -9,7 +9,7 @@
 import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { fitTools } from "./tool-budget.mjs"
-import { expandToolSchema } from "./tool-schema.mjs"
+import { expandToolSchema, hintJSON } from "./tool-schema.mjs"
 import { noted, shortenTools } from "./tool-names.mjs"
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
@@ -56,15 +56,48 @@ function emptyObjectIsOpen(node) {
   return true
 }
 
+const SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"])
+const normalizeSchemaType = (item) => typeof item === "string" && SCHEMA_TYPES.has(item.toLowerCase()) ? item.toLowerCase() : item
+const NON_NEGATIVE_INT_KEYWORDS = [
+  "minLength", "maxLength", "minItems", "maxItems",
+  "minProperties", "maxProperties", "minContains", "maxContains",
+]
+const NUMBER_KEYWORDS = [
+  "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+]
+const DECIMAL_RE = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/
+
+function coerceNonNegativeInt(value) {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (typeof value === "string" && /^\s*\d+\s*$/.test(value)) {
+    const n = Number(value)
+    return Number.isSafeInteger(n) && n >= 0 ? n : null
+  }
+  return null
+}
+
+function coerceFiniteNumber(value, positiveOnly = false) {
+  let n
+  if (typeof value === "number") n = value
+  else if (typeof value === "string" && DECIMAL_RE.test(value)) n = Number(value)
+  else return null
+  if (!Number.isFinite(n)) return null
+  if (positiveOnly && n <= 0) return null
+  return n
+}
+
 // Sanitize JSON Schema constructs that agy's ACP -> Google Code Assist translator
 // converts into invalid Schema protos (e.g. union types leaving stale array/object
-// keywords, or non-string/empty enum entries producing `enum[0]: cannot be empty`).
+// keywords, non-string/empty enum entries producing `enum[0]: cannot be empty`, or
+// Gemini proto3 int64 stringified numeric bounds rejected by agy's Draft 2020-12 validator).
 function sanitizeInputSchema(schema) {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema
   const out = { ...schema }
 
-  if (Array.isArray(out.type)) {
-    const types = out.type.filter((item) => typeof item === "string")
+  if (typeof out.type === "string") {
+    out.type = normalizeSchemaType(out.type)
+  } else if (Array.isArray(out.type)) {
+    const types = out.type.filter((item) => typeof item === "string").map(normalizeSchemaType)
     const nullable = types.includes("null")
     const nonNull = types.filter((item) => item !== "null")
     if (nonNull.length > 1) {
@@ -77,6 +110,8 @@ function sanitizeInputSchema(schema) {
       appendSchemaHint(out, `Accepts types: ${types.join(" | ")}`)
     } else if (nonNull.length === 1) {
       out.type = nullable ? [nonNull[0], "null"] : nonNull[0]
+    } else if (nullable) {
+      out.type = ["null"]
     }
   }
 
@@ -91,6 +126,8 @@ function sanitizeInputSchema(schema) {
     delete out.prefixItems
     delete out.minItems
     delete out.maxItems
+    delete out.minContains
+    delete out.maxContains
     delete out.uniqueItems
     delete out.contains
   }
@@ -103,20 +140,42 @@ function sanitizeInputSchema(schema) {
     delete out.dependentRequired
   }
 
+  for (const key of NON_NEGATIVE_INT_KEYWORDS) {
+    if (out[key] === undefined) continue
+    const n = coerceNonNegativeInt(out[key])
+    if (n !== null) out[key] = n
+    else delete out[key]
+  }
+  for (const key of NUMBER_KEYWORDS) {
+    if (out[key] === undefined) continue
+    const rawVal = out[key]
+    const n = coerceFiniteNumber(rawVal, key === "multipleOf")
+    if (n !== null) {
+      out[key] = n
+    } else {
+      if (key === "exclusiveMinimum" && rawVal === true && typeof out.minimum === "number") {
+        appendSchemaHint(out, `Must be > ${out.minimum}`)
+      } else if (key === "exclusiveMaximum" && rawVal === true && typeof out.maximum === "number") {
+        appendSchemaHint(out, `Must be < ${out.maximum}`)
+      }
+      delete out[key]
+    }
+  }
+
   if (Array.isArray(out.enum)) {
     const invalidEnum = out.enum.length === 0 ||
       (resolvedType && resolvedType !== "string") ||
       out.enum.some((item) => typeof item !== "string" || item.length === 0)
     if (invalidEnum) {
       if (out.enum.length) {
-        appendSchemaHint(out, `Allowed values: ${out.enum.map((item) => JSON.stringify(item)).join(", ")}`)
+        appendSchemaHint(out, `Allowed values: ${out.enum.map((item) => hintJSON(item)).join(", ")}`)
       }
       delete out.enum
     }
   }
 
   if (out.const !== undefined && (typeof out.const !== "string" || out.const.length === 0 || (resolvedType && resolvedType !== "string"))) {
-    appendSchemaHint(out, `Must equal: ${JSON.stringify(out.const)}`)
+    appendSchemaHint(out, `Must equal: ${hintJSON(out.const)}`)
     delete out.const
   }
 
@@ -179,21 +238,43 @@ function sanitizeInputSchema(schema) {
   return out
 }
 
+export function isHostedSearchTool(entry) {
+  return typeof entry?.type === "string" && entry.type.startsWith("web_search")
+}
+
+// chatRequestsSearch says whether a Chat Completions request asks for web
+// search via web_search_options or a hosted web_search* tool (honoring
+// tool_choice "none" or a tool_choice forcing a specific function tool).
+// Function tools are never treated as hosted search.
+export function chatRequestsSearch(body) {
+  if (!body || typeof body !== "object") return false
+  const choice = body.tool_choice
+  if (choice === "none" || choice?.type === "none" || choice?.type === "function") return false
+  if (body.web_search_options != null && typeof body.web_search_options === "object") return true
+  if (Array.isArray(body.tools) && body.tools.some(isHostedSearchTool)) return true
+  return false
+}
+
 // mcpToolsOf is the body's tools as MCP tools; none when it declares none
 // or turns them off (tool_choice "none"). A tool_choice naming one function
 // offers only that one. A tool agy can't be given (no name, a name used
-// twice, a schema that isn't an object) is refused, never dropped. A name
-// too long for agy's functions goes under a short one (tool-names.mjs),
-// with `client`, the name the conversation knows, beside it.
-export function mcpToolsOf(body) {
+// twice, a schema that isn't an object) is refused, never dropped. When
+// nativeSearch is true, hosted web_search* entries are skipped (served by
+// agy's own search_web instead of MCP), and a tool_choice forcing hosted
+// web_search* offers no function tools. A name too long for agy's functions
+// goes under a short one (tool-names.mjs), with `client`, the name the
+// conversation knows, beside it.
+export function mcpToolsOf(body, { nativeSearch = false } = {}) {
   const list = body?.tools
   if (!Array.isArray(list) || !list.length) return []
   const choice = body.tool_choice
   if (choice === "none" || choice?.type === "none") return []
+  if (nativeSearch && isHostedSearchTool(choice)) return []
   const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
   const seen = new Set()
   const tools = []
   for (const entry of list) {
+    if (nativeSearch && isHostedSearchTool(entry)) continue
     if (entry?.type && entry.type !== "function") throw unfit(`agy-tui offers function tools only; the request has a ${entry.type} tool`)
     const fn = entry?.function ?? entry
     const name = fn?.name
@@ -204,6 +285,13 @@ export function mcpToolsOf(body) {
     const raw = fn.parameters ?? { type: "object", properties: {} }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw refuse(`the tool ${name} has a schema that isn't an object`)
     const inputSchema = ensureGeminiArrayItems(sanitizeInputSchema(expandToolSchema(raw)))
+    // A caller that listed toolSummary in required (even without a properties
+    // entry) expects toolSummary back on calls; keep properties.toolSummary so
+    // agy-tui always restores it while still stripping it from required below.
+    if (Array.isArray(raw.required) && raw.required.includes("toolSummary")) {
+      const props = plainSchemaMap(inputSchema.properties) ? inputSchema.properties : {}
+      if (!Object.hasOwn(props, "toolSummary")) inputSchema.properties = { ...props, toolSummary: { type: "string" } }
+    }
     // agy adds a required toolSummary to every tool it loads, and strips it
     // before the call: one the caller already requires would be twice
     if (Array.isArray(inputSchema.required)) inputSchema.required = inputSchema.required.filter((k) => k !== "toolSummary")

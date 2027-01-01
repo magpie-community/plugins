@@ -379,3 +379,41 @@ test("a free account whose helper can't be read and is offered nothing is inelig
   expect(q.out.outcome).toBe("failed")
   expect(q.out.message).toContain("could not read device identity")
 })
+
+test("a helper failure preserves the original error detail in the message", async () => {
+  nativeError = Object.assign(new Error("spawn /fake/runtime-info.exe ENOENT"), { code: "ENOENT" })
+  const p = await checkin(QoderAuthPlugin, () => json(LIST))
+  expect(p.out.outcome).toBe("failed")
+  expect(p.out.message).toContain("could not read device identity")
+  expect(p.out.message).toContain("spawn /fake/runtime-info.exe ENOENT")
+})
+
+test("an async execFile timeout says so instead of a generic message", async () => {
+  nativeError = Object.assign(new Error("Command failed: /fake/runtime-info.exe"), { code: null, killed: true, signal: "SIGTERM" })
+  const p = await checkin(QoderAuthPlugin, () => json(LIST))
+  expect(p.out.outcome).toBe("failed")
+  expect(p.out.message).toContain("could not read device identity")
+  expect(p.out.message).toContain("timed out after 20s")
+})
+
+test("an ETIMEDOUT error is reported as a timeout", async () => {
+  nativeError = Object.assign(new Error("etimedout"), { code: "ETIMEDOUT" })
+  const p = await checkin(QoderAuthPlugin, () => json(LIST))
+  expect(p.out.outcome).toBe("failed")
+  expect(p.out.message).toContain("timed out after 20s")
+})
+
+test("a helper that exits names its exit code and stderr on one short line, not the command (#2636)", async () => {
+  nativeError = Object.assign(new Error('Command failed: C:\\Windows\\cmd.exe /d /v:off /s /c "\\"C:\\Users\\a\\runtime-info.cmd\\" 3 --account-stdin"\nThe code execution cannot proceed because\r\nVCRUNTIME140.dll was not found.' + " x".repeat(400)), {
+    code: 3221225781,
+    stderr: "The code execution cannot proceed because\r\nVCRUNTIME140.dll was not found." + " x".repeat(400),
+  })
+  const p = await checkin(QoderAuthPlugin, () => json(LIST))
+  expect(p.out.outcome).toBe("failed")
+  expect(p.out.message).toContain("(exit 3221225781: The code execution cannot proceed because VCRUNTIME140.dll was not found.")
+  expect(p.out.message).not.toContain("Command failed")
+  expect(p.out.message).not.toMatch(/[\r\n]/)
+  const detail = p.out.message.match(/device identity \((.*)\); restart/)[1]
+  expect(detail.length).toBeLessThanOrEqual(241)
+  expect(detail.endsWith("…")).toBe(true)
+})

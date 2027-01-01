@@ -106,7 +106,8 @@ test("a metadata-only answer fails and keeps the account signed in", async () =>
 // when the model already sent its own finish reason.
 const firstPart = "Here is the first part."
 const textFrame = frame(new PB().str(3, firstPart).done())
-const stopFrame = frame(new PB().varint(5, 1).done())
+// a whole reply's last frame: its stop and its token count
+const stopFrame = frame(new PB().varint(5, 1).bytes(7, new PB().varint(2, 2049).varint(3, 6).done()).done())
 const chunksOf = (r) =>
   r.body.split("\n\n").filter((l) => l.startsWith("data: ")).map((l) => (l === "data: [DONE]" ? "[DONE]" : JSON.parse(l.slice(6))))
 
@@ -221,4 +222,85 @@ test("a quota or limit stays a usage limit, on a large request too", async () =>
     expect(r.status).toBe(429)
     expect(r.body.error.message).toBe("usage limit reached: " + message)
   }
+})
+
+// #2685 (jjaychen1e): Devin cut Gemini 4 replies off mid-sentence and closed
+// the stream with a clean Connect end ({}) and no token count (field 7).
+// It was answered as a whole reply ending "stop", its output tokens made
+// up from its bytes and its input 0. A whole reply's last frame always
+// counts its tokens (testdata/gemini-tool-reply.bin, empty-reply.bin).
+test("a Connect end with no token count is a reply broken off, not one that stopped", async () => {
+  const thinking = frame(new PB().str(9, "Let me check the").done())
+  const call = frame(new PB().bytes(6, new PB().str(1, "call_1").str(2, "Read").str(3, '{"path":"a"}')).varint(5, 10).done())
+  const message = "the reply broke off: Devin ended the stream without the reply's token count"
+  // text: the Chat stream keeps it and says it was cut short
+  let chunks = chunksOf(await ask(() => new Response(join(textFrame, end({}))), true))
+  expect(chunks.map((c) => c.choices?.[0]?.delta.content ?? "").join("")).toMatch(/^Here is the first part\.\n\n\(The reply was cut short\b/)
+  expect(chunks.some((c) => c.usage)).toBe(false)
+  // thinking only: no reply came, so it is said cut short too
+  chunks = chunksOf(await ask(() => new Response(join(thinking, end({}))), true))
+  expect(chunks.at(-3)?.choices?.[0]?.delta.content ?? "").toMatch(/^\(The reply was cut short\b/)
+  // a tool call: its arguments aren't confirmed, so it fails
+  chunks = chunksOf(await ask(() => new Response(join(textFrame, call, end({}))), true))
+  expect(chunks.at(-1)).toEqual({ error: { message, code: 502 } })
+  expect(chunks.some((c) => c.choices?.[0]?.finish_reason)).toBe(false)
+  // whole replies, Chat and Messages: a 502 the gateway can retry
+  for (const complete of [_internal.complete, _internal.completeMessages]) {
+    const r = await ask(() => new Response(join(textFrame, end({}))), false, complete)
+    expect(r.status).toBe(502)
+    expect(errOf(r)).toBe(message)
+  }
+})
+
+test("a Connect end's error with no code is a failure, not the reply's end", async () => {
+  const chunks = chunksOf(await ask(() => new Response(join(textFrame, stopFrame, end({ error: { message: "stream reset" } }))), true))
+  expect(chunks.at(-1)).toEqual({ error: { message: "stream reset", code: 502 } })
+  expect(chunks).not.toContain("[DONE]")
+})
+
+// #2685: the note and a stop are for a client that speaks Chat. Claude Code
+// and Codex, whose request magpie made over into a Chat one, end the turn on
+// them; an error they ask again on. Through the loader, as magpie asks.
+test("a reply broken off is an error for an agent that speaks another API", async () => {
+  const { DevinAuthPlugin } = await import("./index.mjs")
+  const hooks = await DevinAuthPlugin()
+  const opts = await hooks.auth.loader(async () => ({ type: "api", key: "k", metadata: {} }))
+  const thinking = frame(new PB().str(9, "Let me check the").done())
+  const reply = async (bytes, headers) => {
+    const seen = []
+    globalThis.fetch = async (url, init) => {
+      seen.push(Object.keys(Object.fromEntries(new Headers(init?.headers))).join(" "))
+      return new Response(bytes)
+    }
+    const res = await opts.fetch("https://devin.test/v1/chat/completions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model: "swe-2", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    })
+    const body = await res.text()
+    expect(seen.join(" ")).not.toContain("magpie")
+    return chunksOf({ body })
+  }
+  const broke = { "the reply broke off: EOF": (b) => b, "the reply broke off: Devin ended the stream without the reply's token count": (b) => join(b, end({})) }
+  for (const [message, cut] of Object.entries(broke)) {
+    for (const api of ["anthropic", "responses", "gemini"]) {
+      for (const said of [textFrame, thinking]) {
+        const chunks = await reply(cut(said), { "x-magpie-caller-api": api })
+        expect(chunks.at(-1)).toEqual({ error: { message, code: 502 } })
+        expect(chunks.some((c) => c.choices?.[0]?.finish_reason)).toBe(false)
+        expect(JSON.stringify(chunks)).not.toContain("cut short")
+      }
+    }
+    // a Chat client, and one magpie didn't name, keep the note and the stop
+    for (const headers of [{ "x-magpie-caller-api": "chat" }, {}]) {
+      const chunks = await reply(cut(textFrame), headers)
+      expect(chunks.at(-3)?.choices?.[0]?.delta.content).toMatch(/^\n\n\(The reply was cut short\b/)
+      expect(chunks.at(-2)?.choices?.[0]?.finish_reason).toBe("stop")
+      expect(chunks.at(-1)).toBe("[DONE]")
+    }
+  }
+  // a whole reply ends as it did
+  const whole = await reply(join(textFrame, stopFrame, end({})), { "x-magpie-caller-api": "anthropic" })
+  expect(whole.at(-2)?.choices?.[0]?.finish_reason).toBe("stop")
+  expect(whole.at(-1)).toBe("[DONE]")
 })

@@ -1,6 +1,6 @@
 // One user message → Codex app-server UserInput items.
 // Only PNG / JPEG / GIF / WebP go as localImage; every other attachment (text files included) is named by its
-// absolute path in the text, which Codex opens with its own tools. Files that aren't images or text get a warning.
+// absolute path in the text, which Codex opens with its own tools. PDFs and files that aren't images or text get a warning.
 import { basename } from "node:path";
 import { resolveImagePath } from "../../util/attachmentRefs.js";
 import { attachmentKind, baseMime, pathNote } from "../../util/attachmentKinds.js";
@@ -26,6 +26,7 @@ export async function buildCodexInput(
       continue;
     }
     notes.push(pathNote(kind, file));
+    if (kind === "pdf") warnings.push(`${basename(file)}: Codex doesn't take PDFs in a message; sent its path for it to open with its own tools`);
     if (kind === "other") warnings.push(`${basename(file)} (${baseMime(a.mime) || "unknown type"}) is not an image or a text file; sent its path`);
   }
   const fullText = [text, ...(notes.length ? [notes.join("\n")] : [])].filter(Boolean).join("\n\n");

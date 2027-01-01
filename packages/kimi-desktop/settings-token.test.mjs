@@ -7,6 +7,7 @@ import { expect, test } from 'bun:test';
 import { request } from 'node:http';
 import { startSettingsServer } from './settings.mjs';
 import { openPage } from '../../scripts/fake-page.mjs';
+import { startOnFreePort, startOnPort } from '../../scripts/free-port.mjs';
 
 const state = () => ({ enabled: true, primaryModel: 'example/main', secondaryModel: '', status: 'connected',
   appliedPrimaryModel: 'example/main', models: [{ id: 'example/main', name: 'Main' }] });
@@ -29,15 +30,7 @@ function httpFetch(answers) {
   });
 }
 
-async function freePort() {
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
-  const port = server.port;
-  server.stop(true);
-  return port;
-}
-
 test('a settings page served by a copy that went away loads itself again for the new token', async () => {
-  const port = await freePort();
   const answers = [];
   const fetchPage = httpFetch(answers);
   const open = async (url, token) => {
@@ -49,15 +42,25 @@ test('a settings page served by a copy that went away loads itself again for the
     expect(page.errors).toEqual([]);
     return page;
   };
-  const url = `http://127.0.0.1:${port}/?lang=en&uiOrigin=${encodeURIComponent(`http://127.0.0.1:${port}`)}`;
   let first, second, third;
   try {
-    first = await startSettingsServer({ port, ...callbacks });
+    // the port the server binds is one it was given a moment ago: another
+    // :0 listener may have taken it, so the bind is tried again on another
+    // one (plugins#2596)
+    const started = await startOnFreePort(
+      port => startSettingsServer({ port, ...callbacks }),
+      { taken: (error) => error?.code === "settings_port_in_use" },
+    );
+    const port = started.port;
+    first = started.value;
+    const url = `http://127.0.0.1:${port}/?lang=en&uiOrigin=${encodeURIComponent(`http://127.0.0.1:${port}`)}`;
     const page = await open(url);
     expect(answers).toEqual([200]);
 
     await first.stop();
-    second = await startSettingsServer({ port, ...callbacks });
+    // the port was held until a moment ago: the bind that follows waits for
+    // it again, since another :0 listener may have taken it
+    second = (await startOnPort(port, port => startSettingsServer({ port, ...callbacks }), { taken: (error) => error?.code === "settings_port_in_use" })).value;
     await page.fire('refresh');
     expect(answers).toEqual([200, 403]);
     expect(page.replaced).toHaveLength(1);
@@ -77,7 +80,7 @@ test('a settings page served by a copy that went away loads itself again for the
     tokens.value = '64000';
     await again.fire('primary-context-tokens', 'input');
     await second.stop();
-    third = await startSettingsServer({ port, ...callbacks });
+    third = (await startOnPort(port, port => startSettingsServer({ port, ...callbacks }), { taken: (error) => error?.code === "settings_port_in_use" })).value;
     await again.fire('refresh');
     expect(answers).toEqual([200, 403, 200, 403]);
     expect(again.replaced).toEqual([]);

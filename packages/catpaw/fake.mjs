@@ -14,6 +14,7 @@ export function fakeCatPaw() {
   const state = {
     token: "cat-token-1",
     conversations: [],
+    roundBodies: [],
     rounds: 0,
     events: 0,
     turns: 0,
@@ -26,7 +27,10 @@ export function fakeCatPaw() {
     turnRaw: null,
     // bare statuses the real gateway answers with an empty body (429, 401)
     roundStatus: 0,
+    eventStatus: 0,
     turnStatus: 0,
+    // optional HTTP-200 business refusal body for the round step
+    roundRefusal: null,
     // per-turn delay before the SSE starts (the keep-alive teardown test
     // uses it to keep the stream open while the agent cancels)
     turnDelayMs: 0,
@@ -37,6 +41,7 @@ export function fakeCatPaw() {
     turnBodies: [],
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
+    balanceCredits: "1134.67", // availableCredits a test sets (0.00, negatives, text)
     // POST /api/agent/maas/model-types, the list the desktop client asks for
     // (items as its renderer reads them: modelTypeId, modelTypeName, provider,
     // supportImage). The ids here are the table's own, plus one the table has
@@ -52,6 +57,7 @@ export function fakeCatPaw() {
     currentUserCalls: 0,
     reset() {
       state.conversations = []
+      state.roundBodies = []
       state.rounds = 0
       state.events = 0
       state.turns = 0
@@ -59,12 +65,15 @@ export function fakeCatPaw() {
       state.turnFramesQueue = []
       state.turnRaw = null
       state.roundStatus = 0
+      state.eventStatus = 0
       state.turnStatus = 0
+      state.roundRefusal = null
       state.turnDelayMs = 0
       state.disabledSources = new Set(["CatPawCLI"])
       state.turnBodies = []
       state.balanceCalls = 0
       state.balancePlan = null
+      state.balanceCredits = "1134.67"
       state.modelTypes = defaultModelTypes()
       state.modelTypeCalls = []
       state.modelTypeRequests = []
@@ -77,6 +86,7 @@ export function fakeCatPaw() {
   }
   const server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
 
@@ -89,7 +99,7 @@ export function fakeCatPaw() {
         return json(200, {
           code: 0,
           message: "success",
-          data: { availableCredits: "1134.67", userPlan: { planId: "plan_free", planName: "体验版", pro: false, status: "active", ...state.balancePlan } },
+          data: { availableCredits: state.balanceCredits, userPlan: { planId: "plan_free", planName: "体验版", pro: false, status: "active", ...state.balancePlan } },
           errorCode: null,
         })
       }
@@ -135,7 +145,9 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/round") {
         state.rounds++
+        state.roundBodies.push(body)
         if (state.roundStatus) return new Response("", { status: state.roundStatus })
+        if (state.roundRefusal) return json(200, state.roundRefusal)
         if (state.disabledSources.has(body.source)) return json(200, { code: 400, msg: `source 不存在或未启用: ${body.source}` })
         if (body.source !== "CatX" || body.mode !== "CATX_APP") return json(400, { code: 400, msg: `source/mode wrong: ${body.source}/${body.mode}` })
         state.conversations.push({ id: body.conversationId, modelType: body.modelType, prompt: body.message?.content?.[0]?.text ?? "", token: (req.headers.get("cookie") ?? "").match(/X-Passport-Token=([^;]+)/)?.[1] ?? "", permissionMode: body.permissionMode, source: body.source, mode: body.mode })
@@ -144,6 +156,7 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/event") {
         state.events++
+        if (state.eventStatus) return new Response("event refused", { status: state.eventStatus })
         if (body.conversationId !== state.conversations.at(-1)?.id) return json(400, { code: 400, msg: "event for unknown conversation" })
         return json(200, { code: 0 })
       }

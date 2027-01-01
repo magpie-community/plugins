@@ -684,7 +684,7 @@ test("usage reads the account's balance", async () => {
 		["/users/cu1/balance", () => Response.json({ success: true, data: { totalCredits: 1000, usedCredits: 250 } })],
 	])
 	const out = await hooks.auth.usage(async () => ({ type: "api", key: "ck", accountId: "a@b.c" }))
-	expect(out.signIn).toBe("kept")
+	expect(out.signIn).toBe("renewed")
 	expect(out.plan).toBe("Usage-Billing")
 	expect(out.user).toBe("a@b.c")
 	expect(out.windows.length).toBe(1)
@@ -746,7 +746,7 @@ test("an account without ClinePass (usage-limits 404) has its balance alone, and
 		["/users/cu1/balance", () => Response.json({ success: true, data: { balance: 1000000 } })],
 	])
 	const out = await hooks.auth.usage(async () => ({ type: "api", key: "ck" }))
-	expect(out.signIn).toBe("kept")
+	expect(out.signIn).toBe("renewed")
 	expect(out.error).toBeUndefined()
 	expect(out.windows).toEqual([])
 	expect(out.balance).toBe("$1.00")
@@ -848,6 +848,33 @@ test("neither read: the balance's failure is the card's error", async () => {
 	const out = await hooks.auth.usage(async () => ({ type: "api", key: "ck" }))
 	expect(out.windows).toEqual([])
 	expect(out.error).toContain("HTTP 502")
+})
+
+// A clean read of users/me, the balance and the limits is the bearer
+// requests send working now, so it says "renewed" and takes off a lapse
+// magpie marked before (a request's 401), as agy-cli (plugins#2309) and
+// agy-tui (0.1.96) do. It said "kept" unless the read had renewed the
+// token, which leaves magpie's mark as it is: the account stayed signed out
+// while it read fine. A read that failed in part still says "kept".
+test("a clean usage read says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+	const { client: c } = client()
+	const hooks = await ClinePlugin({ client: c })
+	const read = (balance) => serve([
+		passLimits,
+		["/users/me", () => Response.json({ success: true, data: { clineUserId: "cu1" } })],
+		["/users/cu1/balance", balance],
+	])
+	read(() => Response.json({ success: true, data: { balance: 1000000 } }))
+	const auth = async () => ({ type: "oauth", access: "jwt", refresh: "r", expires: Date.now() + 3600_000, uid: "cu1" })
+	const clean = await hooks.auth.usage(auth)
+	expect(clean.error).toBeUndefined()
+	expect(clean.windows).toEqual(passWindows)
+	expect(clean.signIn).toBe("renewed")
+	expect(calls.some((x) => x.url.includes("/auth/refresh"))).toBe(false)
+	read(() => new Response("bad gateway", { status: 502 }))
+	const partial = await hooks.auth.usage(auth)
+	expect(partial.windows).toEqual(passWindows)
+	expect(partial.signIn).toBe("kept")
 })
 
 test("limitWindows leaves out what it doesn't know", () => {

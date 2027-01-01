@@ -8,6 +8,61 @@ an `agy` process.
 **[中文 → README.md](README.md)** · Provenance, licensing and migration notes:
 [NOTICE.md](NOTICE.md)
 
+## Clients that rewrite history
+
+A client that may replace its own earlier turns — folding them into a summary,
+compacting, or editing them — declares it with `x-client-history: rewrite`, and
+sends `x-magpie-session` with a stable id of its own for the conversation,
+distinct from every other independent conversation. Both headers go on every
+request of that conversation: a request without the declaration is keyed by its
+opening again, and gets a session of its own. Without a session id there is
+nothing that names the conversation across a rewrite, so the declaration
+changes nothing.
+
+Magpie hands a plugin only the client headers a provider lists in its
+`passHeaders`: `X-Magpie-*` is the prefix Magpie sets itself and, like auth and
+connection headers, can never be listed. The Web UI does not offer the field for
+plugin-backed providers yet, so add it by hand to the `agy-cli` provider in
+`~/.config/magpie/providers.json`:
+
+```json
+{ "passHeaders": ["X-Client-History"] }
+```
+
+(or through the UI once it offers the field). Without it the header arrives
+empty, and the plugin behaves as before, keyed by its opening.
+
+It comes with one obligation: rewrite history only between turns, never while a
+tool result is still on its way. Ordinary edits are fine, and rewriting a turn
+whose results were already delivered is what this is for.
+
+With the declaration, the session id replaces the opening message in the
+process key, so a rewritten opening keeps the conversation's agy. On an
+incompatible history between turns, a compatible idle agy opens a new ACP
+session in its existing workspace: the bridge logs `reason=history_replay` and
+sends the client's current transcript, subject to the usual replay limits, so
+the rewritten turns stay out of agy's context.
+
+The limits are agy's own. An evicted process, or one whose instructions, tools
+or model changed, cannot be reused, and the conversation starts on a new one. A
+reused workspace does not guarantee a cache hit.
+
+A fold the client makes keeps the live agy session only while that session is
+well under the model's window: once its last answer read more than half of
+what the window leaves after the model's output (229,376 tokens for Gemini 4
+Neon), the fold opens a new session with the client's transcript, so a client
+that folds near its limit gets the room it made (0.1.259, plugins#2490;
+before, agy's session kept every folded turn and a client that folds at 85%
+folded on every turn). Message-reducing folds mid tool turn, rebase resumes
+across a fold, and back-to-back folds on consecutive turns (e.g. a client with
+a lower custom threshold) also start a new session instead of looping, while
+in-place tool-result clearing (#2205) still keeps the live session (0.1.260).
+A fold also opens a new session when the session is past 65,536 tokens and
+the transcript the client kept is under half of it, whatever window the
+client has: Pi at a 400k window compacted to 28,702 tokens and the kept
+session read 198,994 from the cache on the next answer, where Gemini 4
+Hydrogen's half is 491,520 (0.1.265, plugins#2699).
+
 ## What it is
 
 The plugin runs as a Magpie provider. A client sends an Anthropic Messages
@@ -55,14 +110,32 @@ channel: Antigravity's models over ACP. The differences:
   answered, gets no new session either: the session is resumed with
   `session/resume` at the rows both sides still share, and only what
   follows is sent, unless that is over 64 KiB or over half the
-  conversation, which replays as before. agy cuts
+  conversation, which replays as before. A step of a tool loop that
+  Antigravity refused for now (429, 503, 504) or that ran past the time
+  limit, and a new message refused in a chat that has a history, go on the
+  same way when the client asks again or the user types on: only that step's
+  tool results, or that message, are sent once more. After eight failures in
+  a row, a second time-out in a row, or once what was sent twice is over half
+  the conversation, a new session is opened and the history replays. A
+  client may take an old tool result out of the chat in place and leave one
+  line in brackets for it: omp, at the end of every prompt, a file's read once
+  it was read again (`[Superseded by a newer read of this file]`), others an
+  old one (`[Old tool result content cleared]`). The session goes on, the
+  result still in it, while all it has that the client took out, added up over
+  its turns, is at most 25% of the client's chat; before, every such prompt
+  sent the whole chat into a new session (0.1.291). More than that is a chat
+  cut down to make room, and opens a new session, as does anything else put
+  in the result's place, or a user's or the model's words taken out so. It
+  needs what the plugin host holds in memory, so after a restart such a
+  change opens a new session. agy cuts
   one prompt at 128 KiB, so with agy 1.5.17 or later a longer replay (or a
   long paste) goes in over as many prompts as it takes, each but the last
   cancelled before the model answers it, up to the model's window
   (`AGY_BRIDGE_MAX_REPLAY_BYTES`); the model is told when older history had
   to be left out. When magpie's image-slim swaps an earlier image for its
-  placeholder (on Codex, a whole view_image output for one line of text), or
-  magpie leaves one out to fit a size or image limit, the session holds.
+  placeholder (on Codex, a whole view_image output for one line of text),
+  magpie leaves one out to fit a size or image limit, or Hermes swaps the image
+  in an older tool result for a line of text, the session holds.
   So does a client that cuts its earlier history down while a tool call is
   pending (folds steps into a summary of its own, takes older steps out, or
   clears old tool results): the calls agy still holds from the same model
@@ -97,6 +170,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   1.5.19 or later and asks you to update if the handshake reports an older version.
 - The private `nc` applies only to the agy processes the plugin starts, but for
   those it stands in for every `nc` agy runs.
+- agy 1.6 starts the tool server once per process, at its first session, and
+  waits up to 15s for it. When it doesn't answer in time agy logs `Failed to
+  preload the ide-tools MCP server` and that agy never gets the client's tools.
+  On that line (or after `AGY_BRIDGE_TOOL_LIST_WAIT_MS`, 20s by default) the
+  plugin opens the session again in a new agy, up to two more times, before it
+  fails with 502 `tools_not_loaded` and says why.
 - Every client tool is listed with `_meta: {"antigravity/alwaysLoad": true}`.
   Without it agy loads larger tools on demand, out of the model's function
   list, and the model cannot reach them (#989).
@@ -113,7 +192,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   run as a request runs it (telemetry off, no default customizations). Until
   agy has said, only Gemini is listed. What agy listed and offered, and the
   account's tier, are kept in `models.json` beside the session state file and
-  served as they are after a restart, without asking agy again.
+  served as they are after a restart, without asking agy again. Magpie hosts
+  supporting local relisting recompute model metadata (context limits and
+  input capabilities) from that cache after a plugin update, without
+  starting agy, reading the keyring, renewing or copying a sign-in. A missing
+  or invalid cache, or an ambiguous native account, keeps the host's prior
+  list. An explicit refresh still asks agy.
   Models and thinking levels can be switched mid-conversation without losing
   history.
   `agy models` runs with `--settings '{"modelProvider":""}'`, so a
@@ -130,7 +214,10 @@ MCP server. The control port listens on loopback only, with a token per process.
 - **Image input**: inline base64 PNG, JPEG, GIF and WebP. This needs agy 1.5.0 or
   newer, because the ACP server has to advertise image support. An image a tool
   returns (a screenshot from `read`) goes to agy as a prompt image too: over MCP,
-  agy would save it to a file the model can't open.
+  agy would save it to a file the model can't open. agy takes at most 30 MiB of
+  images (decoded) in one prompt, so a prompt carries the newest message's
+  images whole and, of the earlier ones, the newest three within 4 MiB, kept
+  under 80% of that; each older one is a line saying it was there (0.1.266).
 - **Video and audio input** (Gemini models): inline base64. agy's ACP prompt
   carries neither, so each is written to `attachments/<sha256>.<ext>` in the
   session's folder and the model is asked to read it with agy's own
@@ -165,6 +252,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   client under its own permissions. Set `AGY_BRIDGE_ALLOW_AGY_TOOLS=1` to start
   the bridge session with `--dangerously-skip-permissions` and let agy's own
   tools through.
+  agy names a client tool `mcp_ide-tools_<name>` to the model, 64 characters
+  at most. Since 0.1.248 a tool whose name is longer than 50 characters (Claude
+  Code's plugin tools, `mcp__plugin_<plugin>_<server>__<tool>`) is listed to agy
+  under a 50-character name (a hash of the whole name, then its end), and its
+  calls and permission asks go back to the client under the client's name.
 - **Assistant prefill**: requests that end with a text-only assistant message
   (SillyTavern presets, "continue"/"impersonate", bot frameworks) are served
   instead of rejected; the session ledger stays aligned across turns. See
@@ -238,12 +330,20 @@ MCP server. The control port listens on loopback only, with a token per process.
 - **Usage visibility**: Magpie shows the agy subscription usage windows. Each
   model's window (its pool's most used one) is what Magpie's routing weighs the
   account by for that model, so a routing group puts it by what it has left,
-  and a model whose pool is used up is passed over for the next member. agy's
+  and a model whose pool is used up is passed over for the next member. A
+  model agy lists that no pool names (Gemini 4 Neon) draws on the one pool
+  that lists its vendor's models (0.1.268). agy's
   `/usage` report names no plan; the plan is that of the tier agy acp names
   when it opens a session (g1-ultra-tier and g1-ultra-lite-tier are Google AI
-  Ultra, g1-pro-tier is Google AI Pro, any other tier has the name agy acp
-  gives it), so an account that changed plan shows its new one. A tier with
+  Ultra, g1-pro-tier is Google AI Pro, unless agy acp's name is that plan with a
+  suffix, such as a trial or promotional account's "Google AI Pro · Trial", which
+  it keeps; any other tier has the name agy acp gives it), so an account that changed plan shows its new one. A tier with
   no name shows no plan.
+- **Plan at sign-in**: Google sign-in and account file imports include
+  `metadata.plan` when the account's tier is known. They use the existing
+  ACP model check and make no extra usage request. If the tier is missing
+  or arrives after sign-in, the field is omitted. A later usage read can
+  report the plan once the tier is available.
 
 ## Assistant prefill
 
@@ -301,18 +401,23 @@ turn); the models a client gets remain agy's decision.
 
 ## Install
 
-From the Magpie community plugins: find "Antigravity (local agy CLI)" on
-Magpie's Plugins page and install it, or run:
+Magpie doesn't offer this plugin to new users: it was never published to npm,
+so Discover on the Plugins page doesn't list it and `magpie plugin add` refuses
+it. New users install [Antigravity (agy TUI)](../agy-tui) instead, on the
+Plugins page or with:
 
 ```sh
-magpie plugin add @magpie-community/opencode-agy-cli-auth
+magpie plugin add @magpie-community/opencode-agy-tui-auth
 ```
 
-The provider id is `agy-cli`, so models are named `agy-cli/<model>`. The
-default concurrency is 16; change it under Concurrency on Magpie's Providers
-page (0 means no limit).
+Whoever has this plugin keeps it: Magpie updates it from this repo's `dist`
+branch, not from npm.
 
-After installing, sign in from Magpie; no terminal needed.
+This plugin's provider id is `agy-cli`, so models are named `agy-cli/<model>`.
+The default concurrency is 16; change it under Concurrency on Magpie's
+Providers page (0 means no limit).
+
+Sign in from Magpie; no terminal needed.
 
 ## Usage
 
@@ -328,10 +433,14 @@ After installing, sign in from Magpie; no terminal needed.
    name it, Google is asked once with agy's stored token, see "What it is").
    To add another Google account, click agy-cli's Add another account (or
    Sign in) and pick "Add another Google account". The new account gets an
-   agy home of its own (under `~/.local/state/magpie-agy-bridge/accounts/`),
+   agy home of its own (under `~/.local/state/agy-bridge/accounts/`),
    and agy keeps its sign-in in a file there, leaving the account in the
    system keyring as it is. Each account has its own row and its own usage,
-   and is switched and rotated like any provider's accounts.
+   and is switched and rotated like any provider's accounts. On Magpie
+   hosts that support parallel sign-ins, by default up to eight "Add another Google
+   account" links can wait for a code at once. Each code or cancellation
+   applies only to its link. The shared keyring still takes one sign-in
+   at a time.
    agy itself holds one Google account. So that the account agy holds now
    keeps working after agy is signed in to another (in a terminal, say), the
    plugin keeps a copy of its sign-in, as agy stored it, in a home of its own
@@ -352,7 +461,13 @@ After installing, sign in from Magpie; no terminal needed.
    agy-cli's Import accounts from a file…, which takes that plugin's sign-in or
    agy's own token file. They are Antigravity's own Google sign-ins: each gets
    an agy home of its own and is added once agy signs in with it, and the
-   credential goes nowhere else.
+   credential goes nowhere else. File imports share a limit of four concurrent
+   account checks by default. Independent requests can run together, each
+   through its own proxy. For different proxies, send separate requests.
+   A batch sharing an email or refresh token with an active batch waits
+   until that batch finishes. Within a batch, duplicate refresh tokens are
+   removed, attempts for one email run in order and reuse the first success,
+   and results follow input order.
 2. Refer to models as `agy-cli/<model>`. When agy lists separate model IDs
    for different thinking levels, they are grouped here as variants of one model,
    and each request is mapped back to the matching agy ID.
@@ -382,7 +497,7 @@ afterwards. Pixel sizes and ratios are mapped to the aspect ratios agy takes.
 
 ## Platforms
 
-- **macOS and Linux**: supported.
+- **macOS and Linux**: supported. On a Linux desktop agy keeps its sign-in in the system keyring, and the plugin reads it with `secret-tool` (package `libsecret-tools` or `libsecret`). Without it the plugin can only read the sign-in file agy leaves behind, which may still be the account before.
 - **Native Windows**: supported for `.exe`, `.cmd` and `.bat` lookup and launch,
   silent background update checks, and `magpie quota`. So far only the command
   construction has unit tests; end-to-end runs on real Windows hardware are still
@@ -452,7 +567,7 @@ reads the same file and goes to that gateway instead of your Google account,
 so `/usage` gets only `groups: []`. Since 0.1.148 every agy the plugin starts
 (turns and usage) gets a folder without the gateway: the bridge's own when
 the sign-in is in the system keyring, and
-`~/.local/state/magpie-agy-bridge/agy-own` when it is a file in `~/.gemini`
+`~/.local/state/agy-bridge/agy-own` when it is a file in `~/.gemini`
 (no keyring, or over SSH). That folder links every entry of `~/.gemini`;
 only `config/config.json` differs, without `gateway` and `models`. Your
 `~/.gemini` is not changed (plugins#1591).
@@ -516,14 +631,17 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_IDLE_REUSE` | on | Set to `0` to start an agy for every new conversation instead of taking a quiet one |
 | `AGY_BRIDGE_OWED_CARRY` | on | What agy ran for a turn that none of its own responses counted (its client left first, or its agy stopped) is counted with the next response on the same account and model, which can be another conversation's or another gateway key's. Set to `0` if each request is billed on its own: that usage is then only logged, in the bridge's `model_usage` line, and counted with no response |
 | `AGY_BRIDGE_SPARE` | on | Keeps one spare agy per account, started but with no session and no request sent, so a new conversation skips agy's start; set to `0` to turn it off |
+| `AGY_BRIDGE_SHIM` | auto | On Windows agy reaches the bridge through an `nc.exe` this plugin builds; set to `cmd` to use `nc.cmd` and never build it, when an antivirus quarantines it as Netcat. One removed right after its build stops the build for 7 days by itself (noted in `%TEMP%\agy-bridge-ncheld`; delete it to try again at once) |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
+| `AGY_BRIDGE_MAX_PARKED` | 256 | Maximum number of session records kept for resuming. Each save keeps the newest records. Set a positive integer. Zero or an invalid value uses the default |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | How long after its last use a session the plugin opened is removed from agy's folder, `conversations/` and `brain/` (48 hours, at least twice the resume time; `0` turns it off; or `magpie plugin options agy-cli '{"history_ttl_ms":0}'`). Only sessions the plugin wrote down in `made-sessions.json` go: never your own agy conversations, a session in use or still resumable, or one written to since (0.1.220, #2024) |
-| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | Where resumable session records are kept |
+| `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/agy-bridge/sessions.json` | Where resumable session records are kept |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | After this long, a still-running client tool gets a "still running" reply |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 s / 5 min / 30 min | Limits for process startup, agy silence, and waiting on a client tool result |
-| `AGY_BRIDGE_EXPERIMENTS_MS` | 10000 | How long a session that declares tools waits, before its first prompt, for agy to have the experiments it fetches after signing in (`Experiments refreshed after login` in its log, or `Failed to refresh experiments`). agy applies the workspace's customizations only after them, so a session resumed in an agy just started saw none of the client's tools (#2297). Past it the session goes on as before, and that agy isn't waited for again |
+| `AGY_BRIDGE_SESSION_MCP_MS` | 6000 | agy loads a session's MCP servers, the client's tools among them, seconds after the session opens, and gives them 5s. If they miss it, its log says `Failed to preload the session's MCP servers`, and every prompt of that session goes without the client's tools (#2297). A session that declares tools waits, before its first prompt, for agy to log `Preloading N MCP servers of the session`, then this long with no failure. A failed session opens again in a new agy, twice at most, and then the request fails with a 502. If the preload line doesn't come within this time, the session goes on, and that agy isn't waited for again. Neither is an agy whose earlier session had them |
+| `AGY_BRIDGE_TOOL_PROBE_MS` | 5000 | agy can also drop a session's MCP servers without a word in its log: it starts them and lists their tools before the account is signed in, begins a new MCP session after, and leaves them out of it when it can't fetch the account's admin controls. A session that declares tools asks agy to list them again before its first prompt and gives it this long. One that doesn't opens again in a new agy, counted with the failures of `AGY_BRIDGE_SESSION_MCP_MS`, and then the request fails with a 502 |
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | How long a suspended tool turn whose client disconnected may keep its pool slot |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688 (112 KiB) | Byte budget for one prompt (agy cuts a prompt at 128 KiB) |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | the model's window less its output and 32K tokens, at 2 bytes a token (384 KiB for a model the plugin doesn't know) | Byte budget for history replayed into a new session, over as many prompts as it takes (agy 1.5.17+); history past it is left out and the model is told |
@@ -536,7 +654,10 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_STORED_SIGNIN` | unset | `skip` stops the plugin from reading agy's stored sign-in |
 | `AGY_BRIDGE_USAGE_RENEW` | off (follows UI switch) | Override the "Renew sign-in for background reads" switch: `1` forces on, `0` forces off |
 | `AGY_BRIDGE_MCP_TRACE` | unset | Writes MCP channel traffic to the given file; for debugging only |
+| `AGY_CLI_IMPORT_CONCURRENCY` | 4 | Concurrent account checks across all file imports in one plugin host. Set a positive integer in Magpie's environment before startup. Invalid values use the default. |
+| `AGY_CLI_OAUTH_CONCURRENCY` | 8 | Concurrent “Add another Google account” sign-ins in one plugin host. Set a positive integer before startup. Invalid values use the default. Shared-keyring sign-in remains exclusive. |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
+| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `100%` for the plugin's agy processes | Follows agy-tui: let the client compact against the native context window. Neon and Helium list 1,048,576 tokens, with their 65,536 output limit unchanged; this window was verified in agy 1.6.1+ ACP reports. Explicit values are passed through (agy interprets custom thresholds); an empty value restores the server-default threshold and lists Neon and Helium at 524,288. Does not change the environment of standalone agy runs |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
 | `AGY_BRIDGE_NATIVE_SEARCH` | on | Set to `0` so a client's `web_search` is no longer answered by agy's `search_web`; see "Native web search" |
@@ -652,6 +773,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   names an image agy can't decode (as "invalid image/jpeg payload"), that image
   is left out of every later prompt, with a note in its place: send the request
   again to go on without it, or send the image again saved as a PNG.
+  When it says "total inline media exceeds 30MB limit", the next request
+  attaches fewer earlier images: send it again to go on. When the message's own
+  images are over the limit, nothing can be left out: send fewer or smaller
+  images (such a request is refused before it is sent, naming the largest).
 - **Documents**: a text document (plain text, base64 text/JSON/XML) goes as
   its text, and a URL document goes as its URL, for the model to fetch with a
   tool. A PDF attached to the message: see PDF input above. A PDF read by a
@@ -687,6 +812,16 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   Gemini's is not) ends the turn the same way, so magpie rests that model
   until then, asks the next account or model, and keeps asking this
   account's Gemini models.
+  agy's newer wording of that ending, "⚠ 5-hour third-party usage limit
+  reached. Switch to Gemini models or wait for your limit to reset. Resets
+  in 4h46m34s.", ends the turn the same way (0.1.253, plugins#2371,
+  reported by yowynn). Its window may change, so it is matched by its shape,
+  "⚠ N-hour … usage limit reached", as a line of its own that nothing
+  follows; the model's own words about a usage limit are not.
+  A Google Workspace seat's (Gemini Teams Premium), "⚠ Your usage limit has
+  been reached. Contact your administrator to enable overages.", ends the
+  turn the same way (0.1.281, plugins#2857, reported by eveccc2010tw). It
+  names no reset, so the error has none.
   The "⚠ Our servers are experiencing high traffic right now …" ending
   (Google has no capacity for the model now, and agy's own retries met the
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
@@ -720,8 +855,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   finished. The plugin doesn't hand such an ending over as the reply: it asks
   once more in the same session, where the model still has the whole context.
   Still empty, the turn ends with an error, so magpie asks the next account,
-  and the client sending the request again continues in that session. An
-  empty ending with no thinking either is returned as it is.
+  and the client sending the request again continues in that session. A turn
+  that ends with nothing at all (no text, thinking, tool call, or search or
+  fetch result) is handled the same way. A silent ending after the client was
+  given a tool call, or a search's or fetch's results, is returned as it is.
 - **HTTP 409 saying tool results do not match the history**: usually the client
   rewrote the history or tool IDs mid-conversation. When the plugin can work out
   the correct match it rebuilds the session; when it cannot, it refuses rather

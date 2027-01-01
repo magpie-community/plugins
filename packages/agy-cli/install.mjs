@@ -5,7 +5,7 @@
 // one the exe itself. magpie's sign-in runs it (auth.cli) when agy isn't
 // there, so a magpie in a container, which has no shell to run the
 // installer in, gets agy too (niuniu_8964 on X). It goes into the plugin's
-// own folder (ownAgyPath), which only this file writes, and keepAgyCurrent
+// own folder (ownAgyPath), which only this file and agy-tui's copy write, and keepAgyCurrent
 // keeps that copy at the manifest's version. Not done: `agy install`, which
 // the official installer runs to put agy on the user's PATH; the plugin
 // finds its copy itself.
@@ -15,7 +15,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createGunzip } from "node:zlib"
-import { agySpawnSpec, childEnv, ownAgyPath } from "./platform.mjs"
+import { agySpawnSpec, allocateMeiDir, childEnv, ownAgyPath, removeMeiDir } from "./platform.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 
 const MANIFESTS = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/"
@@ -103,14 +103,22 @@ async function withOutput(file, mode, fill) {
 }
 
 // download writes url to file, hashing as it goes, and returns the sha512.
-async function download(url, file, signal) {
+// progress(done, total) hears how far it is (total 0 when the server
+// didn't say): magpie's sign-in shows it beside "Installing…".
+async function download(url, file, signal, progress) {
   const res = await fetch(url, { signal })
   if (!res.ok || !res.body) throw new Error(`downloading agy failed: ${res.status}`)
   const hash = createHash("sha512")
+  const total = Number(res.headers.get("content-length")) || 0
+  let done = 0
+  const tell = typeof progress === "function" ? progress : () => {}
+  tell(0, total)
   await withOutput(file, 0o600, async (write) => {
     for await (const chunk of res.body) {
       hash.update(chunk)
       await write(chunk)
+      done += chunk.length
+      try { tell(done, total) } catch {}
     }
   })
   return hash.digest("hex")
@@ -194,21 +202,27 @@ function run(file, args, { timeoutMs = 30_000, signal, update = false } = {}) {
     let output = ""
     let stdout = ""
     let child
-    const env = childEnv(process.env)
+    const meiDir = allocateMeiDir()
+    const env = childEnv(process.env, meiDir ? { TEMP: meiDir, TMP: meiDir, TMPDIR: meiDir } : {})
     if (update) delete env.AGY_CLI_DISABLE_AUTO_UPDATE
     try {
       const spec = agySpawnSpec(file, args)
       child = spawn(spec.file, spec.args, { ...spec.options, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     } catch (error) {
+      if (meiDir) removeMeiDir(meiDir).catch(() => {})
       resolve({ code: -1, output: String(error?.message || error), stdout: "" })
       return
     }
     const stop = () => { try { child.kill() } catch {} }
     const timer = setTimeout(stop, timeoutMs)
     signal?.addEventListener?.("abort", stop, { once: true })
+    let settled = false
     const done = (value) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
       signal?.removeEventListener?.("abort", stop)
+      if (meiDir) removeMeiDir(meiDir).catch(() => {})
       resolve(value)
     }
     child.stdout.on("data", (d) => { output += d; stdout += d })
@@ -222,22 +236,140 @@ function lastLine(text) {
   return String(text).trim().split(/\r?\n/).filter(Boolean).pop() || ""
 }
 
+const TRANSIENT_RENAME = new Set(["EBUSY", "EPERM", "EACCES"])
+
+// renameWithRetry retries transient Windows file-lock errors (AV scan or
+// exiting child handles right after `--version`) so replacing agy.exe
+// doesn't fail on a brief lock.
+async function renameWithRetry(from, to, { rename = fs.renameSync, retries = 8, delayMs = 150 } = {}) {
+  for (let i = 0; ; i++) {
+    try {
+      rename(from, to)
+      return
+    } catch (error) {
+      if (i >= retries || !TRANSIENT_RENAME.has(error?.code)) throw error
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs * (i + 1)))
+    }
+  }
+}
+
+// One download at a time into the plugin's folder. agy-cli and agy-tui
+// share it, and each keeps the copy in it current, so both fetched the same
+// ~300 MB release at the same second (Purfeather, #2912). The one
+// installing holds LOCK and writes to it how far its download is, which
+// keeps the lock alive: a lock nothing wrote to for LOCK_STALE_MS belongs
+// to a process that ended, or to a download that hangs, and is taken over.
+// It saves a download and nothing more: two installs at once still each put
+// a whole binary there.
+const LOCK = ".install.lock"
+const LOCK_STALE_MS = 90_000
+const LOCK_TELL_MS = 1000
+
+function readLock(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) || {}
+  } catch {
+    return {}
+  }
+}
+
+// heldLock says another install is at work under the lock at file.
+function heldLock(file) {
+  try {
+    return Math.abs(Date.now() - fs.statSync(file).mtimeMs) < LOCK_STALE_MS
+  } catch {
+    return false
+  }
+}
+
+// takeLock is dir's install lock, or null while another install holds it.
+// A folder no lock can be written to gives one that does nothing: the
+// install says what is wrong there itself.
+function takeLock(dir) {
+  const file = path.join(dir, LOCK)
+  const id = randomBytes(6).toString("hex")
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ id }), { flag: "wx", mode: 0o600 })
+      let told = 0
+      const mine = () => readLock(file).id === id
+      return {
+        tell(done, total, now = false) {
+          if (!now && Date.now() - told < LOCK_TELL_MS) return
+          told = Date.now()
+          try { if (mine()) fs.writeFileSync(file, JSON.stringify({ id, done, total })) } catch {}
+        },
+        release() {
+          try { if (mine()) fs.rmSync(file, { force: true }) } catch {}
+        },
+      }
+    } catch (error) {
+      if (error?.code !== "EEXIST") break
+      if (heldLock(file)) return null
+      try { fs.rmSync(file, { force: true }) } catch {}
+    }
+  }
+  return { tell() {}, release() {} }
+}
+
+// waitLock takes dir's lock once the install holding it is through or has
+// stopped, telling progress how far that one's download is meanwhile.
+async function waitLock(dir, { signal, progress, pollMs = 500 } = {}) {
+  let waited = false
+  for (;;) {
+    if (signal?.aborted) throw new DOMException("the install was cancelled", "AbortError")
+    const lock = takeLock(dir)
+    if (lock) return { lock, waited }
+    waited = true
+    const { done, total } = readLock(path.join(dir, LOCK))
+    if (typeof progress === "function" && Number.isFinite(done)) {
+      try { progress(done, Number(total) || 0) } catch {}
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs))
+  }
+}
+
 // installAgy puts the manifest's agy at bin (the plugin's own copy unless
-// a test says otherwise): downloaded, checked against the manifest's
-// sha512, taken out of its archive, run once with --version, then renamed
-// over the old copy, so a running agy and a second install racing this one
-// each see a whole binary. It returns the version installed.
-export async function installAgy({ signal, bin = ownPath(), platform = agyPlatform(), manifest } = {}) {
+// a test says otherwise) and returns the version installed. Where another
+// install is at it already (the other plugin's update, say), it waits for
+// that one and downloads only if that one didn't bring the release.
+export async function installAgy({ signal, bin = ownPath(), platform = agyPlatform(), manifest, progress, ...opts } = {}) {
   const m = manifest || (await readManifest(platform, { signal }))
   if (manifest) checkReleaseVersion(m.version)
-  const windows = (platform || "").startsWith("windows_")
   const dir = path.dirname(bin)
   fs.mkdirSync(dir, { recursive: true })
+  const was = binaryKey(bin)
+  const { lock, waited } = await waitLock(dir, { signal, progress })
+  try {
+    const now = binaryKey(bin)
+    if (waited && now && now !== was && installedVersion(bin) === m.version) return m.version
+    return await placeAgy({ ...opts, signal, bin, platform, m, progress, lock })
+  } finally {
+    lock.release()
+  }
+}
+
+// placeAgy downloads release m, checks it against the manifest's sha512,
+// takes it out of its archive, runs it once with --version, then renames it
+// over the old copy, so a running agy and a second install racing this one
+// each see a whole binary. lock is the folder's, held by the caller.
+async function placeAgy({ signal, bin, platform, m, rename = fs.renameSync, renameRetries = 8, renameDelayMs = 150, progress, lock }) {
+  const windows = (platform || "").startsWith("windows_")
+  const dir = path.dirname(bin)
   const tag = randomBytes(6).toString("hex")
   const payload = path.join(dir, `.download-${tag}`)
   const staged = path.join(dir, `.agy-${tag}${windows ? ".exe" : ""}`)
+  const renameOpts = { rename, retries: renameRetries, delayMs: renameDelayMs }
+  let backup = null
+  let installed = false
   try {
-    const sum = await download(m.url, payload, signal)
+    let size = [0, 0]
+    const sum = await download(m.url, payload, signal, (done, total) => {
+      size = [done, total]
+      lock.tell(done, total)
+      if (typeof progress === "function") progress(done, total)
+    })
+    lock.tell(...size, true)
     if (sum !== m.sha512) throw new Error("the agy download doesn't match the checksum Antigravity's manifest gives; nothing was installed")
     if (/\.tar\.gz(?:$|\?)/.test(m.url)) {
       if (!(await untarMember(payload, "antigravity", staged))) throw new Error("the agy download has no agy in it")
@@ -246,34 +378,62 @@ export async function installAgy({ signal, bin = ownPath(), platform = agyPlatfo
     }
     if (!windows) fs.chmodSync(staged, 0o755)
     if (signal?.aborted) throw new DOMException("the install was cancelled", "AbortError")
+    lock.tell(...size, true)
     const check = await run(staged, ["--version"])
     if (check.code !== 0) throw new Error(`the downloaded agy doesn't run here (${lastLine(check.output) || `exit ${check.code}`})`)
     checkReleaseVersion(lastLine(check.output).replace(/^agy\s+/i, ""))
     if (windows && fs.existsSync(bin)) {
-      // a running exe can't be replaced on Windows, but it can be moved
-      try { fs.renameSync(bin, path.join(dir, `.old-${tag}.exe`)) } catch {}
+      // a running exe can't be replaced on Windows, but it can be moved;
+      // keep track of the backup so a failed staged→bin rename rolls back
+      // instead of leaving bin missing (BobBob on Discord)
+      const old = path.join(dir, `.old-${tag}.exe`)
+      await renameWithRetry(bin, old, renameOpts)
+      backup = old
     }
-    fs.renameSync(staged, bin)
+    try {
+      await renameWithRetry(staged, bin, renameOpts)
+      installed = true
+    } catch (error) {
+      if (backup && !fs.existsSync(bin)) {
+        try {
+          await renameWithRetry(backup, bin, renameOpts)
+          backup = null
+        } catch {}
+      }
+      throw error
+    }
     try { fs.writeFileSync(versionFile(bin), m.version + "\n") } catch {}
     return m.version
   } finally {
-    for (const f of [payload, staged]) {
+    for (const f of installed ? [payload] : [payload, staged]) {
       try { fs.rmSync(f, { force: true }) } catch {}
     }
-    sweepOld(dir)
+    sweepLeft(dir, !installed && backup ? path.basename(backup) : null)
   }
 }
 
-// sweepOld removes the Windows copies an update moved aside, once nothing
-// runs them.
-function sweepOld(dir) {
-  try {
-    for (const name of fs.readdirSync(dir)) {
-      if (/^\.old-[0-9a-f]+\.exe$/.test(name)) {
-        try { fs.rmSync(path.join(dir, name), { force: true }) } catch {}
-      }
-    }
-  } catch {}
+// A download or an unpacked agy this long unwritten is one whose install
+// ended without its cleanup: magpie quit, or the plugin was loaded again,
+// half way through it, or Windows held the exe when it was to be removed. A
+// download still going writes its file all the while.
+const LEFT_MS = 60 * 60 * 1000
+
+// sweepLeft removes the Windows copies an update moved aside, once nothing
+// runs them, and what installs that never finished left behind. keep names
+// a backup whose rollback failed while bin is absent.
+function sweepLeft(dir, keep = null) {
+  let names = []
+  try { names = fs.readdirSync(dir) } catch {}
+  for (const name of names) {
+    if (name === keep) continue
+    const file = path.join(dir, name)
+    try {
+      if (/^\.(?:download-[0-9a-f]+|agy-[0-9a-f]+(?:\.exe)?)$/.test(name)) {
+        if (Math.abs(Date.now() - fs.statSync(file).mtimeMs) < LEFT_MS) continue
+      } else if (!/^\.old-[0-9a-f]+\.exe$/.test(name)) continue
+      fs.rmSync(file, { force: true })
+    } catch {}
+  }
 }
 
 // installedVersion is the version the plugin's copy at bin is, "" when
@@ -303,14 +463,33 @@ function canStandIn(bin) {
 // machine whose own agy never updates itself (a shadowing `agy` on PATH,
 // or one only an installer wrote) would keep an agy this plugin turns
 // down, and nothing would say why.
+//
+// "busy" is another install at it now: this one leaves it to that and
+// looks again at its next turn. What older installs left behind goes first,
+// so it doesn't wait for a new release.
 export async function updateOwnAgy({ signal, bin = ownPath(), used, platform = agyPlatform(), env = process.env } = {}) {
+  const dir = path.dirname(bin)
+  const sweeping = fs.existsSync(bin) && takeLock(dir)
+  if (sweeping) {
+    sweepLeft(dir)
+    sweeping.release()
+  }
   if (updatesOff(env)) return "off"
   if (!fs.existsSync(bin)) return "none"
   if (used && path.resolve(used) !== path.resolve(bin) && canStandIn(bin)) return "not used"
   const m = await readManifest(platform, { signal })
   if (m.version && m.version === installedVersion(bin)) return "current"
-  await installAgy({ signal, bin, platform, manifest: m })
-  return "updated"
+  checkReleaseVersion(m.version)
+  const lock = takeLock(dir)
+  if (!lock) return "busy"
+  try {
+    // the other plugin's update may have come through since that look
+    if (m.version === installedVersion(bin)) return "current"
+    await placeAgy({ signal, bin, platform, m, lock })
+    return "updated"
+  } finally {
+    lock.release()
+  }
 }
 
 let keeping = false
@@ -425,7 +604,7 @@ export function pickAgy(found, own = ownPath()) {
 // a copy of the plugin's own (installAgy), which pickAgy uses in its place
 // (not copy: the agy the user named in AGY_PATH is never swapped). It says
 // which agy, what it needs and what to run when neither worked.
-export async function freshenAgy(found, { signal, own = ownPath(), platform = agyPlatform(), env = process.env, updateMs = UPDATE_TIMEOUT_MS, copy = true } = {}) {
+export async function freshenAgy(found, { signal, own = ownPath(), platform = agyPlatform(), env = process.env, updateMs = UPDATE_TIMEOUT_MS, copy = true, progress } = {}) {
   const old = await outdatedAgy(found)
   if (!old) return "current"
   const tried = []
@@ -439,7 +618,7 @@ export async function freshenAgy(found, { signal, own = ownPath(), platform = ag
   }
   if (!copy) throw new Error(oldAgyError(old.version, found, tried.join("; ")))
   try {
-    await installAgy({ signal, bin: own, platform })
+    await installAgy({ signal, bin: own, platform, progress })
     if (fs.existsSync(own) && !(await outdatedAgy(own))) return "installed"
   } catch (error) {
     if (signal?.aborted) throw error

@@ -4,6 +4,11 @@ import { CATEGORIES, DESCRIPTION, feedbackBody } from "./feedback.ts";
 import { startOAuth } from "./oauth.ts";
 import { AuthenticationError, request } from "./request.ts";
 import { filters, maxResults, query, searchBody, validate, type ArgumentsSchema, type Schema } from "./tools.ts";
+import {
+  CRAWL_DESCRIPTION, DATASET_DESCRIPTION, DEEPCRAWL_DESCRIPTION, ECOMMERCE_DESCRIPTION, MAPS_DESCRIPTION, SOCIAL_DESCRIPTION,
+  crawlBody, crawlProperties, datasetBody, datasetProperties, deepcrawl, deepcrawlProperties, ecommerceArgs,
+  mapsBody, mapsProperties, socialArgs, vertical,
+} from "./more.ts";
 import { API_BASE, PROVIDER, serviceURL, type Options, type PluginInput, type StoredAuth, type StoredOAuth } from "./types.ts";
 
 export const Search1APIPlugin = async (input: PluginInput, options: Options = {}) => {
@@ -12,17 +17,32 @@ export const Search1APIPlugin = async (input: PluginInput, options: Options = {}
   const baseUrl = serviceURL(options.baseUrl ?? API_BASE).href.replace(/\/$/, "");
   const credentials = new Credentials(input, options);
 
-  async function send(name: string, payload: Record<string, unknown>, signal: AbortSignal) {
+  async function send(name: string, payload: Record<string, unknown> | undefined, signal: AbortSignal, path?: string) {
     let auth = await credentials.token(signal);
     signal.throwIfAborted();
     try {
-      return await request(baseUrl, name, auth.token, payload, signal);
+      return await request(baseUrl, name, auth.token, payload, signal, path);
     } catch (error) {
       if (!(error instanceof AuthenticationError) || !auth.oauth) throw error;
       const renewed = await credentials.renew(auth.oauth, signal);
       auth = { token: renewed.access, oauth: renewed };
-      return await request(baseUrl, name, auth.token, payload, signal);
+      return await request(baseUrl, name, auth.token, payload, signal, path);
     }
+  }
+
+  // A tool whose call is more than one POST (social, ecommerce, deepcrawl).
+  function custom(
+    description: string,
+    args: ArgumentsSchema,
+    run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>,
+  ) {
+    return {
+      description,
+      args,
+      async execute(value: unknown, ctx: { abort: AbortSignal }) {
+        return JSON.stringify(await run(validate(args, value), ctx.abort), null, 2);
+      },
+    };
   }
 
   function tool(
@@ -131,25 +151,33 @@ export const Search1APIPlugin = async (input: PluginInput, options: Options = {}
     },
     tool: {
       search: tool("search",
-        "Search the live web for current facts, research, documentation, people, companies and sources. Credit Grokipedia results as Powered by xAI.",
+        "Search the live web for current facts, research, documentation, people, companies and sources. Credit Grokipedia results as Powered by xAI. Costs 1 credit, plus 1 for each result read in full with crawlResults.",
         { query, ...filters,
           searchService: { type: "string", enum: ["google", "bing", "bingcn", "duckduckgo", "yahoo", "yandex", "x", "reddit", "github", "youtube", "arxiv", "wechat", "bilibili", "imdb", "wikipedia", "grokipedia", "baidu", "360", "quark"] },
           page: { type: "integer", minimum: 1, maximum: 100 },
         }, ["query"], (args) => searchBody(args, "google")),
       news: tool("news",
-        "Search current news and optionally retrieve full article content.",
+        "Search current news and optionally retrieve full article content. Costs 1 credit, plus 1 for each article read in full with crawlResults.",
         { query, ...filters, searchService: { type: "string", enum: ["google", "bing", "duckduckgo", "yahoo", "hackernews", "reuters"] } },
         ["query"], (args) => searchBody(args, "bing")),
       ask: tool("ask",
         "Describe what to find in natural language. Search1API chooses engines and a time window and returns results ranked by relevance. Costs 5 credits; returns search results rather than a generated answer.",
         { query: { ...query, maxLength: 500 } }, ["query"], ({ query }) => ({ query })),
-      crawl: tool("crawl", "Retrieve clean readable content from a public URL.",
-        { url: { type: "string", format: "uri" } }, ["url"], ({ url }) => ({ url })),
+      crawl: tool("crawl", CRAWL_DESCRIPTION, crawlProperties, ["url"], crawlBody),
       sitemap: tool("sitemap", "Discover links related to a public URL or domain.",
         { url: { type: "string", format: "uri" } }, ["url"], ({ url }) => ({ url })),
-      trending: tool("trending", "Find trending repositories on GitHub or stories on Hacker News.",
-        { service: { type: "string", enum: ["github", "hackernews"] }, maxResults },
+      trending: tool("trending", "Find trending repositories on GitHub, stories on Hacker News, or trending topics on X.",
+        { service: { type: "string", enum: ["github", "hackernews", "x"] }, maxResults },
         ["service"], ({ service, maxResults }) => ({ search_service: service, max_results: maxResults ?? 10 })),
+      maps: tool("maps", MAPS_DESCRIPTION, mapsProperties, ["query"], mapsBody),
+      query_dataset: tool("dataset", DATASET_DESCRIPTION, datasetProperties, ["dataset", "query"], datasetBody),
+      social: custom(SOCIAL_DESCRIPTION, socialArgs, (args, signal) => vertical("social", args, send, signal)),
+      ecommerce: custom(ECOMMERCE_DESCRIPTION, ecommerceArgs, (args, signal) => vertical("ecommerce", args, send, signal)),
+      deepcrawl: custom(
+        DEEPCRAWL_DESCRIPTION,
+        { type: "object", properties: deepcrawlProperties, required: [], additionalProperties: false },
+        (args, signal) => deepcrawl(args, send, signal),
+      ),
       send_feedback: {
         description: DESCRIPTION,
         args: feedbackArgs,

@@ -39,6 +39,8 @@ export const QUERY_MAX = 200
 export const TITLE_MAX = 48
 export const MESSAGES_MAX = 8
 export const MESSAGE_TEXT_MAX = 500
+export const INTER_MAX = 12
+export const RESPONSES_KEPT = 256
 
 export function clip(s, n) {
   s = String(s ?? "").replace(/\s+/g, " ").trim()
@@ -52,11 +54,35 @@ function parseArgs(a) {
   try { return JSON.parse(a) } catch { return typeof a === "string" ? { input: a } : {} }
 }
 
+const INTER_TOOLS = /^(?:delegate_work|note_bot|ask_back|answer_work|cancel_work)$/i
+function isInterTool(name) {
+  const n = String(name || "").split(/__|[.:/]/).filter(Boolean).pop() || ""
+  return INTER_TOOLS.test(n)
+}
+function workRef(v) {
+  const m = /#?\bW(\d+)\b/i.exec(String(v ?? ""))
+  return m ? `#W${m[1]}` : ""
+}
+function interEvent(s, dir, kind, peer, ref, t) {
+  if (!Array.isArray(s.inter)) s.inter = []
+  const e = { dir, kind: String(kind || ""), peer: clip(peer, 80), workRef: ref || "", at: t || 0 }
+  s.inter.push(e)
+  while (s.inter.length > INTER_MAX) s.inter.shift()
+  return e
+}
+function completeInter(s, pending, content, t) {
+  if (!pending?.inter) return
+  const ref = workRef(content)
+  if (ref) pending.inter.workRef = ref
+  if (t) pending.inter.at = t
+}
+
 // a tool call as a person reads it: "Bash · npm test"
 export function toolLine(name, args) {
   const a = parseArgs(args)
   const cmd = Array.isArray(a.command) ? a.command.join(" ") : a.command ?? a.cmd
-  let what = cmd ?? a.file_path ?? a.path ?? a.filePath ?? a.pattern ?? a.query ?? a.url ?? a.description ?? a.title ?? a.prompt ?? a.code ?? a.input ?? ""
+  const target = isInterTool(name) ? (a.to || a.target || a.work || a.workId || a.work_id || "") : ""
+  let what = cmd ?? (target || null) ?? a.file_path ?? a.path ?? a.filePath ?? a.pattern ?? a.query ?? a.url ?? a.description ?? a.title ?? a.prompt ?? a.code ?? a.input ?? ""
   if (typeof what !== "string") what = JSON.stringify(what)
   // Codex's code mode wraps a command in JS: show the command
   const inner = /exec_command\(\{\s*cmd:\s*"((?:[^"\\]|\\.)*)"/.exec(what)
@@ -179,7 +205,7 @@ function fresh(agent, id) {
   return { agent, id, cwd: "", project: "", title: "", query: "", model: "", started: 0, updated: 0,
     phase: "", step: "", stepName: "", reply: "", pending: [], error: "", turns: 0,
     messages: [], tokensToday: 0, turnsToday: 0, context: 0, contextWindow: 0,
-    subagent: false, parent: "", profile: "" }
+    subagent: false, parent: "", profile: "", inter: [] }
 }
 
 function touch(s, t) {
@@ -206,7 +232,10 @@ function prompted(s, text, t) {
 
 function called(s, id, name, args, t) {
   const line = toolLine(name, args)
-  s.pending.push({ id: String(id || line), name: String(name), line, at: t })
+  const a = parseArgs(args)
+  const pending = { id: String(id || line), name: String(name), line, at: t }
+  if (isInterTool(name)) pending.inter = interEvent(s, "out", name, a.to || a.target || a.work || a.workId || a.work_id, workRef(a.work || a.workId || a.work_id), t)
+  s.pending.push(pending)
   s.step = line
   s.stepName = String(name)
   s.phase = ASK_TOOLS.test(name) ? "ask" : "tool"
@@ -222,13 +251,85 @@ function answered(s, id, t) {
   touch(s, t)
 }
 
+// ---- WorkBuddy / CodeBuddy -------------------------------------------------
+// <home>/projects/<folder>/<session>.jsonl beside Claude Code's ai-title and
+// file-history-snapshot records, but each message and tool call is an OpenAI
+// Agents item: { type: "message", role, content: [input_text|output_text],
+// status }, { type: "reasoning" }, { type: "function_call", callId, name,
+// arguments } and { type: "function_call_result", callId, status }. What the
+// user typed sits in <user_query> after the harness's <system-reminder>. A
+// stop is an assistant message with status "incomplete" and the error
+// "Request was aborted."; any other incomplete one ended on an error.
+const ITEM_TYPES = new Set(["message", "reasoning", "function_call", "function_call_result"])
+const USER_QUERY = /<user_query>([\s\S]*?)<\/user_query>/g
+
+function buddyItem(s, d, t, counted) {
+  const pd = d.providerData && typeof d.providerData === "object" ? d.providerData : {}
+  if (d.type === "message" && d.role === "user") {
+    // history put back into a session (a fork, a resend) runs nothing
+    if (pd.skipRun) return
+    const txt = textOf(d.content)
+    const asked = [...txt.matchAll(USER_QUERY)].map((x) => x[1].trim()).filter(Boolean).join("\n")
+    if (prompted(s, asked || txt, t)) return
+    // only the harness's own words (a reminder, "please continue"): the
+    // agent still runs on them
+    if (txt.trim()) { s.phase = "thinking"; s.error = ""; touch(s, t) }
+    return
+  }
+  if (pd.model) s.model = String(pd.model)
+  const u = pd.usage
+  if (u && typeof u === "object") {
+    const n = (k) => (Number.isFinite(u[k]) ? u[k] : 0)
+    const cached = (Array.isArray(u.inputTokensDetails) ? u.inputTokensDetails : [u.inputTokensDetails])
+      .reduce((a, x) => a + (Number.isFinite(x?.cached_tokens) ? x.cached_tokens : 0), 0)
+    const prompt = n("inputTokens"), out = n("outputTokens")
+    if (prompt + out > 0) s.context = prompt + out
+    // one response's usage rides on each item it made: count it once
+    const key = pd.messageId || pd.conversationRequestId || ""
+    if (!key || !counted.has(key)) {
+      if (key) counted.add(key)
+      addTokens(s, t, Math.max(0, prompt - cached) + out)
+    }
+  }
+  if (d.type === "reasoning") {
+    if (s.phase !== "tool" && s.phase !== "ask") s.phase = "thinking"
+    touch(s, t)
+    return
+  }
+  if (d.type === "function_call") { called(s, d.callId || d.id, d.name, d.arguments, t); return }
+  if (d.type === "function_call_result") {
+    // a streaming tool rewrites its result while it runs
+    if (d.status === "in_progress") { touch(s, t); return }
+    answered(s, d.callId || d.id, t)
+    return
+  }
+  if (d.type !== "message" || d.role !== "assistant") return
+  const txt = textOf(d.content).trim()
+  if (d.status === "incomplete") {
+    const why = String(pd.error?.message || "")
+    if (/^Request was aborted/i.test(why) || /^Interrupted by user$/i.test(txt)) s.phase = "aborted"
+    else { s.phase = "error"; s.error = clip(why || txt, 160) }
+    s.pending = []
+    touch(s, t)
+    return
+  }
+  if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
+  // a reply with calls of its own still waiting is not the turn's end
+  if (d.status === "in_progress") s.phase = "thinking"
+  else if (!s.pending.length) s.phase = "done"
+  touch(s, t)
+}
+
 // ---- Claude Code (and the agents that keep its format) ---------------------
 // ~/.claude/projects/<folder>/<session>.jsonl: one line per message; an
 // assistant message with tool_use blocks, then a user message whose
 // tool_result blocks answer them; stop_reason "end_turn" ends the turn.
 function claudeEvents(s, opts) {
   if (opts.subagent) s.subagent = true
-  const responseUsage = new Map()
+  // kept on the reader's state, not in this closure, so a checkpoint
+  // (createSessionReader's snapshot) carries them
+  const responseUsage = (opts.responseUsage ||= new Map())
+  const buddyUsage = (opts.buddyUsage ||= new Set())
   return (d) => {
     const t = ms(d.timestamp)
     if (d.sessionId && !s.id) s.id = d.sessionId
@@ -236,6 +337,9 @@ function claudeEvents(s, opts) {
     if (d.type === "custom-title" && d.customTitle) { s.title = clip(d.customTitle, TITLE_MAX); s.named = true }
     else if (d.type === "ai-title" && d.aiTitle && !s.named) s.title = clip(d.aiTitle, TITLE_MAX)
     if (d.isSidechain && !s.subagent) return
+    // WorkBuddy and CodeBuddy write the same folders and title records, but
+    // their messages and tool calls as OpenAI Agents items (#2444)
+    if (ITEM_TYPES.has(d.type)) { buddyItem(s, d, t, buddyUsage); return }
     const m = d.message
     if (!m) return
     if (d.type === "user" && m.role === "user") {
@@ -271,8 +375,12 @@ function claudeEvents(s, opts) {
         const tokens = n("input_tokens") + n("cache_creation_input_tokens") + out
         if (m.id != null) {
           const old = responseUsage.get(m.id)
-          if (old) adjustTokens(s, old.t, -old.tokens)
+          if (old) { adjustTokens(s, old.t, -old.tokens); responseUsage.delete(m.id) }
           responseUsage.set(m.id, { t, tokens })
+          // A response's blocks are written together; a long session made
+          // hundreds of thousands of responses, kept here for good (34 MB
+          // of a checkpoint, most of the reader's heap). Keep the latest.
+          if (responseUsage.size > RESPONSES_KEPT) responseUsage.delete(responseUsage.keys().next().value)
           addTokens(s, t, tokens)
         }
         else addTokens(s, t, tokens)
@@ -371,12 +479,30 @@ function dshEvents(s, opts) {
       case "session/title": if (x.title) s.title = clip(x.title, TITLE_MAX); break
       case "working-directory/change": if (x.cwd || x.to) { s.cwd = x.cwd || x.to; s.project = base(s.cwd) } break
       case "model/selection": if (x.model) s.model = x.model; break
-      case "user/message": if (x.source?.kind === "user") prompted(s, textOf(x.content), t); break
+      case "user/message":
+        if (x.source?.kind === "bot") {
+          interEvent(s, "in", x.source.role || "bot", x.source.senderName || "", workRef(textOf(x.content)), t)
+          touch(s, t)
+        } else if (x.source?.kind === "user") prompted(s, textOf(x.content), t)
+        break
       case "turn/start": s.phase = "thinking"; s.pending = []; s.error = ""; touch(s, t); break
       case "tool/call": called(s, x.callId, x.name, x.arguments, t); break
+      case "tool/ptc-dispatch-start": called(s, x.subCallId, x.name, x.arguments, t); break
       case "approval/asked": s.phase = "approval"; touch(s, t); break
       case "approval/decided": if (s.phase === "approval") s.phase = s.pending.length ? "tool" : "thinking"; touch(s, t); break
-      case "tool/result": answered(s, x.message?.toolCallId || x.message?.source?.callId, t); break
+      case "tool/result": {
+        const id = x.message?.toolCallId || x.message?.source?.callId
+        const pending = s.pending.find((p) => p.id === String(id))
+        answered(s, id, t)
+        completeInter(s, pending, textOf(x.message?.content || x.content), t)
+        break
+      }
+      case "tool/ptc-dispatch": {
+        const pending = s.pending.find((p) => p.id === String(x.subCallId))
+        answered(s, x.subCallId, t)
+        completeInter(s, pending, textOf(x.content), t)
+        break
+      }
       case "assistant/message": {
         const c = x.message?.content
         const txt = Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text).join("\n").trim() : ""
@@ -825,7 +951,7 @@ function cursorEvents(s, opts) {
 // GENERIC (tool execution RUNNING/DONE), ERROR_MESSAGE.
 function agyUserText(raw) {
   const s = String(raw ?? "")
-  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(s)
+  const m = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(s)
   if (m) return m[1].trim()
   return s
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, "")
@@ -886,8 +1012,10 @@ function agyEvents(s, opts) {
         if (txt || thinking || calls.some((tc) => tc?.name)) s.error = ""
         if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
         if (!calls.length) {
-          if (d.status === "DONE" && txt) { s.phase = "done"; s.pending = [] }
-          else if (d.thinking) s.phase = "thinking"
+          // A completed blank reply ends a thinking turn, but not one still
+          // waiting for tool results or already marked as failed.
+          if (d.status === "DONE" && (txt || (!thinking && s.phase === "thinking" && !s.pending.length))) { s.phase = "done"; s.pending = [] }
+          else if (thinking) s.phase = "thinking"
         }
         touch(s, t)
         break
@@ -955,6 +1083,11 @@ function refreshMetadata(s, kind, meta) {
   }
 }
 
+// kinds whose reader state createSessionReader's snapshot holds whole:
+// their processors keep no closure state of their own (kimi and grok do),
+// and they are append-only logs (gemini and agy are documents)
+const CHECKPOINTS = new Set(["claude", "codex", "pi", "dsh", "copilot", "cursor"])
+
 export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
   const processor = PROCESSORS[kind]
   if (!processor) throw new TypeError(`Unknown session reader: ${kind}`)
@@ -967,7 +1100,16 @@ export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
   BUCKETS.set(exposed, days) // cached scans finalize usage on the exposed object
   let metadata = opts.meta
   const defaultNow = opts.now
-  const state = { subagent: opts.subagent }
+  // A snapshot restores the parser's whole state: the session, its days,
+  // an open streamed message and the processor's own state, as one graph
+  // so the objects they share stay shared.
+  const restore = opts.restore
+  const state = restore ? restore.state : { subagent: opts.subagent }
+  if (restore) {
+    Object.assign(session, restore.session)
+    for (const [k, v] of restore.days) days.set(k, v)
+    if (restore.stream) STREAMS.set(session, restore.stream)
+  }
   const consume = processor(session, state)
   const publish = (now) => {
     if (exposed !== session) {
@@ -1015,7 +1157,10 @@ export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
     return publish(now ?? defaultNow ?? Date.now())
   }
   publish(opts.now ?? Date.now())
-  return { session: exposed, update }
+  // only the kinds whose parser keeps nothing outside session, days,
+  // STREAMS and state can be checkpointed
+  const snapshot = CHECKPOINTS.has(kind) ? () => ({ session, days, stream: STREAMS.get(session) || null, state }) : null
+  return { session: exposed, update, snapshot, kind, agent, id, subagent: !!opts.subagent }
 }
 
 export function readClaude(text, agent = "claude", id = "", opts = {}) {

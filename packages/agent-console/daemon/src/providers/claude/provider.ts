@@ -17,6 +17,7 @@ export const claudeCapabilities = {
   interrupt: true,
   steer: false, // Claude doesn't support real steering — the manager queues instead (§7.2.2)
   images: true,
+  pdf: true,
   plan: true,
   questions: true,
   cost: true,

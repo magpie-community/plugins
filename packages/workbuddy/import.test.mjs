@@ -54,6 +54,25 @@ test("desktop's sign-in file comes in renewed and named by its account", async (
   expect(asked[0].refresh).toBe("r-1")
 })
 
+// plugins#2879 (songzhiqiao520): the file's times in seconds were read as
+// milliseconds, 1970, and both tokens as ended weeks before they do
+test("a sign-in whose times are in seconds comes in, whichever shape the file has", async () => {
+  const s = Math.floor(Date.now() / 1000)
+  const ends = { expiresIn: undefined, refreshExpiresIn: undefined, expiresAt: s + 30 * 86400, refreshExpiresAt: s + 45 * 86400 }
+  const flat = (k) => JSON.stringify({ accessToken: "a-1", refreshToken: "r-1", uid: "u-1", nickname: "Ann", expiresAt: ends.expiresAt * k, refreshExpiresAt: ends.refreshExpiresAt * k })
+  for (const text of [desktop(ends), flat(1), flat(1000)]) {
+    globalThis.fetch = vendor([])
+    const [r] = await _internal.importSignIns(cn, [text])
+    expect(r.error).toBeUndefined()
+    expect(r.type).toBe("success")
+    expect(r.access).toBe("a2-r-1")
+  }
+  // and one that ended, in seconds, is still ended
+  const [old] = await _internal.importSignIns(cn, [desktop({ ...ends, expiresAt: s - 90, refreshExpiresAt: s - 60 })])
+  expect(old.type).toBe("failed")
+  expect(old.error).toContain("ended")
+})
+
 test("a copy of a sign-in with no account named is looked up in the account list", async () => {
   const asked = []
   globalThis.fetch = vendor(asked, [{ uid: "u-9", nickname: "Bob", type: "personal", lastLogin: true }, { uid: "u-9", nickname: "Bob", type: "team", enterpriseId: "e-1" }])
@@ -75,6 +94,75 @@ test("an encrypted desktop file, the other build's and a spent token are refused
   const [d] = await _internal.importSignIns(cn, [desktop({ refreshToken: "r-dead" })])
   expect(d.type).toBe("failed")
   expect(d.accountId).toBe("Ann")
+})
+
+test("a mixed provider backup renews only the selected WorkBuddy build, even without domains", async () => {
+  for (const [site, id] of [[cn, "workbuddy"], [ai, "workbuddy-ai"]]) {
+    const asked = []
+    globalThis.fetch = vendor(asked)
+    const entry = (name) => ({ type: "oauth", uid: name, access: "a-" + name, refresh: "map-" + site.id + "-" + name })
+    const file = JSON.stringify({ workbuddy: entry("cn"), "workbuddy-ai": entry("ai"), unrelated: entry("other") })
+    const results = await _internal.importSignIns(site, [file])
+    const who = id === "workbuddy" ? "cn" : "ai"
+    expect(results.map((r) => r.uid)).toEqual([who])
+    expect(asked.map((r) => r.refresh)).toEqual([entry(who).refresh])
+  }
+})
+
+test("numbered entries for the same build stay separate in a mixed backup", async () => {
+  const asked = []
+  globalThis.fetch = vendor(asked)
+  const entry = (uid) => ({ uid, access: "a-" + uid, refresh: "numbered-" + uid })
+  const file = JSON.stringify({
+    "workbuddy-1": entry("first"),
+    "workbuddy-ai-1": entry("foreign"),
+    "workbuddy-2": entry("second"),
+  })
+  const results = await _internal.importSignIns(cn, [file])
+  expect(results.map((r) => r.uid)).toEqual(["first", "second"])
+  expect(asked.map((r) => r.refresh)).toEqual(["numbered-first", "numbered-second"])
+})
+
+test("a backup for the other build makes no request and explains where it belongs", async () => {
+  const asked = []
+  globalThis.fetch = vendor(asked)
+  for (const [site, other] of [[cn, ai], [ai, cn]]) {
+    const file = JSON.stringify({ [other.id + "-1"]: [{ access: "a", refresh: "wrong-" + site.id, uid: "u" }] })
+    const [r] = await _internal.importSignIns(site, [file])
+    expect(r.type).toBe("failed")
+    expect(r.error).toContain(other.name)
+  }
+  expect(asked).toEqual([])
+})
+
+test("the selected provider cannot override an explicit domain from the other build", async () => {
+  const asked = []
+  globalThis.fetch = vendor(asked)
+  for (const [site, domain] of [[ai, "www.workbuddy.cn"], [cn, "www.workbuddy.ai"]]) {
+    const file = JSON.stringify({ [site.id]: { access: "a", refresh: "domain-" + site.id, domain, uid: "u" } })
+    expect((await _internal.importSignIns(site, [file]))[0].type).toBe("failed")
+  }
+  expect(asked).toEqual([])
+})
+
+test("a sign-in's own domain says its build before the name it is filed under", async () => {
+  const asked = []
+  globalThis.fetch = vendor(asked)
+  const file = JSON.stringify({ workbuddy: { access: "a", refresh: "filed-cn", domain: "www.workbuddy.ai", uid: "u" } })
+  expect((await _internal.importSignIns(ai, [file])).map((r) => r.uid)).toEqual(["u"])
+  expect(asked.map((r) => r.refresh)).toEqual(["filed-cn"])
+  const [r] = await _internal.importSignIns(cn, [file])
+  expect([r.type, r.error]).toEqual(["failed", "this is a WorkBuddy AI sign-in; import it under WorkBuddy AI"])
+  expect(asked.length).toBe(1)
+})
+
+test("a map that names WorkBuddy with no sign-in under it sends nobody else's token", async () => {
+  const asked = []
+  globalThis.fetch = vendor(asked)
+  const file = JSON.stringify({ workbuddy: [], other: { type: "oauth", access: "a", refresh: "not-ours", uid: "u" } })
+  const [r] = await _internal.importSignIns(cn, [file])
+  expect([r.type, r.error]).toEqual(["failed", "no WorkBuddy sign-in in it"])
+  expect(asked).toEqual([])
 })
 
 test("a cloud-hosted enterprise's account goes to its enterprise's host (emilochen on X)", () => {

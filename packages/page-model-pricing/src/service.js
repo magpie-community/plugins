@@ -8,7 +8,7 @@ import { gatewayUrl, gatewayPortFromConfig, readServedModels } from "./gateway.j
 import { emptyChanges, trackModelChanges } from "./changes.js";
 
 const PAGE_ROOT = fileURLToPath(new URL("../page/", import.meta.url));
-export const SERVICE_BUILD = "model-pricing@1.1.0";
+export const SERVICE_BUILD = "model-pricing@1.1.3";
 export const SERVICE_LIMITS = Object.freeze({
   bodyBytes: 64 * 1024,
   bodyBytesMax: 1024 * 1024,
@@ -300,8 +300,8 @@ export async function probeExistingService(port, {
   return null;
 }
 
-async function listenServer(server, port) {
-  const deadline = Date.now() + PORT_RETRY_WINDOW_MS;
+async function listenServer(server, port, waitMost = PORT_RETRY_WINDOW_MS) {
+  const deadline = Date.now() + waitMost;
   let lastError = null;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
@@ -776,7 +776,7 @@ export async function startFeesService(options = {}) {
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("referrer-policy", "no-referrer");
     res.setHeader("permissions-policy", "camera=(), microphone=(), geolocation=()");
-    res.setHeader("content-security-policy", "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://wails.localhost http://wails.localhost:* http://127.0.0.1:* http://localhost:*");
+    res.setHeader("content-security-policy", `default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
 
     const origin = requestOrigin(req);
     if (!origin.allowed) {
@@ -886,7 +886,7 @@ export async function startFeesService(options = {}) {
   server.headersTimeout = headersTimeoutMs;
   server.keepAliveTimeout = keepAliveTimeoutMs;
 
-  await listenServer(server, port);
+  await listenServer(server, port, options.portWaitMs);
   void refresh();
   const refreshTimer = setInterval(() => {
     void refresh();

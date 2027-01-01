@@ -233,6 +233,17 @@ test("a signed-in account's models reason at the levels amr-link took (#137)", (
   for (const m of Object.values(standard)) expect(asMagpieReads(m)).toMatchObject({ reasoning: true, variants: ["low", "high", "max"] })
 })
 
+// magpie fits a requested effort to the names in variants. Without none,
+// a client turning thinking off gets low on V4.1 Flash.
+test("a signed-in account can turn thinking off on all four V4.1 Flash ids", () => {
+  const ids = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-eco", "deepseek-v4.1-flash-eco-1214"]
+  const models = I.modelsOf({ data: ids.map((id) => ({ id, metadata: { capability: "advanced" } })) })
+  for (const id of ids) {
+    expect(asMagpieReads(models[id])).toMatchObject({ reasoning: true, variants: ["none", "low", "high", "max"] })
+    expect(models[id].variants.none).toEqual({ reasoningEffort: "none" })
+  }
+})
+
 test("the seed's models carry the measured levels as the config's variants", async () => {
   const hooks = await OpenDesignAuthPlugin({})
   const cfg = {}
@@ -244,8 +255,10 @@ test("the seed's models carry the measured levels as the config's variants", asy
     "deepseek-v4-flash": ["low", "high", "max"],
     "deepseek-v4-flash-vision-exp": ["low", "high", "max"],
     "deepseek-v4-pro": ["low", "high", "max"],
-    "deepseek-v4.1-flash": ["low", "high", "max"],
-    "deepseek-v4.1-flash-eco": ["low", "high", "max"],
+    "deepseek-v4.1-flash": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-1214": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-eco": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-eco-1214": ["none", "low", "high", "max"],
     "glm-5.3-flash": ["low", "high", "max"],
     "glm-5.3-flashx": ["low", "high", "max"],
     "gpt-6-luna": null,
@@ -263,34 +276,49 @@ test("the seed gives the eco schedule the model V4.1 Flash is", () => {
 })
 
 // the plan's deduction multipliers, "额度扣除倍率", published at
-// https://open-design.ai/zh/model-credits/ (read 2026-11-06)
+// https://open-design.ai/zh/model-credits/ (read 2026-12-24)
 test("the plan's multipliers are the vendor's own table, not the catalog's cost words", () => {
   expect(RATES).toEqual({
-    "claude-haiku-5.5": 2,
+    "claude-haiku-5.5": 4,
     "deepseek-v4-flash": 1,
     "deepseek-v4-flash-vision-exp": 1,
     "deepseek-v4-pro": 1,
-    "deepseek-v4.1-flash": 0.5,
+    "deepseek-v4.1-flash": 0.42,
+    "deepseek-v4.1-flash-1214": 0.42,
     "deepseek-v4.1-flash-eco": 0.27,
+    "deepseek-v4.1-flash-eco-1214": 0.27,
     "glm-5.3-flash": 1,
-    "glm-5.3-flashx": 2,
     "gpt-6-luna": 4,
+    "hy4-flash": 1,
     "hy4-preview": 1,
+    "hy4.1-flash": 1,
     "kimi-k2.7-code": 1,
-    "mimo-v2.6-flash": 1,
-    "mimo-v2.6-pro": 1,
+    "kimi-k3.2-flash": 0.6,
+    "mimo-v2.6-flash": 4,
+    "mimo-v2.6-pro": 4,
     "minimax-m3.1-flash": 1,
+    "minimax-m4": 1,
   })
-  // each seed model is rated by the table; a model it doesn't name keeps the
-  // catalog's word (brand-new-9 below, and any model the vendor adds later)
+  // each model the table names is rated by it; a model it doesn't name keeps
+  // the catalog's word (GLM-5.3 FlashX and brand-new-9 below); the
+  // unsuffixed DeepSeek V4.1 Flash is the 1214 version the table names
   const WORD = {
-    "claude-haiku-5.5": ["low", "x2"],
+    "claude-haiku-5.5": ["low", "x4"],
     "gpt-6-luna": ["low", "x4"],
     "glm-5.3-flash": ["low", "x1"],
-    "glm-5.3-flashx": ["medium", "x2"],
+    "glm-5.3-flashx": ["medium", "x1"],
     "deepseek-v4-pro": ["high", "x1"],
-    "deepseek-v4.1-flash": ["low", "x0.5"],
+    "deepseek-v4-flash": ["low", "x1"],
+    "deepseek-v4.1-flash": ["low", "x0.42"],
+    "deepseek-v4.1-flash-1214": ["medium", "x0.42"],
     "deepseek-v4.1-flash-eco": ["low", "x0.27"],
+    "deepseek-v4.1-flash-eco-1214": ["low", "x0.27"],
+    "hy4-flash": ["low", "x1"],
+    "hy4.1-flash": ["low", "x1"],
+    "mimo-v2.6-flash": ["low", "x4"],
+    "mimo-v2.6-pro": ["medium", "x4"],
+    "kimi-k3.2-flash": ["low", "x0.6"],
+    "minimax-m4": ["low", "x1"],
     "brand-new-9": ["high", "x2"],
   }
   const models = I.modelsOf({ data: Object.entries(WORD).map(([id, [cost]]) => ({ id, metadata: { cost } })) })
@@ -303,6 +331,7 @@ test("a kept model's rate is re-declared, so a charge an earlier version wrote c
       opendesign: {
         models: {
           "gpt-6-luna": { id: "gpt-6-luna", name: "GPT-6 Luna", rate: "x0.5" },
+          "kimi-k3.2-flash": { id: "kimi-k3.2-flash", name: "Kimi K3.2 Flash", rate: "x0.75" },
           "brand-new-9": { id: "brand-new-9", name: "brand-new-9", rate: "x1" },
         },
       },
@@ -311,6 +340,7 @@ test("a kept model's rate is re-declared, so a charge an earlier version wrote c
   await (await OpenDesignAuthPlugin({})).config(kept)
   const models = kept.provider.opendesign.models
   expect(models["gpt-6-luna"].rate).toBe("x4")
+  expect(models["kimi-k3.2-flash"].rate).toBe("x0.6")
   // a kept name is still kept
   expect(models["gpt-6-luna"].name).toBe("GPT-6 Luna")
   // a model the table doesn't name keeps the rate it had
@@ -353,6 +383,8 @@ test("a kind the seed declares stays when the catalog leaves it out (#829)", () 
     data: [
       // listed, text only
       { id: "deepseek-v4.1-flash-eco", architecture: { input_modalities: ["text"] }, metadata: { cost: "low", capability: "advanced", context_limit: 1048000, context_budget: 232000 } },
+      // its 1214 release, listed text only too (xiancrong on X)
+      { id: "deepseek-v4.1-flash-eco-1214", architecture: { input_modalities: ["text"] } },
       // no architecture at all, nor limits or words
       { id: "glm-5.3-flashx" },
       // the catalog's own kinds add to the seed's
@@ -366,13 +398,14 @@ test("a kind the seed declares stays when the catalog leaves it out (#829)", () 
   const input = (id) => Object.entries(models[id].capabilities.input).filter(([, on]) => on).map(([k]) => k)
   expect(asMagpieReads(models["deepseek-v4.1-flash-eco"]).image).toBe(true)
   expect(input("deepseek-v4.1-flash-eco")).toEqual(["text", "image"])
+  expect(input("deepseek-v4.1-flash-eco-1214")).toEqual(["text", "image"])
   expect(input("glm-5.3-flashx")).toEqual(["text", "image", "video"])
   expect(input("kimi-k2.7-code")).toEqual(["text", "image", "video"])
   expect(input("deepseek-v4-pro")).toEqual(["text"])
   expect(input("brand-new-9")).toEqual(["text"])
   // the limits and words the catalog leaves out are the seed's, not 200K/32K
   expect(models["glm-5.3-flashx"].limit).toEqual({ context: 1000000, output: 232000 })
-  expect(models["glm-5.3-flashx"].rate).toBe("x2")
+  expect(models["glm-5.3-flashx"].rate).toBe("x1")
   expect(models["brand-new-9"].limit).toEqual({ context: 200000, output: 32000 })
 })
 
@@ -423,7 +456,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(26)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(29)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -433,8 +466,8 @@ test("the plugin declares the provider and answers its methods", async () => {
     attachment: true,
     tool_call: true,
     reasoning: true,
-    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
-    rate: "x0.5",
+    variants: { none: { reasoningEffort: "none" }, low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
+    rate: "x0.42",
     limit: { context: 1048000, output: 232000 },
     modalities: { input: ["text", "image"], output: ["text"] },
   })

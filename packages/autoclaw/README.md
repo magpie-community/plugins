@@ -60,7 +60,7 @@ magpie 在另一台服务器上时，再从你的电脑开一条隧道：`ssh -L
 - **每日签到**状态行（今日已签 ✓ / 今日未签（+N））。
 - **本轮消耗**（aside，只展示、不参与路由）：上游没有按模型的积分流水接口（wallets.v2 只有余额），所以由本地余额差值算——每次 `usage()` 记下本轮峰值，`峰值 − 当前 = 本轮已消耗`；**任何上涨**（相对上次余额，含从 0 回升——签到、礼包、兑换）都开新一轮。因为每天签到都会开新一轮，「本轮」≈「自今天签到以来」。
 - **活动积分**（aside）：账号有活动流水时末尾多一行，见下文[「每日签到」](#每日签到)一节。
-- `total_balance` 为 null/空串/非数时按未知处理（「积分响应异常」），不记账。
+- 积分照官方客户端的读法：先问本区 identity_gateway（国内是 `autoglm-acceleration-api.zhipuai.cn`，海外依次 `autoglm-api.autoglm.ai`、`autoglm-api.z.ai`）的 `v2/wallets`，没有 `total_balance` 再问 `v1/wallet-instances`。读不到时说清是哪个 host、怎么读不到（状态和原话），绝不当成 0；收这份登录的本区 host（国内两个 host，海外 `autoglm-api.autoglm.ai`）拒绝登录（401/403，或 HTTP 200 + `410000`「用户未登录」）说成「积分接口拒绝了当前登录，请重新登录该账号」。另一个区的拒绝不算；`autoglm-api.z.ai` 不收插件在 autoglm.ai 拿到的登录，它的拒绝只算一条读不到的原因（「不认这个登录」），不叫人重新登录。`total_balance` 为 null/空串/非数时按未知处理，不记账。
 - **只有用尽的模型才多一行**（见下节）：`{ name, models: [id], used: 100, … }`，只挡这一个模型；正常模型不加行。
 
 状态按账号（键复用 `signinAccountKey`，#254：uid，没 uid 按 refresh token 哈希）存 JSON，地址优先级：`AUTOCLAW_USAGE_STATE_FILE`（显式覆盖）→ `$XDG_CONFIG_HOME/magpie/` → `$HOME/.config/magpie/`（Windows 上 HOME 常未设，改用 `USERPROFILE`，再兜底 `os.homedir()`，绝不落在盘根 `C:\.config\magpie`）→ 文件名 `autoclaw-usage.json`。写入走临时文件 + rename，30 天没动的条目清走；插件更新不会丢。测试可用 `_internal.setUsageStatePath` 指到临时目录。
@@ -99,6 +99,8 @@ magpie 在另一台服务器上时，再从你的电脑开一条隧道：`ssh -L
 **② 旧链路自动补签（默认关）**：查额度（`magpie quota`、GUI 刷新）与 token 刷新时发现未签就补签（服务端幂等，本地按北京日去重；失败无节流——下次查额度或刷新时立即重试）。旧版 magpie / OpenCode 宿主或偏好该行为的用户开启 `signinOnUsage`。
 
 **两套签到，原生签到都领**（0.2.30 起）：账上的「每日签到 +400」来自任务接口（`task-list` → `task-complete` 的 `daily_signin`）；「每日签到奖励 +300」来自 AutoClaw 2.6 客户端的**连续签到卡片**（连签 1/7、7×300、有效期 7 天），走 identity_gateway 的 `GET /asset-operation/api/v1/checkin/card` 与 `POST /asset-operation/api/v1/checkin/claim`（`{client_request_id: <uuid>}`，服务端按日防重），国内在 `autoglm-acceleration-api.zhipuai.cn`（`autoglm-api.zhipuai.cn` 备用），海外在 `autoglm-api.autoglm.ai`，请求头照官方 2.6 客户端（`X-Channel: official`、`X-Version` 2.6.0/2.6.1、`X-Request-ID`）。卡片已领 → done，不再领；卡片对该账号隐藏（实验组）→ 只算任务那一套；不可领（650301）不算失败。两套结果合成一张卡：`credit` 是两套今日到账之和；任一套失败（无响应、未登录 410000、处理中、部分到账）整次记 failed、30 分钟后重试，消息里两套各自的结果都保留，已领的那套下次读到即 done，不会重复领。
+
+**任务那一套已下线**（0.2.42 起，plugins#2706）：2026-12-18 起国内网关撤掉了 `autoclaw-task-list` / `autoclaw-task-complete`（回 `404 page not found`），海外网关的 `task-complete` 也回 404；本区网关回 404 时这一套记「已下线」，不算失败，当天签到由卡片那一套完成（卡片今日已领 → done）。登录失效只由本区网关判定：另一个区的网关对本区 token 回 401（`{"error":"Invalid token"}`）是跨区噪音，不再触发续期、不再花掉一次性的 refresh token。
 
 > **「登录领积分」类活动奖励**：服务端只为带整套官方桌面端业务头（`X-Channel: AutoClaw20`、`X-Version: 2.2.0`、UA `AutoClaw/2.2.0 (win-x64)`、`X-Tm: win-x64`、`X-Product` 等；所有平台都按这套 Windows 指纹上报）的 `POST /userapi/v1/user-info` 记录 `autoclaw_user_active` 活跃事件——没有这次调用，这类活动就领不到（yetone/magpie#3681）。本次实测到账：国际「AutoClaw Weekly Perks」+4000、国内「AutoClaw 用户登录奖励」+5000。
 >

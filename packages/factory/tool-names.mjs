@@ -9,9 +9,9 @@ import { parseToolJSON } from "./anthropic-tools.mjs"
 // in text is not refused. The list moves: from 2026-11-17 22:30 PST it held
 // Claude Code's, OpenCode's and Codex's names; from 2026-11-18 06:00 UTC it
 // also holds the names first used in their place (BashTool, bash_tool, ...)
-// and Claude Code's task tools, and no longer Codex's exec_command,
-// write_stdin and Shell or NotebookEdit, EnterPlanMode, ExitPlanMode and
-// get_weather. plugins#1291 also saw agent, Shell and StrReplace refused
+// and Claude Code's task tools, and no longer Shell or NotebookEdit,
+// EnterPlanMode, ExitPlanMode and get_weather, nor Codex's exec_command and
+// write_stdin, which are back on it since 2026-12-24. plugins#1291 also saw agent, Shell and StrReplace refused
 // on 2026-11-18 07:04 UTC; they are kept, since a name renamed that Factory
 // takes costs nothing and one missed refuses the whole request. Not every
 // entry is matched exactly: on 2026-11-28 (plugins#1676, hahhforest) advisor
@@ -28,13 +28,33 @@ export const REFUSED_TOOL_NAMES = new Set([
   "web_search", "read_file", "execute_command",
   // measured on plugins#1676: advisor, and advisor_tool after it
   "advisor", "advisor_tool",
+  // measured on plugins#2882 (poer2023), refused from 2026-12-23 06:18 UTC
+  "AskUserQuestion", "ReportFindings", "ScheduleWakeup",
+  // measured on plugins#2921 (gengyubo), 2026-12-24: Codex's tool_search,
+  // alone and with any description, while the same tool declared as
+  // search_available_tools is taken
+  "tool_search",
+  // measured on plugins#2921 (gengyubo), later the same day: Codex's
+  // exec_command declared alone, and write_stdin by elimination (its other
+  // tools are taken once these two are left out)
+  "exec_command", "write_stdin",
+  // measured on plugins#2921 (lin-jona), 2026-12-24: what 0.1.74 and 0.1.75
+  // sent ReportFindings and ScheduleWakeup as
+  "ReviewFindings", "WakeTimer",
 ])
 
+// REFUSED_PREFIXES are beginnings Factory refuses with a suffix behind them:
+// advisor_3f9a (plugins#1676), and Tool_3f9a and Fn_3f9a, the names a tool
+// went out under before 0.1.76 (measured by gengyubo and lin-jona on
+// plugins#2921, 2026-12-24, with four suffixes).
+export const REFUSED_PREFIXES = ["advisor_", "Tool_", "Fn_"]
+
 // refusedName says whether Factory refuses a tool declared as name: one of
-// the names above, or one of them behind leading underscores.
+// the names above, one behind leading underscores, or a refused beginning.
 export function refusedName(name) {
   if (typeof name !== "string") return false
-  return REFUSED_TOOL_NAMES.has(name) || REFUSED_TOOL_NAMES.has(name.replace(/^_+/, ""))
+  const bare = name.replace(/^_+/, "")
+  return REFUSED_TOOL_NAMES.has(name) || REFUSED_TOOL_NAMES.has(bare) || REFUSED_PREFIXES.some((p) => bare.startsWith(p))
 }
 
 // TAKEN_NAMES are names Factory took as declared in the same probes (droid's
@@ -45,7 +65,8 @@ export const TAKEN_NAMES = new Set(["Read", "Edit", "Glob", "Grep", "Task", "Web
 // DROID_NAMES is the tool of Factory's own client, droid, that does the
 // same job, which Factory takes as declared: a refused tool goes out under
 // it, unless the request already declares that name or another refused
-// tool took it first.
+// tool took it first. AskUser (plugins#2882) and search_available_tools
+// (plugins#2921) aren't known to be droid's; both were taken on 2026-12-24.
 export const DROID_NAMES = new Map([
   ["Bash", "Execute"], ["bash", "Execute"], ["run_shell", "Execute"], ["BashTool", "Execute"], ["bash_tool", "Execute"],
   ["Write", "Create"], ["write", "Create"], ["WriteTool", "Create"], ["write_tool", "Create"],
@@ -55,19 +76,22 @@ export const DROID_NAMES = new Map([
   ["edit", "Edit"], ["edit_tool", "Edit"],
   ["glob", "Glob"], ["grep", "Grep"],
   ["web_search", "WebSearch"], ["read_file", "Read"], ["execute_command", "Execute"],
+  ["AskUserQuestion", "AskUser"], ["tool_search", "search_available_tools"],
+  ["exec_command", "Execute"],
 ])
 
-// A refused tool droid has no name for (Claude Code's TaskCreate, ...), or
-// one whose droid name is taken, or any tool of a request renamed in full,
-// goes out under salted(name): its name in capitals with a suffix drawn from
-// this process (TASKCREATE_3f9a). The suffix is the same throughout the
-// process, so a conversation reads one name and its prompt cache holds, but
-// no fixed name a list could hold. The capitals are what hides the name:
-// Factory matches some names as a prefix (plugins#1676: advisor_3f9a was
-// refused like advisor), so an alias never begins with the declared name,
-// and never with a refused one, which all hold small letters. A name with no
-// small letters goes in title case (ADVISOR as Advisor_3f9a), else behind
-// Tool_ or Fn_.
+// A refused tool droid has no name for (Claude Code's TaskCreate, Codex's
+// write_stdin, ...), or one whose droid name is taken, goes out as
+// nameless(name), Op_3f9a: a suffix drawn from this process and nothing of
+// its own name, which its description says instead (calledIn), since the
+// prompt and the user speak of the tool by it. The suffix is the same
+// throughout the process, so a conversation reads one name and its prompt
+// cache holds. Until 0.1.75 it went out in capitals (TASKCREATE_3f9a), but
+// each such name measured since 2026-12-23 was refused: ASKUSERQUESTION_,
+// SCHEDULEWAKEUP_ and REPORTFINDINGS_ on plugins#2882 and #2921, TOOL_SEARCH_
+// on plugins#2921. Op_1234 and Act_1234 were both taken there. The second
+// try (aliasToolNames' every) uses Act_, so it never sends again a name the
+// first was refused with.
 const SALT = crypto.randomUUID()
 function salt(name) {
   let h = 0x811c9dc5
@@ -75,19 +99,15 @@ function salt(name) {
   return (h & 0xffff).toString(16).padStart(4, "0")
 }
 
-// beginsRefused says whether a name begins with a refused name, behind
-// leading underscores or not.
-function beginsRefused(name) {
-  const bare = name.replace(/^_+/, "")
-  for (const r of REFUSED_TOOL_NAMES) if (bare.startsWith(r)) return true
-  return false
+export function nameless(name, every = false) {
+  return (every ? "Act_" : "Op_") + salt(name)
 }
 
-export function salted(name) {
-  const lower = name.toLowerCase()
-  const forms = [name.toUpperCase(), lower.charAt(0).toUpperCase() + lower.slice(1), "Tool_" + name, "Fn_" + name]
-  const base = forms.find((f) => !f.startsWith(name) && !beginsRefused(f)) ?? "Tool"
-  return base + "_" + salt(name)
+// calledIn puts a renamed tool's own name before its description. A name in
+// text is not refused, only a declared one.
+export function calledIn(name, description) {
+  const said = "This is the tool `" + name + "`."
+  return typeof description === "string" && description ? said + " " + description : said
 }
 
 const isObject = (v) => v != null && typeof v === "object" && !Array.isArray(v)
@@ -101,12 +121,14 @@ function text(body) {
 
 // declared lists every place a request declares a tool by name, as
 // [holder, key] pairs: Anthropic's custom tools, OpenAI's function tools
-// (Responses' flat ones and chat completions' nested ones) and Gemini's
-// function declarations. Anthropic's server tools (a type other than
-// custom) keep the names Anthropic gives them.
+// (Responses' flat ones, alone or inside a namespace, and chat completions'
+// nested ones) and Gemini's function declarations. Anthropic's server tools
+// (a type other than custom) keep the names Anthropic gives them.
 function declared(request) {
   const out = []
-  for (const tool of Array.isArray(request.tools) ? request.tools : []) {
+  const tools = (Array.isArray(request.tools) ? request.tools : [])
+    .flatMap((t) => isObject(t) && t.type === "namespace" && Array.isArray(t.tools) ? t.tools : [t])
+  for (const tool of tools) {
     if (!isObject(tool)) continue
     if (tool.type === "function" && isObject(tool.function)) out.push([tool.function, "name"])
     else if (typeof tool.name === "string" && (tool.type == null || tool.type === "custom" || tool.type === "function")) out.push([tool, "name"])
@@ -151,12 +173,13 @@ function uses(request) {
 
 // aliasToolNames renames each declared tool Factory refuses, and every
 // later mention of it in the request, to a name it takes: droid's own for
-// the job (Execute for Bash, Create for Write, ...), else a salted one,
-// never one the request already declares. With every, it renames each
-// declared tool but TAKEN_NAMES the same way: Factory's list keeps growing,
-// and a request refused for a name not on ours yet goes once more so. It
-// returns the body and the names to restore in the reply
-// (alias → original). A body with nothing to rename goes on byte for byte.
+// the job (Execute for Bash, Create for Write, ...), else a nameless one
+// whose description says its own, never one the request already declares.
+// With every, it renames each declared tool but TAKEN_NAMES, to one of those
+// or a nameless one: Factory's list keeps growing, and a request refused for
+// a name not on ours yet goes once more so. It returns the body and the
+// names to restore in the reply (alias → original). A body with nothing to
+// rename goes on byte for byte.
 export function aliasToolNames(body, every = false) {
   const aliases = new Map()
   const raw = text(body)
@@ -168,21 +191,26 @@ export function aliasToolNames(body, every = false) {
   const renames = (name) => refusedName(name) || (every && typeof name === "string" && !TAKEN_NAMES.has(name))
   if (!decl.some(([h, k]) => renames(h[k]))) return { body, aliases }
   const taken = new Set(decl.map(([h, k]) => h[k]))
-  const renamed = new Map()
+  const renamed = new Map(), hidden = new Set()
   for (const [holder, key] of decl) {
     const name = holder[key]
     if (!renames(name)) continue
     if (!renamed.has(name)) {
       let alias = DROID_NAMES.get(name) ?? DROID_NAMES.get(name.replace(/^_+/, ""))
-      if (alias == null || taken.has(alias)) alias = salted(name)
-      // the suffix grows past a name the request declares, so each alias
-      // stands for one tool alone
-      while (taken.has(alias) || refusedName(alias)) alias += "_"
+      // the second try has no name but droid's own from the first
+      if (alias == null || taken.has(alias) || (every && !TAKEN_NAMES.has(alias))) {
+        alias = nameless(name, every)
+        // the suffix grows past a name the request declares, so each alias
+        // stands for one tool alone
+        while (taken.has(alias)) alias += "_"
+        hidden.add(name)
+      }
       taken.add(alias)
       renamed.set(name, alias)
       aliases.set(alias, name)
     }
     holder[key] = renamed.get(name)
+    if (hidden.has(name)) holder.description = calledIn(name, holder.description)
   }
   for (const [holder, key] of uses(request)) if (renamed.has(holder[key])) holder[key] = renamed.get(holder[key])
   return { body: JSON.stringify(request), aliases }
@@ -243,8 +271,10 @@ function eventStream(body, aliases) {
     if (!restore(event, aliases)) return raw
     // the event's data lines become one; its other fields and ending stay
     const eol = /\r\n|\n|\r/.exec(raw)?.[0] ?? "\n"
-    const ending = /(?:\r\n|\n|\r)+$/.exec(raw)?.[0] ?? ""
-    const body = raw.slice(0, raw.length - ending.length).split(/\r\n|\n|\r/)
+    let end = raw.length
+    while (end > 0 && (raw[end - 1] === "\n" || raw[end - 1] === "\r")) end--
+    const ending = raw.slice(end)
+    const body = raw.slice(0, end).split(/\r\n|\n|\r/)
     let first = true
     const out = []
     for (const l of body) {

@@ -4,9 +4,10 @@
 calling Code Assist the way this plugin does (Antigravity's own client,
 outside the Antigravity app). magpie keeps it working for whoever has it
 already, tells them the risk, and installs it for nobody new. Use
-[Antigravity (local agy CLI)](../agy-cli/README.md),
-`@magpie-community/opencode-agy-cli-auth`, which runs the `agy` you
-installed and signed in to yourself.
+[Antigravity (agy TUI)](../agy-tui/README.md),
+`@magpie-community/opencode-agy-tui-auth`, which runs Google's own `agy`
+in its interactive mode, signed in with your Google account
+(`magpie accounts add antigravity` installs it and signs in).
 
 Signs in to **Antigravity** with a Google account (Google AI Pro, Ultra or
 the free tier) and calls the models Antigravity serves: Gemini, and the
@@ -177,6 +178,11 @@ pool it reads from:
 - else the group of its family, when the model reads like one of that
   group's windows;
 - else a pool of its own, named for the model, when it reads otherwise.
+
+A read that works says the sign-in works (`signIn: "renewed"`), so a
+"sign in again" mark magpie set before, from a request's 401 or a refresh
+that failed, goes (0.2.8; before, the account stayed signed out in magpie
+while its quota read fine). A read that fails leaves the mark as it is.
 
 ## Web Search
 

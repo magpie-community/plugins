@@ -26,8 +26,10 @@ which is not OpenAI-compatible, and asked for a completion it returns `400`
 Model 'subq-snap-1.2' does not support completions requests.
 ```
 
-Limits, prices and names are the documented ones
-([docs.subq.ai/using-the-api/models](https://docs.subq.ai/using-the-api/models/)).
+Limits and names are the documented ones
+([docs.subq.ai/using-the-api/models](https://docs.subq.ai/using-the-api/models/)),
+and prices are SubQ's list prices for the Savant family
+([subq.ai/pricing](https://subq.ai/pricing)), the same for every version.
 The 4M context is the models page's; the 128,000-token output is SubQ's own split
 of it, from the VS Code setup on
 [docs.subq.ai/cookbook/coding-agents](https://docs.subq.ai/cookbook/coding-agents/)
@@ -39,7 +41,7 @@ of it, from the VS Code setup on
 | `subq-savant-latest` | 4M | 128,000 | `low` / `high` / `max` | $0.10 / $0.01 / $0.50 |
 
 `-latest` moves to the newest version as SubQ releases one. A Savant version the
-docs don't list yet is still offered, with unknown limits and no price: an
+docs don't list yet is still offered, at Savant's price with unknown limits: an
 understated window makes an agent compact early, an overstated one turns a request
 into a `400 context_length_exceeded`. Every Savant model reasons, calls tools and
 reads images (text output only), which is what the rows say.

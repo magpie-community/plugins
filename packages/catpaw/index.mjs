@@ -33,13 +33,23 @@ function refreshAt(v) {
 }
 
 // creditWindow is the balance as magpie's window. The vendor gives what is
-// left, not what was spent or the plan's size, so `used` stays 0 (a
-// difference of balances would be made up). With the refresh time known it
+// left, not what was spent or the plan's size: a positive balance is a
+// wallet (balance, no made-up used percentage). Writing used: 0 would read
+// as "0% used / 100% remaining", so a zero or negative balance says used: 100
+// explicitly (cards and routing then show 0% left), and a value that is not
+// a number is text only, with no used at all. With the refresh time known it
 // is the window's reset, and Smart routing spends the account whose credits
 // refresh first (plugins#867); without it the window stays aside, as
 // nothing about it can rank the account.
 function creditWindow(credit, nextRefreshTime) {
-  const w = { name: "可用积分", used: 0, display: `${credit} credit` }
+  const said = String(credit).replace(/,/g, "").trim()
+  const n = said ? Number(said) : NaN // Number("") is 0, and a blank isn't an empty account
+  const text = `${credit} credit`
+  const w = Number.isFinite(n)
+    ? n <= 0
+      ? { name: "可用积分", used: 100, display: text }
+      : { name: "可用积分", balance: n, balanceText: text, display: text, unit: "credit" }
+    : { name: "可用积分", display: text }
   const at = refreshAt(nextRefreshTime)
   return at ? { ...w, resetsAt: at.toISOString() } : { ...w, aside: true }
 }
@@ -156,6 +166,10 @@ async function liveListFor(token, signal) {
     return hit?.models ?? null
   }
 }
+
+// the models that spend no credits, by the account's list; with it unread,
+// the table's, whose names say so ("限时免费")
+const freeIDs = (live) => Object.entries(live ?? MODELS).filter(([, m]) => m.free || m.name.includes("免费")).map(([id]) => id)
 
 // a model by id: the table first (no request), then the account's list
 async function specOf(token, id, signal) {
@@ -452,6 +466,325 @@ function buildPrompt(messages) {
   return parts.join("\n\n")
 }
 
+// The upstream OpenResty ingress rejects a round/turn JSON body above
+// roughly 1 MiB with "413 Request Entity Too Large" *before* the model is
+// invoked. The flattened prompt is the only unbounded part of that body.
+// Keep a small safety margin (the limit was measured between a 1,048,110
+// byte success and a 1,048,806 byte rejection) and compact the prompt view
+// locally: the client's complete history stays intact, while this request
+// carries its instructions plus the most recent messages that fit.
+const configuredBudget = Number(process.env.CATPAW_UPSTREAM_BODY_BUDGET)
+const UPSTREAM_BODY_BUDGET = Number.isFinite(configuredBudget) && configuredBudget > 0 ? Math.floor(configuredBudget) : 1_000_000
+const utf8Size = (text) => (typeof Buffer !== "undefined" ? Buffer.byteLength(text, "utf8") : new TextEncoder().encode(text).length)
+
+function upstreamBodyBytes(prompt, modelType = 77) {
+  // Same envelope/fields as the actual round and turn bodies below. UUID
+  // placeholder has the same 36-char shape, so the byte count is exact for
+  // any real ids.
+  const id = "00000000-0000-4000-8000-000000000000"
+  const message = { type: "user", messageId: id, content: [{ type: "text", text: prompt }], finished: true }
+  const round = { conversationId: id, message, modelType, ...BODY_IDENTITY, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", repositories: [] }
+  const turn = { conversationId: id, turnRequestId: id, message, modelType, ...BODY_IDENTITY, permissionMode: "unsafeBypassPermissions", toolConfigs: [], toolVersion: "2.0.2" }
+  return Math.max(utf8Size(JSON.stringify(round)), utf8Size(JSON.stringify(turn)))
+}
+
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff
+const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff
+function utf8Head(text, units) {
+  let end = Math.min(Math.max(0, units), text.length)
+  if (end > 0 && end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) end--
+  return text.slice(0, end)
+}
+function utf8Tail(text, units) {
+  let start = Math.max(0, text.length - Math.max(0, units))
+  if (start > 0 && start < text.length && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) start++
+  return text.slice(start)
+}
+
+// Cut to at most maxBytes of UTF-8 without leaving a lone surrogate or
+// splitting a code point. Both ends are kept: tool output often carries its
+// verdict at the end. The marker deliberately says nothing about the vendor
+// or the upstream infrastructure.
+function clipUtf8Middle(text, maxBytes, what = "message") {
+  if (utf8Size(text) <= maxBytes) return text
+  const note = `\n[... ${what} shortened to fit the context window ...]\n`
+  const avail = maxBytes - utf8Size(note)
+  if (avail <= 32) return ""
+  const headBudget = Math.floor(avail * 0.62)
+  const tailBudget = avail - headBudget
+  let lo = 0, hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (utf8Size(utf8Head(text, mid)) <= headBudget) lo = mid
+    else hi = mid - 1
+  }
+  const head = utf8Head(text, lo)
+  lo = 0
+  hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (utf8Size(utf8Tail(text, mid)) <= tailBudget) lo = mid
+    else hi = mid - 1
+  }
+  const tail = utf8Tail(text, lo)
+  return head + note + tail
+}
+
+// The request's prompt is JSON-encoded inside message.content. Keep the byte
+// model exact: JSON.stringify escapes each newline, so a "\n\n" separator is
+// four JSON bytes, not two. escSize(text) is the encoded size of a string
+// without its surrounding quotes; adding four models the separator before
+// each part. (The joined string has one fewer separator; leaving that four
+// bytes unused is safe headroom.)
+const JSON_SEPARATOR_BYTES = 4
+const jsonEscapedSize = (text) => utf8Size(JSON.stringify(String(text ?? ""))) - 2
+
+function contextWindowMarker(omittedCount, omittedBytes, shortenedCount) {
+  const messages = `${omittedCount} earlier message${omittedCount === 1 ? "" : "s"}`
+  const items = `${shortenedCount} long item${shortenedCount === 1 ? "" : "s"}`
+  return `[Context note: ${messages} (${omittedBytes} bytes) omitted or compacted and ${items} shortened to fit the context window. Full history remains on the client. Re-read referenced files or rerun checks if an omitted detail is needed.]`
+}
+
+// Priority-aware context budgeting for the single flattened prompt. The
+// client's history is never modified; only this request's prompt view is
+// compacted. Returns the full prompt byte-for-byte when it already fits.
+function boundedPrompt(messages, modelType = 77) {
+  const full = buildPrompt(messages)
+  if (upstreamBodyBytes(full, modelType) <= UPSTREAM_BODY_BUDGET) return full
+  if (!Array.isArray(messages) || !messages.length) return full
+
+  // buildPrompt has a special raw form for a single user message. Clip that
+  // one text until the exact envelope fits (needed only when the message
+  // alone exceeds the budget).
+  if (messages.length === 1 && messages[0]?.role === "user") {
+    let lo = 0, hi = utf8Size(full)
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      const candidate = clipUtf8Middle(full, mid, "message")
+      if (upstreamBodyBytes(candidate, modelType) <= UPSTREAM_BODY_BUDGET) lo = mid
+      else hi = mid - 1
+    }
+    const clipped = clipUtf8Middle(full, lo, "message")
+    if (clipped && upstreamBodyBytes(clipped, modelType) <= UPSTREAM_BODY_BUDGET) return clipped
+    throw new Error("unable to fit the prompt under the request-size limit")
+  }
+
+  const items = messages.map((msg, i) => {
+    const role = msg.role || "user"
+    const content = textOfContent(msg.content)
+    const meta = msg._catpaw || {}
+    let kind = meta.kind
+    if (!kind) {
+      if (role === "system") kind = "system"
+      else if (role === "assistant") kind = "assistant_text"
+      else if (role === "user" && content.startsWith("Tool result for ")) kind = "tool_result"
+      else kind = role
+    }
+    let text = ""
+    if (role === "system") text = `[System Instructions]\n${content}`
+    else if (role === "user") text = `[User]\n${content}`
+    else if (role === "assistant") text = `[Assistant]\n${content}`
+    const escaped = jsonEscapedSize(text)
+    return { i, role, kind, meta, text, bytes: utf8Size(text), escaped, cost: escaped + JSON_SEPARATOR_BYTES }
+  })
+  const baseCost = upstreamBodyBytes("", modelType)
+  const available = UPSTREAM_BODY_BUDGET - baseCost
+  const chosen = new Map()
+  let used = 0
+  const choose = (item, text = item.text) => {
+    if (chosen.has(item.i)) return true
+    const cost = jsonEscapedSize(text) + JSON_SEPARATOR_BYTES
+    if (used + cost > cap) return false
+    chosen.set(item.i, text)
+    used += cost
+    return true
+  }
+  const systems = items.filter((x) => x.role === "system" || x.kind === "system")
+  const systemCost = systems.reduce((sum, x) => sum + x.cost, 0)
+  if (systemCost > available) throw new Error("system instructions alone exceed the request-size limit")
+  // Reserve for the largest marker this conversation could need. The marker
+  // is only inserted when at least one message is actually omitted.
+  const nonSystem = items.filter((x) => x.role !== "system" && x.kind !== "system")
+  const totalOriginalBytes = nonSystem.reduce((sum, x) => sum + x.bytes, 0)
+  const maxMarkerCost = jsonEscapedSize(contextWindowMarker(nonSystem.length, totalOriginalBytes, nonSystem.length)) + JSON_SEPARATOR_BYTES
+  const cap = available - Math.min(maxMarkerCost, Math.max(0, available - systemCost))
+  for (const item of systems) choose(item)
+  const users = nonSystem.filter((x) => x.kind === "user")
+  const latestUser = users.length ? users[users.length - 1] : null
+
+  function chooseClipped(item, maxCost, what) {
+    const wasChosen = chosen.get(item.i)
+    const previousCost = wasChosen === undefined ? 0 : jsonEscapedSize(wasChosen) + JSON_SEPARATOR_BYTES
+    const allowCost = Math.min(maxCost, cap - (used - previousCost))
+    if (allowCost <= JSON_SEPARATOR_BYTES + 48) return false
+    let lo = 0, hi = item.bytes
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      const candidate = clipUtf8Middle(item.text, mid, what)
+      if (jsonEscapedSize(candidate) + JSON_SEPARATOR_BYTES <= allowCost) lo = mid
+      else hi = mid - 1
+    }
+    if (lo <= 0) return false
+    const clipped = clipUtf8Middle(item.text, lo, what)
+    if (!clipped) return false
+    if (clipped === item.text) return choose(item)
+    chosen.set(item.i, clipped)
+    used = used - previousCost + jsonEscapedSize(clipped) + JSON_SEPARATOR_BYTES
+    return true
+  }
+
+  // 1) User instructions. Normally all fit and are kept verbatim. With many
+  // or very long user messages, keep the newest one first (full, or clipped
+  // if it alone is too large), then as many recent older ones as fit.
+  let remaining = cap - used
+  const userTotal = users.reduce((sum, x) => sum + x.cost, 0)
+  if (userTotal <= Math.floor(remaining * 0.42)) {
+    for (const x of users) choose(x)
+  } else {
+    const userBudget = Math.floor(remaining * 0.42)
+    let left = userBudget
+    if (latestUser) {
+      if (latestUser.cost <= left) {
+        choose(latestUser)
+        left -= latestUser.cost
+      } else {
+        chooseClipped(latestUser, userBudget, "current message")
+        left = 0
+      }
+    }
+    for (let k = users.length - (latestUser ? 2 : 1); k >= 0 && left > 0; k--) {
+      const x = users[k]
+      if (x.cost <= left && choose(x)) left -= x.cost
+    }
+  }
+
+  // 2) Earlier assistant actions and answers.
+  const assistants = nonSystem.filter((x) => (x.kind === "assistant_tool_call" || x.kind === "assistant_text") && !chosen.has(x.i))
+  remaining = cap - used
+  const assistantTotal = assistants.reduce((sum, x) => sum + x.cost, 0)
+  if (assistantTotal <= Math.floor(remaining * 0.46)) {
+    for (const x of assistants) choose(x)
+  } else {
+    let left = Math.floor(remaining * 0.46)
+    for (let k = assistants.length - 1; k >= 0; k--) {
+      const x = assistants[k]
+      if (x.cost <= left && choose(x)) left -= x.cost
+    }
+  }
+
+  // 3) Newest full tool outputs get the room left after a small ledger for
+  // compact notes about older items.
+  const tools = nonSystem.filter((x) => x.kind === "tool_result" && !chosen.has(x.i))
+  remaining = cap - used
+  const toolsTotal = tools.reduce((sum, x) => sum + x.cost, 0)
+  let ledgerReserve = Math.min(Math.floor(remaining * 0.13), 85_000)
+  if (toolsTotal <= remaining - ledgerReserve) ledgerReserve = 0
+  let toolLeft = remaining - ledgerReserve
+  for (let k = tools.length - 1; k >= 0; k--) {
+    const x = tools[k]
+    if (x.cost <= toolLeft && choose(x)) toolLeft -= x.cost
+  }
+
+  // 4) Compact notes for omitted or shortened older items, newest first.
+  const omittedInitially = nonSystem.filter((x) => !chosen.has(x.i))
+  const noteFor = (x, maxBytes) => {
+    const who = x.kind === "assistant_tool_call"
+      ? `[Earlier assistant action compacted: requested ${x.meta.toolNames?.join(", ") || "tool"}; original ${x.bytes} bytes]`
+      : x.kind === "assistant_text"
+        ? `[Earlier assistant answer compacted; original ${x.bytes} bytes]`
+        : x.kind === "tool_result"
+          ? `[Earlier tool result omitted: ${x.meta.toolName || "tool"}${x.meta.toolCallId ? ` (${x.meta.toolCallId})` : ""}; original ${x.bytes} bytes]`
+          : `[Earlier message omitted (${x.kind || "other"}; original ${x.bytes} bytes)]`
+    if (maxBytes === Infinity) return who
+    const budget = Math.max(0, maxBytes - jsonEscapedSize(who) - JSON_SEPARATOR_BYTES)
+    if (budget < 40) return null
+    let body = ""
+    if (x.kind === "assistant_tool_call" && x.meta.proseChars > 0) body = x.text.slice(0, Math.min(x.meta.proseChars, x.text.length))
+    if (!body) body = x.text
+    // clipUtf8Middle counts the marker in its byte budget; binary search on
+    // the final escaped cost keeps the note exact for any Unicode content.
+    let lo = 0, hi = utf8Size(body)
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      const candidate = `${who}\n${clipUtf8Middle(body, mid, x.kind === "tool_result" ? "old tool output" : "old message")}`
+      if (jsonEscapedSize(candidate) + JSON_SEPARATOR_BYTES <= maxBytes) lo = mid
+      else hi = mid - 1
+    }
+    if (lo <= 0) return null
+    const snippet = clipUtf8Middle(body, lo, x.kind === "tool_result" ? "old tool output" : "old message")
+    return snippet ? `${who}\n${snippet}` : who
+  }
+  let ledgerLeft = cap - used
+  if (omittedInitially.length && ledgerLeft > 100) {
+    const per = Math.min(1200, Math.max(180, Math.floor(ledgerLeft / Math.max(1, Math.min(omittedInitially.length, 48)))))
+    for (let k = omittedInitially.length - 1; k >= 0 && ledgerLeft > 40; k--) {
+      const x = omittedInitially[k]
+      const note = noteFor(x, Math.min(per, ledgerLeft))
+      if (!note) continue
+      const cost = jsonEscapedSize(note) + JSON_SEPARATOR_BYTES
+      if (cost > ledgerLeft) continue
+      chosen.set(x.i, note)
+      used += cost
+      ledgerLeft -= cost
+    }
+  }
+  // 5) Spend any room left on restoring notes/excerpts to full originals,
+  // then on clipped excerpts for the next newest still-omitted messages.
+  for (let k = omittedInitially.length - 1; k >= 0; k--) {
+    const x = omittedInitially[k]
+    if (!chosen.has(x.i) || chosen.get(x.i) === x.text) continue
+    const extra = x.cost - (jsonEscapedSize(chosen.get(x.i)) + JSON_SEPARATOR_BYTES)
+    if (extra > 0 && extra <= cap - used) { chosen.set(x.i, x.text); used += extra }
+  }
+  for (let k = omittedInitially.length - 1; k >= 0; k--) {
+    const x = omittedInitially[k]
+    if (chosen.has(x.i)) continue
+    const left = cap - used
+    if (left <= JSON_SEPARATOR_BYTES + 48) break
+    if (x.cost <= left) { choose(x); continue }
+    chooseClipped(x, left, "older message")
+  }
+
+  const render = () => {
+    const missingNow = items.filter((x) => x.role !== "system" && x.kind !== "system" && !chosen.has(x.i))
+    const shortenedNow = [...chosen].filter(([i, text]) => text !== items[i].text).length
+    const marker = contextWindowMarker(missingNow.length, missingNow.reduce((sum, x) => sum + x.bytes, 0), shortenedNow)
+    const out = []
+    let inserted = false
+    for (const x of items) {
+      if (chosen.has(x.i)) out.push(chosen.get(x.i))
+      else if (x.role !== "system" && x.kind !== "system" && !inserted) { out.push(marker); inserted = true }
+    }
+    return out.join("\n\n")
+  }
+  let result = render()
+  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) {
+    // Safety net only. With exact JSON byte accounting this is not expected,
+    // but if an unforeseen encoding detail pushes it over, discard the OLDEST
+    // non-system items first; the newest user turn is protected and may only
+    // be clipped, never dropped.
+    for (let k = 0; k < items.length && upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET; k++) {
+      const x = items[k]
+      if (x.role === "system" || x.kind === "system" || !chosen.has(x.i)) continue
+      if (latestUser && x.i === latestUser.i) continue
+      const cost = jsonEscapedSize(chosen.get(x.i)) + JSON_SEPARATOR_BYTES
+      chosen.delete(x.i)
+      used -= cost
+      result = render()
+    }
+    if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET && latestUser) {
+      if (chosen.has(latestUser.i)) {
+        used -= jsonEscapedSize(chosen.get(latestUser.i)) + JSON_SEPARATOR_BYTES
+        chosen.delete(latestUser.i)
+      }
+      chooseClipped(latestUser, cap - used, "current message")
+      result = render()
+    }
+  }
+  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) throw new Error("unable to fit the prompt under the request-size limit")
+  return result
+}
+
 // ── tools over the flattened prompt ──────────────────────────────────────
 //
 // The conversation protocol carries one text prompt and returns text, so
@@ -550,9 +883,26 @@ function textOfContent(content) {
 // drop)
 function flattenMessagesForPrompt(messages) {
   const out = []
+  const callNames = new Map()
+  for (const msg of messages) {
+    if (!Array.isArray(msg.tool_calls)) continue
+    for (const call of msg.tool_calls) {
+      const id = call?.id || call?.tool_call_id || ""
+      const name = call?.function?.name || call?.name || ""
+      if (id) callNames.set(String(id), name)
+    }
+  }
+  const tagged = (obj, meta) => {
+    Object.defineProperty(obj, "_catpaw", { value: meta, enumerable: false, configurable: true })
+    return obj
+  }
   for (const msg of messages) {
     if (msg.role === "tool") {
-      out.push({ role: "user", content: `Tool result${msg.tool_call_id ? ` for ${msg.tool_call_id}` : ""}:\n${textOfContent(msg.content)}` })
+      out.push(tagged({ role: "user", content: `Tool result${msg.tool_call_id ? ` for ${msg.tool_call_id}` : ""}:\n${textOfContent(msg.content)}` }, {
+        kind: "tool_result",
+        toolCallId: String(msg.tool_call_id || ""),
+        toolName: callNames.get(String(msg.tool_call_id || "")) || "",
+      }))
       continue
     }
     const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
@@ -569,17 +919,30 @@ function flattenMessagesForPrompt(messages) {
           return { name, arguments: parsed }
         }),
       })
-      out.push({ role: msg.role || "assistant", content: content ? `${content}\n${callText}` : callText })
+      out.push(tagged({ role: msg.role || "assistant", content: content ? `${content}\n${callText}` : callText }, {
+        kind: "assistant_tool_call",
+        hasProse: Boolean(content.trim()),
+        proseChars: content.length,
+        toolNames: calls.map((call) => call?.function?.name || call?.name || "tool"),
+      }))
       continue
     }
-    out.push({ role: msg.role || "user", content: textOfContent(msg.content) })
+    const role = msg.role || "user"
+    out.push(tagged({ role, content: textOfContent(msg.content) }, {
+      kind: role === "assistant" ? "assistant_text" : role === "user" ? "user" : role === "system" ? "system" : "other",
+    }))
   }
   return out
 }
 
 function messagesWithToolInstruction(messages, tools, toolChoice) {
   const instruction = buildToolInstruction(tools, toolChoice)
-  return [{ role: "system", content: instruction }, ...flattenMessagesForPrompt(messages), { role: "system", content: instruction }]
+  const system = (kind) => {
+    const obj = { role: "system", content: instruction }
+    Object.defineProperty(obj, "_catpaw", { value: { kind }, enumerable: false, configurable: true })
+    return obj
+  }
+  return [system("system"), ...flattenMessagesForPrompt(messages), system("system")]
 }
 
 const parseJsonLoose = (text) => {
@@ -616,19 +979,40 @@ function repairJsonControlChars(text) {
 }
 
 // tool-name resolution with drift tolerance: exact (case-insensitive)
-// first; then a prefix drift — the model wrote read_file for a declared
-// read, or powershell_command for powershell. The longest declared name
-// that matches wins; two equally good matches stay unknown (ambiguous
-// beats wrong)
+// first; then the same name with its separators dropped (todo_write for a
+// declared todowrite, AaronWong1999's plugins#2153); then a prefix drift —
+// the model wrote read_file for a declared read, or powershell_command for
+// powershell. The longest declared name that matches wins; two equally
+// good matches stay unknown (ambiguous beats wrong). White space round the
+// name is no part of it, and white space alone names no tool (plugins#3002).
+// Neither a prefix nor a dropped separator makes one tool of two names
+// whose letters outside a-z differ (写入 is no 读取): a call that runs the
+// wrong tool is worse than one that fails
+//
+// a name without its separators. Letters of every script stay, so 读取2 and
+// 写入2 are two names; one with no a-z or digit in it (读取) has no such form
+// ("") and is matched only exactly
+const compactName = (s) => {
+  const l = String(s).toLowerCase()
+  return /[a-z0-9]/.test(l) ? l.replace(/[^\p{L}\p{M}\p{N}]/gu, "") : ""
+}
+const otherLetters = (s) => compactName(s).replace(/[a-z0-9]/g, "")
+
 function resolveToolName(rawName, tools) {
-  const wanted = String(rawName ?? "").toLowerCase()
+  const wanted = String(rawName ?? "").trim().toLowerCase()
   if (!wanted) return null
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
   if (exact) return exact
+  const key = compactName(wanted)
+  if (!key) return null
+  const same = declared.filter((n) => compactName(n) === key)
+  if (same.length === 1) return same[0]
+  const others = otherLetters(wanted)
+  if (same.length && others) return null
   const matches = declared.filter((n) => {
     const l = n.toLowerCase()
-    return l.startsWith(wanted) || wanted.startsWith(l)
+    return (l.startsWith(wanted) || wanted.startsWith(l)) && compactName(n) && otherLetters(n) === others
   })
   if (matches.length === 0) return null
   const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
@@ -657,9 +1041,16 @@ function argsObject(args, name, tools) {
 
 // one parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, {"tool_uses":
 // […]}, an array of calls, or one bare {name, arguments}. Unknown names are
-// dropped; a drifted name case is matched back to the declaration
-function callsOfPayload(parsed, tools, toolChoice, strict = false) {
+// dropped; a drifted name case is matched back to the declaration. repaired
+// (a payload repairJson mended) takes its calls only when every one of them
+// names a tool it may call and has an object for its arguments: a mend that
+// read any of it wrong reads as no call
+function callsOfPayload(parsed, tools, toolChoice, strict = false, repaired = false) {
   if (!parsed || typeof parsed !== "object") return []
+  // a payload wrapped in an array is the same payload ([{"tool_calls":
+  // […]}], AaronWong1999's plugins#2153)
+  if (Array.isArray(parsed) && parsed.length === 1 && isObject(parsed[0]) && !parsed[0].name && (Array.isArray(parsed[0].tool_calls) || Array.isArray(parsed[0].tool_uses)))
+    parsed = parsed[0]
   let items = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed.tool_calls)
@@ -680,16 +1071,304 @@ function callsOfPayload(parsed, tools, toolChoice, strict = false) {
   for (const call of items) {
     const rawName = call?.name || call?.tool || call?.function?.name || ""
     const name = resolveToolName(rawName, tools)
-    if (!name) continue
-    if (choice.mode === "named" && name !== choice.name) continue
-    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
-    if (missesRequired(rawName, name, args, tools, strict)) continue
+    const given = call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments
+    const raw = given ?? {}
+    const ok = name && (choice.mode !== "named" || name === choice.name)
+    // mended, the arguments are the model's own object, never {} for none
+    if (repaired && (!ok || !isObject(typeof given === "string" ? parseJsonLoose(given) : given))) return []
+    if (!ok) continue
+    const args = inSchemaSpelling(argsObject(raw, name, tools), call, name, tools)
+    if (missesRequired(rawName, name, args, tools, strict)) {
+      if (repaired) return []
+      continue
+    }
     out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
   }
   return out
 }
 
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+
+// the keys of a call that are the call's, not an argument
+const CALL_KEYS = new Set(["name", "tool", "function", "arguments", "input", "parameters", "id", "type"])
+
+// a call's arguments in its tool's own spelling: a key the schema doesn't
+// declare that is a declared one with its case or separators changed
+// (file_path, old_string for filePath, oldString: Claude Code's names
+// written to OpenCode's tools), and a declared argument the model put
+// beside "arguments" instead of inside it ({"name":"edit","arguments":
+// {…},"filePath":…}), both from AaronWong1999's plugins#2153. Only what
+// the model wrote is moved, onto a key the schema declares and the
+// arguments don't have; a key two declared ones could be stays as it is
+function inSchemaSpelling(args, call, name, tools) {
+  const props = toolParamsOf(tools.find((t) => toolNameOf(t) === name))?.properties
+  if (!isObject(props)) return args
+  const declared = Object.keys(props)
+  const declaredAs = (k) => {
+    if (Object.hasOwn(props, k)) return k
+    const key = compactName(k)
+    const hits = key ? declared.filter((d) => compactName(d) === key) : []
+    return hits.length === 1 ? hits[0] : null
+  }
+  let out = args
+  const put = (k, v) => {
+    if (out === args) out = { ...args }
+    out[k] = v
+  }
+  for (const [k, v] of Object.entries(args)) {
+    const d = declaredAs(k)
+    if (!d || d === k || out[d] !== undefined) continue
+    put(d, v)
+    delete out[k]
+  }
+  if (isObject(call) && call.arguments !== undefined)
+    for (const [k, v] of Object.entries(call)) {
+      const d = CALL_KEYS.has(k) ? null : declaredAs(k)
+      if (d && out[d] === undefined && v !== undefined) put(d, v)
+    }
+  return out
+}
+
 const parsePayload = (text) => parseJsonLoose(text) ?? repairJsonControlChars(text)
+
+// ── a call the model wrote almost right ──────────────────────────────────
+//
+// longcat-2.5 writes the instructed {"tool_calls":[…]} wrong now and then
+// (aaron0x10 on X, catpaw 0.2.9: 94 of 1980 calls in a day): a bracket too
+// many or too few, a tool-call tag around it or a cut-off piece of one after
+// it, a backslash JSON has no escape for (grep "\d+"). JSON.parse refused
+// those, and the call went to the agent as text with finish_reason stop: the
+// agent ran nothing. repairJson mends just those, with bounds, and a mended
+// call is taken only when it parses, names a tool the request declared, has
+// an object for its arguments and every argument its tool requires. It never
+// adds a value: a reply cut inside a string, or after a key or a comma, is
+// not mended.
+
+// a tag a model wraps a call in: its own chat template's
+// (<longcat_tool_call>, <tool_call>, <|tool_call_begin|>, <function_call>)
+const CALL_TAG = /^<\|?\/?[^<>\s]{0,48}>/
+const isCallTag = (tag) => /tool|function/i.test(tag)
+// what may follow a call's closing bracket and still leave it a call:
+// closing tags or the cut-off rest of one (</tool_ca, call>), brackets too
+// many, a fence's end. Each piece reads one way only, so a tail that isn't
+// junk fails at once, however long
+const TAIL_JUNK = /^(?:\s|<[^<>\s]{0,48}>|<[^<>\s]{0,48}$|[^<>\s\]}`]{1,48}>|[\]}]|```)*$/
+// a line with nothing but a call's closing tag, or the start of one where
+// the reply ends: </longcat_tool_call>, <|tool_call_end|>, </tool_ca
+const CLOSING_TAG = /^<(?:\/[^<>\s]{1,48}|\|[^<>\s]{0,40}end[^<>\s]{0,8})>?$/i
+const closingTagLine = (line) =>
+  line.length > 0 && line.length <= 160 && isCallTag(line) && line.split(/(?=<)/).every((t) => CLOSING_TAG.test(t.trim()))
+// a line still too short to tell from a tag's start
+const tagSoFar = (line) => /^<\|?\/?[^<>\s]{0,48}$/.test(line)
+// mended brackets in one call at most: a model's slip, not a rewrite
+const MAX_BRACKET_FIXES = 6
+// a call object's head: {"name": …, {"tool": …, {"function": {
+const CALL_HEAD = /^\s*\{\s*"(?:name|tool)"\s*:\s*"|^\s*\{\s*"function"\s*:\s*\{/
+// the instructed payload's own key, where a call is meant: {"tool_calls":
+const CALL_MARKER = /\{\s*"(?:tool_calls|tool_uses)"\s*:/g
+
+// the call tags and fence that open text, skipped: where its JSON starts
+function payloadStart(text) {
+  let s = String(text ?? "").trim()
+  const fence = s.match(/^```(?:json)?[ \t]*\n?/i)
+  if (fence) s = s.slice(fence[0].length).trimStart()
+  let tagged = false
+  for (let tag; (tag = s.match(CALL_TAG)) && isCallTag(tag[0]); tagged = true) s = s.slice(tag[0].length).trimStart()
+  return { s, tagged }
+}
+
+// the tool-call JSON in text, mended: {value, closed} (closed: brackets
+// were added where the text ended), {cut: true} for a text that ends inside
+// a value, or null. dropStray: a closing bracket that doesn't close what is
+// open is dropped, else the brackets it skips are closed before it (both
+// are tried)
+function repairJson(text, dropStray) {
+  const { s, tagged } = payloadStart(text)
+  if (tagged && s === "") return { cut: true } // a call tag and nothing after it
+  if (s[0] !== "{" && s[0] !== "[") return null
+  let out = ""
+  const stack = []
+  let inString = false
+  let fixes = 0
+  let i = 0
+  let closed = false
+  for (; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (ch === "\\") {
+        const n = s[i + 1]
+        if (n === undefined) return { cut: true }
+        if ('"\\/bfnrt'.includes(n)) {
+          out += ch + n
+          i++
+        } else if (n === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+          out += s.slice(i, i + 6)
+          i += 5
+        } else out += "\\\\" // a backslash JSON has no escape for stands for itself
+        continue
+      }
+      if (ch === '"') inString = false
+      else if (ch < " ") {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t" : `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+        continue
+      }
+      out += ch
+      continue
+    }
+    if (ch === '"') {
+      // a stray quote before the next call in the list (},"{"name"…,
+      // AaronWong1999's plugins#2153)
+      if (stack.at(-1) === "]" && CALL_HEAD.test(s.slice(i + 1, i + 160))) {
+        if (++fixes > MAX_BRACKET_FIXES) return null
+        continue
+      }
+      inString = true
+      out += ch
+      continue
+    }
+    // the next call's head where the last call is still open: its closing
+    // braces left out between two calls ({…"arguments":{…},{"name"…)
+    if (ch === "{" && stack.at(-1) === "}" && /,\s*$/.test(out) && CALL_HEAD.test(s.slice(i, i + 160)) && stack.includes("]")) {
+      while (stack.at(-1) === "}") {
+        if (++fixes > MAX_BRACKET_FIXES) return null
+        out = out.replace(/,\s*$/, "") + stack.pop() + ","
+      }
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch === "{" ? "}" : "]")
+      out += ch
+      continue
+    }
+    if (ch === "}" || ch === "]") {
+      if (stack.at(-1) !== ch) {
+        if (++fixes > MAX_BRACKET_FIXES) return null
+        const under = stack.lastIndexOf(ch)
+        if (dropStray || under === -1) continue
+        while (stack.length > under + 1) out += stack.pop()
+      }
+      stack.pop()
+      out += ch
+      if (!stack.length) {
+        closed = true
+        break
+      }
+      continue
+    }
+    // a tag or a fence where the JSON should go on: the call ended there,
+    // its brackets left open
+    if ((ch === "<" || ch === "`") && TAIL_JUNK.test(s.slice(i))) break
+    out += ch
+  }
+  if (inString) return { cut: true } // cut inside a string: its value isn't whole
+  if (closed) {
+    if (!TAIL_JUNK.test(s.slice(i + 1))) return null
+    const value = parseJsonLoose(out)
+    return value == null ? null : { value, closed: false }
+  }
+  // still open where the text ends: closed only after a whole value, and
+  // only where every call's arguments are whole already. A text cut inside
+  // the arguments ("command":["rm","-rf","/tmp/a" of a longer list) closed
+  // there would run another command than the one the model was writing
+  const callDepth = /^\[\s*\{\s*"(?:tool_calls|tool_uses)"/.test(s) ? 4 : s[0] === "[" ? 2 : /^\{\s*"(?:tool_calls|tool_uses)"/.test(s) ? 3 : 1
+  if (!/(?:["}\]\d]|true|false|null)\s*$/.test(out) || stack.length > callDepth || fixes + stack.length > MAX_BRACKET_FIXES) return { cut: true }
+  const value = parseJsonLoose(out + stack.reverse().join(""))
+  return value == null ? { cut: true } : { value, closed: true }
+}
+
+// whether text is a tool call the model meant to write: the instructed
+// {"tool_calls":…} (or {"tool_uses":…}), an object after a call tag, or a
+// bare {"name": a declared tool, "arguments": …}. Such a text that can't be
+// read is never the answer (callsOfBody)
+function meantAsCall(text, tools) {
+  const { s, tagged } = payloadStart(text)
+  if (tagged && (s === "" || s.startsWith("{"))) return true
+  if (/^\[?\s*\{\s*"(?:tool_calls|tool_uses)"\s*:/.test(s)) return true
+  const bare = s.match(/^\{\s*"name"\s*:\s*"([^"\\]{1,128})"\s*,\s*"arguments"\s*:/)
+  return !!bare && Array.isArray(tools) && !!resolveToolName(bare[1], tools)
+}
+
+// a payload's text → its calls, read as it is first and mended when that
+// fails. broken, when no call could be read from a text meant as one
+// (meantAsCall): "cut" for one that ends before it is whole, "unreadable"
+// for one that is whole and still can't be read, or that reads only mended
+// and then not as a call it may make (a tool it wasn't given, arguments
+// that aren't an object, one it requires left out). A text that reads as
+// written is what it was before: a call, or the text it is
+function callsOfBody(body, tools, toolChoice, strict = false) {
+  const parsed = parsePayload(body)
+  if (parsed) {
+    const calls = callsOfPayload(parsed, tools, toolChoice, strict)
+    // a whole payload whose calls name only tools it wasn't given
+    // (multi_edit, task_stop: AaronWong1999's plugins#2153) is no answer
+    // either: asked again, once, with the tools it has. Only as the whole
+    // reply: among prose such a payload is an example, and stays text.
+    // Asked again and still unknown, it goes out as text as before: no
+    // account is rested for the model's choice of tool
+    const unknown = !strict && !calls.length && meantAsCall(body, tools) && namesUnknownTool(parsed, tools)
+    return { calls, broken: unknown ? "unknown" : null }
+  }
+  let cut = false
+  for (const dropStray of [true, false]) {
+    const mended = repairJson(body, dropStray)
+    if (!mended) continue
+    if (mended.cut || mended.closed) cut = true
+    if (!mended.value) continue
+    // mended, a call is held to its tool's required arguments and to an
+    // object for them: nothing the model didn't write is made up
+    const calls = callsOfPayload(mended.value, tools, toolChoice, true, true)
+    if (calls.length) return { calls, broken: null }
+  }
+  if (!meantAsCall(body, tools)) return { calls: [], broken: null }
+  return { calls: [], broken: cut ? "cut" : "unreadable" }
+}
+
+// whether a payload's calls name a tool the request didn't declare
+function namesUnknownTool(parsed, tools) {
+  const top = Array.isArray(parsed) && parsed.length === 1 && isObject(parsed[0]) ? parsed[0] : parsed
+  const items = Array.isArray(top) ? top : Array.isArray(top?.tool_calls) ? top.tool_calls : Array.isArray(top?.tool_uses) ? top.tool_uses : []
+  return items.some((c) => {
+    const n = c?.name || c?.tool || c?.function?.name
+    return typeof n === "string" && n !== "" && !resolveToolName(n, tools)
+  })
+}
+
+// the plugins' contract for a text-form call that isn't sent on (plugins#38,
+// packages/trae and qoder): the turn ends with this error, never with the
+// call as the answer's text. magpie reads CUT_SHORT as a cut, asked again
+// with nobody resting (magpie's cutWords, #2873); UNREADABLE as any other
+// failure, retried and failed over (#2414)
+const CUT_SHORT = "the model's tool call, written as text, was cut short; it is not sent on as the answer"
+const UNREADABLE = "the model's tool call, written as text, can't be read; it is not sent on as the answer"
+const brokenCallMessage = (broken) => `妙手 (CatPaw): ${broken === "cut" ? CUT_SHORT : UNREADABLE}`
+
+// whether a streamed reply's head may still be a call, and is held: an
+// object, a fence, or a call tag (or what may yet become one)
+function mayOpenCall(head) {
+  if (head.startsWith("{") || head.startsWith("```")) return true
+  // [{"tool_calls":…, or what may yet become it; any other [ is prose
+  if (head[0] === "[") {
+    const bare = head.slice(0, 40).replace(/\s+/g, "")
+    return ['[{"tool_calls":', '[{"tool_uses":'].some((k) => k.startsWith(bare) || bare.startsWith(k))
+  }
+  if (head[0] !== "<") return false
+  const tag = head.slice(0, 64).match(CALL_TAG)
+  return tag ? isCallTag(tag[0]) : tagSoFar(head)
+}
+
+// asked once again, after a reply whose tool call couldn't be read: the
+// failed reply rides along as the assistant's turn
+function brokenToolRetryMessage(toolChoice, broken, tools) {
+  const choice = normalizeToolChoice(toolChoice)
+  const name = choice.mode === "named" ? choice.name : "ToolName"
+  const names = choice.mode === "named" ? [choice.name] : (Array.isArray(tools) ? tools.map(toolNameOf).filter(Boolean) : [])
+  return [
+    broken === "unknown"
+      ? `Your previous reply called a tool you don't have, so it could not be run. Call only these tools, by their exact names: ${names.join(", ")}.`
+      : "Your previous reply's tool call was not valid JSON, so it could not be run.",
+    "Write the call again as ONLY one JSON tool_calls payload: every bracket closed once, backslashes escaped, no tags, no explanation.",
+    `{"tool_calls":[{"name":"${name}","arguments":{"arg":"value"}}]}`,
+  ].join("\n")
+}
 
 // where the JSON object that opens at text[from] ("{") closes, or -1 while
 // it is still open. Strings are skipped whole, a literal newline inside one
@@ -721,41 +1400,84 @@ function objectEnd(text, from, memo) {
 }
 
 // payloadAt reads what starts on the line at ls: a ```json (or bare ```)
-// fence, or a JSON object standing alone on its lines. {start, end, body}
-// for a whole one, {start, open: true} for one the text so far ends inside
-// (or a line too short yet to tell), null for anything else. A fence of
-// another language, or an object with words after it on its line ("例如
-// {…} 之类" is prose), is null
-function payloadAt(text, ls, memo) {
+// fence, a JSON object standing alone on its lines, or one after a call tag
+// (<longcat_tool_call>{…}). {start, end, body} for a whole one, {start,
+// open: true} for one the text so far ends inside (or a line too short yet
+// to tell), null for anything else. A fence of another language, or an
+// object with words after it on its line ("例如 {…} 之类" is prose), is
+// null; a closing tag or a stray bracket after it is not words. A line with
+// nothing but a call's closing tag is {start, end, junk: true}: it is said
+// to nobody. done: the text is the whole reply, and an object or a fence it
+// ends inside is whole as far as it goes (open: "cut" too)
+function payloadAt(text, ls, memo, done = false) {
   let j = ls
   while (text[j] === " " || text[j] === "\t") j++
   const nl = text.indexOf("\n", j)
   const lineEnd = nl === -1 ? text.length : nl
   const line = text.slice(j, lineEnd)
-  if (nl === -1 && (line === "" || "```".startsWith(line))) return { start: ls, open: true }
+  if (nl === -1 && !done && (line === "" || "```".startsWith(line) || tagSoFar(line))) return { start: ls, open: true }
+  const unclosed = (body) => (done ? { start: ls, end: text.length, body, cut: true } : { start: ls, open: true })
   if (line.startsWith("```")) {
-    if (nl === -1) return { start: ls, open: true } // the info string isn't whole yet
+    if (nl === -1) return unclosed(text.slice(lineEnd)) // the info string isn't whole yet
     if (!/^(json)?\s*$/i.test(line.slice(3))) return null
     const close = text.indexOf("```", lineEnd + 1)
-    if (close === -1) return { start: ls, open: true }
+    if (close === -1) return unclosed(text.slice(lineEnd + 1))
     const after = text.indexOf("\n", close + 3)
-    if (after === -1 && text.slice(close + 3).trim() === "") return { start: ls, open: true } // could still be ````
+    if (after === -1 && !done && text.slice(close + 3).trim() === "") return { start: ls, open: true } // could still be ````
     const end = after === -1 ? text.length : after
     if (text.slice(close + 3, end).trim() !== "") return null
     return { start: ls, end, body: text.slice(lineEnd + 1, close) }
   }
-  if (line.startsWith("{")) {
-    const close = objectEnd(text, j, memo)
-    if (close === -1) return { start: ls, open: true }
-    const after = text.indexOf("\n", close + 1)
-    const end = after === -1 ? text.length : after
-    if (text.slice(close + 1, end).trim() !== "") return null
-    return { start: ls, end, body: text.slice(j, close + 1) }
+  if (closingTagLine(line.trimEnd())) return { start: ls, end: lineEnd, junk: true }
+  let k = j // where the object opens
+  for (let tag; text[k] === "<" && (tag = text.slice(k, k + 64).match(CALL_TAG)) && isCallTag(tag[0]); ) {
+    k += tag[0].length
+    while (/\s/.test(text[k] ?? "")) k++
   }
-  return null
+  if (k > j && k >= text.length) return unclosed(text.slice(j))
+  if (text[k] !== "{") return null
+  const close = objectEnd(text, k, memo)
+  if (close === -1) return unclosed(text.slice(j))
+  const after = text.indexOf("\n", close + 1)
+  const end = after === -1 ? text.length : after
+  const rest = text.slice(close + 1, end)
+  if (!TAIL_JUNK.test(rest)) return null
+  // a closing tag may still be coming on this line
+  if (after === -1 && !done && rest.trim() !== "") return { start: ls, open: true }
+  return { start: ls, end, body: text.slice(j, end) }
 }
 
 // the line starts in text at or after from
+// where a payload may start in text from from on: each line's start, and
+// the instructed {"tool_calls": key inside a line, after prose on it ("I'll
+// read those lines. {"tool_calls":…}", AaronWong1999's plugins#2153).
+// There it is a call only as the rest of its line (payloadAt): "例如 {…}
+// 这样的格式" stays prose
+function* payloadStarts(text, from) {
+  const marks = [...text.slice(from).matchAll(CALL_MARKER)].map((m) => from + m.index)
+  let k = 0
+  for (const ls of lineStarts(text, from)) {
+    while (k < marks.length && marks[k] < ls) yield marks[k++]
+    if (marks[k] === ls) k++
+    yield ls
+  }
+  while (k < marks.length) yield marks[k++]
+}
+
+// the first {"tool_calls": key in text[from, to), -1 for none; or, where
+// to is the end of text, the start of what may yet become one
+function markerAt(text, from, to) {
+  const re = new RegExp(CALL_MARKER.source, "g")
+  re.lastIndex = from
+  const m = re.exec(text)
+  if (m && m.index < to) return m.index
+  if (to !== text.length) return -1
+  const brace = text.lastIndexOf("{", to - 1)
+  if (brace < from) return -1
+  const bare = text.slice(brace, to).replace(/\s+/g, "")
+  return bare.length <= 15 && ['{"tool_calls":', '{"tool_uses":'].some((k) => k.startsWith(bare)) ? brace : -1
+}
+
 function* lineStarts(text, from) {
   let ls = from
   if (ls > 0 && text[ls - 1] !== "\n") {
@@ -778,71 +1500,106 @@ function* lineStarts(text, from) {
 // asked for JSON alone still say what they are about to do first, and a
 // call after that prose went out to the agent as text, so the agent ran
 // nothing and the turn ended (aaron0x10 on X, catpaw 0.2.7). A call quoted
-// inside a sentence is not a call.
+// inside a sentence is not a call. broken (callsOfBody) when no call was
+// read and the reply holds one that couldn't be
 function splitReply(text, tools, toolChoice) {
   const raw = String(text ?? "")
-  const none = { calls: [], prose: raw }
+  const none = { calls: [], prose: raw, broken: null }
   if (normalizeToolChoice(toolChoice).mode === "none") return none
   if (!Array.isArray(tools) || tools.length === 0) return none
   const whole = raw.trim()
   if (!whole) return none
-  const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  const calls = callsOfPayload(parsePayload(fenced ? fenced[1].trim() : whole), tools, toolChoice)
-  if (calls.length) return { calls, prose: "" }
-  return callsAmongProse(raw, tools, toolChoice)
+  const fence = whole.match(/^```(?:json)?/i)?.[0].length
+  const fenced = fence && whole.length >= fence + 3 && whole.endsWith("```")
+  const own = callsOfBody(fenced ? whole.slice(fence, -3).trim() : whole, tools, toolChoice)
+  if (own.calls.length) return { calls: own.calls, prose: "", broken: null }
+  const among = callsAmongProse(raw, tools, toolChoice)
+  return among.calls.length ? among : { ...among, broken: own.broken ?? among.broken }
 }
 
 // the calls that stand on lines of their own in raw, held to their required
-// arguments, and the prose left around them
+// arguments, and the prose left around them. A call that can't be read
+// leaves the prose too (broken says so), and so does a call's closing tag
 function callsAmongProse(raw, tools, toolChoice) {
-  const none = { calls: [], prose: raw }
+  const none = { calls: [], prose: raw, broken: null }
   if (normalizeToolChoice(toolChoice).mode === "none") return none
   // the reply is whole: its end ends its last line, so a fence that closes
   // right at the end is closed
   const src = raw + "\n"
   const found = []
   const kept = []
+  let broken = null
   let at = 0
-  for (const ls of lineStarts(src, 0)) {
+  let callEnd = -1 // where the last call (or its closing tag) ended
+  for (const ls of payloadStarts(src, 0)) {
     if (ls < at || ls >= raw.length) continue
-    const seg = payloadAt(src, ls)
+    const seg = payloadAt(src, ls, undefined, true)
     if (!seg || seg.open) continue
-    const got = callsOfPayload(parsePayload(seg.body.trim()), tools, toolChoice, true)
-    if (!got.length) continue
-    found.push(...got)
+    // a closing tag is the call's only right after one: in an answer's
+    // own XML it is the answer's
+    if (seg.junk && !(callEnd >= 0 && raw.slice(callEnd, seg.start).trim() === "")) continue
+    const got = seg.junk ? { calls: [], broken: null } : callsOfBody(seg.body.trim(), tools, toolChoice, true)
+    if (!got.calls.length && !got.broken && !seg.junk) continue
+    found.push(...got.calls)
+    broken ??= got.broken
     kept.push(raw.slice(at, seg.start))
-    at = seg.end
+    at = Math.min(seg.end, raw.length)
+    callEnd = at
   }
-  if (!found.length) return none
+  if (at === 0) return none
   kept.push(raw.slice(at))
-  return { calls: found, prose: kept.join("").replace(/\n{3,}/g, "\n\n").trim() }
+  return { calls: found, prose: kept.join("").replace(/\n{3,}/g, "\n\n").trim(), broken: found.length ? null : broken }
 }
 
 // streaming, once the reply reads as prose: how far past from the text can
-// go out now. A line that starts a fence or a JSON object is held until
-// it closes; a call there is taken out (calls), anything else goes out as
-// it was. A line that starts any other way, or the rest of a line already
-// begun, goes out at once
+// go out now. A line that starts a fence, a JSON object or a call tag is
+// held until it closes; a call there is taken out (calls), one that can't
+// be read is held back too (broken), anything else goes out as it was. A
+// call's closing tag on its own line goes out to nobody. A line that
+// starts any other way, or the rest of a line already begun, goes out at
+// once
 function streamStep(text, from, tools, toolChoice, memo) {
   let p = from
   let emit = ""
   const calls = []
+  let broken = null
+  // where the last call (or its closing tag) ended, kept across steps in
+  // memo: a closing tag is the call's only right after one
+  const at = memo ?? {}
+  const afterCall = (q) => at.callEnd >= 0 && text.slice(at.callEnd, q).trim() === ""
   while (p < text.length) {
-    const seg = p === 0 || text[p - 1] === "\n" ? payloadAt(text, p, memo) : null
+    const lineStart = p === 0 || text[p - 1] === "\n"
+    let seg = lineStart || p === at.marker ? payloadAt(text, p, memo) : null
+    if (seg?.junk && (!lineStart || !afterCall(p))) seg = null
     if (seg?.open) break
     if (seg) {
-      const got = callsOfPayload(parsePayload(seg.body.trim()), tools, toolChoice, true)
-      if (got.length) calls.push(...got)
-      else emit += text.slice(p, seg.end)
+      // a closing tag line is whole only with its newline
+      if (seg.junk && seg.end >= text.length) break
+      const got = seg.junk ? { calls: [], broken: null } : callsOfBody(seg.body.trim(), tools, toolChoice, true)
+      if (got.calls.length) calls.push(...got.calls)
+      else if (got.broken) broken ??= got.broken
+      else if (!seg.junk) emit += text.slice(p, seg.end)
+      if (seg.junk || got.calls.length || got.broken) at.callEnd = seg.end
       p = seg.end
       continue
     }
     const nl = text.indexOf("\n", p)
+    // a call after prose on the same line: the prose goes out, and the
+    // line from the {"tool_calls": key (or what may become it) is read as
+    // a payload
+    if (p !== at.marker) {
+      const m = markerAt(text, p, nl === -1 ? text.length : nl)
+      if (m >= p) {
+        emit += text.slice(p, m)
+        p = at.marker = m
+        continue
+      }
+    }
     const end = nl === -1 ? text.length : nl + 1
     emit += text.slice(p, end)
     p = end
   }
-  return { emit, next: p, calls }
+  return { emit, next: p, calls, broken }
 }
 
 // a whole reply → its calls and the text left to say: native tool_use
@@ -850,8 +1607,8 @@ function streamStep(text, from, tools, toolChoice, memo) {
 // it leaves the text either way
 function callsOfReply(uses, text, chat) {
   const native = toolCallsFromUses(uses, chat.tools, chat.tool_choice)
-  const { calls, prose } = splitReply(text, chat.tools, chat.tool_choice)
-  return { calls: native.length ? native : calls, text: prose }
+  const { calls, prose, broken } = splitReply(text, chat.tools, chat.tool_choice)
+  return { calls: native.length ? native : calls, text: prose, broken: native.length || calls.length ? null : broken }
 }
 
 // the reply text → OpenAI tool_calls (splitReply's calls)
@@ -869,7 +1626,7 @@ function toolCallsFromText(text, tools, toolChoice) {
 // its required arguments either way (strict): there, a whole call is what
 // tells it apart from an example
 function missesRequired(rawName, name, args, tools, strict = false) {
-  if (!strict && String(rawName ?? "").toLowerCase() === name.toLowerCase()) return false
+  if (!strict && String(rawName ?? "").trim().toLowerCase() === name.toLowerCase()) return false
   const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
   const required = Array.isArray(schema?.required) ? schema.required : []
   return required.some((k) => args[k] === undefined)
@@ -921,7 +1678,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   const convId = crypto.randomUUID()
   const msgId = crypto.randomUUID()
   const turnId = crypto.randomUUID()
-  const prompt = buildPrompt(chat.messages ?? [])
+  const prompt = boundedPrompt(chat.messages ?? [], modelType)
 
   // ① round: create the conversation
   const r1 = await gatewayPost(
@@ -1089,9 +1846,213 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()], usage: finalUsage }
 }
 
+// ── optional native tool protocol (opt-in, default OFF) ───────────────────
+// opt-in only: `options.nativeTools === true`. Everything this transport does
+// not explicitly accept falls through to the hardened text-tool adaptor below.
+function nativeToolsEligible(chat) {
+  if (normalizeToolChoice(chat.tool_choice).mode !== "auto") return false
+  if (!Array.isArray(chat.messages) || chat.messages.length === 0) return false
+  if (!Array.isArray(chat.tools) || chat.tools.length === 0) return false
+  for (const m of chat.messages) {
+    if (!m || typeof m !== "object") return false
+    if (Array.isArray(m.content)) {
+      for (const c of m.content) {
+        if (!c || typeof c !== "object") return false
+        if (c.type !== "text" && c.type !== "output_text") return false
+        if (typeof c.text === "string" && c.text.startsWith("data:image/")) return false
+      }
+    } else if (m.content !== undefined && m.content !== null && typeof m.content !== "string") return false
+    for (const tc of m.tool_calls || []) {
+      if (!tc || tc.type !== "function" || !tc.id || typeof tc.function?.name !== "string") return false
+    }
+  }
+  try {
+    // Above this the bounded text path's priority compactor is safer: large
+    // native round bodies were observed hitting the upstream OpenResty timeout.
+    if (Buffer.byteLength(JSON.stringify(chat.messages), "utf8") > 700_000) return false
+    if (Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
+  } catch { return false }
+  return true
+}
+
+const NATIVE_CONTINUE_AFTER_TOOL = "Tool results were returned above. Continue the original task using those real results. If another tool call is genuinely needed, call it; otherwise answer the user. Do not repeat an identical tool call whose result is already present."
+
+/**
+ * Prepare a native round and wait until round, event and turn were accepted.
+ * Shape validation happens before the first request is sent; a validation
+ * rejection returns null so the caller transparently uses the default text
+ * path instead. Network/upstream refusals are thrown and keep their status.
+ */
+async function openNativeToolChat({ token, chat, spec, signal }) {
+  const proto = await import("./native_proto.mjs")
+  const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
+  if (!input.length) return null
+  const lastRole = input[input.length - 1]?.role
+  if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
+  else if (lastRole !== "user") return null
+  const state = new proto.NativeConversation()
+  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
+  let response
+  try {
+    response = await transport.openRound(state, {
+      messages: input,
+      tools: chat.tools,
+      toolChoice: "auto",
+      modelType: spec?.type ?? modelTypeOf(chat.model),
+    }, signal ?? AbortSignal.timeout(15 * 60e3))
+  } catch (e) {
+    if (e instanceof proto.NativeValidationError) return null
+    throw e
+  }
+  return { state, transport, response }
+}
+
+function nativeToolResult(result) {
+  if (result.status === "tool_calls") {
+    return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null }
+  }
+  if (!String(result.text ?? "").trim()) throw new Error("native turn finished with no visible assistant text and no tool call; refusing to report an empty successful stop")
+  return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null }
+}
+
+async function finishNativeToolChat(opened, onSnapshot = null) {
+  return nativeToolResult(await opened.transport.readTurn(opened.response, opened.state, onSnapshot))
+}
+
+// Preserve the same HTTP classifications as the default path: 401 -> login
+// expired, 402 -> out of credit, 429 -> rate limit + Retry-After; other
+// upstream failures become a gateway error instead of a fake HTTP 200 SSE.
+function nativeFailureResponse(e) {
+  if (e?.name === "NativeHTTPError") {
+    if (e.status) return failResponse(stepRefused(e.step || "native", e.status, e.body || e.message))
+    if (e.code === 401 || e.code === 4010) return failResponse(stepRefused(e.step || "native", 401, e.said || e.message))
+    if (e.code === 402 || String(e.said ?? e.message ?? "").includes("余额不足")) return failResponse(outOfCredit(e.said || e.message))
+  }
+  if (String(e?.message ?? "").includes("余额不足")) return failResponse(outOfCredit(e.message))
+  return failResponse(e)
+}
+
+function nativeToolResponse(result, { id, created, model }) {
+  const calls = Array.isArray(result.calls) ? result.calls : []
+  return new Response(JSON.stringify({
+    id, object: "chat.completion", created, model,
+    choices: [{ index: 0, message: {
+      role: "assistant",
+      content: calls.length ? (result.text?.trim() || null) : result.text,
+      ...(result.reasoning ? { reasoning_content: result.reasoning } : {}),
+      ...(calls.length ? { tool_calls: calls } : {}),
+    }, finish_reason: calls.length ? "tool_calls" : "stop" }],
+    ...(result.usage ? { usage: result.usage } : {}),
+  }), { status: 200, headers: { "content-type": "application/json" } })
+}
+
+// Native snapshots are cumulative. Relay their newly grown suffix as real
+// OpenAI SSE deltas: the desktop client's idle watchdog resets on yielded
+// reasoning/content/tool-call chunks, not on SSE comments (`: ka`). The
+// caller only gets here after openNativeToolChat has awaited the accepted
+// round/event/turn headers, so refusals before that keep their HTTP status.
+function nativeToolStreamingResponse(meta, opened, signal) {
+  const encoder = new TextEncoder()
+  let closed = false
+  let keepalive = null
+  let onAbort = null
+  const abortUpstream = () => {
+    opened.state?.cancel?.("client cancelled")
+    try { opened.response?.body?.cancel?.().catch?.(() => {}) } catch {}
+  }
+  const body = new ReadableStream({
+    start(controller) {
+      const push = (text) => {
+        if (closed) return false
+        try { controller.enqueue(encoder.encode(text)); return true } catch { closed = true; return false }
+      }
+      const stop = () => {
+        clearInterval(keepalive)
+        keepalive = null
+        if (onAbort) { signal?.removeEventListener?.("abort", onAbort); onAbort = null }
+        if (!closed) { closed = true; try { controller.close() } catch {} }
+      }
+      onAbort = () => { abortUpstream(); stop() }
+      if (signal?.aborted) { onAbort(); return }
+      signal?.addEventListener?.("abort", onAbort, { once: true })
+      const frame = (delta, finish = null) => {
+        if (!push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)) return false
+        return true
+      }
+      // Valid first data frame, same shape as the buffered native answer.
+      frame({ role: "assistant" })
+      keepalive = setInterval(() => { if (!push(": ka\n\n")) stop() }, 3000)
+      let sentReasoning = ""
+      let sentText = ""
+      const sentCalls = []
+      const publish = (snap) => {
+        if (closed || !snap) return
+        const reasoning = typeof snap.reasoning === "string" ? snap.reasoning : ""
+        if (reasoning.length < sentReasoning.length || !reasoning.startsWith(sentReasoning)) throw new Error("native reasoning changed while streaming")
+        if (reasoning.length > sentReasoning.length) {
+          frame({ reasoning_content: reasoning.slice(sentReasoning.length) })
+          sentReasoning = reasoning
+        }
+        const text = typeof snap.text === "string" ? snap.text : ""
+        if (text.length < sentText.length || !text.startsWith(sentText)) throw new Error("native assistant text changed while streaming")
+        if (text.length > sentText.length) {
+          frame({ content: text.slice(sentText.length) })
+          sentText = text
+        }
+        const calls = Array.isArray(snap.calls) ? snap.calls : []
+        calls.forEach((call, index) => {
+          let previous = sentCalls[index]
+          if (!previous) {
+            previous = { id: call.id, name: call.function.name, arguments: "" }
+            sentCalls[index] = previous
+            frame({ tool_calls: [{ index, id: call.id, type: "function", function: { name: call.function.name, arguments: "" } }] })
+          } else if (previous.id !== call.id || previous.name !== call.function.name) {
+            throw new Error("native tool call identity changed while streaming")
+          }
+          const args = String(call.function?.arguments ?? "")
+          if (args.length < previous.arguments.length || !args.startsWith(previous.arguments)) throw new Error("native tool call arguments changed while streaming")
+          if (args.length > previous.arguments.length) {
+            frame({ tool_calls: [{ index, function: { arguments: args.slice(previous.arguments.length) } }] })
+            previous.arguments = args
+          }
+        })
+      }
+      Promise.resolve().then(() => finishNativeToolChat(opened, publish)).then((result) => {
+        // All snapshots, including the terminal one, normally reached publish
+        // through onSnapshot. Flush once more to be exact about final state.
+        publish(result)
+        if (keepalive) clearInterval(keepalive)
+        keepalive = null
+        const calls = Array.isArray(result.calls) ? result.calls : []
+        frame({}, calls.length ? "tool_calls" : "stop")
+        if (result.usage) push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [], usage: result.usage })}\n\n`)
+        push("data: [DONE]\n\n")
+        stop()
+      }).catch((e) => {
+        if (keepalive) clearInterval(keepalive)
+        keepalive = null
+        push(`data: ${JSON.stringify({ error: { message: `native tool transport failed: ${String(e?.message ?? e)}` } })}\n\n`)
+        push("data: [DONE]\n\n")
+        stop()
+      })
+    },
+    cancel() {
+      closed = true
+      clearInterval(keepalive)
+      keepalive = null
+      if (onAbort) { signal?.removeEventListener?.("abort", onAbort); onAbort = null }
+      abortUpstream()
+    },
+  })
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
+}
+
 // ── the plugin ─────────────────────────────────────────────────────────────
 
-export async function CatPawAuthPlugin({ client } = {}) {
+export async function CatPawAuthPlugin({ client } = {}, options = {}) {
+  // Native toolConfigs/tool_use is opt-in only. Unknown shapes and every
+  // request with this option off stay on the hardened text-tool path.
+  const nativeToolsEnabled = options?.nativeTools === true
   return {
     auth: {
       provider: ID,
@@ -1169,6 +2130,35 @@ export async function CatPawAuthPlugin({ client } = {}) {
             const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`
             const created = Math.floor(Date.now() / 1000)
 
+            // Optional native toolConfigs/tool_use transport. Enabled only by
+            // the plugin option above; eligibility is deliberately narrow
+            // (auto tools, text-only, bounded history). Anything else falls
+            // through to the hardened text-tool path unchanged.
+            if (nativeToolsEnabled && nativeToolsEligible(chat)) {
+              let opened
+              try {
+                // Shape validation happens before round/event/turn are sent;
+                // null means this request is not natively representable and
+                // must fall through to the default path, not become a 502.
+                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal })
+              } catch (e) {
+                return nativeFailureResponse(e)
+              }
+              if (opened && chat.stream) {
+                // round, event and turn were accepted with HTTP 200; only now
+                // is it safe to commit to a 200 SSE response. Later read or
+                // protocol failures are reported as an SSE error chunk.
+                return nativeToolStreamingResponse({ id, created, model }, opened, init.signal)
+              }
+              if (opened) {
+                try {
+                  return nativeToolResponse(await finishNativeToolChat(opened), { id, created, model })
+                } catch (e) {
+                  return nativeFailureResponse(e)
+                }
+              }
+            }
+
             // tools: inject the instruction, run the conversation, parse the
             // reply back into tool_calls. Streaming holds the reply back only
             // while it still reads as the strict JSON a tool call must be —
@@ -1204,6 +2194,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                 let reasoning = ""
                 let usage = null
                 let calls = []
+                let answer = ""
                 try {
                   const out = await runTurn(baseMessages)
                   text = out.text
@@ -1212,21 +2203,28 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   if (wantsTools) {
                     // native tool_use blocks win; the instructed-JSON text
                     // path stays as the fallback
-                    ;({ calls, text } = callsOfReply(out.toolUses, text, chat))
-                    if (!calls.length && isToolChoiceRequired(chat.tool_choice)) {
+                    let broken
+                    ;({ calls, text: answer, broken } = callsOfReply(out.toolUses, text, chat))
+                    if (!calls.length && (broken || isToolChoiceRequired(chat.tool_choice))) {
                       // one explicit retry: the failed reply rides along as
                       // an assistant turn, since the retry line alone refers
                       // to something the model cannot see
                       const retried = await runTurn([
                         ...baseMessages,
                         { role: "assistant", content: text },
-                        { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
+                        { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice, broken, chat.tools) : forcedToolRetryMessage(chat.tool_choice) },
                       ])
                       text = retried.text
                       reasoning = retried.reasoning
                       usage = addUsage(usage, retried.usage)
-                      ;({ calls, text } = callsOfReply(retried.toolUses, text, chat))
+                      ;({ calls, text: answer, broken } = callsOfReply(retried.toolUses, text, chat))
                     }
+                    // a call it meant to write and couldn't, twice: an
+                    // error the gateway asks again on, never the call's
+                    // text as the answer (aaron0x10 on X, 0.2.9)
+                    if (broken === "unknown") broken = null
+                    if (broken) return errorResponse(502, brokenCallMessage(broken), { type: "api_error" })
+                    text = answer
                   }
                 } catch (e) {
                   return failResponse(e)
@@ -1319,12 +2317,14 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   let live = ""
                   let sent = 0
                   let liveCalls = []
+                  let liveBroken = null // a call among the prose that couldn't be read
                   const memo = {}
                   const goLive = () => {
                     const step = streamStep(live, sent, chat.tools, chat.tool_choice, memo)
                     if (step.emit) push(sse(step.emit))
                     sent = step.next
                     liveCalls.push(...step.calls)
+                    liveBroken ??= step.broken
                   }
                   let fullText = ""
                   let calls = []
@@ -1346,7 +2346,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                         } else {
                           pending += ev.delta
                           const head = pending.trimStart()
-                          if (head !== "" && !head.startsWith("{") && !head.startsWith("```")) {
+                          if (head !== "" && !mayOpenCall(head)) {
                             // reads as prose: go live from here
                             committed = true
                             live = pending
@@ -1370,6 +2370,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     // 0.2.7). The retry needs the reply held, so it stays
                     // for a forced choice, where nothing went out
                     let rest = "" // held text that still goes out
+                    let broken = null
                     if (wantsTools) {
                       const native = toolCallsFromUses(nativeUses, chat.tools, chat.tool_choice)
                       if (committed) {
@@ -1379,9 +2380,12 @@ export async function CatPawAuthPlugin({ client } = {}) {
                         liveCalls.push(...tail.calls)
                         rest = tail.prose
                         calls = native.length ? native : liveCalls
+                        // prose went out already, so it can't be asked again
+                        // here; the gateway can
+                        if (!calls.length) broken = liveBroken ?? tail.broken
                       } else {
-                        ;({ calls, text: rest } = callsOfReply(nativeUses, fullText, chat))
-                        if (!calls.length && forced) {
+                        ;({ calls, text: rest, broken } = callsOfReply(nativeUses, fullText, chat))
+                        if (!calls.length && (broken || forced)) {
                           // nothing streamed yet, so a retry is invisible to
                           // the agent; the failed reply rides along as an
                           // assistant turn, since the retry line alone refers
@@ -1389,13 +2393,19 @@ export async function CatPawAuthPlugin({ client } = {}) {
                           const retried = await runTurn([
                             ...baseMessages,
                             { role: "assistant", content: fullText },
-                            { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
+                            { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice, broken, chat.tools) : forcedToolRetryMessage(chat.tool_choice) },
                           ])
                           usage = addUsage(usage, retried.usage)
-                          ;({ calls, text: rest } = callsOfReply(retried.toolUses, retried.text, chat))
+                          ;({ calls, text: rest, broken } = callsOfReply(retried.toolUses, retried.text, chat))
                         }
                       }
                     }
+                    // a call it meant to write and couldn't: the stream ends
+                    // with the contract's error, which the gateway asks again
+                    // on, never with the call's text and finish stop, where
+                    // the agent runs nothing (aaron0x10 on X, 0.2.9)
+                    if (broken === "unknown") broken = null
+                    if (broken) throw new Error(brokenCallMessage(broken))
                     // prose that was held (it started JSON-shaped but never
                     // parsed, or sat around a call) still goes out —
                     // answering beats silence
@@ -1546,6 +2556,13 @@ export async function CatPawAuthPlugin({ client } = {}) {
         const credit = data.availableCredits ?? data.credit ?? data.balance ?? data.available
         const plan = data.userPlan ?? {}
         if (credit == null) return { error: `余额接口没有返回积分数额（${JSON.stringify(data).slice(0, 120)}）`, signIn: "kept" }
+        const window = creditWindow(credit, plan.nextRefreshTime)
+        if (window.used === 100) {
+          // no credits left: the models that cost none still go to this
+          // account (notModels: the window doesn't count them)
+          const free = freeIDs(await liveListFor(token))
+          if (free.length) window.notModels = free
+        }
         // no `signIn` on a clean read: magpie reads that as "the sign-in is
         // fine" and takes the expired mark back off the account. Saying
         // "kept" here instead would leave a lapse — this read's or an
@@ -1553,7 +2570,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
         return {
           plan: plan.planName || (plan.pro ? "妙手 CatPaw Pro" : NAME),
           user: a?.type === "oauth" && a.source !== "desktop" ? a.name || a.accountId || "妙手网页登录" : authAccount(),
-          windows: [creditWindow(credit, plan.nextRefreshTime)],
+          windows: [window],
         }
       },
       // CatPaw has no check-in (confirmed: no such activity in its client)
@@ -1741,4 +2758,4 @@ export async function CatPawAuthPlugin({ client } = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, freeIDs, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }

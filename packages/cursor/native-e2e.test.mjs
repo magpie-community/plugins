@@ -249,7 +249,9 @@ async function agent(options = {}) {
                   ...(r.chunk ? [text(3, r.chunk)] : []),
                 )))))
               }
-              if (cur.badCompletedToolCall) {
+              if (cur.rawCompleted) {
+                send(update(3, cur.rawCompleted))
+              } else if (cur.badCompletedToolCall) {
                 send(update(3, message(text(1, id), bin(2, Buffer.from([0x0b])))))
               } else {
                 send(call(3, result, cur.noArgs || cur.omitCompletedArgs))
@@ -3961,6 +3963,64 @@ for (const path of ["native", "stateless"]) {
     const ocOut = await streamChunksOf(rOpenCode)
     expect(ocOut.chunks.some((c) => "magpie_search" in c)).toBe(false)
     expect(ocOut.chunks.some((c) => Array.isArray(c.choices) && c.choices.length === 0)).toBe(false)
+  })
+
+  test(`${path}: searchCards extracts sources from real captured completed-*.b64 frames (#9732)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const fixtureDir = join(import.meta.dir, "fixtures", "web-search")
+    const loadCompleted = (n) => {
+      const rawCompleted = Buffer.from(readFileSync(join(fixtureDir, `completed-${n}.b64`), "utf8").trim(), "base64")
+      const id = string(rawCompleted, 1)
+      return { id, rawCompleted }
+    }
+    const c1 = loadCompleted(1)
+    const c2 = loadCompleted(2)
+    const input = { magpie: { chatSearches: true, searchCards: true, option: () => false } }
+    const a = await agent({
+      search: {
+        calls: [
+          { id: c1.id, term: "Go programming language latest stable version", started: true, endStep: true, rawCompleted: c1.rawCompleted },
+          { id: c2.id, term: "Go language latest stable version", started: true, rawCompleted: c2.rawCompleted },
+        ],
+      },
+    })
+    const res = await a.ask(auth(), initial({ stream: true, web_search_options: {} }), { input })
+    expect(res.status).toBe(200)
+    const { chunks } = await streamChunksOf(res)
+    const cards = chunks.filter((c) => c.magpie_search).map((c) => c.magpie_search)
+    const searchIdx = chunks.map((c, i) => (c.magpie_search ? i : -1)).filter((i) => i >= 0)
+    const textIdx = chunks.findIndex((c) => c.choices?.[0]?.delta?.content)
+    expect(cards).toHaveLength(2)
+    expect(textIdx).toBeGreaterThan(searchIdx[1])
+
+    // Card 1 (completed-1.b64)
+    expect(cards[0].query).toBe("Go programming language latest stable version")
+    expect(cards[0].hits.map((h) => [h.title, h.url])).toEqual([
+      ["All releases - The Go Programming Language", "https://go.dev/dl/"],
+      ["Release History - The Go Programming Language", "https://go.dev/doc/devel/release"],
+      ["Tags · golang/go · GitHub", "https://github.com/golang/go/tags"],
+      ["Go | endoflife.date", "https://endoflife.date/go"],
+      ["What is the latest Go version? (as of 2026-12-10) | LatestN", "https://latestn.com/version/go"],
+    ])
+    expect(cards[0].hits[0].cited_text.startsWith("# All releases ... ## Featured downloads Microsoft WindowsWindows 10 o")).toBe(true)
+    expect(cards[0].hits[3].cited_text.startsWith("# Go 📅 Last updated on 09 December 2026 🤖 | Release | Released | Sup")).toBe(true)
+    for (const h of cards[0].hits) expect(Array.from(h.cited_text).length).toBe(150)
+
+    // Card 2 (completed-2.b64): bracketed title and empty title -> hostname
+    expect(cards[1].query).toBe("Go language latest stable version")
+    expect(cards[1].hits.map((h) => [h.title, h.url])).toEqual([
+      ["All releases - The Go Programming Language", "https://go.dev/dl/"],
+      ["[security] Go 1.27.5 and Go 1.26.12 are released", "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI/m/aUSQXs10AQAJ"],
+      ["Release History - The Go Programming Language", "https://go.dev/doc/devel/release"],
+      ["Tags · golang/go · GitHub", "https://github.com/golang/go/tags"],
+      ["endoflife.date", "https://endoflife.date/api/v1/products/go/"],
+    ])
+    expect(cards[1].hits[1].cited_text.startsWith("[security] Go 1.27.5 and Go 1.26.12 are released [security] Go 1.27.5 ")).toBe(true)
+    expect(cards[1].hits[4].cited_text.startsWith("schema_version: 1.2.1 generated_at: 2026-12-10T15:17:33+00:00 last_mod")).toBe(true)
+    for (const h of cards[1].hits) expect(Array.from(h.cited_text).length).toBe(150)
+
+    // Search billing count stays 1 per completed search (2 searches, 10 hits total -> magpie_searches: 2)
+    expect(chunks.findLast((c) => c.usage)?.usage.magpie_searches).toBe(2)
   })
 }
 

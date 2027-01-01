@@ -1,16 +1,41 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, mkdir, rename, unlink, access } from 'node:fs/promises';
-import { join, resolve, relative, isAbsolute, extname } from 'node:path';
-import { loadDetector, parseNumbers, type Detector } from '../vendor/lmfpd-sdk/index.js';
+import { readFile, mkdir, rename, unlink, access, stat, utimes } from 'node:fs/promises';
+import { basename, join, resolve, relative, isAbsolute, extname } from 'node:path';
+import {
+  DEFAULT_DATA_URLS,
+  loadDetector,
+  parseNumbers,
+  type Detector,
+} from '../vendor/lmfpd-sdk/index.js';
 import { options, type Options } from './config';
-import { Gateway, accountHeader } from './gateway';
+import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
+import { exportJob, HISTORY_LIMIT } from './history';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
+import { MAX_SAMPLE_TEXT, MAX_SSE_FRAME, SampleFailure } from './sample-failure';
+import { requestHeaders } from './request-headers';
+import {
+  BANK_CHECK_INTERVAL_MS,
+  BANK_RETRY_INTERVAL_MS,
+  probeReferenceSource,
+  readBankManifest,
+  verifyBankDownload,
+  type RemoteBank,
+} from './reference-bank';
 import { serviceIdentity, VERSION } from './service-identity';
 import { createJob, runJob } from './detector';
 import { demoModels, demoHistory, demoAnalysis } from './demo';
-import type { Account, Job, Model, Provenance, TargetResult, RunConfig } from './types';
+import type {
+  Account,
+  BankUpdate,
+  Job,
+  Model,
+  Provenance,
+  Sample,
+  TargetResult,
+  RunRequest,
+} from './types';
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
@@ -24,10 +49,14 @@ type SampleTicket = {
   result: TargetResult;
   index: number;
   secret: string;
-  controller: AbortController;
+  /** Aborted when the job is cancelled or its target runs out of time. */
+  signal: AbortSignal;
   used: boolean;
+  /** The first reason this service ended the sample, which its reader can't see. */
+  failure?: Pick<Sample, 'error' | 'failure'>;
   done: Promise<void>;
   finish: () => void;
+  headers: Record<string, string>;
 };
 
 export async function startServer(input: Options = {}) {
@@ -38,12 +67,15 @@ export async function startServer(input: Options = {}) {
   const active = new Map<string, AbortController>();
   const tickets = new Map<string, SampleTicket>();
   const listeners = new Map<string, Set<(job: Job) => void>>();
-  let detector: Detector | undefined,
-    bankError = '',
-    loading: Promise<Detector | undefined> | undefined;
-  let models: Model[] = [],
-    accounts: Account[] = [],
-    catalogError = '';
+  const cachePath = join(opt.dataDir, 'reference.bin');
+  const localSource = Boolean(opt.bankSource && !/^https?:\/\//i.test(opt.bankSource));
+  const sources =
+    opt.bankSource && !localSource ? [opt.bankSource.replace(/\/+$/, '') + '/'] : DEFAULT_DATA_URLS;
+  let detector: Detector | undefined;
+  let bankCheck: Promise<void> | undefined;
+  let nextBankCheckAt = 0;
+  let bankUpdate: BankUpdate = { state: 'idle' };
+  let loadedVersion: string | undefined;
   let closed = false,
     creatingJob = false;
   let modelCount: number | undefined;
@@ -54,51 +86,101 @@ export async function startServer(input: Options = {}) {
     emit(job);
     await store.save(job);
   };
-  async function ensureDetector(force = false) {
-    if (opt.demo) return undefined;
-    if (detector && !force) return detector;
-    if (loading) return loading;
-    loading = (async () => {
-      try {
-        await mkdir(opt.dataDir, { recursive: true, mode: 0o700 });
-        const cache = join(
-          opt.dataDir,
-          force && (!opt.bankSource || /^https?:\/\//i.test(opt.bankSource))
-            ? `reference-refresh-${uuid()}.bin`
-            : 'reference.bin',
-        );
-        try {
-          const next = await loadDetector({
-            ...(opt.bankSource ? { source: opt.bankSource } : {}),
-            cache,
-            // Cached data never schedules the SDK's background refresh.
-            // Only an explicit download action replaces the cached snapshot.
-            ttl: Infinity,
-          });
-          if (force && cache !== join(opt.dataDir, 'reference.bin'))
-            await rename(cache, join(opt.dataDir, 'reference.bin'));
-          detector = next;
-          try {
-            const bytes = await readFile(join(opt.dataDir, 'reference.bin'));
-            modelCount = JSON.parse(bytes.subarray(4, 4 + bytes.readUInt32LE(0)).toString()).models
-              ?.length;
-          } catch {
-            /* Local reference directories need no downloaded cache. */
-          }
-        } finally {
-          if (force && cache !== join(opt.dataDir, 'reference.bin'))
-            await unlink(cache).catch(() => {});
-        }
-        bankError = '';
-        return detector;
-      } catch (e) {
-        bankError = gateway.redact(e);
-        return undefined;
-      } finally {
-        loading = undefined;
+  // A batch's end is told before its last save is on disk, and only then does it leave
+  // `active`. A caller acting on that end waits for it here rather than being refused.
+  const stillRunning = async (only?: string) => {
+    for (;;) {
+      const left = [...active.keys()].filter((id) => !only || id === only);
+      if (!left.length) return false;
+      if (left.some((id) => !isTerminal(store.jobs.get(id)!))) return true;
+      await Bun.sleep(5);
+    }
+  };
+  // Only checkBankUpdate writes the snapshot. Running jobs keep their own detector.
+  async function loadBank(mode: 'cached' | 'download', remote?: RemoteBank) {
+    const temporary = mode === 'download' && !localSource;
+    const cache = temporary ? join(opt.dataDir, `reference-refresh-${uuid()}.bin`) : cachePath;
+    try {
+      const source = localSource ? opt.bankSource : temporary ? remote?.source || sources : [];
+      const next = await loadDetector({ source, cache, ttl: Infinity });
+      const manifest = localSource
+        ? undefined
+        : temporary
+          ? await verifyBankDownload(cache, next.builtAt, remote)
+          : await readBankManifest(cache);
+      if (closed) throw new Error('Plugin service stopped');
+      if (temporary) {
+        if (detector && Date.parse(next.builtAt) < Date.parse(detector.builtAt))
+          throw new Error('Source has an older reference snapshot');
+        await rename(cache, cachePath);
       }
-    })();
-    return loading;
+      detector = next;
+      loadedVersion = manifest?.version;
+      modelCount = manifest?.modelCount;
+    } finally {
+      if (temporary) await unlink(cache).catch(() => {});
+    }
+  }
+  async function refreshBank(): Promise<'current' | 'updated'> {
+    const failures: string[] = [];
+    for (const source of sources) {
+      if (closed) throw new Error('Plugin service stopped');
+      try {
+        const remote = await probeReferenceSource(source);
+        if (closed) throw new Error('Plugin service stopped');
+        if (detector && remote.version === loadedVersion) {
+          const now = new Date();
+          await utimes(cachePath, now, now).catch(() => {});
+          return 'current';
+        }
+        if (detector && Date.parse(remote.builtAt) < Date.parse(detector.builtAt))
+          throw new Error('Source has an older reference snapshot');
+        await loadBank('download', remote);
+        return 'updated';
+      } catch (error) {
+        failures.push(`${source} (${errorText(error)})`);
+      }
+    }
+    throw new Error(`Could not update reference data from ${failures.join(', ')}`);
+  }
+  // The page, manual actions and a run arriving during a check share one download.
+  async function checkBankUpdate(mode: 'auto' | 'run' | 'force' | 'download') {
+    if (opt.demo) return;
+    if (bankCheck) return bankCheck;
+    const force = mode === 'force' || mode === 'download';
+    if (!force && (detector || mode === 'auto') && Date.now() < nextBankCheckAt) return;
+    bankCheck = (async () => {
+      await mkdir(opt.dataDir, { recursive: true, mode: 0o700 });
+      if (localSource) {
+        if (!detector || force) await loadBank('download');
+        bankUpdate = { state: 'local' };
+      } else {
+        if (!detector) {
+          await loadBank('cached').catch(() => {});
+          // Persist successful checks across restarts without reading the whole file again.
+          if (detector && !force) {
+            const checked = await stat(cachePath).catch(() => undefined);
+            if (checked && checked.mtimeMs <= Date.now()) {
+              nextBankCheckAt = checked.mtimeMs + BANK_CHECK_INTERVAL_MS;
+              if (Date.now() < nextBankCheckAt) return;
+            }
+          }
+        }
+        if (mode === 'download') {
+          await loadBank('download');
+          bankUpdate = { state: 'updated' };
+        } else bankUpdate = { state: await refreshBank() };
+      }
+      nextBankCheckAt = Date.now() + BANK_CHECK_INTERVAL_MS;
+    })()
+      .catch((error) => {
+        bankUpdate = { state: 'failed', error: gateway.redact(error) };
+        nextBankCheckAt = Date.now() + BANK_RETRY_INTERVAL_MS;
+      })
+      .finally(() => {
+        bankCheck = undefined;
+      });
+    return bankCheck;
   }
   function bankInfo() {
     return opt.demo
@@ -109,31 +191,19 @@ export async function startServer(input: Options = {}) {
   }
   async function bankStatus() {
     if (opt.demo || detector) return { state: 'ready' as const };
-    const localSource = opt.bankSource && !/^https?:\/\//i.test(opt.bankSource);
-    const file = localSource
-      ? join(opt.bankSource!, 'unified_bank.json')
-      : join(opt.dataDir, 'reference.bin');
+    const file = localSource ? join(opt.bankSource!, 'unified_bank.json') : cachePath;
     const cached = await access(file).then(
       () => true,
       () => false,
     );
     return { state: cached ? ('cached' as const) : ('missing' as const) };
   }
-  async function catalog() {
-    if (opt.demo) {
-      models = demoModels;
-      accounts = [];
-      return { models, accounts };
-    }
+  async function catalog(): Promise<{ models: Model[]; accounts: Account[]; error?: string }> {
+    if (opt.demo) return { models: demoModels, accounts: [] };
     try {
-      const result = await gateway.catalog();
-      models = result.models;
-      accounts = result.accounts;
-      catalogError = '';
-      return result;
+      return await gateway.catalog();
     } catch (e) {
-      catalogError = gateway.redact(e);
-      return { models: [], accounts: [] };
+      return { models: [], accounts: [], error: gateway.redact(e) };
     }
   }
   // The SDK talks only to this private, one-shot, job-bound transport. It is
@@ -150,15 +220,26 @@ export async function startServer(input: Options = {}) {
         /^\/sample\/([\w-]+)\/v1\/(responses|chat\/completions|messages)$/,
       );
       const ticket = match ? tickets.get(match[1]) : undefined;
-      if (!ticket || req.method !== 'POST' || ticket.used || ticket.controller.signal.aborted)
+      if (!ticket || req.method !== 'POST' || ticket.used)
         return new Response('Unknown sample', { status: 404 });
       const key =
         req.headers.get('authorization')?.replace(/^Bearer /, '') ||
         req.headers.get('x-api-key') ||
         '';
       if (!equal(key, ticket.secret)) return new Response('Unauthorized', { status: 401 });
+      const { job, result, index, signal } = ticket;
+      const failed = (e: unknown) => {
+        const cause: unknown = signal.aborted ? signal.reason : e;
+        return (ticket.failure ??= {
+          error: gateway.redact(cause),
+          ...(cause instanceof SampleFailure ? { failure: cause.kind } : {}),
+        });
+      };
+      if (signal.aborted) {
+        failed(signal.reason);
+        return new Response('Unknown sample', { status: 404 });
+      }
       ticket.used = true;
-      const { job, result, index, controller } = ticket;
       const provenance: Provenance = {
         session: `fp-${uuid()}`,
         requestedModel: result.target.model,
@@ -187,26 +268,29 @@ export async function startServer(input: Options = {}) {
         }[result.api];
         if (match![2] !== expected) throw new Error('Sample protocol does not match its job.');
         const startedAt = Date.now();
-        const headers = gateway.headers({
-          'X-Magpie-Session': provenance.session,
-          ...(result.target.account
-            ? { 'X-Magpie-Account': accountHeader(result.target.account) }
-            : {}),
-        });
+        const headers = new Headers(
+          gateway.headers({
+            'X-Magpie-Session': provenance.session,
+            ...(result.target.account
+              ? { 'X-Magpie-Account': accountHeader(result.target.account) }
+              : {}),
+          }),
+        );
         for (const name of ['anthropic-version', 'anthropic-beta', 'accept']) {
           const value = req.headers.get(name);
-          if (value) (headers as Record<string, string>)[name] = value;
+          if (value) headers.set(name, value);
         }
+        for (const [name, value] of Object.entries(ticket.headers)) headers.set(name, value);
         const upstream = await fetch(`${gateway.url}/v1/${expected}`, {
           method: 'POST',
           headers,
           body: payload,
-          signal: controller.signal,
+          signal,
           redirect: 'error',
           timeout: false,
         });
-        provenance.provider = upstream.headers.get('X-Magpie-Provider') || undefined;
-        provenance.model = upstream.headers.get('X-Magpie-Model') || undefined;
+        provenance.provider = decodeHeaderValue(upstream.headers.get('X-Magpie-Provider'));
+        provenance.model = decodeHeaderValue(upstream.headers.get('X-Magpie-Model'));
         provenance.mismatch = !!(
           (provenance.model && provenance.model !== result.target.model) ||
           (provenance.provider && provenance.provider !== result.target.model.split('/')[0])
@@ -241,8 +325,11 @@ export async function startServer(input: Options = {}) {
           const sample = result.samples[index];
           if (!sample) return;
           totalBytes += bytes.byteLength;
-          if (totalBytes > 2 * 1024 * 1024)
-            throw new Error('Sample exceeded the 2 MiB response limit.');
+          if (totalBytes > opt.maxSampleBytes)
+            throw new SampleFailure(
+              `Sample exceeded the ${+(opt.maxSampleBytes / 1024 / 1024).toFixed(1)} MiB response limit (maxSampleBytes), reasoning included.`,
+              'over_limit',
+            );
           sample.state = 'streaming';
           sample.first_byte_ms ??= Date.now() - startedAt;
           lineBuffer += decoder.decode(bytes, { stream: true });
@@ -262,8 +349,13 @@ export async function startServer(input: Options = {}) {
               /* SSE metadata and [DONE] are not sample text. */
             }
           }
-          if (text.length > 100000 || lineBuffer.length > 100000)
-            throw new Error('Sample text exceeded the response limit.');
+          if (text.length > MAX_SAMPLE_TEXT)
+            throw new SampleFailure(
+              'Sample text exceeded the 100,000 character limit.',
+              'over_limit',
+            );
+          if (lineBuffer.length > MAX_SSE_FRAME)
+            throw new SampleFailure('One SSE line exceeded the 4 MiB limit.', 'over_limit');
           sample.raw_text = text;
           sample.count = parseNumbers(text).length;
           if (Date.now() - lastEmit > 150) {
@@ -284,6 +376,7 @@ export async function startServer(input: Options = {}) {
                 out.enqueue(chunk.value);
               }
             } catch (e) {
+              failed(e);
               await reader.cancel().catch(() => {});
               if (!ended) {
                 ended = true;
@@ -307,28 +400,16 @@ export async function startServer(input: Options = {}) {
           },
         });
       } catch (e) {
+        const { error } = failed(e);
         await finish();
-        return json(
-          {
-            error: {
-              message: controller.signal.aborted
-                ? 'Detection cancelled or deadline exceeded.'
-                : gateway.redact(e),
-            },
-          },
-          502,
-        );
+        return json({ error: { message: error } }, 502);
       }
     },
   });
 
-  async function launch(job: Job, engine?: Detector) {
+  async function launch(job: Job, engine?: Detector, headers: Record<string, string> = {}) {
     const controller = new AbortController();
     active.set(job.id, controller);
-    const timer = setTimeout(
-      () => controller.abort(new Error('Job deadline exceeded')),
-      job.config.deadlineSeconds * 1000,
-    );
     try {
       if (opt.demo) {
         job.demo = true;
@@ -374,11 +455,11 @@ export async function startServer(input: Options = {}) {
         job.state = controller.signal.aborted ? 'cancelled' : 'completed';
         job.finishedAt = new Date().toISOString();
       } else {
-        if (!engine) throw new Error(bankError || 'Reference data is not loaded.');
+        if (!engine) throw new Error('Reference data is not loaded.');
         await runJob(job, {
           detector: engine,
           signal: controller.signal,
-          sampleEndpoint: (result, index) => {
+          sampleEndpoint: (result, index, signal) => {
             const id = uuid();
             let finish!: () => void;
             const done = new Promise<void>((r) => {
@@ -389,10 +470,11 @@ export async function startServer(input: Options = {}) {
               result,
               index,
               secret: randomBytes(32).toString('hex'),
-              controller,
+              signal,
               used: false,
               done,
               finish,
+              headers,
             };
             tickets.set(id, ticket);
             return {
@@ -405,6 +487,11 @@ export async function startServer(input: Options = {}) {
               (t) => t.job === job && t.result === result && t.index === index,
             );
             if (entry?.used) await Promise.race([entry.done, Bun.sleep(3500)]);
+            const sample = result.samples[index];
+            if (entry?.failure && !['complete', 'truncated'].includes(sample.state)) {
+              Object.assign(sample, entry.failure);
+              if (controller.signal.aborted) sample.state = 'cancelled';
+            }
           },
           onUpdate: () => persist(job),
         });
@@ -414,7 +501,6 @@ export async function startServer(input: Options = {}) {
       job.error = gateway.redact(e);
       job.finishedAt = new Date().toISOString();
     } finally {
-      clearTimeout(timer);
       active.delete(job.id);
       if (controller.signal.aborted && !job.error)
         job.error = errorText(controller.signal.reason || 'Cancelled');
@@ -432,7 +518,8 @@ export async function startServer(input: Options = {}) {
     }
   }
   const uiDir =
-    opt.uiDir || resolve(import.meta.dir, import.meta.dir.endsWith('/src') ? '../dist/ui' : 'ui');
+    opt.uiDir ||
+    resolve(import.meta.dir, basename(import.meta.dir) === 'src' ? '../dist/ui' : 'ui');
   let server: ReturnType<typeof Bun.serve>;
   let initialized = Promise.resolve();
   try {
@@ -473,34 +560,69 @@ export async function startServer(input: Options = {}) {
           if (api) {
             const path = url.pathname;
             if (path === '/api/bootstrap' && req.method === 'GET') {
-              const cat = await catalog();
+              const { models, accounts, error } = await catalog();
               response = json({
                 version: VERSION,
                 demo: opt.demo,
-                ...cat,
+                models,
+                accounts,
                 jobs: store.list(),
                 bank: bankInfo(),
                 bankStatus: await bankStatus(),
+                bankUpdate,
+                localBank: localSource,
+                autoCheckBank: opt.autoCheckBank,
                 gateway: {
                   url: opt.gateway,
-                  reachable: opt.demo || !catalogError,
-                  ...(catalogError ? { error: catalogError } : {}),
+                  reachable: error === undefined,
+                  ...(error === undefined ? {} : { error }),
                 },
-                ...(bankError ? { bankError } : {}),
               });
-            } else if (path === '/api/models' && req.method === 'GET')
-              response = json(await catalog());
-            else if (path === '/api/jobs' && req.method === 'GET') response = json(store.list());
-            else if (path === '/api/jobs' && req.method === 'POST') {
-              if (active.size || creatingJob)
+            } else if (path === '/api/models' && req.method === 'GET') {
+              const { models, accounts } = await catalog();
+              response = json({ models, accounts });
+            } else if (path === '/api/jobs' && req.method === 'GET') response = json(store.list());
+            else if (path === '/api/jobs/clear' && req.method === 'POST') {
+              const ids = JSON.parse(await boundedText(req, 16384))?.ids;
+              if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string'))
+                return json({ error: 'Expected a list of batch IDs.' }, 400, cors);
+              // Another window can start a run or change history after confirmation.
+              // Never delete a batch the user didn't see, even if the count is unchanged.
+              if (
+                creatingJob ||
+                (await stillRunning()) ||
+                creatingJob ||
+                ids.length !== store.jobs.size ||
+                new Set(ids).size !== ids.length ||
+                ids.some((id) => !store.jobs.has(id))
+              )
+                return json(
+                  {
+                    code: 'history_changed',
+                    error: 'History changed or a batch is running. Refresh and try again.',
+                  },
+                  409,
+                  cors,
+                );
+              let failed = 0;
+              for (const id of ids) {
+                try {
+                  await store.remove(id);
+                } catch {
+                  failed++;
+                }
+              }
+              response = json({ jobs: store.list(), failed });
+            } else if (path === '/api/jobs' && req.method === 'POST') {
+              if (creatingJob || (await stillRunning()) || creatingJob)
                 return json({ error: 'A detection batch is already running.' }, 409, cors);
               creatingJob = true;
               try {
-                if (store.jobs.size >= 200)
+                if (store.jobs.size >= HISTORY_LIMIT)
                   return json(
                     {
-                      error:
-                        'History limit reached (200 batches). Export and delete older batches first.',
+                      code: 'history_full',
+                      error: `History limit reached (${HISTORY_LIMIT} batches). Export and delete older batches first.`,
                     },
                     409,
                     cors,
@@ -508,18 +630,31 @@ export async function startServer(input: Options = {}) {
                 if (Number(req.headers.get('content-length') || 0) > 16384)
                   return json({ error: 'Request too large' }, 413, cors);
                 const text = await boundedText(req, 16384);
-                const config = JSON.parse(text) as RunConfig;
-                await catalog();
-                // Reject malformed targets before allowing any reference download.
+                const config = JSON.parse(text) as RunRequest;
+                const headers = requestHeaders(config.headers);
+                const { models, accounts, error } = await catalog();
+                if (error !== undefined) return json({ error }, 503, cors);
+                // Validate targets against the fresh catalog before any reference download or sampling.
                 const job = createJob(config, models, '', accounts);
-                const engine = await ensureDetector();
+                if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
+                await checkBankUpdate('run');
+                const engine = detector;
+                if (closed) return json({ error: 'Plugin service stopped' }, 503, cors);
                 if (!opt.demo && !engine)
-                  return json({ error: bankError || 'Reference data unavailable' }, 503, cors);
+                  return json(
+                    {
+                      error:
+                        (bankUpdate.state === 'failed' && bankUpdate.error) ||
+                        'Reference data unavailable',
+                    },
+                    503,
+                    cors,
+                  );
                 job.bank.builtAt = opt.demo ? 'Demo reference data' : engine!.builtAt;
                 if (opt.demo) job.demo = true;
                 store.jobs.set(job.id, job);
                 await store.save(job);
-                void launch(job, engine).catch((e) => {
+                void launch(job, engine, headers).catch((e) => {
                   job.state = 'failed';
                   job.error = `Could not save task history: ${gateway.redact(e)}`;
                   emit(job);
@@ -529,17 +664,25 @@ export async function startServer(input: Options = {}) {
                 creatingJob = false;
               }
             } else if (
-              (path === '/api/bank/download' || path === '/api/reload-data') &&
-              req.method === 'POST'
+              req.method === 'POST' &&
+              ['/api/bank/check', '/api/bank/download', '/api/reload-data'].includes(path)
             ) {
-              await ensureDetector(true);
+              const download = path !== '/api/bank/check';
+              const force = url.searchParams.get('force') === '1';
+              await checkBankUpdate(download ? 'download' : force ? 'force' : 'auto');
+              // Existing download clients expect HTTP 503 with an error on failure.
+              const error =
+                download && bankUpdate.state === 'failed' ? bankUpdate.error : undefined;
               response = json(
                 {
                   bank: bankInfo(),
                   bankStatus: await bankStatus(),
-                  error: bankError || undefined,
+                  bankUpdate,
+                  checkAgainInMs:
+                    opt.demo || localSource ? null : Math.max(0, nextBankCheckAt - Date.now()),
+                  error,
                 },
-                bankError ? 503 : 200,
+                error ? 503 : 200,
               );
             } else {
               const m = path.match(/^\/api\/jobs\/([\w-]+)(?:\/(cancel|events|export))?$/);
@@ -549,15 +692,12 @@ export async function startServer(input: Options = {}) {
                 active.get(job.id)?.abort(new Error('Cancelled by user'));
                 response = json(job);
               } else if (m![2] === 'export' && req.method === 'GET')
-                response = new Response(
-                  JSON.stringify({ schema: 'magpie-fingerprint/v1', ...job }, null, 2),
-                  {
-                    headers: {
-                      'content-type': 'application/json',
-                      'content-disposition': `attachment; filename="fingerprint-${job.id}.json"`,
-                    },
+                response = new Response(JSON.stringify(exportJob(job), null, 2), {
+                  headers: {
+                    'content-type': 'application/json',
+                    'content-disposition': `attachment; filename="fingerprint-${job.id}.json"`,
                   },
-                );
+                });
               else if (m![2] === 'events' && req.method === 'GET') {
                 if ((listeners.get(job.id)?.size || 0) >= 6)
                   return json({ error: 'Too many event subscribers.' }, 429, cors);
@@ -625,7 +765,7 @@ export async function startServer(input: Options = {}) {
                 });
               } else if (!m![2] && req.method === 'GET') response = json(job);
               else if (!m![2] && req.method === 'DELETE') {
-                if (active.has(job.id))
+                if (await stillRunning(job.id))
                   return json({ error: 'Cancel the running batch before deleting it.' }, 409, cors);
                 await store.remove(job.id);
                 response = json({ ok: true });
@@ -659,6 +799,8 @@ export async function startServer(input: Options = {}) {
               () =>
                 '<!doctype html><title>Build required</title><p>Run bun run build to create the Fingerprint interface.</p>',
             );
+            if (url.searchParams.get('wall') === '1')
+              html = html.replace('<html ', '<html data-magpie-wall ');
             const boot = JSON.stringify({
               token,
               initialProvider: url.searchParams.get('provider') || '',
@@ -666,9 +808,124 @@ export async function startServer(input: Options = {}) {
               lang: url.searchParams.get('lang') || '',
             }).replaceAll('<', '\\u003c');
             const nonce = randomBytes(16).toString('base64');
+            const startupScript = `
+(() => {
+  const timeoutMs = 8000;
+  const trackedLinks = new Set();
+  let finished = false;
+  let timedOut = false;
+  let initialized = false;
+  let timer;
+  let rootObserver;
+  let headObserver;
+
+  const queryTheme = window.__FINGERPRINT__?.theme;
+  let selectedTheme = queryTheme;
+  if (window.parent === window) {
+    try {
+      selectedTheme = localStorage.getItem('fp-theme') || selectedTheme;
+    } catch {}
+  }
+  if (selectedTheme !== 'light' && selectedTheme !== 'dark') {
+    selectedTheme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.dataset.theme = selectedTheme;
+
+  function trackStylesheets() {
+    for (const link of document.querySelectorAll(
+      'link[rel="preload"][as="style"], link[rel="stylesheet"]',
+    )) {
+      if (trackedLinks.has(link)) continue;
+      trackedLinks.add(link);
+      link.addEventListener('load', scheduleCheck);
+      if (link.rel === 'preload') link.rel = 'stylesheet';
+    }
+  }
+
+  function cssApplied() {
+    const links = document.querySelectorAll(
+      'link[rel="preload"][as="style"], link[rel="stylesheet"]',
+    );
+    if (links.length) {
+      for (const link of links) if (!link.sheet) return false;
+      return true;
+    }
+    return document.querySelectorAll('style').length > 0;
+  }
+
+  function finish() {
+    if (finished) return;
+    const root = document.getElementById('root');
+    if (!root || !root.firstChild || !cssApplied()) return;
+    finished = true;
+    clearTimeout(timer);
+    if (rootObserver) rootObserver.disconnect();
+    if (headObserver) headObserver.disconnect();
+    root.style.removeProperty('visibility');
+    document.getElementById('fingerprint-boot')?.remove();
+  }
+
+  function checkReady() {
+    if (finished) return;
+    trackStylesheets();
+    finish();
+  }
+
+  function scheduleCheck() {
+    checkReady();
+    setTimeout(checkReady, 0);
+    setTimeout(checkReady, 100);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(checkReady);
+  }
+
+  function showFailure() {
+    if (finished) return;
+    timedOut = true;
+    const shell = document.getElementById('fingerprint-boot');
+    if (!shell) return;
+    shell.setAttribute('aria-busy', 'false');
+    const message = document.getElementById('fingerprint-boot-message');
+    if (message)
+      message.textContent =
+        '界面加载超时，请检查连接后重试。 / Failed to load the interface. Check your connection and retry.';
+    const retry = document.getElementById('fingerprint-boot-reload');
+    if (retry) retry.style.display = 'inline-flex';
+  }
+
+  function observeRoot() {
+    const root = document.getElementById('root');
+    if (!root || rootObserver || typeof MutationObserver !== 'function') return;
+    rootObserver = new MutationObserver(scheduleCheck);
+    rootObserver.observe(root, { childList: true });
+  }
+
+  function observeHead() {
+    if (headObserver || !document.head || typeof MutationObserver !== 'function') return;
+    headObserver = new MutationObserver(scheduleCheck);
+    headObserver.observe(document.head, { childList: true, subtree: true });
+  }
+
+  function initialize() {
+    if (initialized) return;
+    initialized = true;
+    trackStylesheets();
+    observeHead();
+    observeRoot();
+    if (timedOut) showFailure();
+    scheduleCheck();
+  }
+
+  timer = setTimeout(showFailure, timeoutMs);
+  trackStylesheets();
+  observeHead();
+  scheduleCheck();
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', initialize, { once: true });
+  else initialize();
+})();`;
             html = html.replace(
               '</head>',
-              `<script nonce="${nonce}">window.__FINGERPRINT__=${boot}</script></head>`,
+              `<script nonce="${nonce}">window.__FINGERPRINT__=${boot}</script><script nonce="${nonce}">${startupScript}</script></head>`,
             );
             return new Response(html, {
               headers: {
@@ -679,7 +936,10 @@ export async function startServer(input: Options = {}) {
                 // Opaque sandbox origins cannot reliably match 'self'. The
                 // launcher supplies the HTTP(S) origin of Magpie's proxy;
                 // it affects this document's CSP only, never API admission.
-                'content-security-policy': `default-src 'self' ${ownSources}; connect-src 'self' ${ownSources}; script-src 'self' ${ownSources} 'nonce-${nonce}'; style-src 'self' ${ownSources} 'unsafe-inline'; img-src 'self' ${ownSources} data:; object-src 'none'; base-uri 'none'; form-action 'none'`,
+                // Only magpie's window may frame the page: it carries the
+                // token, so a website that laid it over its own could have
+                // a sampling job started by a click.
+                'content-security-policy': `default-src 'self' ${ownSources}; connect-src 'self' ${ownSources}; script-src 'self' ${ownSources} 'nonce-${nonce}'; style-src 'self' ${ownSources} 'unsafe-inline'; img-src 'self' ${ownSources} data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
               },
             });
           }
@@ -692,6 +952,9 @@ export async function startServer(input: Options = {}) {
             return new Response('Not found', { status: 404 });
           const asset = Bun.file(file);
           if (!(await asset.exists())) return new Response('Not found', { status: 404 });
+          const immutableAsset = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/.test(
+            url.pathname,
+          );
           const mime: Record<string, string> = {
             '.js': 'text/javascript',
             '.css': 'text/css',
@@ -704,6 +967,9 @@ export async function startServer(input: Options = {}) {
               'content-type': mime[extname(file)] || 'application/octet-stream',
               'access-control-allow-origin': '*',
               'x-content-type-options': 'nosniff',
+              ...(immutableAsset
+                ? { 'cache-control': 'private, max-age=31536000, immutable' }
+                : {}),
             },
           });
         } catch (e) {

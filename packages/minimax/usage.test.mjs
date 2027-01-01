@@ -146,7 +146,7 @@ test("a free account shows its credits", async () => {
   account(f)
   const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => auth)
-  expect(u).toEqual({ plan: "Free", balance: "1200 credits", windows: [], user: "a@example.com", signIn: "kept" })
+  expect(u).toEqual({ plan: "Free", balance: "1200 credits", windows: [], user: "a@example.com", signIn: "renewed" })
   // its own workspace's membership was asked for, signed, with its user id
   const m = f.seen.find((r) => r.path === "/matrix/api/v1/commerce/get_membership_info")
   expect(m.json).toEqual({ workspace_id: 7 })
@@ -169,6 +169,32 @@ test("an M Plan shows its tier, its end and its windows", async () => {
   const q = f.seen.find((r) => r.path === "/v1/api/openplatform/coding_plan/remains")
   expect(q.headers.get("x-group-id")).toBe("grp-7")
   expect(q.headers.get("authorization")).toBe("Bearer tok")
+})
+
+// A clean read is this sign-in working now, so it says "renewed" and takes
+// off a lapse magpie marked before (a request's 401, a refresh that
+// failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said
+// "kept" unless it had just refreshed, which leaves magpie's mark as it
+// is: the account stayed signed out while its credits read fine.
+test("a clean read with an unexpired token says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.error).toBeUndefined()
+  expect(u.windows.length).toBeGreaterThan(0)
+  expect(f.seen.some((r) => r.path === "/oauth2/token")).toBe(false) // nothing renewed
+  expect(u.signIn).toBe("renewed")
+  // the plan's windows failing: the read isn't clean, the mark stays
+  f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({ error: "busy" }, 503))
+  const partial = await hooks.auth.usage(async () => auth)
+  expect(partial.error).toBeDefined()
+  expect(partial.signIn).toBe("kept")
+  // the account API refusing: kept, as before
+  f.route("GET /v1/api/user/info", () => json({ statusInfo: { code: 1000048, message: "login expired" } }))
+  f.route("POST /matrix/api/v1/user/get_user_extra_info", () => json({ error: "no" }, 401))
+  const refused = await hooks.auth.usage(async () => ({ ...auth, realUserID: undefined }))
+  expect(refused.signIn).toBe("kept")
 })
 
 test("the account refused says so, the sign-in kept", async () => {
@@ -198,9 +224,23 @@ test("the credits ledger is a Credits window of the live batches", () => {
     batch(3, "100", "0", "100", now + day), // a type the client doesn't show
   ], now)
   expect(w).toEqual({ name: "Credits", used: (100 * 750) / 1700, display: "750 / 1700", amount: 750, limit: 1700, unit: "credits",
-    runsOutAt: new Date(now + 5 * day).toISOString(), runsOut: 200 })
+    runsOutAt: new Date(now + 5 * day).toISOString(), runsOut: 200, free: true })
   expect(_internal.creditsWindow([batch(2, "100", "0", "100", now - 1)], now)).toBeUndefined() // nothing live
   expect(_internal.creditsWindow([batch(1, "abc", "0", "1", now + day)], now)).toBeUndefined() // unreadable: unknown
+})
+
+// Jiabubu on Discord: a group spending free quota first passed over MiniMax
+// accounts holding check-in credits. Check-in batches (credit_type 2) with
+// credits left make the window free; bought ones (1) never do.
+test("check-in credits left mark the Credits window free", () => {
+  const now = Date.now()
+  const w = (...b) => _internal.creditsWindow(b, now)
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day), batch(2, "50", "10", "40", now + day)).free).toBe(true)
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day)).free).toBeUndefined() // bought only
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day), batch(2, "50", "50", "0", now + day)).free).toBeUndefined() // spent
+  expect(w(batch(1, "1000", "0", "1000", now + 30 * day), batch(2, "50", "0", "50", now - 1)).free).toBeUndefined() // expired
+  // beside an M Plan it stays free, set aside
+  expect(_internal.onCredits([{ name: "5 hours", used: 10 }], w(batch(2, "50", "10", "40", now + day)), true).at(-1)).toMatchObject({ aside: true, free: true })
 })
 
 function ledger(f, pages) {
@@ -219,7 +259,7 @@ test("a free account's card shows how much of its credits is used", async () => 
   const u = await hooks.auth.usage(async () => auth)
   expect(u.balance).toBe("1200 credits")
   expect(u.windows).toEqual([{ name: "Credits", used: 10, display: "200 / 2000", amount: 200, limit: 2000, unit: "credits",
-    runsOutAt: new Date(live).toISOString(), runsOut: 40 }])
+    runsOutAt: new Date(live).toISOString(), runsOut: 40, free: true }])
   const asks = f.seen.filter((r) => r.path === "/minimax-cloud/api/v1/credit/details")
   expect(asks.map((r) => [r.method, r.query.get("page_number"), r.query.get("page_size"), r.query.get("include_expired"), r.query.get("user_id")]))
     .toEqual([["GET", "1", "20", "true", "u-42"], ["GET", "2", "20", "true", "u-42"]])
@@ -337,5 +377,5 @@ test("a site without the membership API shows its credits and no plan", async ()
   expect(u.windows.map((w) => [w.name, w.display])).toEqual([["Credits", "100 / 500"]])
   // one of them failing another way is still an error
   f.route("POST /matrix/api/v1/commerce/get_membership_info", () => new Response("no", { status: 500 }))
-  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500")
+  expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500: no")
 })

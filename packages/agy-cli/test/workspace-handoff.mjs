@@ -1,7 +1,7 @@
 // agy runs a session's PreToolUse hook (.agents/hooks.json, the tool gate)
 // in the folder that holds hooks.json, the session's workspace. With that
 // folder gone, agy can't start the hook at all: every tool call then fails
-// with "jsonhook__magpie-tool-gate_PreToolUse_0_0: fork/exec /bin/sh: no
+// with "jsonhook__tool-gate_PreToolUse_0_0: fork/exec /bin/sh: no
 // such file or directory" (Go's error for a missing working directory) and
 // the session can't use a tool again (aodlaodl261224 on X).
 //
@@ -104,6 +104,31 @@ for (const how of ["stop", "exit"]) {
   })
 }
 
+// /tmp is cleaned and shared with the computer's other users on Linux: a
+// parked session's folder can be gone and made again by one of them, who
+// could then change the hooks agy runs there.
+test("a session isn't resumed in a folder others can write", { skip: process.platform === "win32" }, async () => {
+  await twoHosts(async ({ old, fresh, file }) => {
+    old.prompts.push(async (agent) => {
+      await agent.tool("Read", { path: "/a" })
+      await agent.text("never reached")
+      return { stopReason: "end_turn" }
+    })
+    let body = baseBody()
+    const parsed = await readSse(await old.request(body))
+    assert.equal(parsed.stopReason, "tool_use")
+    const entry = stateEntries(file).find((item) => item.midTurn)
+    fs.rmSync(entry.workspace, { recursive: true, force: true })
+    fs.mkdirSync(entry.workspace)
+    fs.chmodSync(entry.workspace, 0o777)
+
+    body = continueWithToolResults(body, parsed)
+    assert.equal((await readSse(await fresh.request(body))).stopReason, "end_turn")
+    assert.notEqual(fresh.acpSpawns[0].cwd, entry.workspace, "agy ran in another user's folder")
+    assert.deepEqual(fs.readdirSync(entry.workspace), [])
+  })
+})
+
 for (const how of ["stop", "exit"]) {
   test("the old host still removes a folder no other host took (" + how + ")", async () => {
     await twoHosts(async ({ old }) => {
@@ -142,7 +167,7 @@ test("a resume under a persistently busy lock uses a separate workspace", async 
     const step = await readSse(await old.request(body))
     assert.equal(step.stopReason, "tool_use")
     const entry = stateEntries(file).find((item) => item.midTurn)
-    const ownerFile = path.join(entry.workspace, ".magpie-agy-owner")
+    const ownerFile = path.join(entry.workspace, ".agy-bridge-owner")
     const owner = fs.readFileSync(ownerFile, "utf8")
     const unlock = holdStateLock(file)
     try {
@@ -164,7 +189,7 @@ test("the workspace ownership marker contains no control credential", async () =
     assert.equal((await readSse(await old.request(baseBody()))).stopReason, "end_turn")
     const { cwd, env } = old.acpSpawns[0]
     assert.ok(env.AGY_BRIDGE_TOKEN)
-    const owner = fs.readFileSync(path.join(cwd, ".magpie-agy-owner"), "utf8")
+    const owner = fs.readFileSync(path.join(cwd, ".agy-bridge-owner"), "utf8")
     assert.ok(owner.trim())
     assert.equal(owner.includes(env.AGY_BRIDGE_TOKEN), false)
   })

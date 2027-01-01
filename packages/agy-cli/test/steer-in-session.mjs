@@ -744,3 +744,29 @@ test("steerInSession: a tool ToolSearch loads mid-turn keeps the session; the ne
     assert.equal(kit.acpLog.filter((e) => e.method === "session/new").length, 1)
   })
 })
+
+test("steerInSession: hyphenated tag like <channel-notification> beside tool_result steers instead of 400", { timeout: TEST_TIMEOUT }, async () => {
+  await withKit({ env: { AGY_BRIDGE_MCP_COMMIT_WAIT_MS: LONG_COMMIT_WAIT } }, async (kit) => {
+    kit.prompts.push(async (agent) => {
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "c1", status: "in_progress" })
+      await agent.tool("Read", { path: "/a" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" })
+      await agent.waitCancel()
+      return { stopReason: "cancelled", usage: USAGE }
+    })
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("steered-channel-notification")
+      return { stopReason: "end_turn", usage: USAGE }
+    }
+
+    const body = baseBody()
+    const first = await readSse(await kit.request(body))
+    const notice = '<channel-notification source="slack" channel_id="C123">follow-up message</channel-notification>'
+    const res = await settleResponse(kit.request(steerBody(body, first, notice)))
+
+    assert.equal(res.status, 200)
+    assert.equal(res.stopReason, "end_turn")
+    assert.equal(res.text, "steered-channel-notification")
+    assert.equal(kit.acpSpawns.length, 1)
+  })
+})

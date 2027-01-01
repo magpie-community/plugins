@@ -2,9 +2,12 @@
 // account, the loader, and the sign-in methods. Everything runs against the
 // local fake.
 import "./nonet.mjs"
-import { readFileSync } from "node:fs"
-import { afterEach, expect, test } from "bun:test"
-import { InkStoneAuthPlugin } from "./index.mjs"
+import { readFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
+import { InkStoneAuthPlugin, _internal } from "./index.mjs"
+import { browserCandidates } from "./lib/browser.mjs"
 import { fakeInkStone, json, ok } from "./fake.mjs"
 
 let f
@@ -56,16 +59,55 @@ test("the listing is the key's live set intersected with the public metadata", a
   expect(models["Agents-A1"].rate).toBeUndefined()
 })
 
-test("config's bootstrap models carry the free/rate markers too", async () => {
+test("a price the console changes reaches the rate at the next list after 10 minutes, not after the key's 6 hours (iwege on X)", async () => {
+  f = fakeInkStone()
+  serve([{ id: "Sage-A1.5" }, { id: "glm-5.3" }, { id: "intern-decision-4b" }])
+  const p = await plugin()
+  const t0 = Date.now()
+  setSystemTime(new Date(t0))
+  try {
+    let models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
+    // November's page: 书生-A1.5 free, glm-5.3 8000 ink points/1M
+    expect(models["Sage-A1.5"].free).toBe(true)
+    expect(models["glm-5.3"].rate).toBe(8)
+    expect(models["intern-decision-4b"].rate).toBe(0.2)
+
+    const repriced = structuredClone(META)
+    for (const m of repriced.data.models) {
+      if (m.id === "Sage-A1.5") Object.assign(m, { input_uncached_price: 4, output_price: 16 })
+      if (m.id === "glm-5.3") Object.assign(m, { input_uncached_price: 6000 })
+      if (m.id === "intern-decision-4b") Object.assign(m, { input_uncached_price: 300 })
+    }
+    f.route("GET /api/tokenplan/v1/public/models", () => json(repriced))
+    setSystemTime(new Date(t0 + 11 * 60_000))
+    models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
+    expect(models["Sage-A1.5"].free).toBeUndefined()
+    expect(models["Sage-A1.5"].rate).toBe(0.004)
+    expect(models["glm-5.3"].rate).toBe(6)
+    expect(models["intern-decision-4b"].rate).toBe(0.3)
+
+    // the page failing keeps the prices last read
+    f.route("GET /api/tokenplan/v1/public/models", () => new Response("down", { status: 502 }))
+    setSystemTime(new Date(t0 + 22 * 60_000))
+    models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
+    expect(models["Sage-A1.5"].rate).toBe(0.004)
+    expect(models["glm-5.3"].rate).toBe(6)
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("config's bootstrap models carry no price of their own", async () => {
   f = fakeInkStone()
   const p = await plugin()
   const cfg = {}
   await p.config(cfg)
   const models = cfg.provider["intern-inkstone"].models
-  expect(models["Sage-A1.5"].free).toBe(true)
-  expect(models["Sage-A1.5"].rate).toBeUndefined()
-  expect(models["glm-5.3"].rate).toBe(8)
-  expect(models["glm-5.3"].free).toBeUndefined()
+  // before the console's prices are read, a price is unknown: no FREE, no rate
+  for (const id of ["Sage-A1.5", "glm-5.3"]) {
+    expect(models[id].free).toBeUndefined()
+    expect(models[id].rate).toBeUndefined()
+  }
 })
 
 test("an account with no API key advertises no models", async () => {
@@ -115,19 +157,23 @@ test("the loader serves the models with the key at the platform's base URL", asy
 })
 
 test("the sign-in methods cover two browser ways, API key, and API key + console token", async () => {
-  // a machine with a Chromium browser, whatever the test machine has
-  const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome"] })
+  // a machine with two Chromium browsers, whatever the test machine has
+  const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
   const labels = p.auth.methods.map((m) => m.label)
-  // zero-prompt browser sign-in first, the paste-optional one second
+  // both browser sign-ins let the user pick an installed browser (Edge first)
   expect(labels[0]).toContain("Browser sign-in")
   expect(labels[0]).not.toContain("reuse")
   expect(labels[1]).toContain("Browser sign-in")
   expect(labels[1]).toContain("reuse")
   expect(labels[2]).toContain("API key only")
   expect(labels[3]).toContain("console token")
-  // the zero-prompt method has no prompts at all: the host opens the window
-  // straight away (sensenova's and cursor's browser sign-in is the same)
-  expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  for (const method of p.auth.methods.slice(0, 2)) {
+    expect(method.prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+    expect(method.prompts[0].options).toEqual([
+      { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+      { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+    ])
+  }
   // both browser methods must not block the host's authorize call: the browser
   // work runs in its callback (the host's authorize deadline is short)
   const browser = p.auth.methods[0]
@@ -144,9 +190,40 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
   }
   // the reuse method's key prompt is optional; a non-sk- one is refused
   const reuse = p.auth.methods[1]
-  expect(reuse.prompts[0].validate("")).toBeUndefined()
-  expect(reuse.prompts[0].validate("sk-abc")).toBeUndefined()
-  expect(reuse.prompts[0].validate("nope")).toContain("sk-")
+  expect(reuse.prompts[1].validate("")).toBeUndefined()
+  expect(reuse.prompts[1].validate("sk-abc")).toBeUndefined()
+  expect(reuse.prompts[1].validate("nope")).toContain("sk-")
+})
+
+test("the browser sign-in hands the picked browser to the launcher", async () => {
+  // the value from the prompt must reach the callback's launcher call, not
+  // just the precheck: run the callback with a fake signInWithBrowser and
+  // assert the browserPath it receives.
+  const launched = []
+  const p = await plugin({
+    browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
+    signInWithBrowser: async ({ browserPath }) => {
+      launched.push(browserPath)
+      throw new Error("stop the test here")
+    },
+  })
+  const saved = process.env.DISPLAY
+  if (process.platform === "linux") process.env.DISPLAY = ":0"
+  try {
+    const flow = p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(flow.type).toBeUndefined()
+    await flow.callback()
+    expect(launched).toEqual(["/opt/edge/msedge"])
+    // no pick -> the machine default reaches the launcher as undefined
+    const flow2 = p.auth.methods[0].authorize({})
+    await flow2.callback()
+    expect(launched[1]).toBeUndefined()
+  } finally {
+    if (process.platform === "linux") {
+      if (saved === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = saved
+    }
+  }
 })
 
 test("with no Chromium browser the browser sign-in fails at authorize and names the other sign-ins (#825)", async () => {
@@ -155,12 +232,14 @@ test("with no Chromium browser the browser sign-in fails at authorize and names 
   process.env.DISPLAY = display || ":99"
   try {
     const p = await plugin({ browserCandidates: () => [] })
+    // no candidates -> no select prompt (the host maps its options list)
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
     const result = p.auth.methods[0].authorize({})
     // never "opened" with instructions that say a window opens
     expect(result.type).toBe("failed")
     expect(result.opened).toBeUndefined()
     expect(result.callback).toBeUndefined()
-    expect(result.error).toContain("Microsoft Edge, Google Chrome or Chromium")
+    expect(result.error).toContain("Microsoft Edge, Google Chrome, Chromium or Brave")
     expect(result.error).toContain('"API key only"')
     expect(result.error).toContain('"API key + console token"')
     // the names it gives are the other methods' own labels
@@ -172,7 +251,7 @@ test("with no Chromium browser the browser sign-in fails at authorize and names 
     expect(reuse.type).toBe("failed")
     expect(reuse.opened).toBeUndefined()
     expect(reuse.callback).toBeUndefined()
-    expect(reuse.error).toContain("Microsoft Edge, Google Chrome or Chromium")
+    expect(reuse.error).toContain("Microsoft Edge, Google Chrome, Chromium or Brave")
     if (process.platform === "darwin") expect(result.error).toContain("Safari can't be used")
     else expect(result.error).not.toContain("Safari")
   } finally {
@@ -414,4 +493,123 @@ test("a soft refusal leaves no orphan key behind - each made one is deleted befo
   expect(created.length - deleted).toBe(0)
   // 耗尽后如实报 -15100
   expect(said).toContain("refresh page and retry")
+})
+
+test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
+  const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
+  try {
+    const chromeA = join(dirA, "chrome")
+    const chromeLink = join(dirA, "google-chrome")
+    const chromeB = join(dirB, "chrome")
+    writeFileSync(chromeA, "")
+    symlinkSync(chromeA, chromeLink)
+    writeFileSync(chromeB, "")
+    const p = await plugin({ browserCandidates: () => [chromeA, chromeLink, chromeB] })
+    const methods = p.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods.length).toBeGreaterThan(0)
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome 1", value: chromeA, hint: chromeA },
+      { label: "Chrome 2", value: chromeB, hint: chromeB },
+    ])
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+  }
+})
+
+test("browser select resolves two names of one real binary to the first candidate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
+  const other = mkdtempSync(join(tmpdir(), "browser-other-"))
+  try {
+    const chromium = join(dir, "chromium")
+    const googleChrome = join(dir, "google-chrome")
+    const edge = join(other, "msedge")
+    writeFileSync(chromium, "")
+    writeFileSync(edge, "")
+    symlinkSync(chromium, googleChrome, "file")
+    expect(_internal.browserName(googleChrome)).toBe("Chrome")
+    expect(_internal.browserName(chromium)).toBe("Chromium")
+    // google-chrome and chromium are one file: one candidate, so no prompt.
+    const one = await plugin({ browserCandidates: () => [googleChrome, chromium] })
+    expect(one.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")).toEqual([])
+    // With another browser installed, the first name is the one kept.
+    const two = await plugin({ browserCandidates: () => [googleChrome, chromium, edge] })
+    const methods = two.auth.methods.filter((m) => m.prompts?.[0]?.key === "browser")
+    expect(methods[0].prompts[0].options).toEqual([
+      { label: "Chrome", value: googleChrome, hint: googleChrome },
+      { label: "Edge", value: edge, hint: edge },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test("two symlinks to one Brave binary count as one browser, so no prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brave-"))
+  try {
+    const brave = join(dir, "brave")
+    const link = join(dir, "brave-browser")
+    writeFileSync(brave, "")
+    symlinkSync(brave, link)
+    const p = await plugin({ browserCandidates: () => [brave, link] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the browser prompt counts the browsers actually installed, Brave included", async () => {
+  const promptsFor = async (paths) =>
+    (await plugin({
+      browserCandidates: () =>
+        browserCandidates(undefined, { platform: "linux", env: {}, exists: (x) => paths.includes(x) }),
+    })).auth.methods[0].prompts ?? []
+  expect(await promptsFor(["/usr/bin/brave-browser"])).toEqual([])
+  expect(await promptsFor([])).toEqual([])
+  const two = await promptsFor(["/usr/bin/brave-browser", "/usr/bin/google-chrome"])
+  expect(two[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(two[0].options.map((o) => o.label)).toEqual(["Chrome", "Brave"])
+  expect(two[0].options.map((o) => o.value)).toEqual(["/usr/bin/google-chrome", "/usr/bin/brave-browser"])
+  const three = await promptsFor(["/usr/bin/brave-browser", "/usr/bin/microsoft-edge", "/usr/bin/google-chrome"])
+  expect(three[0].options.map((o) => o.label)).toEqual(["Edge", "Chrome", "Brave"])
+})
+
+test("sign-in stores the picked browser in the result metadata", async () => {
+  f = fakeInkStone()
+  serve()
+  f.route("GET /api/tokenplan/v1/users/validate", () => json({ code: 0, data: { name: "张三", phone: "12345678901" } }))
+  const p = await plugin({
+    browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
+    signInWithBrowser: async () => "abc.def.ghi",
+  })
+  const saved = process.env.DISPLAY
+  if (process.platform === "linux") process.env.DISPLAY = ":0"
+  try {
+    // the paste-optional browser method: a pasted key keeps this from
+    // needing the fake console's key-creation routes
+    const result = await (await p.auth.methods[1].authorize({ browser: "/opt/edge/msedge", apiKey: "sk-test" })).callback()
+    expect(result.type).toBe("success")
+    expect(result.metadata).toEqual({ browser: "/opt/edge/msedge" })
+  } finally {
+    if (process.platform === "linux") {
+      if (saved === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = saved
+    }
+  }
+})
+
+test("Brave's wrapper and its own binary in one install directory count as one browser", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brave-install-"))
+  try {
+    const wrapper = join(dir, "brave-browser")
+    const binary = join(dir, "brave")
+    writeFileSync(wrapper, "")
+    writeFileSync(binary, "")
+    const p = await plugin({ browserCandidates: () => [wrapper, binary] })
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

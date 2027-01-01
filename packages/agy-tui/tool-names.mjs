@@ -9,10 +9,22 @@
 // and a call of the short name goes back to the client under its own.
 import { createHash } from "node:crypto"
 
-export const MCP_SERVER = "magpie"
+// The tool server's name, which agy puts before each tool's own
+// (mcp_tools_<name>) and in its permission rule (mcp(tools/*)). It goes to
+// Google with every tool, so it names nothing but tools, and it is short:
+// a tool's own name has 54 characters of the 64 (it had 53 under
+// "magpie", so no tool that fit then is renamed now). Conversations agy
+// kept from before had their calls under LEGACY_MCP_SERVERS.
+export const MCP_SERVER = "tools"
+export const LEGACY_MCP_SERVERS = ["magpie"]
 // a function name's longest, and what of it is left for the tool's own
 export const FUNCTION_NAME_MAX = 64
 export const NAME_ROOM = FUNCTION_NAME_MAX - `mcp_${MCP_SERVER}_`.length
+
+// bareName is a function agy names mcp_<server>_<name> as the tool's own
+// name, under this server's name or an older one's
+const SERVER_PREFIX = new RegExp(`^mcp_(?:${[MCP_SERVER, ...LEGACY_MCP_SERVERS].map((s) => s.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")).join("|")})_`)
+export const bareName = (name) => String(name ?? "").replace(SERVER_PREFIX, "")
 
 // shortName is name within room characters: name itself when it fits,
 // else its start, a hash of it and its end, the hash grown until the short

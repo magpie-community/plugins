@@ -998,6 +998,39 @@ test("refreshTokens tries the oversea host first and marks a dead token expired"
   }
 })
 
+// plugins#3177: a dead refresh token is answered HTTP 200, code 400000 "用户未登录，
+// 请重新登录" by both hosts. It is a sign-in to renew, not a failure to try
+// again every half hour. A host that didn't answer, or a 400000 about
+// something else, says nothing about the sign-in.
+for (const [name, home, away, want] of [
+  ["both hosts say the user isn't signed in", "用户未登录，请重新登录", "用户未登录，请重新登录", "expired"],
+  ["its own host didn't answer", null, "用户未登录，请重新登录", undefined],
+  ["the other host didn't answer", "用户未登录，请重新登录", null, undefined],
+  ["its own host's 400000 is about something else", "系统繁忙，请稍后再试", "用户未登录，请重新登录", undefined],
+  ["both 400000 are about something else", "系统繁忙，请稍后再试", "系统繁忙，请稍后再试", undefined],
+]) {
+  test(`refreshTokens, code 400000: ${name}`, async () => {
+    const realFetch = globalThis.fetch
+    const asked = []
+    globalThis.fetch = async (input) => {
+      const { origin } = new URL(String(input))
+      asked.push(origin)
+      const msg = origin === "https://autoglm-api.zhipuai.cn" ? home : away
+      if (msg === null) throw new Error("socket closed")
+      return Response.json({ code: 400000, msg })
+    }
+    try {
+      let threw
+      try { await refreshTokens(jwt({ source_id: "agent", device_id: "d", n: name }), []) } catch (e) { threw = e }
+      expect(threw).toBeInstanceOf(Error)
+      expect(threw.signIn).toBe(want)
+      expect(asked).toEqual(["https://autoglm-api.zhipuai.cn", "https://autoglm-api.autoglm.ai"])
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+}
+
 // A 401 whose body isn't an envelope (a gateway's plain text) must still tell
 // the host the sign-in is dead, or the user isn't offered to sign in again.
 test("refreshTokens marks a non-envelope 401 as expired too", async () => {
@@ -1514,9 +1547,9 @@ test("overseas chat: a spent quota on the first host isn't asked of the second, 
     const dead = await loader.fetch("x", { method: "POST", body })
     expect(dead.status).toBe(401)
     expect(dead.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    // both chat hosts, then the credits route, refusing it too (plugins#891)
+    // both chat hosts, then the credits routes (autoglm.ai, z.ai, CN), refusing it too (plugins#891)
     expect(urls.filter((u) => !u.includes("/wallets")).length).toBe(2)
-    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(2)
+    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(3)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1539,8 +1572,8 @@ test("overseas chat: only an exact uncoded forbidden enters the fingerprint path
       const expired = await loader.fetch("x", { method: "POST", body })
       expect(expired.status).toBe(401)
       expect(expired.headers.get("X-Magpie-Sign-In")).toBe("expired")
-      // both chat hosts, then the credits route on both, refused alike (plugins#891)
-      expect(calls).toBe(4)
+      // both chat hosts, then the three credits routes, refused alike (plugins#891)
+      expect(calls).toBe(5)
     }
   } finally {
     globalThis.fetch = realFetch
@@ -1592,7 +1625,7 @@ test("overseas chat: bare forbidden expires when wallets refuses the token", asy
     const expired = await loader.fetch("x", { method: "POST", body })
     expect(expired.status).toBe(401)
     expect(expired.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    expect(calls).toBe(4)
+    expect(calls).toBe(5)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1614,7 +1647,7 @@ test("overseas chat: bare forbidden stays unknown when wallets cannot check the 
     expect(unknown.status).toBe(403)
     expect(unknown.headers.get("X-Magpie-Sign-In")).toBeNull()
     expect(await unknown.json()).toEqual({ message: "forbidden" })
-    expect(calls).toBe(4)
+    expect(calls).toBe(5)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1685,9 +1718,9 @@ test("overseas chat: a banned account is a 403 with the vendor's words, the sign
     const dead = await loader.fetch("x", { method: "POST", body })
     expect(dead.status).toBe(401)
     expect(dead.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    // both chat hosts, then the credits route, refusing it too (plugins#891)
+    // both chat hosts, then the credits routes (autoglm.ai, z.ai, CN), refusing it too (plugins#891)
     expect(urls.filter((u) => !u.includes("/wallets")).length).toBe(2)
-    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(2)
+    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(3)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -2487,7 +2520,8 @@ test("usage: an unreadable total_balance is unknown, not a drained pool", async 
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } })
     const auth = { type: "oauth", access: "a1", refresh: "r1", uid: "null-1" }
     const bad = await hooks.auth.usage(async () => auth)
-    expect(bad.error).toBe("积分响应异常")
+    expect(bad.error).toContain("没有积分余额（total_balance）")
+    expect(bad.error).toContain("不是余额为 0")
     expect(bad.windows).toEqual([])
     // the ledger never saw the null: the next good read is a fresh sight
     balance = 990
@@ -2808,9 +2842,11 @@ test("checkin: a second 401 right after a successful renewal degrades to a retry
 })
 
 // 0.2.15 遗留 P1-4：混合 host 失败必须保住 expired 标记。两种顺序都测：
-// ① 401 在前、网络错在后（401 自带标记）；② 网络错在前、401 在后
-// （标记只能靠 expiredErr 单独保存——这是它的存在意义）。
-test("checkin: a mixed host failure keeps the expired marker and refreshes, in both orders", async () => {
+// ① 主 host 401、备用 host 网络错：标记保住，刷新一次；② 主 host 网络错、
+// 备用 host 401：0.2.42 起备用 host 是另一个区，它的 401 是跨区噪音（#2706：
+// 海外网关对国内 token 回 401 {"error":"Invalid token"}），不花 refresh token，
+// 这一轮记 failed，30 分钟后再问主 host。
+test("checkin: only the home host's 401 in a mixed host failure refreshes", async () => {
   const realFetch = globalThis.fetch
   for (const order of ["expired-first", "network-first"]) {
     const auth = campAuth(`mixedfail-${order}`)
@@ -2836,8 +2872,12 @@ test("checkin: a mixed host failure keeps the expired marker and refreshes, in b
       const hooks = await campHooks()
       let threw
       try { await hooks.auth.checkin(async () => auth) } catch (e) { threw = e }
-      expect(refreshes).toBe(1) // expired 标记没丢 → 刷新发生了
-      expect(threw?.message ?? "").not.toBeUndefined()
+      if (order === "expired-first") {
+        expect(refreshes).toBe(1) // 主 host 的 expired 标记没丢 → 刷新发生了
+        expect(threw?.message ?? "").not.toBeUndefined()
+      } else {
+        expect(refreshes).toBe(0) // 备用 host 的跨区 401 不算登录失效
+      }
     } finally {
       _internal.clearRefreshGates()
       campCleanup(realFetch, typeof dir !== "undefined" ? dir : undefined)
@@ -4489,6 +4529,57 @@ test("0.2.30: a CN card whose acceleration host is down is read and claimed on a
   expect(up2.cards().map((s) => s.host)).toEqual(["autoglm-api.autoglm.ai"])
 })
 
+// plugins#2342: 失败的签到以前只剩状态。最后一份回复说了什么要上卡，回复里
+// 回显的 token 必须打码；正文读不出来时要说「读不出来」，不能当成空回复。
+test("plugins#2342: a failed check-in carries the HTTP status and the last reply's own words", async () => {
+  const auth = claimAuth("card-said")
+  const up = cardUpstream({
+    complete: () => new Response('{"message":"风控拦截"}', { status: 500 }),
+    card: () => new Response(`{"message":"服务暂不可用（会话 ${auth.access}，Bearer plainvalue）"}`, { status: 502 }),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => auth)
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("签到接口无响应（HTTP 500：风控拦截）")
+  expect(r.message).toContain("连续签到卡片无响应（HTTP 502：服务暂不可用")
+  expect(r.message).toContain("Bearer …")
+  expect(r.message).not.toContain("plainvalue")
+  expect(r.message).not.toContain(auth.access)
+
+  // 正文读不出来：说清是读不出来，而不是空回复
+  const up2 = cardUpstream({
+    card: () => ({ status: 502, ok: false, text: async () => { throw new Error("socket hang up") } }),
+  })
+  const r2 = await withUpstream(up2, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-unreadable"))
+  })
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("连续签到卡片无响应（HTTP 502：回复读不出来（socket hang up））")
+})
+
+// plugins#2342: 页面标签不进消息，长正文在 200 字处截断；回复里一个不是本账号
+// access token 的 JWT 也要打码（access token 自己是 JWT，上一条的打码先挡住了它）。
+test("plugins#2342: an HTML reply loses its tags and is cut short, and a JWT of its own is masked", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhYmMifQ", "c2lnbmF0dXJl"].join(".")
+  const run = (card) => withUpstream(cardUpstream({ card }), async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-page"))
+  })
+  const page = await run(() => new Response(`<html><body><h1>502 Bad Gateway</h1><p>${"x".repeat(300)}</p></body></html>`, { status: 502 }))
+  expect(page.outcome).toBe("failed")
+  expect(page.message).toContain("连续签到卡片无响应（HTTP 502：502 Bad Gateway ")
+  expect(page.message).not.toContain("<")
+  expect(page.message).toMatch(/x{180}…/)
+  expect(page.message).not.toContain("x".repeat(201))
+  const token = await run(() => new Response(`{"message":"refused ${jwt}"}`, { status: 503 }))
+  expect(token.outcome).toBe("failed")
+  expect(token.message).toContain("连续签到卡片无响应（HTTP 503：refused ")
+  expect(token.message).not.toContain("eyJzdWIiOiJhYmMifQ")
+})
+
 test("0.2.30: a round retried after a token refresh never claims the card a second time", async () => {
   const freshAccess = claimJwt("card-renew-fresh")
   let stage = "old"
@@ -4759,4 +4850,330 @@ test("paste login: a profile naming a user cannot outweigh every credit host ref
     expect(threw).toBeInstanceOf(Error)
     expect(threw.message).toContain("已被上游拒绝")
   } finally { up.restore() }
+})
+
+// ── 0.2.42: 任务路由下线 + 跨区 401（plugins#2706 wowbbs、#2692 qaz1qazlol2）──
+// 回包是 wowbbs 12-18 对线上网关实测的原文：国内网关 task-list/complete 回 Go 路由层的
+// 「404 page not found」，海外网关对国内签发的 token 回 401 {"error":"Invalid token"}，
+// 签到卡片今日已领（claim_status "claimed"，claimed_amount 1100）。
+const ROUTE_GONE = () => new Response("404 page not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } })
+const CROSS_REGION_401 = () => new Response('{"error":"Invalid token"}', { status: 401, headers: { "Content-Type": "application/json" } })
+const CARD_2706 = '{"code":0,"data":{"biz_date":"2026-12-18","claim_status":"claimed","claimed_amount":1100,"items":[{"title":"每日签到","amount":300},{"title":"连签5天奖励","amount":800}]}}'
+
+test("0.2.42 (#2706): CN with the task routes gone and the overseas gateway's 401 is done from the card, no refresh", async () => {
+  const up = cardUpstream({
+    task: (url) => url.host === "autoglm-api.zhipuai.cn" ? ROUTE_GONE() : CROSS_REGION_401(),
+    complete: (url) => url.host === "autoglm-api.zhipuai.cn" ? ROUTE_GONE() : CROSS_REGION_401(),
+    card: () => new Response(CARD_2706, { headers: { "Content-Type": "application/json" } }),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("route-gone-cn"))
+  })
+  expect(r.outcome).toBe("done")
+  expect(r.credit).toBe(1100)
+  expect(r.message ?? "").not.toContain("续期后仍被拒")
+  expect(up.seen.some((s) => s.path.includes("refresh"))).toBe(false)
+  expect(up.claims().length).toBe(0)
+  expect(up.seen.some((s) => s.path.endsWith("/autoclaw-task-complete"))).toBe(false)
+})
+
+test("0.2.42 (#2706): the overseas gateway's 401 alone is not an expired sign-in for a CN account", async () => {
+  // 主 host 这次没答上来（5xx），备用 host 跨区 401：这一套 failed，绝不花 refresh token。
+  const up = cardUpstream({
+    task: (url) => url.host === "autoglm-api.zhipuai.cn" ? new Response("bad gateway", { status: 502 }) : CROSS_REGION_401(),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("cross-region-401"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).not.toContain("续期后仍被拒")
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.seen.some((s) => s.path.includes("refresh"))).toBe(false)
+})
+
+test("0.2.42: the home gateway's own 401 still renews once", async () => {
+  let renewed = 0
+  const up = cardUpstream({ task: () => CROSS_REGION_401() })
+  const inner = up.fetch
+  up.fetch = async (input, init) => {
+    if (String(input).includes("refresh")) {
+      renewed++
+      return Response.json({ code: 0, data: { access_token: "at-new", refresh_token: claimJwt("rt-new"), expires_in: 3600 } })
+    }
+    return inner(input, init)
+  }
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("home-401"))
+  }).catch((e) => ({ threw: e }))
+  expect(renewed).toBeGreaterThan(0)
+  expect(String(r.threw?.message ?? r.message)).toContain("续期后仍被拒")
+})
+
+test("0.2.42 (intl, 泠夜Soul 12-18): task-complete 404 on the home gateway is the retired route, the card's claim stands", async () => {
+  const up = cardUpstream({ complete: () => ROUTE_GONE() })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("route-gone-intl"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.message).toContain("连续签到 +300")
+  expect(r.message).not.toContain("签到接口无响应")
+  // 主 host 已说路由没了，不再去问另一个区的网关
+  expect(up.seen.filter((s) => s.path.endsWith("/autoclaw-task-complete")).map((s) => s.host)).toEqual(["autoglm-api.autoglm.ai"])
+})
+
+test("0.2.42: with the task routes gone and the card hidden, the day is inactive, not failed", async () => {
+  const up = cardUpstream({ task: () => ROUTE_GONE(), card: () => Response.json({ code: 0, data: { biz_date: "2026-12-18", card_visible: false, claim_status: "unclaimed" } }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("route-gone-hidden"))
+  })
+  expect(r.outcome).toBe("inactive")
+  expect(r.message).toContain("每日签到任务接口已下线")
+})
+
+// 煮酒 12-18（#2706 同一批）：「autoclaw插件失效，积分无数据」。本区网关的积分接口
+// 拒绝 token 时，卡片要说是登录被拒、请重新登录；另一个区的 401（{"error":"Invalid
+// token"}）不算。
+test("0.2.43: usage says the home gateway refused the sign-in instead of no data, and ignores the other region's 401", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-refused-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  try {
+    for (const [homeWallets, want] of [
+      [() => new Response('{"code":401,"message":"token invalid"}', { status: 401 }), "积分接口拒绝了当前登录（HTTP 401），请重新登录该账号"],
+      [() => ROUTE_GONE(), "HTTP 404（没有这条路由）"],
+    ]) {
+      globalThis.fetch = async (input) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith("/autoclaw-task-list")) return ROUTE_GONE()
+        if (url.pathname.startsWith("/agent-assetmgr/api/")) return url.host.endsWith("zhipuai.cn") ? homeWallets() : CROSS_REGION_401()
+        return Response.json({ code: 0, data: null })
+      }
+      const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+      const u = await hooks.auth.usage(async () => ({ type: "oauth", access: "a-refused", refresh: "r-refused" }))
+      expect(u.error).toContain(want)
+      expect(u.windows).toEqual([])
+    }
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 煮酒 12-19（0.2.44 刚发）：「暂时无法获取额度：积分接口无数据（token 可能不属于该
+// host）。3个账号有2个都是这样的报错」。积分路由对被拒的 token 回的是 HTTP 200 +
+// 410000，不是 401：这是 2026-12-19 用假 token 实测各 host 的原始回复（四个 host、
+// v2 wallets 与 v1 wallet-instances、旧请求头与 2.6 请求头都一样，正文末尾带换行）。
+// 只认 401/403 的旧代码把它说成「无数据」。
+const SIGNED_OUT_CN = () => new Response('{"code":410000,"msg":"用户未登录，请重新登录","time":1797636060874,"trace":"e7016fbf-a3d0-4c3f-acce-a2867b1f0539"}\n', { status: 200, headers: { "Content-Type": "application/json" } })
+const SIGNED_OUT_GLOBAL = () => new Response('{"code":410000,"msg":"Please log in to continue.","time":1797636198410,"trace":"545b296d81ba9965a44097b2d675ec30"}\n', { status: 200, headers: { "Content-Type": "application/json" } })
+// 官方客户端 2.9.0 的 readWallets 读的字段：wallets[]（display、priority、balance）和 total_balance
+const WALLETS_LIVE = () => Response.json({ code: 0, msg: "ok", data: { total_balance: 5300, wallets: [
+  { wallet_type: "earned", public_wallet_type: "reward", display_name: "赠送积分", display: true, priority: 1, balance: 5000 },
+  { wallet_type: "paid", public_wallet_type: "paid", display_name: "购买积分", display: true, priority: 2, balance: 300 },
+] } })
+
+function walletsUpstream(answer) {
+  const realFetch = globalThis.fetch
+  const sent = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname.startsWith("/agent-assetmgr/api/v2/wallets") || url.pathname === "/agent-assetmgr/api/v1/wallet-instances") {
+      sent.push({ host: url.host, path: url.pathname, headers: new Headers(init?.headers) })
+      return answer(url)
+    }
+    if (url.pathname.endsWith("/autoclaw-task-list")) return ROUTE_GONE()
+    return Response.json({ code: 0, data: null })
+  }
+  return { sent, restore: () => { globalThis.fetch = realFetch } }
+}
+
+async function usageWith(Plugin, answer, who) {
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-410000-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const up = walletsUpstream(answer)
+  try {
+    const hooks = await Plugin({ client: { auth: { set: async () => {} } } }, {})
+    const u = await hooks.auth.usage(async () => ({ type: "oauth", access: `at-${who}`, refresh: `rt-${who}`, uid: who }))
+    return { u, sent: up.sent }
+  } finally {
+    up.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test("0.2.45: a home gateway's HTTP 200 + 410000 is the sign-in refused, said so, never \"no data\" or 0 credits (煮酒)", async () => {
+  for (const [Plugin, signedOut, words] of [
+    [AutoclawCnAuthPlugin, SIGNED_OUT_CN, "用户未登录，请重新登录"],
+    [AutoclawAuthPlugin, SIGNED_OUT_GLOBAL, "Please log in to continue."],
+  ]) {
+    const { u } = await usageWith(Plugin, () => signedOut(), "signed-out")
+    expect(u.error).toBe(`积分接口拒绝了当前登录（410000「${words}」），请重新登录该账号`)
+    expect(u.windows).toEqual([])
+    expect(u.balance).toBeUndefined()
+  }
+  // the other region's 410000 is noise: the home host's own answer is said
+  const { u } = await usageWith(AutoclawCnAuthPlugin, (url) => url.host === "autoglm-api.autoglm.ai" ? SIGNED_OUT_GLOBAL() : new Response("upstream connect error", { status: 503 }), "cross-region")
+  expect(u.error).not.toContain("重新登录")
+  expect(u.error).toContain("autoglm-acceleration-api.zhipuai.cn HTTP 503：upstream connect error")
+  expect(u.error).toContain("autoglm-api.zhipuai.cn HTTP 503")
+  expect(u.error).toContain("不是余额为 0")
+})
+
+// The official CN client (2.9.0) reads its credits from its identity_gateway,
+// the acceleration host its chat already goes to, with the 2.6 headers. A
+// token that host takes shows its credits even when autoglm-api.zhipuai.cn
+// answers 410000 for it.
+test("0.2.45: CN credits are read where the official client reads them, the acceleration host first", async () => {
+  const { u, sent } = await usageWith(AutoclawCnAuthPlugin, (url) => url.host === "autoglm-acceleration-api.zhipuai.cn" ? WALLETS_LIVE() : SIGNED_OUT_CN(), "managed")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(5300)
+  expect(sent[0].host).toBe("autoglm-acceleration-api.zhipuai.cn")
+  expect(sent[0].path).toBe("/agent-assetmgr/api/v2/wallets")
+  expect(sent[0].headers.get("Authorization")).toBe("Bearer at-managed")
+  expect(sent[0].headers.get("X-Version")).toBe(_internal.checkinHeaders("t", true)["X-Version"])
+  expect(sent.length).toBe(1)
+})
+
+// The official reader falls back to v1 wallet-instances when v2 gives no
+// wallets; magpie does when v2 gives no total, and takes v1's total_balance,
+// never a sum it makes up or a 0.
+test("0.2.45: no total on v2 wallets falls back to v1 wallet-instances, as the official client does", async () => {
+  let v1 = () => Response.json({ code: 0, msg: "ok", data: { total_balance: 812, wallet_instances: [
+    { wallet_id: "wlt_a", wallet_scope: "WALLET_SCOPE_CAMPAIGN", status: "active", display: true, balance: 812 },
+  ] } })
+  const answer = (url) => url.pathname.endsWith("/wallet-instances") ? v1() : Response.json({ code: 0, msg: "ok", data: { total_balance: null } })
+  let { u, sent } = await usageWith(AutoclawCnAuthPlugin, answer, "legacy")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(812)
+  expect(sent.map((r) => r.path)).toEqual(["/agent-assetmgr/api/v2/wallets", "/agent-assetmgr/api/v1/wallet-instances"])
+  // v1 without a total either: unknown, not 0
+  v1 = () => Response.json({ code: 0, msg: "ok", data: { wallet_instances: [] } })
+  ;({ u } = await usageWith(AutoclawCnAuthPlugin, answer, "legacy-none"))
+  expect(u.windows).toEqual([])
+  expect(u.error).toContain("没有积分余额")
+  expect(u.error).toContain("不是余额为 0")
+})
+
+test("0.2.45: a credits read that can't reach the home host says which host and why", async () => {
+  const { u } = await usageWith(AutoclawAuthPlugin, (url) => {
+    if (url.host === "autoglm-api.autoglm.ai") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } })
+    if (url.host === "autoglm-api.z.ai") return ROUTE_GONE()
+    return CROSS_REGION_401()
+  }, "unreachable")
+  expect(u.error).toContain("autoglm-api.autoglm.ai 连不上（ECONNRESET）")
+  expect(u.error).toContain("autoglm-api.z.ai HTTP 404（没有这条路由）：404 page not found")
+  // the other region's refusal is not the user's to act on
+  expect(u.error).not.toContain("Invalid token")
+  expect(u.error).not.toContain("重新登录")
+  expect(u.windows).toEqual([])
+})
+
+// 煮酒 12-19 on 0.2.45: a z.ai account reads 「已登录」 while usage says
+// 「积分接口拒绝了当前登录（410000「用户未登录，请重新登录」），请重新登录该账号」,
+// and signing in again doesn't change it. Overseas, only autoglm-api.z.ai says
+// those Chinese words (autoglm.ai says "Please log in to continue."), so the
+// refusal was z.ai's: 0.2.45 asks it for credits with the autoglm.ai token
+// the plugin signs in for, which it was never shown to take. A sign-in
+// autoglm.ai doesn't refuse is not called refused, and z.ai's 410000 is only
+// one host's reason.
+test("0.2.46: z.ai's 410000 to an autoglm.ai sign-in is not the sign-in refused when autoglm.ai itself didn't refuse it (煮酒)", async () => {
+  const { u, sent } = await usageWith(AutoclawAuthPlugin, (url) => {
+    if (url.host === "autoglm-api.autoglm.ai") return new Response("<html>502 Bad Gateway</html>", { status: 502 })
+    if (url.host === "autoglm-api.z.ai") return SIGNED_OUT_CN()
+    return CROSS_REGION_401()
+  }, "zai-fresh")
+  expect(sent.map((r) => r.host)).toContain("autoglm-api.z.ai")
+  expect(u.error).not.toContain("重新登录")
+  expect(u.error).not.toContain("拒绝了当前登录")
+  expect(u.error).toContain("autoglm-api.autoglm.ai HTTP 502")
+  expect(u.error).toContain("autoglm-api.z.ai 不认这个登录（code 410000）")
+  expect(u.error).toContain("不是余额为 0")
+  expect(u.windows).toEqual([])
+  // autoglm.ai's own refusal still is the sign-in refused, in its own words
+  const { u: own } = await usageWith(AutoclawAuthPlugin, (url) => url.host === "autoglm-api.autoglm.ai" ? SIGNED_OUT_GLOBAL() : SIGNED_OUT_CN(), "zai-dead")
+  expect(own.error).toBe("积分接口拒绝了当前登录（410000「Please log in to continue.」），请重新登录该账号")
+})
+
+// The read the plugin had before 0.2.45 (autoglm.ai overseas,
+// autoglm-api.zhipuai.cn in CN, the old headers) still gives the credits
+// when the official client's gateway answers 410000 for the same sign-in.
+test("0.2.46: a gateway's 410000 falls back to the host the sign-in came from, which gives the credits", async () => {
+  for (const [Plugin, gateway, old] of [
+    [AutoclawAuthPlugin, "autoglm-api.z.ai", "autoglm-api.autoglm.ai"],
+    [AutoclawCnAuthPlugin, "autoglm-acceleration-api.zhipuai.cn", "autoglm-api.zhipuai.cn"],
+  ]) {
+    const { u, sent } = await usageWith(Plugin, (url) => url.host === old ? WALLETS_LIVE() : SIGNED_OUT_CN(), `fallback-${gateway}`)
+    expect(u.error).toBeUndefined()
+    expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(5300)
+    expect(sent.some((r) => r.host === old && r.headers.get("Authorization") === `Bearer at-fallback-${gateway}`)).toBe(true)
+  }
+  // overseas, autoglm.ai with credits only on v1, z.ai refusing
+  const { u } = await usageWith(AutoclawAuthPlugin, (url) => {
+    if (url.host !== "autoglm-api.autoglm.ai") return SIGNED_OUT_CN()
+    return url.pathname.endsWith("/wallet-instances")
+      ? Response.json({ code: 0, msg: "ok", data: { total_balance: 640, wallet_instances: [] } })
+      : Response.json({ code: 0, msg: "ok", data: {} })
+  }, "fallback-v1")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(640)
+})
+
+test("0.2.45: signInHolds reads an HTTP 200 + 410000 as refused, so a sign-in every route refuses is false", async () => {
+  const realFetch = globalThis.fetch
+  let answers = []
+  globalThis.fetch = async () => answers.shift()()
+  try {
+    const hosts = ["https://a.example", "https://b.example"]
+    answers = [SIGNED_OUT_CN, SIGNED_OUT_GLOBAL]
+    expect(await _internal.signInHolds("t", hosts)).toBe(false)
+    answers = [SIGNED_OUT_CN, () => new Response("<html>", { status: 502 })]
+    expect(await _internal.signInHolds("t", hosts)).toBe(null)
+    answers = [SIGNED_OUT_CN, () => new Response(WALLETS_OK)]
+    expect(await _internal.signInHolds("t", hosts)).toBe(true)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// #2688 (554254015): the old daily task stays pending on the overseas gateway
+// (task-complete is 404 there), and is gone on the CN one, so the usage row
+// read 「今日未签（+400）」 on a day the 2.6 card had paid out. The row now reads
+// today's card (a GET, never a claim).
+test("0.2.44: the usage row reads today's streak card when the old daily task is pending or gone (#2688)", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-card-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  let card = () => Response.json(visibleCard({ claimed: true }))
+  let tasks = () => pendingTask(400)
+  const claims = []
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith("/wallets")) return Response.json({ code: 0, data: { total_balance: 3000, wallets: [] } })
+    if (url.pathname.endsWith("/autoclaw-task-list")) return tasks()
+    if (url.pathname === "/asset-operation/api/v1/checkin/card") return card()
+    if (url.pathname === "/asset-operation/api/v1/checkin/claim") claims.push(url.host)
+    return Response.json({ code: 0, data: null })
+  }
+  const row = (u) => u.windows.find((w) => w.name === "每日签到")?.display
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    expect(row(await hooks.auth.usage(async () => claimAuth("usage-card-claimed")))).toBe("今日已签 ✓ +300")
+    // unclaimed: 未签 with the card's own amount, not the retired task's +400
+    card = () => Response.json(visibleCard({ claimed: false }))
+    expect(row(await hooks.auth.usage(async () => claimAuth("usage-card-unclaimed")))).toBe("今日未签（+300）")
+    // CN: the task routes are gone, and wowbbs's claimed card has no card_visible
+    tasks = () => ROUTE_GONE()
+    card = () => new Response(CARD_2706, { headers: { "Content-Type": "application/json" } })
+    const cn = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    expect(row(await cn.auth.usage(async () => claimAuth("usage-card-cn")))).toBe("今日已签 ✓ +1,100")
+    expect(claims).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

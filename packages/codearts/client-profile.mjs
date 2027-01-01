@@ -68,7 +68,7 @@ function textOfUserContent(content) {
 function reminderSpans(text) {
   const spans = []
   let depth = 0, start = 0
-  for (const match of text.matchAll(/<\/?system-reminder\b[^>]*>/gi)) {
+  for (const match of text.matchAll(/<\/?system-reminder\b[^<>]*>/gi)) {
     const closing = /^<\//.test(match[0])
     if (!closing) {
       if (depth === 0) start = match.index
@@ -89,7 +89,7 @@ function stripSystemReminders(text, replacement = "") {
 function canonicalText(text) {
   for (const [start, end] of reminderSpans(text).reverse()) {
     let before = text.slice(0, start), after = text.slice(end)
-    const left = /\s+$/.exec(before)?.[0] ?? "", right = /^\s+/.exec(after)?.[0] ?? ""
+    const left = before.slice(before.trimEnd().length), right = /^\s+/.exec(after)?.[0] ?? ""
     // Only normalize the seam created by removing an injection. Ordinary code
     // indentation and whitespace elsewhere in the user's text stay significant.
     if (left && right) {
@@ -222,6 +222,12 @@ export function createTurnState(namespace, { now = Date.now, ttl = 6 * 60 * 60 *
       turns.set(key, turn)
       while (turns.size > max) turns.delete(turns.keys().next().value)
       return turn
+    },
+    // A turn CodeArts' content review refused: the same history sent again
+    // starts a new turn, judged again, never one its ids let through.
+    forget(turn) {
+      // by its id: a turn found again is stored as a fresh copy
+      for (const [key, held] of turns) if (held.messageId === turn?.messageId) turns.delete(key)
     },
   }
 }

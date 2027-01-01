@@ -44,19 +44,52 @@ afterEach(() => {
   _internal.unsaved.clear()
 })
 
+// The fake listens below the common default range of ports handed out for
+// ":0". Under load, a client connection's local port and the next fake's
+// listening port overlapped, and the check-in's setting_info read failed to
+// connect (plugins#2473). Keeping the fake below those defaults leaves the
+// client's source ports to the OS.
+//
+// It binds 127.0.0.1, the address the plugin is pointed at. Bound to every
+// address (Bun.serve's default), macOS still lets another listener bind
+// 127.0.0.1 on the same port, and that listener then takes every request: a
+// neighbour that freed a port and listens on it again (plugins#2155, #2543,
+// #2544: Malformed_HTTP_Response, a check-in read "failed").
+const FAKE_PORT_FIRST = 20000
+const FAKE_PORT_LAST = 30000
+let fakePortNext = FAKE_PORT_FIRST + Math.floor(Math.random() * (FAKE_PORT_LAST - FAKE_PORT_FIRST))
+
+function nextFakePort() {
+  const port = fakePortNext
+  fakePortNext = port + 1 >= FAKE_PORT_LAST ? FAKE_PORT_FIRST : port + 1
+  return port
+}
+
 function startServer(routes) {
-  server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      const u = new URL(req.url)
-      const key = `${req.method} ${u.pathname}`
-      const handler = routes[key] || routes[u.pathname]
-      if (!handler) return new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 })
-      return handler(req, u)
-    },
-  })
-  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
-  return server
+  let refusal
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const port = nextFakePort()
+    try {
+      server = Bun.serve({
+        port,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const u = new URL(req.url)
+          const key = `${req.method} ${u.pathname}`
+          const handler = routes[key] || routes[u.pathname]
+          if (!handler) return new Response(JSON.stringify({ code: 404, message: "not found" }), { status: 404 })
+          return handler(req, u)
+        },
+      })
+    } catch (e) {
+      refusal = e
+      if (e?.code !== "EADDRINUSE") throw e
+      continue
+    }
+    process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+    return server
+  }
+  throw new Error(`the fake server found no free loopback port: ${refusal?.message ?? refusal}`)
 }
 
 test("decodes JWT claims and converts hex user id to decimal", () => {
@@ -765,6 +798,39 @@ test("a readable balance asks setting_info nothing (plugins #520)", async () => 
   expect(asked).toBe(0)
 })
 
+// A clean read is the token requests use working now, so it says "renewed"
+// and takes off a lapse magpie marked before (a request's 401, a refresh
+// that failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said
+// "kept" unless it had just refreshed, which leaves magpie's mark as it is:
+// the account stayed signed out while its credits read fine.
+test("a clean read with an unexpired token says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let balance = () => Response.json({ code: 0, data: { available_points: 500 } })
+  let refreshed = 0
+  startServer({
+    "GET /api/web/points/v1/balance": () => balance(),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/office/v3/setting_info": () => Response.json({ code: 0, data: { theme: "light" } }),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+    "POST /api/web/auth/v1/refresh": () => {
+      refreshed++
+      return new Response("no", { status: 500 })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const auth = async () => ({ type: "oauth", access: validTok, refresh: "rt1", expires: Date.now() + 3600_000 })
+  const u = await hooks.auth.usage(auth)
+  expect(u.error).toBeUndefined()
+  expect(u.balance).toBe("500 credits")
+  expect(refreshed).toBe(0)
+  expect(u.signIn).toBe("renewed")
+  // the balance unreadable: kept, as before
+  balance = () => new Response("busy", { status: 503 })
+  const failed = await hooks.auth.usage(auth)
+  expect(failed.error).toBeDefined()
+  expect(failed.signIn).toBe("kept")
+})
+
 test("with neither balance read, usage says the error, not 0 credits (plugins #520)", async () => {
   const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   startServer({
@@ -870,6 +936,56 @@ test("checkin returns failed instead of throwing when upstream errors", async ()
   expect(r.outcome).toBe("failed")
 })
 
+// a failed check-in says the status and what the reply's body said
+// (plugins#2342): the words of a body that isn't JSON, an HTML page's tags
+// dropped, a token-like run masked. A JSON body's message, and an empty
+// body, read as before.
+test("a failed check-in says what the reply's body said, not only the status", async () => {
+  const validTok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const auth = { type: "oauth", access: validTok, refresh: "", expires: Date.now() + 3600_000, onboardingSettled: true }
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const failed = async (body, a = auth) => {
+    startServer({
+      "GET /api/web/office/v3/setting_info": () => new Response(body, { status: 502 }),
+      "GET /api/web/points/v2/bills": () => new Response(body, { status: 502 }),
+      "GET /api/web/points/v1/bills": () => new Response(body, { status: 502 }),
+    })
+    return await hooks.auth.checkin(async () => a)
+  }
+  // a JWT that isn't the account's access token
+  const otherJwt = fakeJwt({ iss: "other", exp: Math.floor(Date.now() / 1000) + 3600 })
+
+  const plain = await failed("upstream connect error or disconnect/reset before headers")
+  expect(plain.outcome).toBe("failed")
+  expect(plain.message).toBe("HTTP 502：upstream connect error or disconnect/reset before headers")
+
+  const page = await failed("<html><body><h1>502 Bad Gateway</h1>\n<p>积分网关超时</p></body></html>")
+  expect(page.message).toBe("HTTP 502：502 Bad Gateway 积分网关超时")
+
+  const said = await failed('{"code":500,"message":"积分服务繁忙"}')
+  expect(said.message).toBe("积分服务繁忙")
+
+  const empty = await failed("")
+  expect(empty.message).toBe("HTTP 502")
+
+  // a token-like run in the reply never goes into the message
+  const leaked = await failed(`refused Bearer s3cr3t-value and ${validTok}`)
+  expect(leaked.message).toBe("HTTP 502：refused Bearer … and …")
+  expect(leaked.message).not.toContain(validTok)
+  expect(leaked.message).not.toContain("s3cr3t-value")
+
+  // each mask on its own: the account's access token when it isn't a JWT, and
+  // a JWT that isn't the account's
+  const mine = await failed("token at-1234567890 refused", { ...auth, access: "at-1234567890" })
+  expect(mine.message).toBe("HTTP 502：token … refused")
+  const other = await failed(`refused ${otherJwt}`)
+  expect(other.message).toBe("HTTP 502：refused …")
+  expect(other.message).not.toContain(otherJwt)
+
+  const long = await failed("x".repeat(400))
+  expect(long.message).toBe("HTTP 502：" + "x".repeat(200) + "…")
+})
+
 test("60s renewed cache persists tokens via save without calling /refresh twice", async () => {
   const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
   const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
@@ -908,6 +1024,178 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(refreshed?.access).toBe(freshTok)
   expect(refreshed?.refresh).toBe("RT-1")
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
+})
+
+// A browser sign-in's refresh token is its access token, and /refresh answers
+// 200 with that same token, its end unmoved (chenjianli1994, plugins#2827).
+test("a refresh that hands the same token back is no renewal: used to its end, then sign in again", async () => {
+  const token = (left) => fakeJwt({ iss: "xiaohuanxiong.com/iam", name: "Mason", exp: Math.floor(Date.now() / 1000) + left })
+  let asked = 0
+  startServer({
+    "POST /api/web/auth/v1/refresh": async (req) => {
+      asked++
+      const { refresh_token } = await req.json()
+      return Response.json({ code: 0, data: { access_token: refresh_token, refresh_token } })
+    },
+    "GET /api/web/points/v1/balance": () => Response.json({ code: 0, data: { available_points: 300 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+  })
+  const saved = []
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async ({ body }) => saved.push(body) } } })
+  const signIn = (left) => {
+    const t = token(left)
+    return { type: "oauth", access: t, refresh: t, expires: jwtEnd(t) }
+  }
+  const jwtEnd = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString()).exp * 1000
+
+  // four minutes left, when magpie asks for a renewal: none to report
+  expect(await hooks.auth.refresh(signIn(240))).toBeUndefined()
+  expect(asked).toBe(1)
+
+  // half a minute left: still used, asked for once and not at each read
+  const late = signIn(30)
+  for (let i = 0; i < 3; i++) {
+    const u = await hooks.auth.usage(async () => late)
+    expect(u.error).toBeUndefined()
+    expect(u.balance).toBe("300 credits")
+  }
+  expect(asked).toBe(2)
+  expect(saved).toEqual([])
+
+  // over: said as a sign-in that ended, not renewed, by the renewal, the card
+  // and a request alike
+  const over = signIn(-5)
+  const why = await hooks.auth.refresh(over).then(() => null, (e) => e)
+  expect(why?.signIn).toBe("expired")
+  expect(why.message).toContain("请重新登录")
+  const u = await hooks.auth.usage(async () => over)
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("无法自动续期")
+  expect(saved).toEqual([])
+})
+
+test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (magpie#7668)", async () => {
+  const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const model = "sn-sensenova-6-8-flash-p"
+  const sse = "data: " + JSON.stringify({ model: "upstream", choices: [{ delta: { content: "2" } }] }) + String.fromCharCode(10,10) + "data: [DONE]" + String.fromCharCode(10,10)
+  let seen
+  let seenHeaders
+  let rawBody
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": async (req) => {
+      rawBody = await req.text()
+      seen = JSON.parse(rawBody)
+      seenHeaders = req.headers
+      return seen.stream
+        ? new Response(sse, { headers: { "content-type": "text/event-stream" } })
+        : Response.json({ choices: [{ message: { content: "2" } }] })
+    },
+    "POST /api/web/llm/v2/models": async (req) => {
+      rawBody = await req.text()
+      seen = JSON.parse(rawBody)
+      return Response.json({ data: [] })
+    },
+  })
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const cases = [
+    [{ reasoning: "x", reasoning_content: "x" }, "assistant", true],
+    [{ reasoning: "x", reasoning_content: "different" }, "assistant", false],
+    [{ reasoning: { text: "x" }, reasoning_content: { text: "x" } }, "assistant", true],
+    [{ reasoning: 1, reasoning_content: 1 }, "assistant", false],
+  ]
+  for (const [extra, role, stream] of cases) {
+    const message = { role, content: "c", ...extra }
+    const result = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model, stream, messages: [message] }),
+    })
+    expect(result.status).toBe(200)
+    expect(Object.hasOwn(seen.messages[0], "reasoning")).toBe(false)
+    expect(seen.messages[0].reasoning_content).toEqual(extra.reasoning_content)
+    expect(seenHeaders.get("authorization")).toBe(`Bearer ${token}`)
+    expect(seenHeaders.get("content-type")).toContain("application/json")
+    const cl = seenHeaders.get("content-length")
+    if (cl !== null) expect(Number(cl)).toBe(Buffer.byteLength(rawBody, "utf8"))
+  }
+  // standalone reasoning is real thinking text: keep it, including on an
+  // assistant tool-call turn, and keep reasoning_details untouched.
+  const toolTurn = { role: "assistant", content: "", reasoning: "plan A: call get_number",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "get_number", arguments: "{}" } }] }
+  for (const [msg, label] of [
+    [{ role: "assistant", content: "c", reasoning: "x" }, "lone reasoning"],
+    [{ role: "assistant", content: "c", reasoning_content: "x" }, "lone reasoning_content"],
+    [{ role: "assistant", content: "c", reasoning_details: [{ text: "x" }] }, "reasoning_details"],
+    [{ role: "tool", tool_call_id: "c1", content: "result", reasoning: "x", reasoning_content: "x" }, "tool message"],
+    [toolTurn, "assistant tool-call turn"],
+  ]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model, stream: false, messages: [msg] }),
+    })
+    expect(seen.messages[0]).toEqual(msg)
+  }
+
+  // negative: ids that merely contain the parts, and a non-flash id, are
+  // untouched - the match is exact (yetone's review).
+  const untouched = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+  for (const other of ["sn-sensenova-6-8-flash-lite-p", "sn-sensenova-6-5-flash", "sn-glm-5-3-flash", "sn-kimi-k3"]) {
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: other, stream: true, messages: [untouched] }),
+    })
+    expect(seen.messages[0]).toEqual(untouched)
+  }
+  // positive: both measured ids get the rewrite
+  for (const exact of ["sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-lite"]) {
+    const msg = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: exact, stream: true, messages: [msg] }),
+    })
+    expect(seen.messages[0].reasoning).toBeUndefined()
+    expect(seen.messages[0].reasoning_content).toEqual("x")
+  }
+  // the rewrite is scoped to chat-completions: the same model on another
+  // path reaches fetch with its body untouched.
+  const otherPath = { role: "assistant", content: "c", reasoning: "x", reasoning_content: "x" }
+  const otherBody = JSON.stringify({ model: "sn-sensenova-6-8-flash", messages: [otherPath] })
+  await loader.fetch(`${loader.baseURL}/models`, { method: "POST", body: otherBody })
+  expect(seen).toEqual(JSON.parse(otherBody))
+})
+
+test("a relative URL input bypasses the optional rewrite safely and reaches fetch unchanged", async () => {
+  // The reasoning hook calls new URL() on the request path. A relative/odd
+  // input must not throw there: the request continues on the normal path
+  // with its original input and init untouched.
+  const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const loader = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    calls.push({ input, init })
+    return Response.json({ choices: [] })
+  }
+  try {
+    const input = "http://[not-a-valid-url"
+    const body = JSON.stringify({ model: "sn-sensenova-6-8-flash-lite", messages: [
+      { role: "assistant", content: "x", reasoning: "a", reasoning_content: "b" },
+    ] })
+    const init = { method: "POST", body, headers: { "content-type": "application/json" } }
+    const res = await loader.fetch(input, init)
+    expect(res.status).toBe(200)
+    const chat = calls.find((c) => c.input === input)
+    expect(chat).toBeDefined()
+    // The malformed URL cannot be parsed, so the hook leaves the body alone
+    // rather than throwing or rewriting it.
+    expect(chat.init.body).toBe(body)
+    // The normal fetch path builds the desktop headers; only require that
+    // the caller's Content-Type survived and the request was not corrupted.
+    expect(new Headers(chat.init.headers).get("content-type")).toBe("application/json")
+    expect(chat.init.method).toBe("POST")
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and passes 402 through", async () => {
@@ -1025,6 +1313,143 @@ test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839
   expect(res.status).toBe(429)
   expect(res.headers.get("retry-after")).toBeNull()
   expect(await res.text()).toBe(body)
+})
+
+// plugins#2792: the reporter's words, as Raccoon answers a chat on an account
+// whose credits do not cover the request. The catalog may mark the model free
+// (billing_effective_multiplier 0) and the vendor still refuses it.
+const CREDITS_SAID = "积分余额不足，请充值后重试"
+
+test("a 1000007 refusal says the credits are short, on a free model too (#2792)", async () => {
+  for (const [name, answer] of [
+    ["its {code, message}", () => Response.json({ code: 1000007, message: CREDITS_SAID }, { status: 400 })],
+    ["under error, the code a string", () => Response.json({ error: { code: "1000007", message: CREDITS_SAID } }, { status: 400 })],
+    ["the code in its words", () => Response.json({ message: `${CREDITS_SAID} [1000007]` }, { status: 400 })],
+  ]) {
+    const res = await chatAnswered(answer)
+    expect(res.status, name).toBe(400)
+    // the sign-in is not what failed: this account is neither signed out nor
+    // banned, so the sign-in is kept
+    expect(res.headers.get("x-magpie-sign-in"), name).toBe("kept")
+    const body = await res.json()
+    expect(body.error?.code, name).toBe(1000007)
+    const message = String(body.error?.message ?? "")
+    // the vendor's own words are still there
+    expect(message, name).toContain(CREDITS_SAID)
+    // and the plugin's: what it means, for a free model as well
+    expect(message, name).toMatch(/积分|credits/i)
+    expect(message, name).toMatch(/免费|限免|free/i)
+    expect(message.length, name).toBeGreaterThan(CREDITS_SAID.length)
+    // never a bare vendor string, and never a lapsed or banned sign-in
+    expect(message, name).not.toBe(CREDITS_SAID)
+    expect(message, name).not.toMatch(/封禁|封号|已失效|已过期|退出登录|登录已过期|banned|lapsed|sign[- ]?in/i)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("another 400 goes on as Raccoon said it (#2792)", async () => {
+  const body = JSON.stringify({ code: 200111, message: "参数不合法" })
+  const res = await chatAnswered(() => new Response(body, { status: 400, headers: { "content-type": "application/json" } }))
+  expect(res.status).toBe(400)
+  expect(await res.text()).toBe(body)
+})
+
+test("a 200109 restriction with a non-JSON or credential-echoing body strips HTML tags, masks tokens and caps length (#2400)", async () => {
+  const opaqueAccess = "rac_opaque_access_token_987654"
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  startServer({
+    "POST /api/web/llm/v2/chat/completions": () =>
+      new Response(
+        `<html><body><h1>受限 [200109]</h1><p>token=${opaqueAccess} ${otherJwt} Bearer secretBearer888 ${"长".repeat(260)}</p></body></html>`,
+        { status: 429, headers: { "content-type": "text/html" } },
+      ),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: opaqueAccess, expires: Date.now() + 3600_000 }))
+  const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+  expect(res.status).toBe(429)
+  const { error } = await res.json()
+  expect(error.code).toBe(200109)
+  expect(error.message).toContain("受限 [200109]")
+  expect(error.message).toContain("Bearer …")
+  expect(error.message).not.toContain(opaqueAccess)
+  expect(error.message).not.toContain("eyJzdWIi")
+  expect(error.message).not.toContain("secretBearer888")
+  expect(error.message).not.toMatch(/<[a-z/]/i)
+  expect(error.message.length).toBeLessThanOrEqual(240)
+  server.stop(true)
+  server = null
+})
+
+test("a 200109 restriction masks URL-encoded, HTML-entity and \\/-escaped tokens, including across the cut (#2400)", async () => {
+  const b64Access = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const encoded = encodeURIComponent(b64Access)
+  const cases = [
+    `${"x".repeat(155)} [200109] cb?access_token=${encoded} tail`,
+    `<html><body><h1>受限 [200109]</h1><p>Zq9&#43;fK3&#x2F;xYw7mN2pQ8rT5v&#61;&#61;</p></body></html>`,
+    `受限 [200109] {"callback":"https:\\/\\/x\\/Zq9+fK3\\/xYw7mN2pQ8rT5v=="}`,
+  ]
+  for (const body of cases) {
+    startServer({
+      "POST /api/web/llm/v2/chat/completions": () =>
+        new Response(body, { status: 429, headers: { "content-type": "text/html" } }),
+    })
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: b64Access, expires: Date.now() + 3600_000 }))
+    const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+    })
+    const { error } = await res.json()
+    expect(error.code).toBe(200109)
+    expect(error.message).not.toContain("Zq9")
+    expect(error.message).not.toContain("xYw7")
+    server.stop(true)
+    server = null
+  }
+})
+
+test("vendorSaid masks echoed credentials in JSON failure messages on refresh and API reads (#2400)", async () => {
+  const b64Refresh = "Zq9+fK3/xYw7mN2pQ8rT5v=="
+  const b64Access = "Ac8+gL4/yZx8nO3qR9sU6w=="
+  const otherJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJyYWMifQ", "c2ln"].join(".")
+  const expiredTok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) - 60 })
+  startServer({
+    "POST /api/web/auth/v1/refresh": () =>
+      Response.json(
+        { code: 100002, message: "params_invalid_error", details: `rejected ${b64Refresh} and ${otherJwt}` },
+        { status: 400 },
+      ),
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 500, message: `balance failed for ${b64Access}` }, { status: 500 }),
+    "GET /api/web/office/v3/setting_info": () =>
+      Response.json({ code: 500, message: `setting failed for ${b64Access}` }, { status: 500 }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u1 = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: expiredTok,
+    refresh: b64Refresh,
+    expires: Date.now() - 60_000,
+  }))
+  expect(u1.error).toContain("rejected")
+  expect(u1.error).not.toContain("Zq9")
+  expect(u1.error).not.toContain("eyJzdWIi")
+
+  const u2 = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: b64Access,
+    refresh: "rt-unused",
+    expires: Date.now() + 3600_000,
+  }))
+  expect(u2.error).toContain("balance failed for")
+  expect(u2.error).not.toContain("Ac8")
+  server.stop(true)
+  server = null
 })
 
 test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
@@ -1281,7 +1706,7 @@ test("a desktop seat keeps its own account after the app switches to another", a
   const client = { auth: { set: async ({ body }) => { stored = body } } }
   const hooks2 = await RaccoonAuthPlugin({ client })
   const u = await hooks2.auth.usage(async () => ({ ...stored, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.user).toBe("AccountA")
   expect(u.balance).toBe("300 credits")
 
@@ -1371,7 +1796,7 @@ test("a uid-less desktop seat takes the app's newer token for the same account (
     "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
   })
   const u = await hooks.auth.usage(async () => ({ ...seat, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.balance).toBe("321 credits")
 })
 
@@ -1394,7 +1819,7 @@ test("a desktop seat never takes the app's account when its own uid is unknown",
     "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
   })
   const u = await hooks.auth.usage(async () => ({ ...seat, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.user).toBe("NoUid")
   expect(u.balance).toBe("123 credits")
 })
@@ -1427,7 +1852,7 @@ test("a desktop seat with a uid is not handed a uid-less app token", async () =>
     },
   })
   const u = await hooks.auth.usage(async () => ({ ...seat, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.user).toBe("AccountA")
   expect(u.balance).toBe("77 credits")
 
@@ -1951,6 +2376,35 @@ test("a model list the vendor refused is marked fallen back", async () => {
   const got = await hooks.provider.models({ models: given }, { auth: { type: "oauth", access: tok, refresh: "r", expires: Date.now() + 3_600_000 } })
   expect(Object.keys(got)).toEqual(["sn-kimi-k3"])
   expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
+})
+
+// plugins#2917: on 2026-12-23 Raccoon stopped serving the model list to six
+// accounts and to its own desktop client with 200114, HTTP 403, while the
+// balance, the sign-in and its other routes all answered 200. Bare "HTTP 403"
+// read as the plugin failing, and every listing asked again; the line now names
+// the code and Raccoon's own words, once.
+test("a 200114 refusal names the vendor code and its words, once", async () => {
+  startServer({
+    "/api/web/llm/v2/model_catalog": () =>
+      Response.json({ error: { code: 200114, message: "当前请求无权访问模型服务", type: "invalid_request_error" } }, { status: 403 }),
+  })
+  const said = []
+  const warn = console.warn
+  console.warn = (line) => said.push(String(line))
+  try {
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const given = { "sn-kimi-k3": { id: "sn-kimi-k3" } }
+    const tok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+    const auth = { type: "oauth", access: tok, refresh: "r", expires: Date.now() + 3_600_000 }
+    const got = await hooks.provider.models({ models: given }, { auth })
+    expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
+    await hooks.provider.models({ models: given }, { auth })
+  } finally {
+    console.warn = warn
+  }
+  expect(said.length).toBe(1)
+  expect(said[0]).toContain("200114")
+  expect(said[0]).toContain("当前请求无权访问模型服务")
 })
 
 test("a model list the vendor gave is the account's own", async () => {
@@ -2565,6 +3019,25 @@ function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted =
 
 const claimable = () => ({ enabled: true, status: "claimable", business_date_timestamp: Date.now() })
 
+// plugins#2473: a fake's listening port and a client's local port overlapped
+// under load, and the check-in's setting_info read failed to connect. The fake
+// now stays below the common default ":0" ranges and answers on its own port.
+test("the check-in fake avoids the ports ':0' hands out, and answers there (plugins#2473)", async () => {
+  // below the common default start of the ":0" range
+  const ephemeralFirst = 32768
+  for (let round = 0; round < 5; round++) {
+    const calls = raccoon2211Server({ claim: claimable(), bills: () => [] })
+    const port = server.port
+    expect(port).toBeGreaterThanOrEqual(1024)
+    expect(port).toBeLessThan(ephemeralFirst)
+    const res = await fetch(`http://127.0.0.1:${port}/api/web/office/v3/setting_info`)
+    expect(res.status).toBe(200)
+    // the request reached this instance, not one still shutting down
+    expect(calls.all).toEqual(["GET /api/web/office/v3/setting_info"])
+    server.stop(true)
+  }
+})
+
 test("credits waiting to be claimed read captcha, with where to claim them, and are never claimed (plugins #2211)", async () => {
   const today = _internal.beijingTodayKey()
   const yesterday = beijingDayBefore(today)
@@ -2576,7 +3049,7 @@ test("credits waiting to be claimed read captcha, with where to claim them, and 
   expect(r.message).toContain("待领取")
   expect(r.message).toContain("24:00")
   expect(r.message).toContain("资源用量 › 积分明细")
-  expect(r.message).toContain("https://xiaohuanxiong.com/work")
+  expect(r.message).toContain("https://www.xiaohuanxiong.com/work")
   expect(r.message).not.toContain("已签到")
   expect(calls.claimAsked).toEqual([])
 })
@@ -2608,9 +3081,40 @@ test("the onboarding grant on a day whose credits wait still says where to claim
   const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
   const hooks = await RaccoonAuthPlugin({ client: {} })
   const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
-  expect(r).toMatchObject({ outcome: "claimed", credit: 3000 })
+  // captcha, not claimed: a claimed row keeps the message in its tooltip (plugins #2226)
+  expect(r).toMatchObject({ outcome: "captcha", credit: 3000 })
   expect(r.message).toContain("待领取")
   expect(calls.claimAsked).toEqual([])
+})
+
+// plugins #2226 (yetone): a claimed check-in's daily-claim hint showed only
+// in a tooltip. magpie's card row puts a plugin's message beside a captcha
+// row, but a claimed row keeps the message in its tooltip alone, so a day
+// whose credits wait was read as "Checked in today +N" and the user was never
+// told the day's credits still wait for their captcha. The check-in reads
+// captcha while they wait (plugins #2211), with the credit it did claim, so
+// the row says where.
+test("a claimed check-in still reads captcha while the day's credits wait, so the hint reaches the row (plugins #2226)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  // captcha, not claimed: a claimed row keeps the message in its tooltip
+  expect(r.outcome).toBe("captcha")
+  // the onboarding grant was credited, and the day's credits still wait
+  expect(r.credit).toBe(3000)
+  expect(r.message).toContain("待领取")
+  expect(r.message).toContain("24:00")
+  expect(calls.claimAsked).toEqual([])
+  server.stop(true)
+
+  // the same when the bills can't be read: the day's grant is unknown, the
+  // onboarding grant came
+  const calls2 = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true, failBillsAfterOpen: true })
+  const r2 = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  expect(r2.outcome).toBe("captcha")
+  expect(r2.credit).toBe(3000)
+  expect(r2.message).toContain("待领取")
+  expect(calls2.claimAsked).toEqual([])
 })
 
 test("an account whose credits aren't claimed by hand reads the bills as before (plugins #2211)", async () => {
@@ -2661,7 +3165,7 @@ test("credits waiting to be claimed put a button on the card that opens Raccoon'
   // the click: Raccoon's own page, opened in the browser, and no request
   const sent = calls.all.length
   const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
-  expect(r.url).toBe("https://xiaohuanxiong.com/work")
+  expect(r.url).toBe("https://www.xiaohuanxiong.com/work")
   expect(r.messages.zh).toContain("领取积分")
   expect(r.message).toContain("browser")
   expect(calls.all.length).toBe(sent)
@@ -2702,4 +3206,18 @@ test("no claim button for a magpie without card buttons, credits claimed, or a d
   _internal.claimWaiting.clear()
   raccoon2211Server({ claim: claimable(), bills: () => [] })
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+})
+
+test("the site is www.xiaohuanxiong.com, which a WAF serves where it turns the bare domain away (plugins#2429)", async () => {
+  delete process.env.RACCOON_MAIN_SITE_URL
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const config = {}
+  await hooks.config(config)
+  expect(config.provider.raccoon.api).toBe("https://www.xiaohuanxiong.com/api/web/llm/v2")
+  expect(_internal.CLAIM_PAGE).toBe("https://www.xiaohuanxiong.com/work")
+  // the override still wins
+  process.env.RACCOON_MAIN_SITE_URL = "https://xiaohuanxiong.com/"
+  const again = {}
+  await hooks.config(again)
+  expect(again.provider.raccoon.api).toBe("https://xiaohuanxiong.com/api/web/llm/v2")
 })

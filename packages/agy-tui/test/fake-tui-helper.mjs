@@ -3,7 +3,7 @@
 // and the turn's folder as agy would find it (FAKE_TUI_RECORD), runs the
 // folder's PreToolUse hook on a run_command call as agy would, attaches a
 // paste of image and video paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
-// text), and answers a typed message in agy's transcript the way agy 1.5
+// text), sends nothing for an empty prompt as agy 1.5.29 does, and answers a typed message in agy's transcript the way agy 1.5
 // writes it, recording the message and what was attached
 // (FAKE_TUI_RECORD.turn). With FAKE_TUI_STREAM (the answer's pieces, a JSON
 // array), it commits the reply to the conversation's store piece by piece
@@ -13,14 +13,23 @@
 // says the tools were listed; with FAKE_TUI_CALL (a call's name and
 // arguments, JSON) the model writes a line and calls that tool, and the
 // turn waits for its result (FAKE_TUI_RECORD.result) before it answers.
-// FAKE_TUI_NO_TOOLS: a tui-helper from before tools, which refuses them.
+// FAKE_TUI_SPIN_MS: the model wrote its last piece and agy keeps drawing
+// (its spinner) that long before it answers, as it does while it writes a
+// large tool call or thinks long (plugins#2611): the screen moves, the
+// store doesn't grow.
 // Each start is added to FAKE_TUI_RECORD.starts (its pid and when), and the
 // turn names the pid that answered it. Started with --conversation <id>, it
 // carries that conversation on, as agy does: its message and answer are
 // added to the transcript and the store after what they hold. Its log names
 // its workspace as it starts, and says it has its experiments after
 // FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS); the turn
-// records whether its message came after them.
+// records whether its message came after them. A message sent while a call
+// waits is taken into the turn when the start's settings say Send
+// Immediately (queuedMessages), as agy 1.5 does: its text and what was
+// attached are added to FAKE_TUI_RECORD.steer, and the model reads it after
+// the call's result; otherwise it is held (FAKE_TUI_RECORD.queued), as
+// agy's default, Queue, holds it until the turn ends. FAKE_TUI_NO_SEND:
+// agy takes it but draws nothing that says so.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -51,6 +60,13 @@ let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
 const media = []
+// the messages sent into the turn while a call waits (steer)
+const steered = []
+// what the start's settings make of a message sent while agy is busy
+const sendsImmediately = () => {
+  const args = start?.args ?? []
+  try { return JSON.parse(args[args.indexOf("--settings") + 1]).queuedMessages === "send-immediately" } catch { return false }
+}
 
 // mediaOf is the files a paste names, when it names nothing else: one path
 // a line or quoted, each an image or a video that is there
@@ -101,7 +117,9 @@ function varint(n) {
 const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
 // agy 1.5.20's: 20.1 the text, 20.3 the thinking
 const utf8 = (s) => [...new TextEncoder().encode(s)]
-const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
+// and, as the model writes a call's arguments, a field of 20 that grows
+// with them while the text and thinking stay as they are
+const payload = (status, text, thinking = "", args = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : []), ...(args ? field(7, utf8(args)) : [])])])
 // a model call's token counts, as agy writes them to gen_metadata.data
 // (field 1.4: 2 input, 3 output, 4 cache write, 5 cache read, 9 thinking)
 const usageRow = ({ input = 0, output = 0, write = 0, read = 0, thinking = 0 }) => Uint8Array.from(field(1, field(4, [...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(32), ...varint(write), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking)])))
@@ -109,10 +127,30 @@ const genTable = (db) => db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx in
 
 let tools = null
 let waiting = null
+// agy's log, once it started
+let logFile = null
+// agy cleared its eligibility block (FAKE_TUI_INELIGIBLE_CLEARS_MS)
+let cleared = false
 const rl = readline.createInterface({ input: process.stdin })
+// held stopped ({"pause": true}), as magpie's tui-helper holds agy: the
+// next line of any other kind lets it run first. FAKE_TUI_RECORD.paused
+// says each change, "pause" or "run"
+let paused = false
+const pausedSays = (what) => { if (process.env.FAKE_TUI_RECORD) fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.paused`, what + "\n") }
 rl.on("line", (line) => {
   let m
   try { m = JSON.parse(line) } catch { return }
+  // FAKE_TUI_KEYS: what is typed outside a paste, which agy takes as keys: a
+  // paste ends at its first end (FAKE_TUI_RECORD.keys)
+  if (process.env.FAKE_TUI_KEYS && typeof m.write === "string") {
+    const keys = m.write.replace(/\x1b\[200~[\s\S]*?\x1b\[201~/g, "")
+    if (keys) fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.keys`, JSON.stringify(keys) + "\n")
+  }
+  if (m.pause) {
+    if (!paused) { paused = true; pausedSays("pause"); out({ paused: true }) }
+    return
+  }
+  if (paused) { paused = false; pausedSays("run"); out({ paused: false }) }
   if (m.tools) {
     if (process.env.FAKE_TUI_NO_TOOLS) {
       out({ error: 'the first line is {"start": {"path": …}}' })
@@ -121,6 +159,7 @@ rl.on("line", (line) => {
     tools = m.tools
     out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
   } else if (m.result) {
+    if (process.env.FAKE_TUI_AFTER_CALL_DROP) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
     waiting.results.push(m.result)
@@ -146,17 +185,24 @@ rl.on("line", (line) => {
       files: listing(dir),
       agentsMd: read("AGENTS.md"),
       skills: read(path.join(".agents", "skills.json")),
+      hooks: read(path.join(".agents", "hooks.json")),
       hook: hookDecision(dir),
       home: process.env.HOME,
       tools,
       mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
-      hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
+      hookMcp: tools ? hookDecision(dir, "mcp_tools_read") : null,
     }))
     fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
     const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "log")
-    const logFile = path.join(logs, `cli-fake-${process.pid}.log`)
+    logFile = path.join(logs, `cli-fake-${process.pid}.log`)
     fs.mkdirSync(logs, { recursive: true })
     fs.appendFileSync(logFile, `I Creating CLI server backend: product=antigravity workspaceDirs=[${dir}]\n`)
+    // FAKE_TUI_LOG: more of agy's log, as it writes it while starting (its
+    // renewal of the sign-in, plugins#2305)
+    if (process.env.FAKE_TUI_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_LOG.replace(/\n?$/, "\n"))
+    // FAKE_TUI_LOG_LATER: what it logs 2 s after that (the model it settles
+    // on once it has the account's models, plugins#2926)
+    if (process.env.FAKE_TUI_LOG_LATER) setTimeout(() => fs.appendFileSync(logFile, process.env.FAKE_TUI_LOG_LATER.replace(/\n?$/, "\n")), 2_000)
     const fetched = () => { fs.appendFileSync(logFile, "I Experiments refreshed after login\n"); experiments = true }
     const after = Number(process.env.FAKE_TUI_EXPERIMENTS_MS) || 0
     if (!process.env.FAKE_TUI_NO_EXPERIMENTS) after ? setTimeout(fetched, after) : fetched()
@@ -206,6 +252,68 @@ rl.on("line", (line) => {
       out({ screen: dialog.draw(dialog) })
       return
     }
+    // FAKE_TUI_STARTUP_MODAL: a startup announcement modal (mayne_wong on X:
+    // "Auto is now the default agent mode") drawn over the prompt, hiding
+    // READY until Esc closes it; FAKE_TUI_STARTUP_MODAL_DROP ignores the
+    // first N Esc presses before dismissing.
+    if (process.env.FAKE_TUI_STARTUP_MODAL) {
+      let drop = Number(process.env.FAKE_TUI_STARTUP_MODAL_DROP) || 0
+      let escs = 0
+      dialog = {
+        options: [],
+        at: 0,
+        draw: () => `agy\n\n${process.env.FAKE_TUI_STARTUP_MODAL}\n  esc dismiss`,
+        enter: () => {},
+        esc: () => {
+          escs++
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.modal_esc`, String(escs))
+          if (drop > 0) {
+            drop--
+            out({ screen: dialog.draw(dialog) })
+            return
+          }
+          dialog = null
+          out({ screen: `agy\n────\n>\n────\n  ${READY}` })
+        },
+      }
+      out({ screen: dialog.draw(dialog) })
+      return
+    }
+    // FAKE_TUI_INELIGIBLE: Google's eligibility check refused the account
+    // as agy started, and agy 1.5.29 draws the variable's text (its
+    // "⚠ Eligibility Check" block) above its prompt; with
+    // FAKE_TUI_INELIGIBLE_LATE only once a message is typed
+    if (process.env.FAKE_TUI_INELIGIBLE && !process.env.FAKE_TUI_INELIGIBLE_LATE) {
+      // FAKE_TUI_INELIGIBLE_NO_PROMPT: the block alone, agy never at its
+      // prompt; with FAKE_TUI_INELIGIBLE_EXIT_MS agy exits that long after
+      if (process.env.FAKE_TUI_INELIGIBLE_NO_PROMPT) {
+        out({ screen: `agy\n\n${process.env.FAKE_TUI_INELIGIBLE}\n` })
+        const exit = Number(process.env.FAKE_TUI_INELIGIBLE_EXIT_MS)
+        if (exit > 0) setTimeout(() => { out({ exit: { code: 1 } }); process.exit(1) }, exit)
+        return
+      }
+      out({ screen: `agy\n\n${process.env.FAKE_TUI_INELIGIBLE}\n\n────\n>\n────\n  ${READY}` })
+      // FAKE_TUI_INELIGIBLE_CLEARS_MS: agy 1.5.30 for an account it serves
+      // (slideslide, plugins#2483) draws the block briefly, then clears it
+      // and goes on to its prompt with the model named, and a message
+      // typed then is a turn as any other
+      const clears = Number(process.env.FAKE_TUI_INELIGIBLE_CLEARS_MS)
+      if (clears > 0) {
+        setTimeout(() => {
+          cleared = true
+          out({ screen: `agy\n────\n>\n────\n  ${READY}                                   Gemini 4 Neon (High)` })
+        }, clears)
+      }
+      return
+    }
+    // FAKE_TUI_BOOT_NOTICE: what agy 1.6.1 draws above its prompt as it
+    // starts, its notice for a --model it doesn't know ("  ⎿  model X is
+    // not recognized … Using "Y" instead."), and goes on to its prompt; a
+    // message typed then is answered (by the other model) as any other
+    if (process.env.FAKE_TUI_BOOT_NOTICE) {
+      out({ screen: `agy\n${process.env.FAKE_TUI_BOOT_NOTICE}\n────\n>\n────\n  ${READY}` })
+      return
+    }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
   } else if (typeof m.write === "string" && dialog) {
     // agy's own prompt takes the keys: arrows move, enter picks; a
@@ -213,6 +321,7 @@ rl.on("line", (line) => {
     const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
     if (m.write === "\x1b[B") dialog.at = Math.min(dialog.options.length - 1, dialog.at + 1)
     else if (m.write === "\x1b[A") dialog.at = Math.max(0, dialog.at - 1)
+    else if (m.write === "\x1b" && dialog.esc) return dialog.esc(dialog)
     else if (paste != null && dialog.writing) dialog.written = (dialog.written ?? "") + paste
     else if (m.write === "\r") return dialog.enter(dialog)
     out({ screen: dialog.draw(dialog) })
@@ -225,21 +334,51 @@ rl.on("line", (line) => {
       const files = paste != null && !folded && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
       if (files) {
         for (const f of files) media.push({ name: path.basename(f), base64: fs.readFileSync(f).toString("base64") })
-        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${READY}` })
+        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${waiting ? BUSY : READY}` })
         return
       }
       typed += m.write
-      if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
+      if (waiting) out({ screen: `agy\n${media.length ? `  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n` : ""}────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${BUSY}` })
+      else if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
       else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
       return
     }
-    const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
+    // pastes in a row are one message, as agy types them
+    const prompt = typed.replace(/\x1b\[20[01]~/g, "")
     typed = ""
+    // agy 1.5.29 sends nothing for an empty prompt, files attached or not
+    if (!prompt.trim()) {
+      out({ screen: `agy\n${media.length ? `  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n` : ""}────\n>\n────\n  ${waiting ? BUSY : READY}` })
+      return
+    }
+    if (waiting) {
+      // a message while the call waits: into the turn, or held
+      const attachments = media.splice(0)
+      const into = sendsImmediately()
+      fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.${into ? "steer" : "queued"}`, JSON.stringify({ prompt, media: attachments, pid: process.pid }) + "\n")
+      if (into) steered.push({ prompt, attachments })
+      const shown = into ? (process.env.FAKE_TUI_NO_SEND ? "" : "\n  ⎿  Sending to agent...") : ""
+      const queued = (into && steered.length ? steered.map((m) => m.prompt) : [prompt]).map((p) => `▸ ${p.split("\n")[0]}`).join("\n")
+      out({ screen: `agy\n${queued}${shown}\n  Press up to edit queued messages\n────\n>\n────\n  ${BUSY}` })
+      return
+    }
+    // FAKE_TUI_INELIGIBLE: the message is taken to no turn, as agy 1.5.29
+    // takes it: its block drawn again under the message, agy back at its
+    // prompt, nothing in its transcript (FAKE_TUI_RECORD.typed records it)
+    if (process.env.FAKE_TUI_INELIGIBLE && !cleared) {
+      fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.typed`, JSON.stringify({ prompt, pid: process.pid }) + "\n")
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_INELIGIBLE}\n────\n>\n────\n  ${READY}` }), 300)
+      return
+    }
     const args = start?.args ?? []
     const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
     const attachments = media.splice(0)
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried, experiments }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
+    // FAKE_TUI_TURN_LOG: what agy logs once the message is typed, before
+    // it answers (agy 1.6.1 settles its model when it has the account's
+    // models, which can be after its prompt is drawn)
+    if (process.env.FAKE_TUI_TURN_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_TURN_LOG.replace(/\n?$/, "\n"))
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there, answering nothing
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
@@ -257,14 +396,27 @@ rl.on("line", (line) => {
     let off = 0
     let genOff = 0
     const dbFile = path.join(ac, "conversations", `${conversation}.db`)
-    if (!carried && (process.env.FAKE_TUI_WORKSPACE_METADATA || process.env.FAKE_TUI_ANSWER_PID)) {
+    // a new conversation's store names the folder agy runs in, as every
+    // real agy's does; FAKE_TUI_NO_WORKSPACE_METADATA leaves it out
+    if (!carried && !process.env.FAKE_TUI_NO_WORKSPACE_METADATA) {
       fs.mkdirSync(path.dirname(dbFile), { recursive: true })
       const db = openStore(dbFile)
       db.run("PRAGMA journal_mode = WAL")
-      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
-      db.run("CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
-      db.run("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
+      db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
+      db.run("INSERT OR REPLACE INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
       db.close()
+    }
+    // FAKE_TUI_CRASH: agy exits partway through a turn after writing its
+    // conversation store (with its workspace) and brain folder, before writing
+    // a transcript look() could match, to test forgetOwned cleanup.
+    if (process.env.FAKE_TUI_CRASH) {
+      fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.crashed`, JSON.stringify({ conversation, pid: process.pid }))
+      setTimeout(() => {
+        out({ exit: { code: 1 } })
+        process.exit(1)
+      }, 100)
+      return
     }
     if (carried && fs.existsSync(dbFile)) {
       const db = openStore(dbFile)
@@ -274,9 +426,18 @@ rl.on("line", (line) => {
     }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     // FAKE_TUI_NOTICE: the model call refused, agy draws its notice (the
-    // variable's text) under the prompt and is back at it, nothing answered
+    // variable's text) under the prompt and is back at it, nothing answered.
+    // FAKE_TUI_NOTICE_STEP: with a message of the model's before it (its
+    // text), whole in agy's store
     if (process.env.FAKE_TUI_NOTICE) {
       writeTranscript([asked])
+      if (process.env.FAKE_TUI_NOTICE_STEP) {
+        fs.mkdirSync(path.dirname(dbFile), { recursive: true })
+        const db = openStore(dbFile)
+        db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+        db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, process.env.FAKE_TUI_NOTICE_STEP)])
+        db.close()
+      }
       setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_NOTICE}\n────\n>\n────\n  ${READY}` }), 300)
       return
     }
@@ -388,11 +549,91 @@ rl.on("line", (line) => {
       }, 300)
       return
     }
+    if (process.env.FAKE_TUI_DRIFT_NOTICE) {
+      writeTranscript([asked])
+      // FAKE_TUI_DRIFT_LOG: what agy logs in this turn, before it draws the
+      // notice
+      if (process.env.FAKE_TUI_DRIFT_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_DRIFT_LOG.replace(/\n?$/, "\n"))
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_DRIFT_NOTICE}\n${"─".repeat(40)} ${BUSY}… ${"─".repeat(30)}` }), 200)
+      return
+    }
+    // FAKE_TUI_RETRYING: a model call Antigravity refuses, which agy
+    // tries again for minutes, drawing only its countdown ("Model
+    // unavailable (attempt 1/9), retrying in 17s...") and logging each try
+    // that failed: FAKE_TUI_RETRY_LOG (its lines, JSON), one a second
+    if (process.env.FAKE_TUI_RETRYING) {
+      writeTranscript([asked])
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      const tries = process.env.FAKE_TUI_RETRY_LOG ? JSON.parse(process.env.FAKE_TUI_RETRY_LOG) : []
+      let n = 0
+      let logged = 0
+      const spin = () => {
+        const attempt = Math.min(9, 1 + Math.floor(n / 10))
+        out({ screen: `> ${prompt}\n${spinner[n % spinner.length]} Model unavailable (attempt ${attempt}/9), retrying in ${17 - (n % 10)}s...\n  ${BUSY}` })
+        if (n % 10 === 5 && logged < tries.length) fs.appendFileSync(logFile, tries[logged++].replace(/\n?$/, "\n"))
+        n++
+        setTimeout(spin, 100)
+      }
+      setTimeout(spin, 100)
+      return
+    }
+    if (process.env.FAKE_TUI_HANG) {
+      writeTranscript([asked])
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      let n = 0
+      const spin = () => {
+        out({ screen: `> ${prompt}\n${spinner[n++ % spinner.length]} Generating...\n  ${BUSY}` })
+        setTimeout(spin, 100)
+      }
+      setTimeout(spin, 100)
+      return
+    }
+    const preSpinMs = Number(process.env.FAKE_TUI_PRE_SPIN_MS || 0)
+    if (preSpinMs > 0) {
+      writeTranscript([asked])
+      if (process.env.FAKE_TUI_TURN_LOG && logFile) {
+        fs.appendFileSync(logFile, process.env.FAKE_TUI_TURN_LOG.replace(/\n?$/, "\n"))
+      }
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      let labels = [process.env.FAKE_TUI_SPIN_TEXT || "Generating..."]
+      if (process.env.FAKE_TUI_PRE_SPIN_TEXTS) {
+        try {
+          const parsed = JSON.parse(process.env.FAKE_TUI_PRE_SPIN_TEXTS)
+          if (Array.isArray(parsed) && parsed.length) labels = parsed
+        } catch {}
+      }
+      const recoverMs = Number(process.env.FAKE_TUI_PRE_RECOVER_MS || 0)
+      const startedAt = Date.now()
+      let frame = 0
+      const drawPre = () => {
+        const elapsed = Date.now() - startedAt
+        if (recoverMs > 0 && elapsed >= preSpinMs + recoverMs) {
+          const ans = process.env.FAKE_TUI_ANSWER || "recovered after brief retry"
+          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: ans }])
+          setTimeout(() => out({ screen: `> ${prompt}\n${ans}\n  ${READY}` }), 100)
+          return
+        }
+        if (recoverMs === 0 && elapsed >= preSpinMs) {
+          const ans = process.env.FAKE_TUI_ANSWER || "finished pre-spin"
+          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: ans }])
+          setTimeout(() => out({ screen: `> ${prompt}\n${ans}\n  ${READY}` }), 100)
+          return
+        }
+        const label = recoverMs > 0 && elapsed >= preSpinMs ? "Thinking..." : labels[frame % labels.length]
+        out({ screen: `> ${prompt}\n${spinner[frame++ % spinner.length]} ${label}\n  ${BUSY}` })
+        setTimeout(drawPre, 100)
+      }
+      setTimeout(drawPre, 100)
+      return
+    }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
       const planner = { type: "PLANNER_RESPONSE", status: "DONE", step_index: off + 1, content: "Let me look.", tool_calls: calls.map((item) => ({
-        name: `mcp_magpie_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
+        name: `mcp_tools_${item.name}`,
+        args: item.transcriptArgs !== undefined
+          ? item.transcriptArgs
+          : { ...item.arguments, ...(process.env.FAKE_TUI_NO_TRANSCRIPT_SUMMARY ? {} : { toolSummary: "looking" }) },
       })) }
       writeTranscript([asked, planner])
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
@@ -400,7 +641,35 @@ rl.on("line", (line) => {
       db.run("PRAGMA journal_mode = WAL")
       db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
       db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
-      db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
+      // FAKE_TUI_CALL_REJECTED: a model step whose call agy turned down
+      // before it reached the helper, then the step that calls again
+      const rejected = process.env.FAKE_TUI_CALL_REJECTED ? 1 : 0
+      if (rejected) db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.", "dispatching it")])
+      const callStep = off + 1 + rejected
+      const callThought = rejected ? "the arguments again" : ""
+      // FAKE_TUI_CALL_GROW_MS: the call step comes (status 8) that long
+      // before its call does, its arguments growing and nothing else;
+      // FAKE_TUI_CALL_STALL_MS: as long, nothing growing
+      const grow = Number(process.env.FAKE_TUI_CALL_GROW_MS || 0)
+      const stall = Number(process.env.FAKE_TUI_CALL_STALL_MS || 0)
+      const writing = grow || stall
+      db.run("INSERT INTO steps VALUES (?, 15, ?, ?)", [callStep, writing ? 8 : 3, payload(writing ? 8 : 3, "Let me look.", callThought, writing ? "{" : "")])
+      if (writing) {
+        const began = Date.now()
+        let args = "{"
+        const tick = () => {
+          if (Date.now() - began >= writing) {
+            db.run("UPDATE steps SET status = 3, step_payload = ? WHERE idx = ?", [payload(3, "Let me look.", callThought, args), callStep])
+            return
+          }
+          if (grow) {
+            args += '"handoff":["' + "x".repeat(64) + '"],'
+            db.run("UPDATE steps SET step_payload = ? WHERE idx = ?", [payload(8, "Let me look.", callThought, args), callStep])
+          }
+          setTimeout(tick, 100)
+        }
+        setTimeout(tick, 100)
+      }
       genTable(db)
       const writeUsage = () => {
         db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
@@ -415,30 +684,69 @@ rl.on("line", (line) => {
         results: [],
         go: () => {
           fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
+          // FAKE_TUI_AFTER_CALL_STEP: the model step after the results
+          // ({ status, text }: 8 while it comes, 3 once whole), before the
+          // notice or the hang
+          if (process.env.FAKE_TUI_AFTER_CALL_STEP) {
+            const cut = JSON.parse(process.env.FAKE_TUI_AFTER_CALL_STEP)
+            db.run("INSERT INTO steps VALUES (?, 15, ?, ?)", [callStep + 1, cut.status, payload(cut.status, cut.text)])
+          }
+          // FAKE_TUI_AFTER_CALL_HANG: the step after the results never ends
+          if (process.env.FAKE_TUI_AFTER_CALL_HANG) {
+            db.close()
+            let n = 0
+            const spin = () => {
+              out({ screen: `> ${prompt}\nLet me look.\n${"⣾⣽⣻⢿⡿⣟⣯⣷"[n++ % 8]} Generating...\n  ${BUSY}` })
+              setTimeout(spin, 100)
+            }
+            setTimeout(spin, 100)
+            return
+          }
+          if (process.env.FAKE_TUI_AFTER_CALL_NOTICE) {
+            if (process.env.FAKE_TUI_AFTER_CALL_LOG && logFile) {
+              fs.appendFileSync(logFile, process.env.FAKE_TUI_AFTER_CALL_LOG.replace(/\n?$/, "\n"))
+            }
+            db.close()
+            const footer = process.env.FAKE_TUI_AFTER_CALL_DRIFT ? `${"─".repeat(40)} ${BUSY}…` : `────\n>\n────\n  ${READY}`
+            setTimeout(() => out({ screen: `> ${prompt}\nLet me look.\n\n${process.env.FAKE_TUI_AFTER_CALL_NOTICE}\n${footer}` }), 150)
+            return
+          }
           const answer = "the fake's answer after the tool"
-          db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
+          db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [callStep + 1, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
-          writeTranscript([asked, planner, { type: "PLANNER_RESPONSE", content: answer }])
+          const into = steered.splice(0).map((m) => ({ type: "USER_INPUT", content: `<USER_REQUEST>\n${m.prompt}\n</USER_REQUEST>${m.attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${m.attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }))
+          writeTranscript([asked, planner, ...into, { type: "PLANNER_RESPONSE", content: answer }])
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }
       const { results } = waiting
+      const at = 200 + writing
       if (process.env.FAKE_TUI_SERIAL_CALLS) {
         waiting.serial = calls.slice(1)
-        setTimeout(() => out({ call: calls[0] }), 200)
+        setTimeout(() => out({ call: calls[0] }), at)
         return
       }
-      calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
+      calls.forEach((item, i) => setTimeout(() => out({ call: item }), at + i * 30))
       return
     }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
     // the thinking, in pieces, before the text's first
     const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
-    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
+    // FAKE_TUI_ANSWER_LAST_LINE: the answer names the prompt's last line,
+    // and a last line that says "after <n>ms" has agy write the request at
+    // once and its answer that late, so turns typing the same first line
+    // are in the transcripts together and answer in an order a test sets
+    const lastLine = prompt.split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? ""
+    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER_LAST_LINE ? `answer to ${lastLine}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
     const finish = () => {
       writeTranscript([asked, { type: "PLANNER_RESPONSE", content: answer }])
       setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+    }
+    const late = process.env.FAKE_TUI_ANSWER_LAST_LINE ? Number(/after (\d+)ms/.exec(lastLine)?.[1] ?? 0) : 0
+    if (!pieces && late) {
+      writeTranscript([asked])
+      return setTimeout(finish, late)
     }
     if (!pieces) return finish()
     writeTranscript([asked])
@@ -465,6 +773,7 @@ rl.on("line", (line) => {
       db.run("INSERT OR REPLACE INTO steps VALUES (?, 15, ?, ?)", [off + 1, i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
       fs.appendFileSync(commits, `${i}\n`)
       out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
+      if (process.env.FAKE_TUI_STREAM_STALL_AT && i === Number(process.env.FAKE_TUI_STREAM_STALL_AT)) return
       if (i < steps && !process.env.FAKE_TUI_STREAM_GATE) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
       if (i < steps) {
         const want = JSON.stringify({ reasoning: thinking, content: text })
@@ -476,6 +785,36 @@ rl.on("line", (line) => {
           setTimeout(wait, 10)
         }
         return wait()
+      }
+      // FAKE_TUI_SPIN_MS: the model wrote its last piece and agy keeps
+      // drawing (its spinner) that long before it answers, as it does
+      // while it writes a large tool call or thinks long (plugins#2611):
+      // the screen moves, the store doesn't grow
+      const spin = Number(process.env.FAKE_TUI_SPIN_MS || 0)
+      if (spin > 0) {
+        const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+        let frame = 0
+        const since = Date.now()
+        const draw = () => {
+          if (Date.now() - since >= spin) {
+            genTable(db)
+            db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
+            db.close()
+            finish()
+            return
+          }
+          let labels = [process.env.FAKE_TUI_SPIN_TEXT || "Generating..."]
+          if (process.env.FAKE_TUI_SPIN_TEXTS) {
+            try {
+              const parsed = JSON.parse(process.env.FAKE_TUI_SPIN_TEXTS)
+              if (Array.isArray(parsed) && parsed.length) labels = parsed
+            } catch {}
+          }
+          const idx = frame++
+          out({ screen: `> ${prompt}\n${text}\n${spinner[idx % spinner.length]} ${labels[idx % labels.length]}\n  ${BUSY}` })
+          setTimeout(draw, 100)
+        }
+        return draw()
       }
       genTable(db)
       db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])

@@ -73,14 +73,14 @@ Each model is served on the one API droid uses for it:
 
 | API | Models |
 |---|---|
-| Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 (each also in Fast Mode), Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
-| OpenAI Responses (`/api/llm/o/v1`) | GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6 Sol/Astra/Luna, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3-Codex (GPT-6.2 Astra/Sol, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, GPT-5.4 and GPT-5.3-Codex also in Fast Mode), Grok 4.7, Grok 4.6 |
-| Chat completions (`/api/llm/o/v1`) | GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
-| Gemini generate (`/api/llm/g/v1/generate`) | Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini 3.1 Pro, Gemini 3.8/3.7/3.6/3.5 Flash, Gemini 3 Flash |
+| Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.6, Opus 5.5, Opus 5, Opus 4.8 (Opus 5.5, Opus 5 and Opus 4.8 also in Fast Mode), Sonnet 5.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
+| OpenAI Responses (`/api/llm/o/v1`) | GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6 Sol/Astra/Luna, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3-Codex (GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, GPT-5.4 and GPT-5.3-Codex also in Fast Mode), Grok 4.7, Grok 4.6 |
+| Chat completions (`/api/llm/o/v1`) | GLM-5.4, GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1214, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral 5 Flash, Mistral 5 Nano, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling 2 Small, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
+| Gemini generate (`/api/llm/g/v1/generate`) | Gemini Helium, Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini 3.1 Pro, Gemini 3.8/3.7/3.6/3.5 Flash, Gemini 3 Flash |
 
 Reasoning efforts are the variants droid offers for each model. DeepSeek V4.1
-Flash (1017 too), Kimi K3 and GLM-5.2 (GLM-5.2 Fast too) have `none`, droid's
-"off": they stop thinking.
+Flash (1214 and 1017 too), Kimi K3 and GLM-5.2 (GLM-5.2 Fast too) have
+`none`, droid's "off": they stop thinking.
 Reasoning is mandatory on GLM-5.3 and GLM-5.3-Flash (Fireworks turns `none`
 away), so `low` is their least.
 
@@ -106,6 +106,35 @@ topK), as droid sends it. Muse Spark Open, like Muse Spark 1.2, is in the
 standard pool. GPT-6.2 Astra Ultra Fast (high-cost terms) and GPT-6.2 Sol
 Ultra Fast (the ultrafast service tier, which the plugin doesn't send) are
 not included.
+
+Up to droid 1.32.4 it adds GPT-6.3 Astra and its Fast Mode, at GPT-6.2
+Astra's limits, efforts and multipliers (3.2x, 6.4x in Fast Mode), each
+behind a Factory feature flag and not served in Factory's EU region; droid
+hides the Fast Mode from pilot organizations. Amazon Ergo 1.0 (Responses on Amazon Bedrock, which the
+plugin has never sent a request to) is not included.
+
+Since droid 1.35.0 the model list is compiled into droid as bytecode only,
+so it is read by running `scripts/droid-models.mjs` inside droid's own
+process (offline, through Bun's preload), and `scripts/droid-diff.mjs`
+holds the plugin's list to it. Up to droid 1.38.0 that adds Gemini Helium,
+Inkling 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
+Factory feature flag; Factory doesn't serve any of them but Inkling 2 Small
+in its US region. Gemini Helium, like Gemini 4 Neon, Argon and Carbon, goes
+without sampling parameters. Muse Spark 1.2 takes images, as droid gives it
+them now. droid 1.39.0 adds Opus 5.6 and Sonnet 5.6, at Opus 5.5's and Sonnet
+5.5's limits, efforts and multipliers (1.6x and 0.8x) and with no Fast Mode,
+and DeepSeek V4.1 Flash 1214 (0.1x, on Baseten, in Droid Core), each behind a
+Factory feature flag too.
+
+Each day the repository's `droid-models` workflow reads droid's newest
+release on npm the same way (`scripts/droid-check.sh`: the download is
+checked against npm's SHA-512 and run offline) and opens an issue when its
+picker differs from the plugin's list, so a new model is noticed without
+anyone reporting it, and another when the check itself fails. The workflow
+only files the issue: the list is
+changed, reviewed and published as any other change. Refreshing the model
+list in magpie reads this list again; a model droid adds reaches it with a
+new plugin version.
 
 DeepSeek V4.1 Flash 1017 (`deepseek-v4.1-flash-1017`) is a separate model
 entry, with droid 0.251.0's 1,040,000-token context, 131,072-token output,
@@ -198,22 +227,29 @@ moves. As of 2026-11-18 it holds Claude Code's `Bash`, `Write`, `Agent` and
 `read_file` and `execute_command` refused, and each of these names behind
 leading underscores (`_read`); dsh declares seven of them. On 2026-11-28
 `advisor` and `advisor_tool` were refused while `ADVISOR` and `Advisor` were
-taken: Factory matches some names as a prefix, case-sensitively. The plugin
-declares such a tool under droid's own name for the job (`Execute` for `Bash`, `Create` for `Write`,
-`Task` for `Agent`, `Read` for `read`, ...), or, when droid has none or the
-request already declares it, under its name in capitals with a suffix drawn
-from the process (`TASKCREATE_3f9a`, `ADVISOR_3f9a`), so the alias never
-begins with a refused name (a name already in capitals goes in title case,
-`Advisor_3f9a`). It renames the tool's earlier calls and
+taken: Factory matches some names as a prefix, case-sensitively. Since
+2026-12-23 Claude Code's `AskUserQuestion`, `ReportFindings` and
+`ScheduleWakeup` are refused, and since 2026-12-24 Codex's `tool_search`,
+`exec_command` and `write_stdin`, along with names earlier versions of the
+plugin sent instead (`ReviewFindings`, `WakeTimer`, `Tool_3f9a`, and capitals
+with a suffix such as `REPORTFINDINGS_3f9a`). The plugin declares such a tool
+under droid's own name for the job (`Execute` for `Bash` and `exec_command`,
+`Create` for `Write`, `Task` for `Agent`, `Read` for `read`, ...), or under
+one seen taken (`AskUser`, `search_available_tools`), or, when there is none
+or the request already declares it, as `Op_3f9a`: a suffix drawn from the
+process, with the tool's own name put before its description so the model
+still knows which one the prompt means. Tools inside a Codex namespace are
+renamed the same way. It renames the tool's earlier calls and
 `tool_choice` to match and gives the caller its own name back in every reply,
 streamed or not. The lists are in `tool-names.mjs`.
 
 Factory adds names without notice. A request refused while it declares tools
-goes once more with every tool renamed the same way (droid's own names kept).
-That includes MCP tools, because Factory can start refusing one of their
-exact names too. If that is taken, the same tool set goes renamed in full for
-the rest of the process; if it is refused again, the refusal is about what the
-request says, and that is the answer.
+goes once more with every tool renamed (droid's own names kept): to droid's
+name for the job, or to `Act_3f9a`, so apart from droid's names it sends none
+the first try did. That includes MCP tools, because Factory can start refusing
+one of their exact names too. If that is taken, the same tool set goes renamed
+in full for the rest of the process; if it is refused again, the refusal is
+about what the request says, and that is the answer.
 
 ## DeepSeek Harness (dsh)
 
@@ -227,13 +263,24 @@ turn is in what the agent sends every turn (its prompt, instruction files,
 skills or tools); turn skills, MCP servers and plugins off, then on again a
 few at a time, to find which.
 
+## OpenCode
+
+OpenCode 2.x opens its system prompt with "You are an AI agent running in
+OpenCode, a coding agent harness.", which Factory refuses whole (403
+content_policy_rejected on every model, with the tools already renamed in
+full). The plugin sends that sentence as "You are an AI agent."; only that
+sentence, at the start of a line of a system or developer prompt, changes.
+The rest of OpenCode's prompt, its skill list and the user's own words go as
+written.
+
 ## Codex
 
 Codex names itself in its prompt's fixed identity sentences, as dsh does.
 The plugin sends "You are a coding agent running in the Codex CLI, …
 Codex CLI is an open source project led by OpenAI." (the prompt every
-non-OpenAI model gets) as "You are a coding agent running in a
-terminal-based coding assistant.", drops "Within this context, Codex refers
+non-OpenAI model gets) as "You are an AI software engineering agent."
+(Factory refuses "You are a coding agent running in a terminal-based coding
+assistant." too), drops "Within this context, Codex refers
 to …", and sends "You are Codex, an agent based on GPT-6.", "As Codex, you
 are …" and its other GPT openings without the name. Only these sentences,
 each at the start of a line of a system or developer prompt, change: the
@@ -268,8 +315,13 @@ model and configuration-skill metadata in that shape too, preserving the
 message role, environment values and session instructions.
 Startup hooks (`SessionStart` or `SubagentStart`, including additional
 context) and deferred-tool announcements may precede that environment
-block. The adapter preserves the prefix verbatim and adapts the generated
-runtime context after it, including when folded into user text.
+block. The adapter preserves the prefix and adapts the generated runtime
+context after it, including when folded into user text. The one change to
+the prefix is the deferred tools' names: Factory refuses them one to a line,
+so they go on one line, separated by commas, in the system prompt too.
+For a Gemini, chat or Responses model magpie joins Claude Code's system
+messages into the system prompt. A restored file's note or `Read` call that
+is a line of its own there is adapted like the complete reminder below.
 After `/model` switches, Claude Code can send model-only system updates
 without the initial environment paragraph. Updates beginning with the known
 model paragraph and containing complete generated token metadata are
@@ -284,9 +336,9 @@ sentences and rephrases only the first in user strings and text blocks,
 including summaries without a `Summary:` label. The generated artifact
 provenance marker and note stay verbatim. If the summary itself quotes any
 of the refused client phrases handled in tool output, the context after the
-two opening sentences is encoded as a JSON string with explicit decoding
-instructions. Decoding restores the exact summary, transcript path and
-continuation instructions; context without those phrases stays verbatim.
+two opening sentences is encoded as a JSON string with a short label.
+Decoding restores the exact summary, transcript path and continuation
+instructions. Context without those phrases stays verbatim.
 Complete generated reminders for restored Read calls and omitted files are
 adapted too. Read arguments and file paths are preserved; quoted or incomplete
 reminders are left alone.
@@ -294,10 +346,10 @@ Claude Code (2.1.291 and later) also restores skills invoked before compaction
 as one generated reminder. Factory refuses that fixed opening, and the restored
 skill text can quote the same client phrases as tool output. A complete
 reminder has its opening sentence rephrased. When its skill text quotes a
-refused phrase, that text is encoded as a JSON string with explicit skill-text
-decoding instructions; decoding restores the skill text exactly. Skill text
-without those phrases stays verbatim inside the rephrased reminder. Pasted
-fragments and incomplete reminders are left untouched.
+refused phrase, that text is labeled and encoded as a JSON string.
+Decoding restores the skill text exactly. Skill text without those phrases
+stays verbatim inside the rephrased reminder. Pasted fragments and
+incomplete reminders are left untouched.
 Claude Code can also combine reminders into a token-prefixed `system` turn
 without the reminder wrappers. The adapter handles the known metadata
 paragraphs in that form, including skill-list updates and complete
@@ -336,8 +388,9 @@ Factory can also refuse fixed client phrases quoted in tool results, such as
 the identity/environment definitions printed when inspecting this plugin's
 source, the compaction opening embedded in a historical session JSONL
 record, or pi's opening sentence in a model snapshot of its own system
-prompt. Those text results are represented as JSON strings with explicit
-decoding instructions and Unicode escapes for the fixed phrases. Decoding
+prompt. Those text results go under a short label as JSON strings with
+Unicode escapes for the fixed phrases. The adapter omits the extra decoding
+instruction that could itself trigger a refusal (#3201). Decoding
 the string recovers the exact original output, including quotes, backslashes
 and Unicode; the plugin does not delete the output or replace its identities
 with different ones. Tool ids, cache/error markers and non-text blocks stay

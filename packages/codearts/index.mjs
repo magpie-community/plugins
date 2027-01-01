@@ -167,6 +167,12 @@ const DAILY_CHECKIN_TITLE = /签到|每日/
 const CLAIMED_STATUSES = ["CLAIMED", "CONFIRMED", "CONSUMED"]
 // Unsigned headers snap-access routes on (signing them breaks the signature).
 const SNAP_EXTRA_HEADERS = { "Agent-Type": "PromptCenter", "X-Language": "zh-cn" }
+// Official per-request credit (`ops/credit/usage`): keyed by the turn's own
+// `user-msg-id` header (`msg_...`), which is the official 使用明细 request id.
+const SNAP_CREDIT_USAGE_PATH = "/v1/ops/credit/usage"
+const OFFICIAL_CREDIT_BUDGET_MS = 8_000
+const OFFICIAL_CREDIT_INTERVALS_MS = [1200, 1800, 2500, 3000]
+const OFFICIAL_CREDIT_READ_TIMEOUT_MS = 5_000
 // OAuth portal (new IAM flow, each station's `portal`) and the STS token
 // endpoint, which answers both stations' codes and refresh tokens (#1090).
 const STS_TOKEN_ENDPOINT = "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens"
@@ -218,6 +224,12 @@ const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
 const GATEWAY_REFUSED = "TM.00000001"
+// The codes the vendor's own agent (CodeArts Agent, huaweicloud.codearts-snap's
+// handleErrorCode) logs the user out on: the token missing (DEV.00000001 to 3)
+// or expired (APIG.0613). It names every other 403 NOT_IN_WHITELIST and keeps
+// the sign-in, as it does the authorisation codes TM.00001005 (not authorised),
+// TM.00001021 (free time over), TM.00020025 and TM.00020007 (no project).
+const SIGN_IN_GONE = /^(APIG\.0613|DEV\.0000000[123])$/
 // A gateway that queues the request answers 429 with `queue-status: queued`
 // and a `trace-id`; the agent polls this until the trace is `promoted`, then
 // sends the request again, and DELETEs it when it gives up.
@@ -873,22 +885,22 @@ async function saveRecord(client, id, body, service) {
  * a CLI's) renews the same record under it, and STS, which spends a refresh
  * token once, turned the account away when both spent it (plugins#332). Without
  * one (OpenCode, a magpie before it, whose client answers a method it lacks
- * with a stub that never calls fn, or a lock that failed before fn ran) fn runs
+ * with a stub that never calls fn) fn runs
  * as before, with nothing stored. magpie's auth.refresh holds the lock already.
+ * A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+ * the sign-in as saved now) is thrown on, and nothing is renewed: run without
+ * it, fn could spend a refresh token another host spent and saved a moment
+ * before (plugins#2156).
  */
 async function inLock(client, id, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 
@@ -1527,7 +1539,12 @@ function isOverInferHubLimit(bytes, codeOrText) {
   return bytes > INFERHUB_BODY_LIMIT && /InferHub\.001001005\b/.test(String(codeOrText ?? ""))
 }
 
-/** A 401/400 that only means the temporary AK/SK/security-token went stale. */
+/**
+ * Whether an error BODY says the temporary AK/SK/security token went stale.
+ * This reads the body only; the HTTP status is decided by the caller. The chat
+ * path sends a matching 401, 400 or even 403 through STS renewal, while other
+ * request paths renew only on a 401.
+ */
 function isStaleCredential(text) {
   return /APIG\.0(301|307|602)|security token has expired|verify ak sk signature fail/i.test(String(text ?? ""))
 }
@@ -1567,6 +1584,13 @@ function isNotMultimodal(codeOrText) {
  * sign-in). It goes to magpie as a safety-filter refusal, a 400 whose error is
  * `content_filter`, which magpie hands to the group's next member without
  * resting this account.
+ *
+ * It is never sent again, and the refused turn is forgotten: a later request
+ * with the same history (the user's retry, DeepSeek Harness's) is a new turn,
+ * with its own `user-msg-id` and `x-ot-trace-id`, so CodeArts' content review
+ * judges it again. Under the refused turn's ids it went through unjudged
+ * (Karono, Discord 2026-12-18, the alternation 0.3.41's resend leaned on), and
+ * a refusal is the vendor's call, never something to get past.
  */
 const CONTENT_REFUSED = /InferHub\.ModelArts\.81011\b/
 
@@ -1574,12 +1598,98 @@ function isContentRefused(codeOrText) {
   return CONTENT_REFUSED.test(String(codeOrText ?? ""))
 }
 
-function contentRefusedResponse(code, text) {
+/** The error magpie's policyRefusal reads as the safety filter refusing. */
+function contentRefusedError(code, text) {
   const said = firstOf(errorMessageOf(text), "CodeArts refused the request's content")
-  return new Response(
-    JSON.stringify({ error: { message: `${said} (${code || "InferHub.ModelArts.81011.403"})`, type: "content_filter", code: "content_filter" } }),
-    { status: 400, headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" } },
-  )
+  return { error: { message: `${said} (${code || "InferHub.ModelArts.81011.403"})`, type: "content_filter", code: "content_filter" } }
+}
+
+function contentRefusedResponse(code, text) {
+  return new Response(JSON.stringify(contentRefusedError(code, text)), {
+    status: 400,
+    headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
+  })
+}
+
+/**
+ * The 81011 code of one line of a stream when the line is CodeArts' content
+ * refusal (`data: {"error_code":"InferHub.ModelArts.81011.403",…}`), else "".
+ * Only an error event counts: an answer chunk quoting the code is an answer.
+ */
+function refusedLineCode(line) {
+  if (!line.includes("81011")) return ""
+  const t = line.trim()
+  const ev = safeJson(t.startsWith("data:") ? t.slice(5).trim() : t)
+  if (!ev || typeof ev !== "object" || Array.isArray(ev.choices)) return ""
+  const code = errorCodeOf(JSON.stringify(ev))
+  return isContentRefused(code) ? code : ""
+}
+
+/**
+ * A handed-over stream, watched to its end for CodeArts' content refusal
+ * (plugins#1868). The head peek hands a stream over once reasoning shows,
+ * and CodeArts may refuse after that: its raw 81011 event then reached the
+ * caller as it came, a 200 magpie couldn't tell from an answer (Chat) or an
+ * empty reply it asked CodeArts again for (Anthropic, Responses). Here the
+ * event goes out as the same content_filter error the head path answers with,
+ * as the stream's last event, and the stream ends; `onRefused` forgets the
+ * turn. Whole lines pass as they came; a line's unfinished end waits for its
+ * newline.
+ */
+function watchContentRefusal(stream, onRefused) {
+  const reader = stream.getReader()
+  const enc = new TextEncoder()
+  const dec = new TextDecoder()
+  let pending = ""
+  let over = false
+  // the lines up to a refusal, then its error event; null when there is none
+  const refusal = (text) => {
+    const lines = text.split("\n")
+    for (let i = 0; i < lines.length; i += 1) {
+      const code = refusedLineCode(lines[i])
+      if (!code) continue
+      onRefused?.()
+      const before = lines.slice(0, i).join("\n")
+      return (before ? before + "\n" : "") + `data: ${JSON.stringify(contentRefusedError(code, lines[i]))}\n\n`
+    }
+    return null
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      if (over) return
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) {
+          const rest = pending + dec.decode()
+          pending = ""
+          over = true
+          const said = rest ? refusal(rest) : null
+          const out = said ?? rest
+          if (out) controller.enqueue(enc.encode(out))
+          controller.close()
+          return
+        }
+        pending += dec.decode(value, { stream: true })
+        const cut = pending.lastIndexOf("\n")
+        if (cut < 0) continue
+        const whole = pending.slice(0, cut + 1)
+        pending = pending.slice(cut + 1)
+        const said = refusal(whole)
+        if (said !== null) {
+          over = true
+          controller.enqueue(enc.encode(said))
+          controller.close()
+          void reader.cancel().catch(() => {})
+          return
+        }
+        controller.enqueue(enc.encode(whole))
+        return
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
 }
 
 /** Does this event carry part of an answer (not only a role or a keepalive)? */
@@ -1725,8 +1835,176 @@ function completionFromChunks(events) {
   }
 }
 
+/** `null` = endpoint answered JSON cleanly but the turn is not billed yet (retry); `undefined` = unreadable (give up). */
+function creditReadOutcome(text) {
+  const body = safeJson(text)
+  if (!body || body.code !== 0 || !("data" in body)) return undefined
+  const d = body.data
+  if (d && typeof d.creditCost === "number" && Number.isFinite(d.creditCost) &&
+      (Number(d.requestCount) > 0 || Number(d.totalTokenUsed) > 0 || Number(d.promptTokenUsed) > 0)) {
+    return d.creditCost
+  }
+  return null
+}
+
+/**
+ * The official credits one chat turn (`user-msg-id` = `turn.messageId`, the
+ * `msg_...` the official 使用明细 lists) cost, from
+ * `GET {snap}/v1/ops/credit/usage?id=<msg>&type=msg` with the account's AK/SK
+ * signature and unsigned `Agent-Type: PromptCenter` (signed `Agent-Type` is
+ * refused by APIG). The record lands a few seconds after the stream ends, so
+ * reads are spaced (never burst, which trips APIG's AK limit) inside
+ * `budgetMs`. Best effort: undefined on any failure, abort or timeout, never
+ * throws — a missing credit must never fail or hang a finished chat.
+ */
+async function officialMessageCredit(messageId, cred, fetcher, { budgetMs = OFFICIAL_CREDIT_BUDGET_MS, intervalsMs = OFFICIAL_CREDIT_INTERVALS_MS, signal } = {}) {
+  if (!messageId || !cred?.access_key_id) return undefined
+  const url = onStation(`${SNAP_HOST}${SNAP_CREDIT_USAGE_PATH}?id=${encodeURIComponent(messageId)}&type=msg`, cred)
+  const deadline = Date.now() + Math.max(0, budgetMs)
+  let attempt = 0
+  for (;;) {
+    const remaining = deadline - Date.now()
+    if (signal?.aborted || remaining <= 0) return undefined
+    const readBudget = Math.min(OFFICIAL_CREDIT_READ_TIMEOUT_MS, remaining)
+    let timer = null
+    const timeoutP = new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), readBudget) })
+    const readP = (async () => {
+      try {
+        const timeoutSig = AbortSignal.timeout(readBudget)
+        const sig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig
+        const r = await fetcher(url, { method: "GET", headers: await signCreditRead(url, cred), redirect: "error", signal: sig })
+        if (!r.ok) return undefined
+        return creditReadOutcome(await r.text())
+      } catch {
+        return undefined
+      }
+    })()
+    let outcome
+    try {
+      outcome = await Promise.race([readP, timeoutP])
+    } finally {
+      clearTimeout(timer)
+    }
+    if (outcome === undefined) return undefined
+    if (typeof outcome === "number") return outcome
+    const waitMs = intervalsMs[Math.min(attempt, intervalsMs.length - 1)] ?? 3000
+    attempt += 1
+    if (Date.now() + waitMs > deadline) return undefined
+    await delay(waitMs, signal)
+  }
+}
+
+/** AK/SK signature over the credit GET plus the unsigned PromptCenter headers. */
+async function signCreditRead(url, cred) {
+  const signed = await signFor(cred, "GET", url, new Uint8Array())
+  for (const [k, v] of Object.entries(SNAP_EXTRA_HEADERS)) signed.set(k, v)
+  return signed
+}
+
+/** One credit lookup shared by every caller of `run` (a promise that never rejects). */
+function onceCreditLookup(run) {
+  let pending = null
+  return () => (pending ??= Promise.resolve().then(run).catch(() => undefined))
+}
+
+/** `usage.credit` written into an SSE event (or whole JSON body) block, else the block unchanged. */
+function blockWithCredit(block, credit) {
+  if (credit === undefined) return block
+  return block.replace(/data:[ \t]*([^\r\n]+)/g, (full, payload) => {
+    const p = payload.trim()
+    if (!p || p === "[DONE]") return full
+    const obj = safeJson(p)
+    if (!obj || typeof obj !== "object" || !obj.usage || typeof obj.usage !== "object") return full
+    return `data: ${JSON.stringify({ ...obj, usage: { ...obj.usage, credit } })}`
+  })
+}
+
+const isCreditTailBlock = (block) =>
+  /data:\s*\[DONE\]/.test(block) || parseSseEvents(block).some((ev) => ev && typeof ev.usage === "object" && ev.usage !== null)
+
+/**
+ * Passes content SSE events through as they arrive, holds only the trailing
+ * usage / `[DONE]` events until the official credit lookup settles (or the
+ * budget runs out), then releases them with `usage.credit` written in. On
+ * timeout, abort or an unreadable answer the original events go out untouched.
+ */
+function injectCreditIntoSse(body, creditLookup) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let holding = false
+  let ended = false
+  let finished = false
+  let pending = []
+  let lookupPromise = null
+  const enc = new TextEncoder()
+
+  const takeBlocks = () => {
+    const out = []
+    const re = /\r?\n\r?\n/g
+    let last = 0
+    let m
+    while ((m = re.exec(text)) !== null) {
+      out.push(text.slice(last, m.index + m[0].length))
+      last = m.index + m[0].length
+    }
+    text = text.slice(last)
+    return out
+  }
+
+  const flushHeld = (controller, credit) => {
+    for (const block of pending) controller.enqueue(enc.encode(blockWithCredit(block, credit)))
+    pending = []
+    holding = false
+  }
+
+  return new ReadableStream({
+    async pull(controller) {
+      if (finished) return
+      try {
+        for (;;) {
+          for (const block of takeBlocks()) {
+            if (!holding && isCreditTailBlock(block)) {
+              holding = true
+              lookupPromise ??= creditLookup()
+            }
+            if (holding) pending.push(block)
+            else controller.enqueue(enc.encode(block))
+          }
+          if (ended) {
+            if (text) {
+              if (holding) pending.push(text)
+              else controller.enqueue(enc.encode(blockWithCredit(text, undefined)))
+              text = ""
+            }
+            const credit = lookupPromise ? await lookupPromise : undefined
+            flushHeld(controller, credit)
+            finished = true
+            controller.close()
+            return
+          }
+          const { done, value } = await reader.read()
+          if (done) {
+            ended = true
+            text += decoder.decode()
+          } else {
+            text += decoder.decode(value, { stream: true })
+          }
+        }
+      } catch (e) {
+        finished = true
+        controller.error(e)
+      }
+    },
+    cancel(reason) {
+      finished = true
+      void reader.cancel(reason).catch(() => {})
+    },
+  })
+}
+
 /** Answer a caller that asked for JSON: read the whole stream, fold it. */
-async function foldAnswer(res, head, names = null) {
+async function foldAnswer(res, head, names = null, onRefused = null, creditLookup = null) {
   let text = head.text
   if (head.reader) {
     for (;;) {
@@ -1736,16 +2014,35 @@ async function foldAnswer(res, head, names = null) {
     }
     text += head.decoder.decode()
   }
+  // CodeArts' content refusal after reasoning began (plugins#1868): the
+  // refusal the head path answers with, not a reply of reasoning alone.
+  for (const line of text.split("\n")) {
+    const code = refusedLineCode(line)
+    if (!code) continue
+    onRefused?.()
+    return contentRefusedResponse(code, line)
+  }
   const headers = streamHeaders(res.headers)
   headers.set("content-type", "application/json")
   const events = parseSseEvents(text)
   if (events.some((ev) => Array.isArray(ev.choices) && ev.choices.length > 0)) {
+    if (creditLookup && events.some((ev) => ev?.usage)) {
+      const credit = await creditLookup()
+      if (credit !== undefined) {
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          if (events[i]?.usage) { events[i] = { ...events[i], usage: { ...events[i].usage, credit } }; break }
+        }
+      }
+    }
     return new Response(JSON.stringify(restoreToolNames(completionFromChunks(events), names)), { status: res.status, statusText: res.statusText, headers })
   }
   // The gateway answered JSON after all, or nothing at all.
   const whole = safeJson(text)
   if (Array.isArray(whole?.choices)) {
-    const body = names ? JSON.stringify(restoreToolNames(whole, names)) : text
+    const credit = creditLookup && whole.usage ? await creditLookup() : undefined
+    const body = names || credit !== undefined
+      ? JSON.stringify(restoreToolNames(credit !== undefined ? { ...whole, usage: { ...whole.usage, credit } } : whole, names))
+      : text
     return new Response(body, { status: res.status, statusText: res.statusText, headers })
   }
   const code = errorCodeOf(text)
@@ -1764,6 +2061,35 @@ function errorResponse(status, code, message, extraHeaders = {}) {
 function signInExpiredResponse(text) {
   const body = text || JSON.stringify({ error: { message: "the sign-in expired; sign in again", type: "authentication_error" } })
   return new Response(body, { status: 401, headers: { "content-type": "application/json", "X-Magpie-Sign-In": "expired" } })
+}
+
+/**
+ * A request turned away again right after its credential was renewed. STS
+ * has just honoured the sign-in's refresh token, so the sign-in is alive:
+ * the request (or the account's access to it) is what was refused. A 503 that
+ * keeps the sign-in, for magpie to fail over; a refresh token that is gone
+ * shows at the next renewal, which marks it (unrenewedResponse).
+ */
+function refusedAfterRenewalResponse(status, text) {
+  return errorResponse(503, errorCodeOf(text), `CodeArts 续期后仍拒绝了这次请求（HTTP ${status}），登录仍有效，请稍后再试`, { "X-Magpie-Sign-In": "kept" })
+}
+
+/**
+ * A 403 is the account's sign-in gone only for the codes the vendor's agent
+ * logs out on (SIGN_IN_GONE). Any other 403 (an account, plan or permission
+ * refusal) is passed on as it came, with the sign-in kept; the WAF's
+ * `TM.00000001` is a 503 (gatewayRefusedResponse).
+ */
+function forbiddenResponse(res, text) {
+  const code = errorCodeOf(text)
+  if (SIGN_IN_GONE.test(code)) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+  if (isGatewayBusy(code, text)) return gatewayRefusedResponse(text)
+  return rebuildResponse(res, text, { "X-Magpie-Sign-In": "kept" })
+}
+
+/** The WAF's refusal, by its code or by its words (网络繁忙) under another code or none. */
+function isGatewayBusy(code, text) {
+  return code === GATEWAY_REFUSED || /网络繁忙/.test(String(text ?? ""))
 }
 
 /**
@@ -1999,17 +2325,16 @@ async function signFor(cred, method, url, body, extraSigned) {
 }
 
 /**
- * Mark a 401/403 the way magpie reads a sign-in that is gone; a 403 the
- * gateway's WAF gave (`TM.00000001`) is the request turned away, not the
- * sign-in (#1900).
+ * Mark a 401 the way magpie reads a sign-in that is gone, unless the
+ * credential was just renewed (`renewed`): then the sign-in is alive and the
+ * refusal a 503 that keeps it (refusedAfterRenewalResponse). A 403 marks it
+ * only for a code that means it (forbiddenResponse); the WAF's `TM.00000001`
+ * is the request turned away (#1900).
  */
-async function withSignInMark(res) {
+async function withSignInMark(res, renewed = false) {
   if (res.status !== 401 && res.status !== 403) return res
-  if (res.status === 403) {
-    const text = await res.text().catch(() => "")
-    if (errorCodeOf(text) === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
-    return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
-  }
+  if (res.status === 403) return forbiddenResponse(res, await res.text().catch(() => ""))
+  if (renewed) return refusedAfterRenewalResponse(res.status, await res.text().catch(() => ""))
   const h = new Headers(res.headers)
   h.set("X-Magpie-Sign-In", "expired")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h })
@@ -2020,7 +2345,7 @@ async function withSignInMark(res) {
  * The sign-in is kept, and magpie tries the next account or member.
  */
 function gatewayRefusedResponse(text) {
-  return errorResponse(503, GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
+  return errorResponse(503, errorCodeOf(text) || GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
 }
 
 /**
@@ -2030,9 +2355,10 @@ function gatewayRefusedResponse(text) {
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
- * - a stale credential (401, `APIG.0602`) is renewed once and the request sent
- *   again; when STS turns the renewal away for good, a 401 marks the sign-in,
- *   and when it only fails for now, a 503 keeps it;
+ * - a stale credential (HTTP 401, or a body carrying stale-token words such
+ *   as `APIG.0602` — including on a 403) is renewed once and the request sent
+ *   again; STS turning the refresh token down for good marks the sign-in
+ *   expired, while a temporary renewal failure is a 503 that keeps it;
  * - `benefit not found` on a day not yet claimed claims it and sends again;
  *   otherwise the model goes as the account's builtin one, if it has it;
  * - a 200 carrying only an error (a spent quota, an unknown model) becomes a
@@ -2117,7 +2443,7 @@ async function signedFetch(cred, input, init, context) {
     const next = await context.renewCredential(active)
     if (!next) return unrenewedResponse(context, text)
     active = next
-    return withSignInMark(await send())
+    return withSignInMark(await send(), true)
   }
 
   const release = await context.gate.acquire(signal)
@@ -2151,9 +2477,19 @@ async function signedFetch(cred, input, init, context) {
       if (res.ok) {
         const head = await peekAnswer(res)
         if (!head.code) {
-          if (chat.fold) return await foldAnswer(res, head, chat.names)
+          const refused = () => turn && context.turns.forget(turn)
+          const messageId = turn?.messageId
+          const creditLookup = messageId && context.officialCredit === true
+            ? onceCreditLookup(() => officialMessageCredit(messageId, active, context.fetcher, {
+              budgetMs: context.creditBudgetMs ?? OFFICIAL_CREDIT_BUDGET_MS,
+              intervalsMs: context.creditIntervalsMs ?? OFFICIAL_CREDIT_INTERVALS_MS,
+              signal,
+            }))
+            : null
+          if (chat.fold) return await foldAnswer(res, head, chat.names, refused, creditLookup)
           handedOver = true
-          const stream = restoreToolNamesInStream(replayBody(head, release), chat.names)
+          const body = creditLookup ? injectCreditIntoSse(replayBody(head, release), creditLookup) : replayBody(head, release)
+          const stream = restoreToolNamesInStream(watchContentRefusal(body, refused), chat.names)
           return new Response(stream, { status: res.status, statusText: res.statusText, headers: streamHeaders(res.headers) })
         }
         text = head.text
@@ -2166,7 +2502,10 @@ async function signedFetch(cred, input, init, context) {
       if (isBodyTooLarge(text)) return bodyTooLargeResponse(body.length, code)
       if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
       // before the 401/403 rules: a content refusal is never the sign-in
-      if (isContentRefused(code || text)) return contentRefusedResponse(code, text)
+      if (isContentRefused(code || text)) {
+        if (turn) context.turns.forget(turn)
+        return contentRefusedResponse(code, text)
+      }
       if (res.status === 401 || isStaleCredential(text)) {
         if (!renewed && context.renewCredential) {
           renewed = true
@@ -2177,10 +2516,9 @@ async function signedFetch(cred, input, init, context) {
           }
           return unrenewedResponse(context, text)
         }
-        return signInExpiredResponse(text)
+        return renewed ? refusedAfterRenewalResponse(res.status, text) : signInExpiredResponse(text)
       }
-      if (res.status === 403 && code === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
-      if (res.status === 403) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+      if (res.status === 403) return forbiddenResponse(res, text)
       // The thinking parameter is the plugin's own: a model that refuses it
       // gets the request again as the caller wrote it.
       if (res.status === 400 && chat.injected && /thinking/i.test(text)) {
@@ -2247,15 +2585,32 @@ async function signedGet(url, cred, fetcher, extraUnsignedHeaders) {
 
 /** A signed GET's answer whatever its status (`{ ok, status, text }`), undefined when the vendor wasn't reached. */
 async function signedRead(url, cred, fetcher, extraUnsignedHeaders) {
+  const answer = await signedReadOrWhy(url, cred, fetcher, extraUnsignedHeaders)
+  return answer.unreached === undefined ? answer : undefined
+}
+
+/** signedRead, with why the vendor wasn't reached (`{ unreached }`) in place of undefined. */
+async function signedReadOrWhy(url, cred, fetcher, extraUnsignedHeaders) {
   url = onStation(url, cred)
   try {
     const headers = await signFor(cred, "GET", url, new Uint8Array())
     for (const [k, v] of Object.entries(extraUnsignedHeaders ?? {})) headers.set(k, v)
     const res = await fetcher(url, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     return { ok: res.ok, status: res.status, text: await res.text() }
-  } catch {
-    return undefined
+  } catch (e) {
+    return { ok: false, status: 0, text: "", unreached: firstOf(e?.message, String(e)) || "no answer" }
   }
+}
+
+/**
+ * Why the usage read's `statistics/plugin` failed, in CodeArts' own words:
+ * its status, error code and message, or why it wasn't reached. 煮酒 (Discord,
+ * 2026-12-18) had a second 体验版 account's card say only "CodeArts answered
+ * an error" while its check-in worked.
+ */
+function statisticsFailure(answer) {
+  if (answer.unreached !== undefined) return `CodeArts couldn't be reached: ${answer.unreached}`
+  return `CodeArts answered ${describeHttpFailure(answer.status, answer.text)}`
 }
 
 /**
@@ -2558,7 +2913,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       const again = await dailyCampaigns(cred, fetcher)
       const seen = again.items?.find((it) => sameCampaign(it, item))
       if (isClaimedToday(seen) && seen.status !== "CLAIMED") {
-        results.push({ outcome: "done", message: "今天已领取" })
+        results.push(doneOutcome(seen, credit))
         continue
       }
       kept.push(leftHere)
@@ -2566,7 +2921,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       continue
     }
     if (isClaimedToday(item)) {
-      results.push({ outcome: "done", message: "今天已领取" })
+      results.push(doneOutcome(item, credit))
       continue
     }
     if (!item.claimable) {
@@ -2584,7 +2939,7 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
       const again = await dailyCampaigns(cred, fetcher)
       const seen = again.items?.find((it) => sameCampaign(it, item))
       if (isClaimedToday(seen)) {
-        results.push({ outcome: "done", message: "今天已领取" })
+        results.push(doneOutcome(seen, credit))
         continue
       }
       if (isIneligibleClaim(claimed)) {
@@ -2624,7 +2979,11 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
     credit = claimed.reduce((sum, result) => sum + (result.credit ?? 0), 0)
     message = credit > 0 ? `+${credit} 积分` : "已领取"
   } else if (done.length > 0) {
+    // In already (the IDE, the CodeArts Desktop, or magpie before), so the
+    // card can still say what the day's check-in gave (Dark_Modest on
+    // Discord): each campaign's own listed amount.
     outcome = "done"
+    credit = done.reduce((sum, result) => sum + (result.credit ?? 0), 0)
     message = "今天已领取"
   } else {
     outcome = "ineligible"
@@ -2637,6 +2996,12 @@ async function dailyCheckin(cred, fetcher, { unconfirmed } = {}) {
   if (kept.length === 1) answer.unconfirmed = kept[0]
   else if (kept.length > 1) answer.unconfirmed = kept
   return answer
+}
+
+/** A daily campaign found in already today, with what its list says it gives. */
+function doneOutcome(item, credit) {
+  const got = num(item?.benefitAmount) || credit
+  return { outcome: "done", ...(got > 0 ? { credit: got } : {}), message: "今天已领取" }
 }
 
 /** The outcome of a check-in that went through, with the grant the ledger keeps. */
@@ -3064,10 +3429,12 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
     }
   }
 
-  // Keep the package total on top, then the per-bucket breakdown, then the
-  // separate free pool.
+  // The per-bucket breakdown first, then the package total, then the
+  // separate free pool: two buckets fill the card's first row and the total
+  // the next, as WorkBuddy's Credits, Extra credits and Total credits do
+  // (Dark_Modest on Discord).
   const totalLabel = CREDIT_METRIC_LABELS[TOTAL_CREDIT_METRIC]
-  windows.sort((a, b) => (a.name === totalLabel ? -1 : b.name === totalLabel ? 1 : 0))
+  windows.sort((a, b) => (a.name === totalLabel ? 1 : b.name === totalLabel ? -1 : 0))
 
   // A plan metered in tokens (`is_token_package`, the international
   // station's Free plan, #998): each metric's `usage_token_num` of its
@@ -3079,7 +3446,13 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
   const benefit = benefitRaw ? benefitWindow(benefitRaw, benefitIds) : undefined
   if (benefit) windows.push(benefit)
 
-  if (windows.length > 0) return { plan: plan || undefined, signIn: "kept", windows }
+  // The usage hook reads statistics/plugin fresh each time, signed with the
+  // credential requests use, so an answer with windows is that credential
+  // working now: "renewed" takes off a lapse magpie marked before (a
+  // request's 401, a renewal that failed), as agy-cli (plugins#2309) and
+  // agy-tui (0.1.96) do. "kept" left the account signed out in magpie while
+  // its credits read fine. A failed read says no sign-in at all, as before.
+  if (windows.length > 0) return { plan: plan || undefined, signIn: "renewed", windows }
   return { plan: plan || undefined, windows, error: pkg.is_token_package === true ? "该账号无 token 额度" : "该账号无积分额度" }
 }
 
@@ -3132,7 +3505,16 @@ async function openSqlite(file) {
   } catch (e) {
     if (typeof Bun !== "undefined") throw e
   }
-  const { DatabaseSync } = await import("node:sqlite")
+  // The name is joined at run time so that nothing resolves it while this
+  // file is loaded. Bun resolves every import() in a file it loads as an
+  // entry point — magpie's plugin host runs plugins that way — and a Bun
+  // without node:sqlite (1.3.9 answers `No such built-in module`) fails the
+  // whole load with `Could not resolve: "node:sqlite"` before any of it runs,
+  // on a Bun that opens the IDE's file with bun:sqlite above and never
+  // reaches this line. A joined name is not a constant Bun can fold, so only
+  // Node, which does reach it, resolves it.
+  const nodeSqlite = ["node", "sqlite"].join(":")
+  const { DatabaseSync } = await import(nodeSqlite)
   return new DatabaseSync(file)
 }
 
@@ -3666,6 +4048,12 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const retryBudgetMs = Number.isFinite(options?.retryBudgetMs) ? Math.max(0, options.retryBudgetMs) : SESSION_RETRY_BUDGET_MS
   const retryDelays = Array.isArray(options?.retryDelays) && options.retryDelays.length ? options.retryDelays : SESSION_RETRY_DELAYS_MS
   const queueBudgetMs = Number.isFinite(options?.queueBudgetMs) ? Math.max(0, options.queueBudgetMs) : QUEUE_BUDGET_MS
+  // Off unless asked for: the vendor books a turn's credits seconds after it
+  // ends, and a client starts its next step only at the reply's end, so every
+  // turn of an agent's loop would wait for the read (#2909).
+  const officialCredit = options?.officialCredit === true
+  const creditBudgetMs = Number.isFinite(options?.creditBudgetMs) ? Math.max(0, options.creditBudgetMs) : OFFICIAL_CREDIT_BUDGET_MS
+  const creditIntervalsMs = Array.isArray(options?.creditIntervalsMs) ? options.creditIntervalsMs : OFFICIAL_CREDIT_INTERVALS_MS
   const thinking = options?.thinking !== false
   const ledgerPath = typeof options?.ledgerPath === "string" && options.ledgerPath ? options.ledgerPath : defaultLedgerPath()
   // Test hooks: the clock and the sleep the retry budget runs on.
@@ -4126,6 +4514,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           now,
           sleep,
           fetcher,
+          officialCredit,
+          creditBudgetMs,
+          creditIntervalsMs,
           retryBudgetMs,
           retryDelays,
           queueBudgetMs,
@@ -4151,8 +4542,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         if (identity) noteProviderAccount(PROVIDER, identity)
         try {
           const station = stationOf(cred)
-          const text = await signedGet(SNAP_STATISTICS_URL, cred, fetcher, SNAP_EXTRA_HEADERS)
-          if (text === undefined) return { error: "CodeArts answered an error", windows: [] }
+          const answer = await signedReadOrWhy(SNAP_STATISTICS_URL, cred, fetcher, SNAP_EXTRA_HEADERS)
+          if (!answer.ok) return { error: statisticsFailure(answer), windows: [] }
+          const text = answer.text
           const state = await stateOf(cred)
           // The free pool only once today's benefit is the account's; best
           // effort either way: a credit account without one is normal. A
@@ -4287,7 +4679,8 @@ export const _internal = {
   toBytes, isBenefitModel, prepareChatBody, signedFetch, signedGet,
   TOOL_NAME_LIMIT, cutToolName, shortenToolNames, restoreToolNames, restoreToolNamesInStream,
   parseSseEvents, errorCodeOf, errorMessageOf, isStaleCredential, isRateLimitCode, embeddedErrorStatus, isNotMultimodal, classifyHead,
-  peekAnswer, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
+  peekAnswer, watchContentRefusal, refusedLineCode, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
+  SNAP_CREDIT_USAGE_PATH, officialMessageCredit, onceCreditLookup, blockWithCredit, injectCreditIntoSse, creditReadOutcome,
   isRegularModel, queueInfoOf, waitInQueue, TRACE_QUEUE_URL, SESSION_HEADER,
   snapRequest, dailyCheckin,
   parseModelInfo, extractArray, fetchRemoteModels, creditWindow, benefitWindow, usageFromStatistics,
@@ -4373,11 +4766,10 @@ const OA_FALLBACK_MODELS = {
 
 /**
  * Registry ids that answer `404 ModelArts.81009 Invalid model` on chat whatever
- * the headers (measured; `deepseek-v4.1-flash-1017` stays 404 even with
- * `maas_type: benefit`). Never listed, whatever the catalog says.
+ * the headers (measured). `deepseek-v4.1-flash-1017` used to be one of these and
+ * answers 200 again, so it is listed like any other catalog model.
  */
 const OA_UNAVAILABLE_IDS = new Set([
-  "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-flash-bnt",
   "deepseek-v4-pro",
 ])
@@ -4585,7 +4977,15 @@ async function officeAceSigned(cred, urlStr, method = "GET", body, fetcher = fet
       ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(OA_TOKEN_TIMEOUT_MS),
     })
-    const text = await res.text().catch(() => "")
+    let text
+    try {
+      text = await res.text()
+    } catch (e) {
+      // a body that could not be read is not an empty one: the check-in
+      // would otherwise say only "HTTP n" (plugins#2342)
+      const why = e instanceof Error && e.message ? e.message : String(e)
+      return { ok: false, status: res.status, text: `响应读不出来：${why}` }
+    }
     return { ok: res.ok, status: res.status, text }
   } catch (e) {
     return { ok: false, status: 0, text: e instanceof Error ? e.message : String(e) }
@@ -4961,6 +5361,28 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
 const OA_NO_PACKAGE_CODE = "OfficeAce.11020604"
 
 /**
+ * The 总积分 display when the account has nothing left, else `null`.
+ *
+ * A spent account is refused by MaaS with the same `401 APIG.1009` an invalid
+ * Basic pair gets (#1329), so this is what tells the two apart. Only a usage
+ * read that succeeds and proves zero counts: a failed read returns `null`, and
+ * the caller keeps the 401.
+ */
+async function officeAceSpentCredits(cred, fetcher = fetch) {
+  let usage
+  try {
+    usage = await fetchOfficeAceUsage(cred, fetcher)
+  } catch {
+    return null
+  }
+  const total = (Array.isArray(usage?.windows) ? usage.windows : []).find((w) => w?.name === OA_TOTAL_WINDOW)
+  if (!total) return null
+  const display = typeof total.display === "string" ? total.display : ""
+  if (total.used >= 100 || /^0(?:\.0+)?\s*\//.test(display)) return display
+  return null
+}
+
+/**
  * What a user with no package does about it. The plugin never opens the trial
  * itself: OfficeAce's own client opens it only when the user presses its
  * free-plan button on the plan page (the trial's start time is that press, not
@@ -5102,6 +5524,25 @@ async function officeAceChatFetch({ input, init, credential, renew, fetcher = fe
       said = await retry.text().catch(() => "")
     } else {
       renewal = "unchanged"
+    }
+  }
+
+  // A 401/403 whose Basic pair survived the renewal is OfficeAce's
+  // `APIG.1009` — and an account with 0 credits gets exactly that, not a dead
+  // sign-in (#1329). A proven zero balance becomes a 429 (a quota failure the
+  // host fails over on) so sessions are not killed; anything else stays 401.
+  if ((status === 401 || status === 403) && isOfficeAceBasicRejection(status, said) && renewal !== "changed") {
+    const spent = await officeAceSpentCredits(credential, fetcher)
+    if (spent !== null) {
+      return Response.json(
+        {
+          error: {
+            type: "quota_exhausted",
+            message: `OfficeAce 积分已用尽（${spent}），每日签到或充值后恢复`,
+          },
+        },
+        { status: 429 },
+      )
     }
   }
 

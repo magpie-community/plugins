@@ -126,13 +126,13 @@ for (const site of SITES) {
     expect(sets.map((s) => s.refresh)).toEqual(["jrt-2"])
   })
 
-  test(`${site.name}: a lock that fails before fn runs leaves the renewal as before`, async () => {
+  test(`${site.name}: a lock that fails before fn runs renews nothing`, async () => {
     const v = qoder(site)
     const sets = []
     const client = { auth: { set: async ({ body }) => sets.push(body), lock: async () => { throw new Error("no such route") } } }
     await send(site, hostB, client, account())
-    expect(v.spent).toEqual(["jrt-1"])
-    expect(sets.map((s) => s.refresh)).toEqual(["jrt-2"])
+    expect(v.spent).toEqual([])
+    expect(sets).toEqual([])
   })
 
   test(`${site.name}: a sign-in still live takes no lock`, async () => {

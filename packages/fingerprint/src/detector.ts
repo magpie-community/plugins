@@ -3,9 +3,19 @@ import {
   requestSample,
   type Detector,
   type DetectConfig,
-  type Sample,
 } from '../vendor/lmfpd-sdk/index.js';
-import type { Account, Api, Challenge, Job, Model, RunConfig, Target, TargetResult } from './types.js';
+import type {
+  Account,
+  Api,
+  Challenge,
+  Job,
+  Model,
+  RunConfig,
+  Sample,
+  Target,
+  TargetResult,
+} from './types.js';
+import { SampleFailure } from './sample-failure.js';
 
 const APIS: Api[] = ['responses', 'chat_completions', 'messages'];
 const SDK_VERSION = '0.2.0';
@@ -19,7 +29,12 @@ type SampleRequest = (
 export interface RunDeps {
   detector: Detector;
   signal: AbortSignal;
-  sampleEndpoint: (result: TargetResult, index: number) => { baseUrl: string; apiKey: string };
+  /** `signal` ends with the job or with its target's own time. */
+  sampleEndpoint: (
+    result: TargetResult,
+    index: number,
+    signal: AbortSignal,
+  ) => { baseUrl: string; apiKey: string };
   onUpdate: () => void | Promise<void>;
   /** Test hook; production uses the SDK requestSample implementation. */
   sample?: SampleRequest;
@@ -197,6 +212,14 @@ function cancelledSample(
   return { ...queuedSample(challenge), state: 'cancelled', error: message };
 }
 
+/** The first sample that isn't complete, and why. */
+function firstShortfall(samples: Sample[]): string {
+  const index = samples.findIndex((sample) => sample.state !== 'complete');
+  if (index < 0) return '';
+  const { state, error } = samples[index];
+  return ` Sample ${index + 1}: ${error || (state === 'truncated' ? 'The reply ran past the numbers asked for.' : state)}`;
+}
+
 async function update(deps: RunDeps): Promise<void> {
   await deps.onUpdate();
 }
@@ -212,6 +235,32 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
       if (index >= job.results.length) return;
       const result = job.results[index];
       result.state = 'running';
+      // Each target has the whole deadline to itself. A target that runs out of
+      // time fails alone, and nothing it started is left running after it.
+      const clock = new AbortController();
+      const signal = AbortSignal.any([deps.signal, clock.signal]);
+      const timer = setTimeout(
+        () =>
+          clock.abort(
+            new SampleFailure(
+              `Deadline exceeded after ${job.config.deadlineSeconds} s for this target.`,
+              'deadline',
+            ),
+          ),
+        job.config.deadlineSeconds * 1000,
+      );
+      // A reply cut off by the clock only shows its connection closing.
+      const expired = (sample: Sample): Sample =>
+        clock.signal.aborted &&
+        !deps.signal.aborted &&
+        !['complete', 'truncated'].includes(sample.state)
+          ? {
+              ...sample,
+              state: 'failed',
+              error: (clock.signal.reason as SampleFailure).message,
+              failure: 'deadline',
+            }
+          : sample;
       await update(deps);
       let sampleCursor = 0;
       const sampleWorker = async () => {
@@ -224,9 +273,19 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
             await update(deps);
             continue;
           }
+          if (signal.aborted) {
+            result.samples[sampleIndex] = {
+              ...queuedSample(challenge),
+              state: 'failed',
+              error: 'Not started before the deadline of this target.',
+              failure: 'deadline',
+            };
+            await update(deps);
+            continue;
+          }
           try {
             // Credentials and the proxy route are scoped to each target/challenge.
-            const endpoint = deps.sampleEndpoint(result, sampleIndex);
+            const endpoint = deps.sampleEndpoint(result, sampleIndex, signal);
             const baseConfig: DetectConfig = {
               baseUrl: endpoint.baseUrl,
               apiKey: endpoint.apiKey,
@@ -241,18 +300,18 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
             };
             result.samples[sampleIndex] = { ...result.samples[sampleIndex], state: 'waiting' };
             await update(deps);
-            const sample = await sampleFn(baseConfig, challenge, deps.signal);
-            result.samples[sampleIndex] = sample;
+            const sample = await sampleFn(baseConfig, challenge, signal);
+            result.samples[sampleIndex] = expired(sample);
             if (deps.afterSample) await deps.afterSample(result, sampleIndex);
             await update(deps);
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            result.samples[sampleIndex] = {
+            result.samples[sampleIndex] = expired({
               ...result.samples[sampleIndex],
               state: deps.signal.aborted ? 'cancelled' : 'failed',
               error: message,
-            };
-            result.error ??= message;
+            });
+            result.error ??= result.samples[sampleIndex].error ?? message;
             await update(deps);
           }
         }
@@ -263,6 +322,8 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
           sampleWorker,
         ),
       );
+      clearTimeout(timer);
+      clock.abort();
       const cancelled = result.samples.some((sample) => sample.state === 'cancelled');
       const aborted = deps.signal.aborted;
       const mismatch = result.provenance.some((item) => item.mismatch);
@@ -288,7 +349,10 @@ export async function runJob(job: Job, deps: RunDeps): Promise<void> {
         result.error =
           'Provider/model response does not match the requested target; result was not scored.';
       } else if (strictInvalid) {
-        result.error = 'Strict mode requires three complete, untruncated samples.';
+        result.error = `Strict mode requires three complete, untruncated samples.${firstShortfall(result.samples)}`;
+      } else {
+        // No sample can be scored.
+        result.error = firstShortfall(result.samples).trim();
       }
       result.state =
         aborted || cancelled

@@ -143,7 +143,11 @@ async function openDB(path, readonly) {
   } catch (e) {
     if (typeof Bun !== "undefined") throw e
   }
-  const { DatabaseSync } = await import("node:sqlite")
+  // The name is joined at run time: a Bun without node:sqlite (1.3.9)
+  // resolves a literal import() in a file it runs as its entry point, even
+  // one it never reaches, and fails to load the file (plugins#2374).
+  const nodeSqlite = ["node", "sqlite"].join(":")
+  const { DatabaseSync } = await import(nodeSqlite)
   return new DatabaseSync(path, { readOnly: readonly })
 }
 
@@ -318,11 +322,13 @@ async function post(url, contentType, body, headers = {}) {
 
 // refresh refreshes a sign-in's token the way its owner would: kiro-cli's
 // by kiro-cli first.
-async function refresh(c) {
+async function refresh(c, { run = execFile, which = kiroExecutable } = {}) {
   if (c.dbKey) {
-    const bin = kiroExecutable()
+    const bin = which()
     if (bin) {
-      await new Promise((r) => execFile(bin, ["debug", "refresh-auth-token"], { timeout: 20_000 }, () => r()))
+      await new Promise((r) => {
+        try { run(bin, ["debug", "refresh-auth-token"], { timeout: 20_000 }, () => r()) } catch { r() }
+      })
       const n = await readCLI()
       if (n && n.dbKey === c.dbKey && n.access !== c.access && fresh(n)) return n
     }
@@ -1226,20 +1232,56 @@ const MODELS = [{ id: "auto", name: "Auto" }]
 const FELL_BACK = Symbol.for("magpie.fellBack")
 const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
 
+// PAGES is how many pages of a model list are read at most.
+const PAGES = 20
+
+// pages reads a model list's pages, each with the nextToken of the one
+// before. A read that didn't finish is no list of the account's: the models
+// on the pages left out are the ones it still has, and handing back what
+// came before them would leave them out of magpie's list, and the picks on
+// them with it, for a read that never read them. So a read that didn't
+// finish is a failed one: the list magpie had stays, and the picks on it
+// (plugins#2924).
+async function pages(read) {
+  const out = { models: [] }
+  const seen = new Set()
+  let next
+  for (let i = 1; i <= PAGES; i++) {
+    const page = await read(next)
+    if (!Array.isArray(page?.models)) {
+      // the first page that isn't a page of models (an answer holding a
+      // message instead, a proxy's page read as JSON) is no list at all:
+      // the read hands back nothing, and magpie keeps the list it had
+      if (i === 1) return out
+      // a later page that isn't one ends the read with the models before
+      // it, and the ones it should have held are lost
+      throw new Error("the list's page " + i + " isn't a page of models")
+    }
+    out.models.push(...page.models)
+    out.defaultModel ??= page.defaultModel
+    next = page.nextToken
+    if (!next) return out
+    // the same token again: the pages go in a circle and the list never
+    // ends
+    if (seen.has(next)) throw new Error("the list pages in a circle")
+    seen.add(next)
+  }
+  throw new Error("the list is longer than " + PAGES + " pages")
+}
+
 // keyModels is an API key's list, asked as kiro-cli asks it: Kiro's
 // control plane's ListAvailableModels, with no profile, each page.
 async function keyModels(a) {
-  const out = { models: [] }
-  let next
-  for (let i = 0; i < 20; i++) {
-    const page = await controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
-      { origin: "KIRO_CLI", ...(next ? { nextToken: next } : {}) }, { origin: "KIRO_CLI" })
-    out.models.push(...(page?.models ?? []))
-    out.defaultModel ??= page?.defaultModel
-    next = page?.nextToken
-    if (!next) break
-  }
-  return out
+  return pages((next) => controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
+    { origin: "KIRO_CLI", ...(next ? { nextToken: next } : {}) }, { origin: "KIRO_CLI" }))
+}
+
+// oauthModels is an OAuth/Identity Center account's list, following
+// List-Available-Models pagination (nextToken) just like keyModels so
+// models on later pages (e.g. Enterprise Claude Fable 5.2) are never dropped.
+async function oauthModels(a) {
+  return pages((next) => managementCall(a.region, a, "List-Available-Models",
+    { origin: "KIRO_CLI", profileArn: a.profile, ...(next ? { nextToken: next } : {}) }))
 }
 
 // rateOf is the credits a model's request costs as a multiple, as Kiro's
@@ -1259,10 +1301,12 @@ function rateOf(m) {
 
 // listModels is List-Available-Models, the default first.
 async function listModels(a) {
-  const out = a.tokenType === "API_KEY" ? await keyModels(a) : await managementCall(a.region, a, "List-Available-Models", { origin: "KIRO_CLI", profileArn: a.profile })
+  const out = a.tokenType === "API_KEY" ? await keyModels(a) : await oauthModels(a)
   const list = []
+  const seenIds = new Set()
   for (const m of out?.models ?? []) {
-    if (!m?.modelId) continue
+    if (!m?.modelId || seenIds.has(m.modelId)) continue
+    seenIds.add(m.modelId)
     let name = m.modelName
     if (!name || name === m.modelId) name = m.modelId === "auto" ? "Auto" : m.modelId
     const rate = rateOf(m)
@@ -1336,8 +1380,62 @@ const imagesSaid = (n, kept) =>
     : kept === 0
       ? `(this tool returned ${imagesWord(n)}, left out of this message, which says why)`
       : `(this tool returned ${imagesWord(n)}: ${kept} attached to this message, ${n - kept} left out of it, which says why)`
-// imagesGone is what it says when its message's images aren't sent again.
-const imagesGone = (n) => `(this tool returned ${imagesWord(n)}, no longer attached; call the tool again to see ${n === 1 ? "it" : "them"})`
+// noLonger is what a dropped image leaves behind. It never asks for the tool
+// again: a model comparing two screenshots opened A, then B, was told to
+// open A again, then B again, 318 turns long (#3138). Opened in one step,
+// both go with one message and are sent together.
+const noLonger = (n) =>
+  `no longer attached: only the latest images are sent. What you wrote about ${n === 1 ? "it" : "them"} still holds; don't guess at what you didn't note. To compare images, open all of them in the same step`
+// imagesGone is what it says when its message's images aren't sent again:
+// the whole of it once a conversation, and then in short. Said in full at
+// every result, thirteen times over, it sent the model back to look (#3138).
+const imagesGone = (n, told) => `(this tool returned ${imagesWord(n)}, ${told ? "no longer attached" : noLonger(n)}.)`
+// imagesOmitted says it for images no result speaks for: the user's own, and
+// those OpenCode puts in the message after its tools' results (#3010).
+const imagesOmitted = (n, told) => `(${n === 1 ? "an image was" : `${n} images were`} here, ${told ? "no longer attached" : noLonger(n)}.)`
+// imagesAgain is what is left where images were that a later message brings
+// back (broughtBack), or that were opened again there.
+const imagesAgain = (n) => `(${n === 1 ? "an image" : `${n} images`} of this message ${n === 1 ? "is" : "are"} attached to a later message.)`
+// BACK_MAX is how many images a message is sent with once earlier ones are
+// brought back to it, and BACK_BYTES their Base64 together. Kiro's own bounds
+// aren't known: these are magpie's, and an image opened there is never left out
+const BACK_MAX = 10
+const BACK_BYTES = 20 * 1024 * 1024
+const bytesOf = (img) => img?.source?.bytes
+
+// broughtBack is the earlier images the latest message is sent with, beside
+// its own. A model that opens an image again wants it next to what it opened
+// since: with only the latest images sent, that opening is what takes the
+// others away, and it opened a and b, then c, d and e, then a and b again
+// until it was stopped (#3138). So once an image of the latest message was
+// in an earlier one, all since then come back, the newest first when there
+// are too many. A conversation that opens nothing twice is sent as before.
+function broughtBack(entries, latest) {
+  const own = entries[latest].userInputMessage.images
+  const have = new Set(own.map(bytesOf))
+  const imagesAt = (i) => entries[i].userInputMessage?.images ?? []
+  let first = 0
+  while (first < latest && !imagesAt(first).some((img) => have.has(bytesOf(img)))) first++
+  const back = []
+  let bytes = own.reduce((n, img) => n + (bytesOf(img)?.length ?? 0), 0)
+  for (let i = latest - 1; i >= first; i--)
+    for (const img of imagesAt(i).toReversed()) {
+      const b = bytesOf(img)
+      if (typeof b !== "string" || have.has(b)) continue
+      if (own.length + back.length >= BACK_MAX || bytes + b.length > BACK_BYTES) return back.reverse()
+      have.add(b)
+      bytes += b.length
+      back.push({ img, from: openedBy(entries, i, img) })
+    }
+  return back.reverse()
+}
+
+// openedBy is the call whose result held an image, as the model wrote it
+function openedBy(entries, i, img) {
+  const r = (entries[i].userInputMessage.userInputMessageContext?.toolResults ?? []).find((r) => toolImages.get(r)?.images.includes(img))
+  const call = r && entries[i - 1]?.assistantResponseMessage?.toolUses?.find((c) => c.toolUseId === r.toolUseId)
+  return call ? `${call.name} ${JSON.stringify(call.input ?? {}).slice(0, 200)}` : "an earlier message"
+}
 const sayImages = (r, said) => {
   const t = toolImages.get(r)
   if (t) r.content = [{ text: joinNonEmpty(t.text, said(t.images)) }]
@@ -1346,6 +1444,33 @@ const sayImages = (r, said) => {
 // toolID is a tool call's id as Kiro takes one: another vendor's becomes
 // one of Kiro's own, the same each time.
 const toolID = (id) => (TOOL_ID.test(id ?? "") ? id : "t_" + createHash("sha256").update(String(id ?? "")).digest("base64url").slice(0, 32))
+
+// orderToolIds: Kiro shows one turn's calls and results sorted by id, and
+// leaves that turn's images in the order they were sent, with no word of
+// whose they are. Six reads issued as p6, p3, p1… had every image named
+// wrongly, and none once their ids sorted in issue order (#3179). So in a
+// turn answered with images the results, and the images they hold, go in the
+// order of their calls, and ids that don't sort that way, capitals told apart
+// or not, say their place first. The rest of the id stays: a bare number would
+// be another one once earlier turns are dropped, and could be another turn's.
+function orderToolIds(entries) {
+  entries.forEach((e, i) => {
+    const uses = e.assistantResponseMessage?.toolUses
+    const u = entries[i + 1]?.userInputMessage
+    if (!(uses?.length > 1) || !u?.images?.length) return
+    const place = new Map(uses.map((c, n) => [c.toolUseId, n]))
+    if (place.size < uses.length) return // one id twice: whose result is whose isn't known
+    const results = u.userInputMessageContext?.toolResults ?? []
+    results.sort((a, b) => place.get(a.toolUseId) - place.get(b.toolUseId))
+    // an image no result holds (OpenCode's, the user's own) keeps its place
+    const held = results.flatMap((r) => toolImages.get(r)?.images ?? []).filter((img) => u.images.includes(img))
+    let n = 0
+    u.images = u.images.map((img) => (held.includes(img) ? held[n++] : img))
+    const sorted = (key) => uses.every((c, n) => !n || key(uses[n - 1].toolUseId) < key(c.toolUseId))
+    if (sorted((id) => id) && sorted((id) => id.toLowerCase())) return
+    for (const x of [...uses, ...results]) x.toolUseId = `n${String(place.get(x.toolUseId)).padStart(3, "0")}_${x.toolUseId}`.slice(0, 64)
+  })
+}
 
 // Kiro answers a tool named past 64 characters, or outside these, "Invalid
 // tool use format." and won't raise the limit (kirodotdev/Kiro#7684), while
@@ -1361,6 +1486,16 @@ const toolName = (name) => {
   if (TOOL_NAME.test(n)) return n
   const hash = createHash("sha256").update(n).digest("hex").slice(0, 12)
   return n.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64 - 1 - hash.length) + "_" + hash
+}
+
+// callable is the caller's tools the model may call: none under tool_choice
+// none, the one named when one is. Kiro takes no tool_choice, and would call
+// any other tool it was given.
+function callable(req) {
+  const choice = req.tool_choice
+  if (choice?.type === "none") return []
+  const one = choice?.type === "tool" ? choice.name : ""
+  return (req.tools ?? []).filter((t) => !one || t?.name === one)
 }
 
 // toolNames is the name the caller knows for each tool a request names
@@ -1388,7 +1523,11 @@ function imageFormat(mediaType) {
 // addImage puts an Anthropic image block in images as Kiro takes it: the
 // bytes inline. One named only by a URL has no bytes to send and is left out.
 function addImage(images, p) {
-  if (p.source?.type === "base64" && p.source.data) images.push({ format: imageFormat(p.source.media_type), source: { bytes: p.source.data } })
+  if (p.source?.type === "base64" && p.source.data) {
+    const image = { format: imageFormat(p.source.media_type), source: { bytes: p.source.data } }
+    images.push(image)
+    return image
+  }
 }
 
 // ---- images over Kiro's size limit ---------------------------------------------------
@@ -1775,12 +1914,23 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     const u = user()
     u.images = []
     const results = []
+    const resultText = new Map()
+    // AI SDK clients (OpenCode) put a tool's image after its result, not in
+    // it: `tool_result`, "Attached media from tool result:", then an image.
+    // It belongs to that result, unless several came before it: then nothing
+    // says whose it is, and imagesOmitted speaks for it once it is dropped.
+    let attached = false
+    let attachedTo = null
     for (const p of parts) {
       if (p?.type === "text") {
         if (p.text) texts.push(p.text)
+        attached = p.text === "Attached media from tool result:"
       } else if (p?.type === "document") texts.push(documentText(p))
-      else if (p?.type === "image") addImage(u.images, p)
-      else if (p?.type === "tool_result") {
+      else if (p?.type === "image") {
+        const image = addImage(u.images, p)
+        if (image && attached && results.length === 1) (attachedTo ??= new Map()).set(results.at(-1), [...(attachedTo.get(results.at(-1)) ?? []), image])
+      } else if (p?.type === "tool_result") {
+        attached = false
         let out = textOf(p.content)
         if (out.length > RESULT_LIMIT) out = out.slice(0, RESULT_LIMIT) + "\n… (cut)"
         // a tool's images (a screenshot, Codex's view_image, Claude Code's
@@ -1790,9 +1940,17 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
         const images = u.images.slice(before)
         const text = images.length ? joinNonEmpty(out, imagesSaid(images.length, images.length)) : out || "(no output)"
         const result = { toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text }] }
+        resultText.set(result, out)
         if (images.length) toolImages.set(result, { text: out, images })
         results.push(result)
       }
+    }
+    for (const [r, images] of attachedTo ?? []) {
+      const t = toolImages.get(r)
+      const text = t?.text ?? resultText.get(r) ?? ""
+      const all = [...(t?.images ?? []), ...images]
+      toolImages.set(r, { text, images: all })
+      r.content = [{ text: joinNonEmpty(text, imagesSaid(all.length, all.length)) }]
     }
     u.content = texts.join("\n\n")
     if (results.length) u.userInputMessageContext = { toolResults: results }
@@ -1842,6 +2000,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     if (kept.length) u.userInputMessageContext = { toolResults: kept }
     if (!u.content && !u.userInputMessageContext) u.content = PROCEED
   })
+  orderToolIds(entries)
   // only the latest images are sent again, as Kiro's own agent does
   let latest = -1
   for (let i = entries.length - 1; i >= 0; i--)
@@ -1849,12 +2008,37 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
       latest = i
       break
     }
+  const back = latest < 0 ? [] : broughtBack(entries, latest)
+  const attached = new Set([...(entries[latest]?.userInputMessage.images ?? []).map(bytesOf), ...back.map((b) => bytesOf(b.img))])
+  // said is what is left where images were: those attached to the latest
+  // message, and those not
+  let told = false
+  const said = (images, gone) => {
+    const later = images.filter((img) => attached.has(bytesOf(img))).length
+    const n = images.length - later
+    const words = joinNonEmpty(later ? imagesAgain(later) : "", n ? gone(n, told) : "")
+    if (n) told = true
+    return words
+  }
   entries.forEach((e, i) => {
     const u = e.userInputMessage
     if (!u || (i === latest && u.images.length)) return
-    for (const r of u.userInputMessageContext?.toolResults ?? []) sayImages(r, (images) => imagesGone(images.length))
+    const results = u.userInputMessageContext?.toolResults ?? []
+    for (const r of results) if (toolImages.has(r)) sayImages(r, (images) => said(images, imagesGone))
+    // a result says its own images are gone; the message says the rest are
+    const onResults = new Set(results.flatMap((r) => toolImages.get(r)?.images ?? []))
+    const rest = u.images.filter((img) => !onResults.has(img))
+    if (rest.length) u.content = joinNonEmpty(u.content, said(rest, imagesOmitted))
     delete u.images
   })
+  if (back.length) {
+    const u = entries[latest].userInputMessage
+    u.images = [...u.images, ...back.map((b) => b.img)]
+    u.content = joinNonEmpty(
+      u.content,
+      `(after this message's own images, ${back.length === 1 ? "an earlier one is" : `${back.length} earlier ones are`} attached again, in this order, so that all can be looked at together:\n${back.map((b) => "- " + b.from).join("\n")}\nNone of them needs to be opened again.)`,
+    )
+  }
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
   // the instructions go as a turn of their own, before the conversation,
   // without Claude Code's billing line (withoutBillingLine)
@@ -1886,7 +2070,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
   const offered = new Set()
   const EMPTY = { type: "object", properties: {} }
   const hosted = hostedSearch(req)
-  for (const t of req.tools ?? []) {
+  for (const t of callable(req)) {
     if (hosted && t === hosted.tool) {
       // Kiro's own web search, run here when the model calls it (searching)
       offered.add(SEARCH_NAME)
@@ -2655,6 +2839,25 @@ async function* garMessages(body) {
   }
 }
 
+// RESTRICTED is how Kiro answers a model it has taken from the account: a
+// 200 whose whole text is this line ("… You can continue using other
+// available models. Contact support if you believe this is a mistake."),
+// ended CONTENT_FILTERED, up to an hour before ListAvailableModels leaves the
+// model out. The request isn't at fault: another account answers it. Said as
+// text, it was the agent's refusal, and the account went on being asked
+// (plugins#2881). The start of a reply that may be the line waits
+// (NOTICE_MAX characters at most) until the reply ends, so it can be an
+// error instead, in words magpie reads as this model alone refused to this
+// account (provider.ModelUnserved): the model rests there and the next
+// account is asked.
+const RESTRICTED = "Your access to this model is restricted"
+const NOTICE_MAX = 400
+const maybeRestricted = (text) => {
+  const t = text.trimStart()
+  return t.length <= NOTICE_MAX && RESTRICTED.startsWith(t.slice(0, RESTRICTED.length))
+}
+const restricted = (model, text) => `The model ${model} is not available on this Kiro account: ${text.trim()}`
+
 // events turns Kiro's reply into events: text, thinking, tool calls (the
 // arguments in pieces), then the usage and why it stopped — or an error.
 // prompt is the promptTokens of the request it answers.
@@ -2674,6 +2877,14 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reported: false, credits: undefined }
   let said = 0
   let failed = ""
+  let held = "" // the reply's start, while it may be the RESTRICTED line
+  let holding = true
+  const release = function* () {
+    const text = held
+    ;[held, holding] = ["", false]
+    if (budget) yield* think.feed(text)
+    else if (text) yield { kind: "text", text }
+  }
   try {
     for await (const ev of (sse ? crMessages : garMessages)(body)) {
       if (ev.failed) {
@@ -2684,9 +2895,13 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
       if (kind === "assistantResponseEvent") {
         const text = typeof m.content === "string" ? m.content : ""
         said += text.length
-        if (budget) yield* think.feed(text)
-        else if (text) yield { kind: "text", text }
-      } else if (kind === "reasoningContentEvent") {
+        held += text
+        if (!holding || !maybeRestricted(held)) yield* release()
+        continue
+      }
+      // reasoning or a call: a reply that is more than the line
+      if (holding && (kind === "reasoningContentEvent" || kind === "toolUseEvent")) yield* release()
+      if (kind === "reasoningContentEvent") {
         // one event may carry the reasoning and its signature together (auto,
         // called as the IDE): the signature goes on the block it ends
         if (m.text) {
@@ -2705,7 +2920,8 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
           yield* think.end() // the text before a call is all said
           tool = m.toolUseId
           tools++
-          yield { kind: "toolStart", id: m.toolUseId, name: m.name ?? "" }
+          // a model names one " read" now and then: no agent's tool (plugins#3002)
+          yield { kind: "toolStart", id: m.toolUseId, name: m.name?.trim() || m.name || "" }
         }
         if (m.input !== undefined && m.input !== null) {
           if (typeof m.input === "string") {
@@ -2734,6 +2950,11 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
   } catch (e) {
     if (e?.name !== "AbortError") failed = "the reply broke off: " + e.message
   }
+  if (!failed && /^content_filtered$/i.test(stop) && held.trimStart().startsWith(RESTRICTED)) {
+    yield { kind: "error", status: 404, text: restricted(model, held) }
+    return
+  }
+  if (held) yield* release()
   yield* think.end()
   if (failed) {
     yield { kind: "error", text: failed }
@@ -2856,7 +3077,7 @@ async function reply(it, model, stream, names = new Map()) {
 
   // an error before any of the answer is a status, as the built-in's
   const head = await it.next()
-  if (head.value?.kind === "error") return failedBefore(head.value.text)
+  if (head.value?.kind === "error") return head.value.status ? errorResponse(head.value.status, head.value.text) : failedBefore(head.value.text)
   let pending = head
 
   const enc = new TextEncoder()
@@ -2979,14 +3200,14 @@ function hostedSearch(req) {
   // as this provider searches (config: searches), passes it here rather
   // than searching for it: one this can't search with is refused, not
   // dropped, so a search asked for isn't silently gone
-  const searches = (req.tools ?? []).filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
+  const searches = callable(req).filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
   const odd = searches.find((t) => t.type !== SEARCH_TYPE || t.name !== SEARCH_NAME)
   if (odd) return { error: `the hosted web search on Kiro is {type: "${SEARCH_TYPE}", name: "${SEARCH_NAME}"}, not {type: ${JSON.stringify(odd.type)}, name: ${JSON.stringify(odd.name ?? null)}}; ` +
     "set provider.kiro.searches to false to have magpie search for it" }
   if (searches.length > 1) return { error: "web_search is offered more than once" }
   const tool = searches[0]
   if (!tool) return null
-  if ((req.tools ?? []).some((t) => t !== tool && toolName(t?.name ?? "") === SEARCH_NAME))
+  if (callable(req).some((t) => t !== tool && toolName(t?.name ?? "") === SEARCH_NAME))
     return { error: "two tools are named web_search: the hosted web search and another" }
   // Kiro's search has no place for where the user is
   if (tool.user_location) return { error: "web_search's user_location isn't supported on Kiro" }
@@ -3332,7 +3553,7 @@ async function* searching(creds, auth, req, model, budget, signal, hosted, first
           // in a turn after a search, a status, not a finished answer
           // (reply): one past the window says so, as failedBefore does
           if (turn > 1 && tooLongSaid(e.text)) yield { ...e, status: 400, text: TOO_LONG + e.text }
-          else yield turn > 1 ? { ...e, status: 502 } : e
+          else yield turn > 1 ? { status: 502, ...e } : e
           return
         }
         yield e

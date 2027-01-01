@@ -151,7 +151,9 @@ export function shrinkChatBody(body, limit = MAX_BODY_BYTES) {
     if (dropped?.role === "assistant" && Array.isArray(dropped.tool_calls) && dropped.tool_calls.length) {
       const ids = new Set(dropped.tool_calls.map((t) => t?.id).filter(Boolean))
       let next = drop + 1
-      while (next < messages.length - 1 && messages[next]?.role === "tool" && ids.has(messages[next]?.tool_call_id)) next++
+      while (next < messages.length && messages[next]?.role === "tool" && ids.has(messages[next]?.tool_call_id)) next++
+      // 结果一直延伸到末尾：丢掉 assistant 会留下孤儿 tool，本轮停止，交给后面的兜底裁剪。
+      if (next >= messages.length) break
       messages = [...messages.slice(0, drop), ...messages.slice(next)]
     } else {
       messages = [...messages.slice(0, drop), ...messages.slice(drop + 1)]

@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { agySpawnSpec, childEnv as agyChildEnv } from "./platform.mjs"
-import { familiesInGroup, nameIndex } from "./model-ids.mjs"
+import { catalogFamilies, familiesInGroup, isOrchestrator, listsModels, nameIndex } from "./model-ids.mjs"
 import { cannotSignIn, isDead, noteDead, renewalStalled, storedSignIn } from "./signin.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
@@ -196,11 +196,16 @@ export function agyRefusal(output) {
 // account agy acp named a tier for, plugins#2258)
 export const INELIGIBLE_READ = "agy reports that this account is not eligible for Antigravity."
 
-function commandFailure(output) {
-  if (/not (?:logged|signed) in(?:to)?\b|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|\binvalid_grant\b/i.test(withoutDiagnostics(output))) {
+function commandFailure(output, raw = "") {
+  const said = withoutDiagnostics(output)
+  const rawSaid = raw ? withoutDiagnostics(raw) : ""
+  if (/not (?:logged|signed) in(?:to)?\b|unauthenticated|authentication required|login required|please (?:log|sign) in|sign in again|\binvalid_grant\b/i.test(said)) {
     return new UsageError("agy usage needs authentication. Run `agy` in a terminal to sign in again.", { kind: "auth" })
   }
-  if (LICENSE_REFUSAL.test(withoutDiagnostics(output))) return new UsageError(LICENSE_REFUSED)
+  if (LICENSE_REFUSAL.test(said)) return new UsageError(LICENSE_REFUSED)
+  if (VERIFY_REFUSAL.test(said) || VERIFY_REFUSAL.test(rawSaid)) {
+    return new UsageError(verifyRefused(verifyLinkIn(said) || verifyLinkIn(rawSaid)))
+  }
   const eligibility = ELIGIBILITY.test(output)
   const network = NETWORK.test(output)
   if (network) return new UsageError(`agy usage ${eligibility ? "eligibility check " : ""}failed on a network request. Check network or proxy settings.`)
@@ -267,13 +272,31 @@ export function parseUsageReport(value) {
   if (report?.status !== "SUCCESS" || report?.command?.name !== "usage") {
     throw commandFailure(text(report?.error) || text(report?.response))
   }
-  const groups = report.command.data?.groups
+  const groups = Array.isArray(report.command.data?.groups) ? report.command.data.groups : []
+  const named = groups.map(group => familiesInGroup(group))
+  // A family the catalog serves that no group names is in the pool of its
+  // vendor's models (Gemini, Claude, GPT-OSS), when one group that lists
+  // its models has that vendor's, as the statusLine's buckets are read
+  // (parseStatusLineQuota). agy's "Gemini Models" names Gemini 4 Hydrogen
+  // and Gemini 3.8 Flash, not Gemini 4 Neon, so Neon had no window:
+  // routing read every account's share of it as not known, and the first
+  // in the order was asked for it with Gemini's week spent there and
+  // refused, the next account's Gemini left (CNYellowMaster on X). An
+  // Orchestrator, a group that lists none (Argon's), or two that could hold
+  // it, and it is left without one, not guessed.
+  const covered = new Set(named.flat().map(f => f.id))
+  for (const f of catalogFamilies()) {
+    if (covered.has(f.id) || isOrchestrator({ id: f.id, name: f.name })) continue
+    const vendor = vendorOf(f.id, f.name)
+    const homes = groups.flatMap((group, i) => listsModels(group) && named[i].some(g => vendorOf(g.id, g.name) === vendor) ? [i] : [])
+    if (homes.length === 1) named[homes[0]].push(f)
+  }
   const windows = []
   const models = new Map() // family id -> its window
-  for (const group of Array.isArray(groups) ? groups : []) {
+  for (const [at, group] of groups.entries()) {
     const pool = (text(field(group, "displayName", "display_name")) || text(group?.name) || "Quota")
       .replace(/\s+models$/i, "").replace(/\s+and\s+/gi, " & ")
-    const families = familiesInGroup(group)
+    const families = named[at]
     const ids = [...new Set(families.flatMap(f => f.ids))].sort()
     let tightest
     for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
@@ -711,7 +734,7 @@ async function withUsageWorkspace({
 }, fn) {
   const limit = timeout(timeoutMs)
   const deadline = Date.now() + limit
-  const directory = await fs.mkdtemp(path.join(tempRoot, "magpie-agy-usage-"))
+  const directory = await fs.mkdtemp(path.join(tempRoot, "agy-usage-"))
   let pendingTreeKill = null
   try {
     await fs.chmod(directory, 0o700)
@@ -737,6 +760,9 @@ async function withUsageWorkspace({
     }
     const childEnv = agyChildEnv(baseEnv, {
       ...hookEnv,
+      TEMP: directory,
+      TMP: directory,
+      TMPDIR: directory,
       PATH: directory + path.delimiter + inheritedPath,
       BROWSER: path.join(directory, process.platform === "win32" ? "open.cmd" : "open"),
     })
@@ -892,7 +918,7 @@ export async function fetchUsage(agy, {
     const said = report?.status && report.status !== "SUCCESS"
       ? text(report.error) || text(report.response)
       : result.stderr + "\n" + result.stdout
-    const failure = commandFailure(said)
+    const failure = commandFailure(said, result.stderr + "\n" + result.stdout)
     failure.output ||= result.stderr + "\n" + result.stdout
     if (failure.ineligible && !printOnly && !usageCmdOnly) {
       const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo, onSession })
@@ -1064,11 +1090,7 @@ export function createUsageReader(resolveAgy, options = {}) {
   const pending = new Map()
   let held = null
   let late = null
-  let saidExpired = false
-  const expired = (why) => {
-    saidExpired = true
-    return { windows: [], error: `${why}. ${NEEDS_SIGN_IN}`, signIn: "expired" }
-  }
+  const expired = (why) => ({ windows: [], error: `${why}. ${NEEDS_SIGN_IN}`, signIn: "expired" })
   const notRead = () => ({ windows: [], notRead: true, signIn: "kept" })
   // Pre-check for magpie's ten-minute auto-read (usageCmdOnly): verifies that
   // an agy is found, the Antigravity app's gateway is off, and the chosen agy
@@ -1096,14 +1118,19 @@ export function createUsageReader(resolveAgy, options = {}) {
       return false
     }
   }
-  // what a finished read says, worked out once for whoever takes it
+  // what a finished read says, worked out once for whoever takes it.
+  // A clean read is agy using this sign-in now, so it says "renewed"
+  // every time, not only after this reader said "expired": a lapse magpie
+  // marked before a restart, or before 0.1.245 for a renewal that never
+  // reached Google, or from a request, is cleared by the next clean read
+  // (plugins#2309). magpie keeps a request's 401 told after the read began
+  // over it, and "renewed" on an account that isn't lapsed changes nothing.
   const settle = (outcome, { agy, binary, key, stored }) => {
     if (!outcome.error) {
       if (outcome.result?.notRead) return notRead()
-      const result = { ...structuredClone(outcome.result), signIn: saidExpired ? "renewed" : "kept" }
+      const result = { ...structuredClone(outcome.result), signIn: "renewed" }
       held = null
       late = null
-      saidExpired = false
       return result
     }
     const error = outcome.error
@@ -1128,7 +1155,6 @@ export function createUsageReader(resolveAgy, options = {}) {
     const at = now()
     const until = at + (stalled ? RENEWAL_STALLED_HOLD_MS : backoff(n, !auth && (error?.kind === "timeout" || error?.slow === true)))
     held = { key, agy, binary, n, until, error: stalled ? RENEWAL_STALLED : message, auth }
-    if (auth) saidExpired = true
     return { windows: [], error: heldError(held, at), signIn: auth ? "expired" : "kept" }
   }
   // printOnly: a usage read alone (fetchUsage); such a call never joins
@@ -1158,11 +1184,13 @@ export function createUsageReader(resolveAgy, options = {}) {
     // a reading kept for a printOnly call is any read's; one a read that
     // could fall back made is no printOnly call's (it runs agy -p alone)
     const keptFor = () => late && late.key === key && late.agy === agy && (late.printOnly || !printOnly) && (!usageCmdOnly || late.usageCmdOnly) && now() < late.until ? late : null
-    // read while nobody waited, minutes ago: this call's answer, once
+    // read while nobody waited, minutes ago: this call's answer, once. It
+    // was read before this call began, so it says nothing of the sign-in
+    // since (a request's 401 in between stands)
     const kept = keptFor()
     if (kept && now() - kept.at < LATE_FRESH_MS) {
       late = null
-      return structuredClone(kept.reply)
+      return { ...structuredClone(kept.reply), signIn: "kept" }
     }
     // a failure held for another agy (gone, another found since, or this
     // one updated in place) isn't this one's

@@ -86,6 +86,7 @@ export function startMockUpstream({ port = 0, validKey = 'test-key', hangModels 
         const page2 = {
           models: [
             { name: 'models/gemini-decision-1', description: 'The decision model' },
+            { name: 'models/gemini-decision-2', description: 'The newer decision model' },
             { name: 'models/gemini-2.5-flash-lite', description: 'another chat model' },
           ],
         }

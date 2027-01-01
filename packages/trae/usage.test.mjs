@@ -21,9 +21,33 @@ test("credits are the packs' limits and what they used", async () => {
   expect(f.seen[0].headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(u.plan).toBe("Free")
   expect(u.user).toBe("Ann")
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.balance).toBeUndefined() // the window carries the count (yetone/magpie#694)
   expect(u.windows).toEqual([{ name: "Credits", used: 25, amount: 100, limit: 400, unit: "credits", resetsAt: new Date(4102444800 * 1000).toISOString(), runsOutAt: new Date(4102444800 * 1000).toISOString(), runsOut: 225 }])
+})
+
+// A clean usage read is the token requests send working now, so it says
+// "renewed" and takes off a lapse magpie marked before (a request's 401), as
+// agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said "kept" unless the
+// read had renewed the token, which leaves magpie's mark as it is: the
+// account stayed signed out while its credits read fine. A failed read, or a
+// 200 carrying an error code, keeps it.
+test("a clean usage read says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+  f = fakeTrae()
+  let answer = () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { entitlement_base_info: { quota: { credits_limit: 300 }, end_time: 4102444800 }, usage: { credits_amount: 75 } },
+  ] })
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => answer())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const clean = await hooks.auth.usage(async () => signedIn())
+  expect(clean.error).toBeUndefined()
+  expect(clean.signIn).toBe("renewed")
+  for (const failed of [() => json({ message: "busy" }, 503), () => json({ code: 4008, message: "quota exceeded" })]) {
+    answer = failed
+    const u = await hooks.auth.usage(async () => signedIn())
+    expect(u.error).toBeTruthy()
+    expect(u.signIn).toBe("kept")
+  }
 })
 
 test("unlimited packs say so", () => {
@@ -415,4 +439,70 @@ test("a sign-in reward pack's credits run out at its end", async () => {
   const later = _internal.credits({ user_entitlement_pack_list: packs }, Date.parse("2026-11-20T00:00:00Z"))
   expect(later.until).toBe(1796054399 * 1000)
   expect(later.lapsing).toBe(500)
+})
+
+// Jiabubu on Discord: a group spending free quota first passed over Trae CN
+// accounts holding the monthly grant and check-in rewards. Those packs are
+// charged 0 (#718's bytes), so the window says its credits were free.
+test("credits given for nothing mark the window free, a paid plan's never", async () => {
+  const site = _internal.SITES["trae-cn"].plans
+  const reward = (end, used, extra = {}) => ({ display_desc: "签到奖励", entitlement_base_info: { charge_amount: 0, currency: 1, end_time: end, ent_status: 0, product_extra: { package_extra: { duration: 31, package_duration_type: 0, package_name: "签到奖励", package_source_type: 9, quota: { credits_limit: 100 } } }, product_id: 208, product_type: 2, quota: { credits_limit: 100 }, start_time: end - 31 * 86400, ...extra }, expire_time: end, group_name: "每日签到", group_type: 1, is_hide: false, status: 1, usage: { credits_amount: used } })
+  const now = Date.parse("2026-11-14T16:31:21Z")
+  // #718 account B: a reward with 95.85 left
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794758624, 100), reward(1794931244, 4.1456)] }, now, site).free).toBe(true)
+  // spent, or past its end: nothing free is left
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 100)] }, now, site).free).toBe(false)
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4)] }, Date.parse("2026-11-20T00:00:00Z"), site).free).toBe(false)
+  // a pack Trae charged for, or one that names no charge
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4, { charge_amount: 3900 })] }, now, site).free).toBe(false)
+  const { charge_amount, ...unnamed } = reward(1794931244, 4).entitlement_base_info
+  expect(_internal.credits({ user_entitlement_pack_list: [{ ...reward(1794931244, 4), entitlement_base_info: unnamed }] }, now, site).free).toBe(false)
+  // a Pro plan's own pack (product_type 1) is paid even at charge 0
+  expect(_internal.credits({ user_entitlement_pack_list: [reward(1794931244, 4, { product_type: 1 })] }, now, site).free).toBe(false)
+  // through usage: a Pro account holding a live reward
+  const end = Math.floor(Date.now() / 1000) + 10 * 86400
+  f = fakeTrae()
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { display_desc: "Pro", entitlement_base_info: { charge_amount: 3900, currency: 1, end_time: end + 20 * 86400, product_type: 1, quota: { credits_limit: 2000 } }, is_hide: false, usage: { credits_amount: 10 } },
+    reward(end, 4),
+  ] }))
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn())
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0].free).toBe(true)
+  // the same account once its reward is spent
+  f.close()
+  f = fakeTrae()
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { display_desc: "Pro", entitlement_base_info: { charge_amount: 3900, currency: 1, end_time: end + 20 * 86400, product_type: 1, quota: { credits_limit: 2000 } }, is_hide: false, usage: { credits_amount: 10 } },
+    reward(end, 100),
+  ] }))
+  const again = await (await TraeCNAuthPlugin({ client: {} })).auth.usage(async () => signedIn())
+  expect(again.windows[0].free).toBeUndefined()
+})
+
+// plugins#2910 (Zey0829): 302.51 credits left, 2.51 of them in the pack that
+// ends first. The window's reset is that pack's end, and magpie took all
+// 302.51 as lost there until told what outlasts it.
+test("the credits window says how many credits are in packs that end after its reset", async () => {
+  const pack = (limit, used, end) => ({ entitlement_base_info: { quota: { credits_limit: limit }, ...(end ? { end_time: end } : {}) }, usage: { credits_amount: used } })
+  const read = async (...packs) => {
+    f?.close()
+    f = fakeTrae()
+    f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => json({ is_credits_billing: true, user_entitlement_pack_list: packs }))
+    const hooks = await TraeCNAuthPlugin({ client: {} })
+    return (await hooks.auth.usage(async () => signedIn())).windows[0]
+  }
+  const first = 4102444800
+  const w = await read(pack(2700, 2697.49, first), pack(100, 0, first + 86400), pack(200, 0, first + 2 * 86400))
+  expect(w.resetsAt).toBe(new Date(first * 1000).toISOString())
+  expect(w.runsOut).toBe(2.51)
+  expect(w.outlasts).toBe(300)
+  // the order the packs come in changes nothing
+  expect((await read(pack(200, 0, first + 2 * 86400), pack(2700, 2697.49, first), pack(100, 0, first + 86400))).outlasts).toBe(300)
+  // packs ending together, one that ended, one spent and one naming no end
+  // add nothing
+  const none = await read(pack(100, 40, first), pack(100, 0, first), pack(500, 0, 1700000000), pack(50, 50, first + 86400), pack(80, 0))
+  expect(none.runsOut).toBe(160)
+  expect(none.outlasts).toBeUndefined()
 })

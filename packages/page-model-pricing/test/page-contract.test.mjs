@@ -83,6 +83,7 @@ test("channel marks are bundled locally with a graceful initials fallback", () =
   assert.match(css, /\.channel-avatar > img/);
   assert.match(css, /\.channel-avatar\.has-logo\.plate-light/);
   assert.match(css, /\.channel-avatar\.has-logo\.plate-dark/);
+  assert.match(css, /\.change-search\[hidden\] \{ display: none; \}/);
   let depth = 0;
   for (const char of css) {
     if (char === "{") depth += 1;
@@ -148,6 +149,10 @@ test("model catalog changes are rendered above the pricing metrics", () => {
   assert.match(html, /id="removedPanel"/);
   assert.match(html, /渠道新增模型/);
   assert.match(html, /渠道下架模型/);
+  assert.match(html, /id="addedSearch"/);
+  assert.match(html, /id="removedSearch"/);
+  assert.match(app, /const rows = channel\.models;/);
+  assert.doesNotMatch(app, /channel\.models\.slice\(0, COLLAPSED_ROWS\)/);
   assert.match(app, /function renderChanges\(\)/);
   assert.match(app, /dismiss-changes/);
   assert.ok(html.indexOf('id="changeFeed"') < html.indexOf('class="metrics"'));
@@ -203,8 +208,63 @@ test("large catalogs debounce search and coalesce renders while keeping channel 
   assert.match(app, /function scheduleRender\(/);
   assert.match(html, /id="channelSearch"/);
   assert.match(app, /\$\("channelSearch"\)\.addEventListener\("input"/);
-  assert.match(app, /COLLAPSED_ROWS = 8/);
-  assert.match(app, /data-action="expand"/);
+  assert.match(app, /CHANGE_PREVIEW_ROWS = 5/);
+  assert.match(app, /data-action="toggle-changes"/);
+});
+
+test("change panels group channels and keep model previews bounded", () => {
+  const app = read("page/app.js");
+  const start = app.indexOf("  function renderChangePanel(");
+  const end = app.indexOf("  function renderChanges(", start);
+  assert.ok(start >= 0 && end > start, "change panel source range exists");
+  const nodes = new Map();
+  const node = (id) => {
+    if (nodes.has(id)) return nodes.get(id);
+    const value = { id, hidden: false, innerHTML: "", textContent: "", value: "", classList: { toggle() {} }, querySelector: () => ({ hidden: false }) };
+    nodes.set(id, value);
+    return value;
+  };
+  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), closedChangeChannels: new Set(), changeViewClosures: { added: new Set(), removed: new Set() }, changeViewKeys: { added: "", removed: "" }, expandedChangeModels: new Set(), changeQueries: { added: "", removed: "" } };
+  const rows = Array.from({ length: 5 }, (_, channel) => ({
+    channelId: `c${channel}`,
+    channelName: `Channel ${channel}`,
+    models: Array.from({ length: 30 + channel }, (_, model) => ({ id: `model-${channel}-${model}` })),
+  }));
+  const context = { state, $: node, CHANGE_PREVIEW_ROWS: 5, CHANGE_SEARCH_ROWS: 20, esc: String, channelAvatar: () => "", changeKey: (kind, value) => kind + JSON.stringify(value) };
+  vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.render = renderChangePanel;`, context);
+  const changes = { added: rows, addedCount: 160, addedChannels: 5, baselineReady: true };
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details/g) || []).length, 3);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 3, "preview channels are open");
+  assert.match(node("addedList").innerHTML, /展开全部 2 个渠道/);
+  state.changeQueries.added = "Channel 0";
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 20);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 1, "search opens its matching channel");
+  assert.match(node("addedList").innerHTML, /展开其余 10 个/);
+  state.changeQueries.added = "";
+  state.expandedChangeModels.add("added:c0:all");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 40);
+  assert.match(node("addedList").innerHTML, /收起模型/, "expanded models can be collapsed again");
+  state.expandedChangeModels.clear();
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15);
+  state.closedChangeChannels.add("added:c0");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "a manually closed preview stays closed");
+  state.expandedChanges.add("added");
+  context.render("added", changes);
+  state.changeViewClosures.added.add("c1");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 4, "expanded-view closures survive a same-view render");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 4, "expanded-view closures survive refresh");
+  state.expandedChanges.clear();
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "leaving the expanded view clears its local closures");
+  assert.doesNotMatch(app, /state\.expanded\.clear|focusExpandButton/);
 });
 
 test("hidden shortcut opens a URL-addressable recovery view with an honest zero-hidden state", () => {
@@ -213,7 +273,7 @@ test("hidden shortcut opens a URL-addressable recovery view with an honest zero-
   assert.match(html, /id="hiddenShortcut"[^>]*aria-controls="results"[^>]*aria-pressed="false"/);
   assert.match(app, /state\.hiddenOnly = true;/);
   assert.match(app, /\$\("hiddenShortcut"\)\.addEventListener\("click", \(\) => \{\n\s*clearTimeout\(searchTimer\);\n\s*searchTimer = 0;\n\s*pendingSearchAnnouncement = false;/);
-  assert.match(app, /state\.expanded\.clear\(\);\n\s*syncControls\(\);/);
+  assert.match(app, /state\.channel = "\*";\n\s*state\.query = "";\n\s*state\.rate = "all";\n\s*state\.sort = "recommended";\n\s*state\.capabilities = \{ images: "any", reasoning: "any", tools: "any" \};\n\s*state\.channelQuery = "";\n\s*syncControls\(\);/);
   assert.match(app, /state\.hiddenOnly \? "已隐藏模型"/);
   assert.match(app, /暂无隐藏模型/);
   assert.match(app, /返回全部模型/);

@@ -42,13 +42,39 @@ export const EFFORTS = [
   ["最高", "max"],
 ]
 
+// ALIASES are the names other builds of Doubao give a level it already had:
+// the 147 build of 豆包工作 renamed them 较快 / 均衡 / 深度 (#2618).
+export const ALIASES = { "较快": "低", "均衡": "中", "深度": "高" }
+
+// levelOf is the name of the level a build of Doubao means: its own name for
+// a level it knows, "" for a name that is none.
+export function levelOf(name) {
+  const n = String(name ?? "").trim()
+  if (EFFORTS.some(([x]) => x === n)) return n
+  return ALIASES[n] ?? ""
+}
+
+// namesOf are the names a level goes by: its own, and the ones other builds
+// use for it.
+export function namesOf(name) {
+  const l = levelOf(name)
+  if (!l) return []
+  return [l, ...Object.keys(ALIASES).filter((a) => ALIASES[a] === l)]
+}
+
+// effortOf is the OpenAI reasoning_effort of a level, by any of its names.
+export function effortOf(name) {
+  const l = levelOf(name)
+  return EFFORTS.find(([x]) => x === l)?.[1] ?? ""
+}
+
 // effortFor turns a client's reasoning_effort into one of a model's
 // 推理强度 names: the same level when the model has it, else the nearest,
 // the higher one on a tie. none and minimal ask for the lowest. "" when the
 // client asked for nothing (or the model has no levels): the model's own
 // default stays.
 export function effortFor(asked, efforts) {
-  const list = (efforts ?? []).filter((e) => EFFORTS.some(([n]) => n === e))
+  const list = (efforts ?? []).map((e) => levelOf(e)).filter(Boolean)
   const want = String(asked ?? "").trim().toLowerCase()
   if (!want || !list.length) return ""
   const rank = (name) => EFFORTS.findIndex(([n]) => n === name)
@@ -368,6 +394,31 @@ const dismiss = async () => {
   for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) at.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, view: window, pointerType: "mouse" }));
   await wait(200);
 };
+// devices are the device mentions in the editor: the 147 build of 豆包工作
+// keeps the mode there (an inputEngineMention node with a device's label)
+// instead of on a button (#2618).
+const devices = () => {
+  const out = [];
+  const ed = $(".ProseMirror") && $(".ProseMirror").editor;
+  if (!ed || typeof ed.getJSON !== "function") return out;
+  let doc = null;
+  try { doc = ed.getJSON(); } catch { return out; }
+  const walk = (n) => {
+    if (!n || typeof n !== "object") return;
+    if (n.type === "inputEngineMention") {
+      const a = n.attrs || {};
+      const id = String(a.id || "");
+      if (a.mentionType === "device" || id.startsWith("environment://device")) out.push(n);
+      return;
+    }
+    for (const c of n.content || []) walk(c);
+  };
+  walk(doc);
+  return out;
+};
+// device is the label of the device the editor mentions, "" when it mentions
+// none.
+const device = () => String((devices()[0] || {}).attrs?.label ?? "").trim();
 const message = (el) => {
   if (!el) return null;
   const k = Object.keys(el).find((k) => k.startsWith("__reactFiber"));
@@ -466,101 +517,290 @@ export const NEW_TASK = js(`
 // since a press on a button being replaced is lost ("no 云电脑 in the mode
 // menu", #1908).
 export const CLOUD = js(`
-  const label = () => { const b = $("[data-testid=chat_input_action_mode]"); return b && b.isConnected !== false ? b.innerText.trim() : null; };
+  // Doubao 2.40 renamed the mode button (本地运行 / 云端运行, no testid, in
+  // the input's config-action-toolbar) and its menu items (在云端运行 /
+  // 在本地电脑运行). It opens on click(), where the old one opened on
+  // pointerdown; the old testid and words are still read when they are there.
+  const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
+  const modeBtn = () => $("[data-testid=chat_input_action_mode]") || $$("[data-testid=config-action-toolbar] button[aria-haspopup=menu]").find((b) => MODE.test((b.innerText || "").trim()) || MODE.test((b.getAttribute("aria-label") || "").trim()));
+  const label = () => { const b = modeBtn(); return b && b.isConnected !== false ? ((b.innerText || "").trim() || (b.getAttribute("aria-label") || "").trim()) : null; };
+  const cloud = (t) => t === "云电脑" || t === "云端运行";
   const settled = async (want) => {
     let last, same = 0;
     for (let i = 0; i < 30; i++) {
       const now = label();
       same = now === last ? same + 1 : 0;
       last = now;
-      if (same >= 2 && now !== null && (!want || now === want)) return now;
+      if (same >= 2 && now !== null && (!want || (want === "cloud" ? cloud(now) : now === want))) return now;
       await wait(100);
     }
     return last;
   };
+  // The 147 build of 豆包工作 has no mode button: the device a task runs on
+  // is a mention in the editor (#2618). A request goes on only once that
+  // names the cloud, read the same three times as the button is. This
+  // computer, another device or none at all is said before anything is
+  // typed: a task sent there could act here before READ sees where it runs.
+  // The button is looked for as well meanwhile, as the page replaces it
+  // while it renders (#1908).
+  for (let i = 0, same = 0; i < 30 && !modeBtn(); i++) {
+    same = cloud(device()) ? same + 1 : 0;
+    if (same >= 3) return "";
+    await wait(100);
+  }
+  if (!modeBtn()) return device() ? "the editor's device is " + device() + ", not 云电脑" : "no mode button";
   const now = await settled();
   if (now === null) return "no mode button";
-  if (now === "云电脑") return "";
-  const find = () => $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑"));
+  if (cloud(now)) return "";
+  const find = () => $$("[role=menuitem]").find((e) => /云电脑|云端运行/.test(e.innerText));
   let it;
   for (let i = 0; i < 50 && !it; i++) {
-    const b = $("[data-testid=chat_input_action_mode]");
-    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) press(b);
+    const b = modeBtn();
+    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) { if ($("[data-testid=chat_input_action_mode]")) press(b); else b.click(); }
     await wait(100);
     it = find();
   }
   if (!it) return "no 云电脑 in the mode menu";
   press(it);
-  const after = await settled("云电脑");
-  return after === "云电脑" ? "" : "the mode stayed " + (after ?? "");
+  const after = await settled("cloud");
+  return after !== null && cloud(after) ? "" : "the mode stayed " + (after ?? "");
 `)
+
+// Pointer input at the DevTools level (Input.dispatchMouseEvent). Doubao
+// 2.40's model menu opens only on trusted pointer input, and opens a model's
+// card (推理强度, 上下文窗口) when its row is hovered; page-side dispatchEvent
+// can do neither. A real click works on older builds as well.
+const pointerClick = async (page, x, y) => {
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+  await sleep(100)
+  await page.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 })
+  await sleep(60)
+  await page.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 })
+  await sleep(80)
+}
+const pointerHover = async (page, x, y) => {
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+  await sleep(250)
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + 2, y: y + 1 })
+  await sleep(250)
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x - 1, y })
+  await sleep(500)
+}
+const escapeMenus = async (page) => {
+  await page.key("Escape", { keyCode: 27 })
+  await sleep(120)
+  await page.key("Escape", { keyCode: 27 })
+  await sleep(200)
+}
+// MAIN_MENU is the widest visible [role=menu] that has rows: the model list
+// sits at the top level; a model's submenu (推理强度, 上下文窗口) is narrower.
+const MAIN_MENU = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); return ms.reduce((a, b) => (!a || b.getBoundingClientRect().width > a.getBoundingClientRect().width ? b : a), null); })()'
+const EFFORT_ROW = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => e.innerText.includes("推理强度")); if (it) return it; } return null; })()'
+const levelExpr = (names) => `(() => { const NAMES = ${JSON.stringify(names)}; const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => NAMES.includes((e.innerText.split("\\n")[0] || "").trim())); if (it) return it; } return null; })()`
+// centre gives the point in the page to click or hover for the element expr
+// finds; with scroll the element is first scrolled into view (a long model
+// list scrolls inside its own popup).
+const centre = (page, expr, scroll = false) =>
+  page.eval(js(`
+  const el = (${expr});
+  if (!el) return null;
+  if (${scroll}) { el.scrollIntoView({ block: "center" }); await wait(150); }
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  return { x: r.x + Math.min(r.width / 2, 60), y: r.y + r.height / 2 };
+`))
+// openModelMenu opens the model button's menu with a real click at its
+// centre; "" when the menu is open, else why not.
+const openModelMenu = async (page) => {
+  await escapeMenus(page)
+  const at = await centre(page, `$("[data-testid=chat_input_action_model]")`)
+  if (!at) return "no model button"
+  await pointerClick(page, at.x, at.y)
+  for (let i = 0; i < 30; i++) {
+    await sleep(100)
+    if (await page.eval(js(`return !!(${MAIN_MENU});`))) return ""
+  }
+  await escapeMenus(page)
+  return "no model menu"
+}
 
 // pickModel picks the model whose menu row is label. A row's first line
 // is the model's name, maybe followed by a badge ("限时优惠", "0.01x"): a
 // row is taken by its exact name first, then by the name and a badge, never
 // by a longer name ("Kimi K3.1 Pro" is not "Kimi K3.1 Pro 高速").
+// Builds before 2.40 press the model button and read its menu. Doubao 2.40
+// opens the menu only on trusted pointer input, which a page script cannot
+// make: such a page answers "trusted" here and pickModelAt below drives it.
 export const pickModel = (label) =>
   js(`
   const label = ${JSON.stringify(label)};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
+  if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return "trusted";
   if (b.innerText.split("\\n")[0].trim() === label) return "";
   const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   const first = (e) => e.innerText.split("\\n")[0].trim();
   const badge = (t) => t.startsWith(label + " ") && /^(限时|优惠|小额|免费|新|热|推荐|hot|new|beta|[\\d.]+\\s*[x×倍]|[x×]\\s*[\\d.]+)/i.test(t.slice(label.length + 1).trim());
   press(b);
-  let it;
+  let it, open = false;
   for (let i = 0; i < 20 && !it; i++) {
     await wait(100);
     const rows = $$("[role=menu] [role=menuitem]").filter((e) => e.getAttribute("aria-haspopup") !== "menu");
+    open = open || rows.length > 0;
     it = rows.find((e) => first(e) === label) || rows.find((e) => badge(first(e)));
   }
-  if (!it) { esc(); return "no " + label + " in the model menu"; }
+  // the menu never opened: the page opens it only on a trusted click, and
+  // the caller drives it through DevTools then (#2618)
+  if (!it) { esc(); return open ? "no " + label + " in the model menu" : "trusted"; }
   if (it.innerText.includes("升级")) { esc(); return "upgrade"; }
   press(it);
   await wait(200);
   return "";
 `)
 
+// pickModelAt is pickModel for Doubao 2.40: every row is a submenu trigger
+// (hover shows the model's card and 推理强度), the menu opens only on
+// trusted pointer input, and a real click on the row picks the model.
+const pickModelAt = async (page, label) => {
+  const shown = () => page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : null;`))
+  if ((await shown()) === label) return ""
+  const opened = await openModelMenu(page)
+  if (opened) return opened
+  const row = await page.eval(js(`
+    const label = ${JSON.stringify(label)};
+    const menu = ${MAIN_MENU};
+    if (!menu) return { err: "no model menu" };
+    const rows = $$("[role=menuitem]", menu);
+    const first = (e) => (e.innerText.split("\\n")[0] || "").trim();
+    const badge = (t) => t.startsWith(label + " ") && /^(限时|优惠|小额|免费|新|热|推荐|hot|new|beta|[\\d.]+\\s*[x×倍]|[x×]\\s*[\\d.]+)/i.test(t.slice(label.length + 1).trim());
+    const it = rows.find((e) => first(e) === label) || rows.find((e) => badge(first(e)));
+    if (!it) return { err: "no " + label + " in the model menu" };
+    if (it.innerText.includes("升级")) return { upgrade: true };
+    it.scrollIntoView({ block: "center" });
+    await wait(150);
+    const r = it.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return { err: "no " + label + " in the model menu" };
+    return { x: r.x + Math.min(r.width / 2, 60), y: r.y + r.height / 2 };
+  `))
+  if (row?.err) { await escapeMenus(page); return row.err }
+  if (row?.upgrade) { await escapeMenus(page); return "upgrade" }
+  await pointerClick(page, row.x, row.y)
+  for (let i = 0; i < 15; i++) {
+    await sleep(100)
+    if ((await shown()) === label) return ""
+  }
+  await escapeMenus(page)
+  return "the model stayed " + ((await shown()) ?? "")
+}
+
 // EFFORT sets the 推理强度 of the model picked: the model button shows it
 // under the model's name (``自动`` then ``中``), or — as Doubao now does — the
 // level alone (``高``), with the model's name gone from the button; otherwise
 // the model menu's 推理强度 row opens a submenu (hovered, then ArrowRight, as
 // Radix opens one) and the level is pressed there.
+// Doubao 2.40's 推理强度 lives in the model card and needs trusted pointer
+// input: such a page answers "trusted" here and effortAt below drives it.
 export const EFFORT = (name) =>
   js(`
-  const name = ${JSON.stringify(name)};
+  const want = ${JSON.stringify(levelOf(name) || name)};
+  const NAMES = ${JSON.stringify(namesOf(name))};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
+  if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return "trusted";
   // the level is the line that names one, whichever of the button's layouts
   // Doubao uses: reading the second line alone said "stayed " and failed
-  // every request once the model's name left the button
-  const LEVELS = ["低", "中", "高", "极高", "最高"];
-  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
-  if (now() === name) return "";
+  // every request once the model's name left the button. The 147 build
+  // renamed the levels (较快 / 均衡 / 深度), so the readback knows both
+  // their names (#2618).
+  const CANON = ${JSON.stringify(ALIASES)};
+  const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
+  const now = () => { const t = b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)); return t ? (CANON[t] || t) : ""; };
+  if (now() === want) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
+  const first = (e) => (e.innerText.split("\\n")[0] || "").trim();
   press(b);
-  let row;
-  for (let i = 0; i < 20 && !row; i++) { await wait(100); row = $$("[role=menu] [role=menuitem]").find((e) => e.getAttribute("aria-haspopup") === "menu" && e.innerText.includes("推理强度")); }
-  if (!row) { esc(); return "no 推理强度 in the model menu"; }
-  for (const t of ["pointerenter", "pointermove", "pointerover"]) row.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: "mouse" }));
-  row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  let it;
-  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => e.innerText.split("\\n")[0].trim() === name); }
-  if (!it) { esc(); return "no " + name + " under 推理强度"; }
+  // the 推理强度 submenu of the older builds, or a row of the model menu
+  // itself: the 147 build moved the levels into the menu (#2618)
+  let row, it, open = false;
+  for (let i = 0; i < 20 && !row && !it; i++) {
+    await wait(100);
+    const items = $$("[role=menu] [role=menuitem]");
+    open = open || items.length > 0;
+    it = items.find((e) => NAMES.includes(first(e)));
+    if (!it) row = items.find((e) => e.getAttribute("aria-haspopup") === "menu" && e.innerText.includes("推理强度"));
+  }
+  if (!it) {
+    // the menu never opened: the page opens it only on a trusted click, and
+    // the caller drives it through DevTools then (#2618)
+    if (!row) { esc(); return open ? "no 推理强度 in the model menu" : "trusted"; }
+    for (const t of ["pointerenter", "pointermove", "pointerover"]) row.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: "mouse" }));
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => NAMES.includes(first(e))); }
+    if (!it) { esc(); return "no " + want + " under 推理强度"; }
+  }
   press(it);
-  for (let i = 0; i < 10 && now() !== name; i++) await wait(100);
+  for (let i = 0; i < 10 && now() !== want; i++) await wait(100);
   await dismiss();
-  return now() === name ? "" : "推理强度 stayed " + now();
+  return now() === want ? "" : "推理强度 stayed " + now();
 `)
+
+// effortAt is EFFORT for Doubao 2.40: 推理强度 sits in the hovered model
+// row's own card and opens its levels on hover; the level is clicked there.
+const effortAt = async (page, name) => {
+  const want = levelOf(name) || name
+  const NAMES = namesOf(name)
+  const level = async () => {
+    const t = await page.eval(js(`
+    const b = $("[data-testid=chat_input_action_model]");
+    if (!b) return null;
+    const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
+    return b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
+  `))
+    return t === null ? null : ALIASES[t] || t
+  }
+  const now = await level()
+  if (now === null) return "no model button"
+  if (now === want) return ""
+  const opened = await openModelMenu(page)
+  if (opened) return opened
+  // the 147 build: the levels are rows of the model menu themselves (#2618)
+  let opt = await centre(page, levelExpr(NAMES))
+  if (!opt) {
+    let rowAt = await centre(page, EFFORT_ROW)
+    if (!rowAt) {
+      const model = await page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : "";`))
+      const cur = await centre(page, `(() => { const menu = ${MAIN_MENU}; if (!menu) return null; const rows = $$("[role=menuitem]", menu); const first = (e) => (e.innerText.split("\\n")[0] || "").trim(); return rows.find((e) => first(e) === ${JSON.stringify(model)}) || rows.find((e) => e.querySelectorAll("svg").length > 1); })()`, true)
+      if (!cur) { await escapeMenus(page); return "no 推理强度 in the model menu" }
+      await pointerHover(page, cur.x, cur.y)
+      for (let i = 0; i < 20 && !rowAt; i++) {
+        await sleep(100)
+        rowAt = await centre(page, EFFORT_ROW)
+      }
+    }
+    if (!rowAt) { await escapeMenus(page); return "no 推理强度 in the model menu" }
+    await pointerHover(page, rowAt.x, rowAt.y)
+    for (let i = 0; i < 20 && !opt; i++) {
+      await sleep(100)
+      opt = await centre(page, levelExpr(NAMES))
+    }
+  }
+  if (!opt) { await escapeMenus(page); return "no " + want + " under 推理强度" }
+  await pointerClick(page, opt.x, opt.y)
+  for (let i = 0; i < 15 && (await level()) !== want; i++) await sleep(100)
+  await escapeMenus(page)
+  return (await level()) === want ? "" : "推理强度 stayed " + (await level())
+}
 
 // MENU reads the model list off the app's own menu: press the model button,
 // wait for the menu that has rows, and take the first line of each row.
 // Rows that open a submenu ("推理强度", a "more models" entry) are not
-// models and are left out. The menu is closed again with Escape.
+// models and are left out. The menu is closed again with Escape. Doubao 2.40
+// needs trusted pointer input (see pickModel): it answers { error: "trusted" }
+// here and readMenuAt below reads it.
 export const MENU = js(`
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return { error: "no model button" };
+  if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return { error: "trusted" };
   press(b);
   let menu;
   for (let i = 0; i < 30 && !menu; i++) {
@@ -569,13 +809,37 @@ export const MENU = js(`
   }
   if (!menu) return { error: "no model menu" };
   await wait(250);
+  const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
   const rows = $$("[role=menuitem]", menu)
     .filter((e) => e.getAttribute("aria-haspopup") !== "menu")
+    .filter((e) => !LEVELS.includes((e.innerText.split("\\n")[0] || "").trim()))
     .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: e.innerText.includes("升级") }; })
     .filter((r) => r.label);
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   return { rows };
 `)
+
+// readMenuAt is MENU for Doubao 2.40: opens the model button's menu with a
+// trusted click, waits for the menu that has rows, and takes the first line
+// of each row. Rows that are not models are left out. The menu is closed
+// again with Escape.
+const readMenuAt = async (page) => {
+  const opened = await openModelMenu(page)
+  if (opened) return { error: opened === "no model menu" ? "no model menu" : opened }
+  const read = await page.eval(js(`
+    const menu = ${MAIN_MENU};
+    if (!menu) return { error: "no model menu" };
+    await wait(250);
+    const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
+    const rows = $$("[role=menuitem]", menu)
+      .filter((e) => { const l = (e.innerText.split("\\n")[0] || "").trim(); return l && !/^(推理强度|上下文窗口|更多|查看更多)/.test(l) && !LEVELS.includes(l); })
+      .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: e.innerText.includes("升级") }; })
+      .filter((r) => r.label);
+    return { rows };
+  `))
+  await escapeMenus(page)
+  return read
+}
 
 // fill puts the prompt in the editor, one paragraph a line: that is how
 // Doubao sends newlines (a hard break is dropped).
@@ -585,7 +849,15 @@ export const fill = (text) =>
   const ed = $(".ProseMirror") && $(".ProseMirror").editor;
   if (!ed) return -1;
   const lines = ${JSON.stringify(String(text).split("\n"))};
-  ed.chain().clearContent(true).insertContent(lines.map((l) => ({ type: "paragraph", content: l ? [{ type: "text", text: l }] : [] }))).focus("end").run();
+  // the device the task runs on is a mention in the editor on the 147 build
+  // of 豆包工作 (#2618): clearing the editor drops it, so it is written again
+  // before the prompt's first line, where a person types after it. -2 is a
+  // device that didn't come back: the task could run anywhere then.
+  const kept = devices();
+  const at = device();
+  const paragraphs = lines.map((l, i) => ({ type: "paragraph", content: [...(i ? [] : kept), ...(l ? [{ type: "text", text: l }] : [])] }));
+  ed.chain().clearContent(true).insertContent(paragraphs).focus("end").run();
+  if (device() !== at) return -2;
   return ed.getText({ blockSeparator: "\\n" }).length;
 `)
 
@@ -724,8 +996,14 @@ export const READ = js(`
         }
     }
   }
-  const mb = $("[data-testid=chat_input_action_mode]");
-  const mode = mb ? mb.innerText.trim() : "";
+  // 2.40 renamed the mode button's label to 本地运行 / 云端运行 and dropped
+  // its testid; local() still tells them apart by the 云 in 云端运行. The
+  // 147 build has no mode button at all: the device the task runs on is a
+  // mention in the editor, and that is what is read then (#2618). A device
+  // that is missing says nothing: it is never taken for the cloud.
+  const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
+  const mb = $("[data-testid=chat_input_action_mode]") || $$("[data-testid=config-action-toolbar] button[aria-haspopup=menu]").find((b) => MODE.test((b.innerText || "").trim()) || MODE.test((b.getAttribute("aria-label") || "").trim()));
+  const mode = mb ? ((mb.innerText || "").trim() || (mb.getAttribute("aria-label") || "").trim()) : device();
   // where the task runs (RUNTIME), from its sent message and its replies:
   // "local" when one says this computer, "cloud" when they say the cloud,
   // "" when none says
@@ -866,7 +1144,7 @@ export const ALICE = (path, body) => js(`
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
-    return { status: r.status, body: j };
+    return { status: r.status, body: j, text: t, logId: (r.headers && typeof r.headers.get === "function" ? r.headers.get("x-tt-logid") : "") || "" };
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
 
@@ -893,7 +1171,7 @@ const clientHints = (d) => {
 // are the app's own, header for header (its /alice/ POSTs carry accept,
 // agw-js-conv, the launch referer and the Chromium hints, and send no origin),
 // so Doubao sees the client it saw before and not a new one with a copy of the
-// user agent. It answers {status, body} or, when nothing answered, {error}, as
+// user agent. It answers {status, body, text} or, when nothing answered, {error}, as
 // ALICE.
 export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) => {
   const { query = "", cookie = "", ua = "", uaData = null } = session ?? {}
@@ -912,9 +1190,22 @@ export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) 
       body: JSON.stringify(body),
     })
     const t = await r.text()
+    const secrets = []
+    for (const pair of String(cookie ?? "").split(";")) {
+      const separator = pair.indexOf("=")
+      if (separator < 0) continue
+      const value = pair.slice(separator + 1).trim()
+      if (value.length >= 8) secrets.push(value)
+    }
+    const mask = (text) => {
+      for (const secret of secrets) text = text.split(secret).join("…")
+      return text
+    }
     let j = null
-    try { j = JSON.parse(t) } catch {}
-    return { status: r.status, body: j }
+    try {
+      j = JSON.parse(t, (_, value) => typeof value === "string" ? mask(value) : value)
+    } catch {}
+    return { status: r.status, body: j, text: mask(t), logId: (r.headers && typeof r.headers.get === "function" ? r.headers.get("x-tt-logid") : "") || "" }
   } catch (e) { return { error: String(e && e.message || e) }; }
 }
 
@@ -965,19 +1256,63 @@ const REWARD_FAILED = 4
 
 const words = (info) => [info?.title, info?.content].map((s) => String(s ?? "").trim()).filter(Boolean).join("，")
 
+// saidText keeps the first ~200 characters of a reply's words,
+// whitespace collapsed and an HTML page's tags dropped, with
+// token-like runs masked. It is the reply alone; no header, cookie or query
+// of the request goes in (plugins#2342).
+const SAID_MAX = 200
+function saidText(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let said = (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head)
+    .replace(/\s+/g, " ")
+    .trim()
+  said = said
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+  return said.length > SAID_MAX ? said.slice(0, SAID_MAX).trimEnd() + "…" : said
+}
+
+function saidBody(b) {
+  const said = [b.msg, b.message, b.error_description, typeof b.error === "string" ? b.error : b.error?.message ?? b.error?.msg]
+    .find((v) => typeof v === "string" && v.trim())
+  return saidText(said)
+}
+
 // refusal is a reply that isn't Doubao's yes, as magpie's outcome: codes 0
-// and 200 (or none) are the page's yes.
-function refusal(read, what) {
+// and 200 (or none) are the page's yes, but only on a 2xx.
+function refusal(read, what, { complete = true } = {}) {
   if (read?.error) throw new DoubaoError(`${what}没有回复：${read.error}`, "doubao_network")
   if (read?.status === 401 || read?.status === 403) return { outcome: "failed", message: "豆包登录已过期，请重新登录豆包工作窗口。" }
   const b = read?.body
-  if (!b || typeof b !== "object") return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）` }
+  if (!b || typeof b !== "object") {
+    const said = saidText(read?.text)
+    return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）${said ? `：${said}` : ""}` }
+  }
+  // A failed HTTP reply can still carry Doubao's success code (plugins#2342).
+  if (read?.status < 200 || read?.status >= 300) {
+    const said = saidBody(b)
+    return { outcome: "failed", message: `${what}失败：HTTP ${read.status}${said ? `：${said}` : ""}` }
+  }
   if (b.code != null && !["0", "200"].includes(String(b.code))) {
-    // the app's own query missing is Doubao's 系统错误: said as what it is,
-    // not as the account having nothing
-    if (Number(b.code) === NOT_QUERY_CODE)
-      return { outcome: "failed", message: `${what}失败：豆包没有认这次请求（系统错误）。请在豆包工作窗口打开后重试。` }
-    return { outcome: "failed", message: `${what}失败：${b.msg || b.message || "code " + b.code}` }
+    const logId = String(b.log_id || b.logId || read?.logId || "").trim()
+    const tag = logId ? `（code ${b.code}，logId ${logId}）` : `（code ${b.code}）`
+    if (Number(b.code) === NOT_QUERY_CODE) {
+      // Only blame a missing app query / unopened window when the plugin
+      // actually lacked the app's own query (complete === false). When the
+      // complete query was sent and Doubao still answered 710010702 系统错误
+      // (as Doubao's own app does during server errors, plugins#2799), report
+      // it as Doubao's server error with code/logId instead. It can last for
+      // days in the plugin's window, a press by hand there included, while
+      // the user's own Doubao app checks the same account in (plugins#2935):
+      // say that way too, not only "later".
+      if (!complete) {
+        return { outcome: "failed", message: `${what}失败：豆包没有认这次请求（系统错误，code ${b.code}）。请在豆包工作窗口打开后重试。` }
+      }
+      return { outcome: "failed", message: `${what}失败：豆包服务端返回系统错误${tag}。稍后再试还是这样时，请在你平时用的豆包客户端里登录同一账号签到，额度是同一份。` }
+    }
+    return { outcome: "failed", message: `${what}失败：${b.msg || b.message || "code " + b.code}${logId ? `（logId ${logId}）` : ""}` }
   }
   return null
 }
@@ -1006,6 +1341,48 @@ export function signinOf(read) {
   return task.daily_checkin && typeof task.daily_checkin === "object" ? task.daily_checkin : {}
 }
 
+// REPORT_GRACE caps the press report: it is instrumentation beside the press,
+// and a report the page never answers must not hold a check-in that landed.
+const REPORT_GRACE = 2000
+
+// CHECKIN_CALL_TIMEOUT is the ceiling on each of a check-in's calls: a reply
+// that never comes is a failed check-in, not a card that never loads.
+export const CHECKIN_CALL_TIMEOUT = 15000
+
+// bounded runs p with a deadline of its own, as the check-in's calls go
+// through a page that can stop answering halfway (a navigation, a renderer
+// busy with a long task) while the caller's own timeout is magpie's, not the
+// call's.
+function bounded(p, ms) {
+  if (!(ms > 0)) return p
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(
+      () => reject(Object.assign(Error(`豆包签到没有在 ${Math.round(ms / 1000)} 秒内答复`), { code: "doubao_timeout", status: 504 })),
+      ms,
+    )
+    p.then(
+      (v) => { clearTimeout(t); resolve(v) },
+      (e) => { clearTimeout(t); reject(e) },
+    )
+  })
+}
+
+// awaitOr waits for p, and stops waiting at once when signal aborts — without
+// cancelling p. A check-in is shared between the client that asked for it and
+// the next one, so the client going away ends its own wait only.
+function awaitOr(p, signal) {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(signal.reason ?? Error("aborted"))
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason ?? Error("aborted"))
+    signal.addEventListener("abort", stop, { once: true })
+    p.then(
+      (v) => { signal.removeEventListener("abort", stop); resolve(v) },
+      (e) => { signal.removeEventListener("abort", stop); reject(e) },
+    )
+  })
+}
+
 // pressCheckIn presses the app's 签到 (landing/checkin) and says the reply as
 // magpie's outcome. The press report beside it (landing/report) is the landing
 // page's own instrumentation — event_type user_operate, biz_event_name
@@ -1013,10 +1390,10 @@ export function signinOf(read) {
 // out only for a landing page's press: `report` is false for the campaign's
 // own 每日签到, which is not a landing page and whose press the app reports, if
 // at all, through the campaign's own calls.
-async function pressCheckIn(call, newId, { card, report = true } = {}) {
+async function pressCheckIn(call, newId, { card, report = true, complete = true } = {}) {
   // the page reports the press beside the check-in and doesn't wait for it
   const pressed = report
-    ? call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }).catch(() => {})
+    ? bounded(call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }), REPORT_GRACE).catch(() => {})
     : Promise.resolve()
   let got
   try {
@@ -1024,7 +1401,7 @@ async function pressCheckIn(call, newId, { card, report = true } = {}) {
   } finally {
     await pressed
   }
-  const refused = refusal(got, "豆包签到")
+  const refused = refusal(got, "豆包签到", { complete })
   if (refused) return refused
   const r = got.body.data ?? {}
   if (!r.checked_in) return { outcome: "failed", message: got.body.msg || got.body.message || "豆包没有完成签到" }
@@ -1043,18 +1420,21 @@ async function pressCheckIn(call, newId, { card, report = true } = {}) {
 }
 
 // checkinOf checks the account in the way the app's own 签到 button does,
-// through call(path, body) ({status, body} or {error}), and says it as
+// through call(path, body) ({status, body, text} or {error}), and says it as
 // magpie's check-in outcome. `complete` says the query the calls carried was
 // the app's own (commonQueryOwn): the campaign detail answers for this account
 // only to one that has runtime_version, so a detail read with a query built
 // without it is not a "this account has no 签到" — it is a read that told
 // nothing, and it is said as a failure to try again rather than as `inactive`.
 // A request nothing answered is thrown.
-export async function checkinOf(call, { newId = randomUUID, complete = true } = {}) {
+export async function checkinOf(call, { newId = randomUUID, complete = true, timeout = CHECKIN_CALL_TIMEOUT } = {}) {
+  // every call of a check-in goes through the same deadline: the detail, the
+  // landing page read and the press itself
+  const ask = (p, b) => bounded(call(p, b), timeout)
   // the app's own 每日签到 task first: one read says whether Doubao gives this
   // account one today and whether it is already in
-  const detail = await call(DETAIL, { campaign_group_code: CHECKIN_GROUP })
-  const trouble = refusal(detail, "读取豆包签到")
+  const detail = await ask(DETAIL, { campaign_group_code: CHECKIN_GROUP })
+  const trouble = refusal(detail, "读取豆包签到", { complete })
   const signin = trouble ? null : signinOf(detail)
   if (signin) {
     const streak = Number(signin.continuous_days) > 0 ? Number(signin.continuous_days) : 0
@@ -1068,7 +1448,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
         message: "今日已签到" + (said.length ? `（${said.join("，")}）` : ""),
       }
     }
-    const got = await pressCheckIn(call, newId, { report: false })
+    const got = await pressCheckIn(ask, newId, { report: false, complete })
     // the reply of a press that landed names no amount when Doubao already
     // handed the day's reward out: the task's own reward is the day's
     if (got.outcome === "claimed") {
@@ -1078,8 +1458,8 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
     return got
   }
   // the accounts Doubao still shows the growth campaign's landing page to
-  const landing = await call(LANDING, {})
-  const no = refusal(landing, "读取豆包签到")
+  const landing = await ask(LANDING, {})
+  const no = refusal(landing, "读取豆包签到", { complete })
   if (no) return no
   const d = landing.body.data ?? {}
   if (Number(d.chosen_type) === CHECKED_IN) return { outcome: "done", ...(words(d.complete_page_info) ? { message: words(d.complete_page_info) } : {}) }
@@ -1093,7 +1473,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true } = 
     if (!complete) return { outcome: "failed", message: "豆包工作的页面还没有发出自己的请求，这次读到的可能不是这个账号的活动：稍后再试。" }
     return { outcome: "inactive", message: "豆包今天没有给这个账号签到入口（签到由豆包按账号推送）。" }
   }
-  const got = await pressCheckIn(call, newId, { card: offer.card })
+  const got = await pressCheckIn(ask, newId, { card: offer.card, complete })
   if (got.outcome === "claimed" && !got.message && words(d.complete_page_info)) got.message = words(d.complete_page_info)
   return got
 }
@@ -1294,6 +1674,11 @@ export class DoubaoError extends Error {
   }
 }
 
+// actedError is the answer when Doubao's agent did something itself (what)
+// instead of only writing.
+export const actedError = (what) =>
+  new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
+
 // Doubao drives the app. One request runs at a time: there is one window.
 // queryWait is how long a check-in waits for the app's own first call after a
 // window that has only just opened: a cold launch here took 6.4s from the
@@ -1303,13 +1688,16 @@ export class Doubao {
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
+  constructor({ app, openPage = Page.open, poll = 150, pollMax = 900, evalTimeout = 15000, checkinTtl = 60000, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh, sessionAge, queryWait, settle, fetch })
+    Object.assign(this, { openPage, poll, pollMax, evalTimeout, checkinTtl, idle, total, fresh, sessionAge, queryWait, settle, fetch })
+    this.checkinResult = null
+    this.checkinUntil = 0
+    this.checkinFlight = null
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
@@ -1378,13 +1766,19 @@ export class Doubao {
     const old = this.modelList()
     let rows = null
     try { rows = listOf(await page.eval(LIST)) } catch {}
+    // the list sends a model's tags whole, so a model it gives tags but no
+    // rate in (小额免费) has none, and the rate it showed before is not kept
+    // (#1798). The menu can still miss a row, so from it the earlier rate is
+    // the best answer there is.
+    const saidNoRate = new Set((rows ?? []).filter((r) => r.lines?.length).map((r) => String(r.label ?? "").trim()))
     let menu = null
     if (!rows || inTask) {
       if (!inTask) {
         const why = await page.eval(NEW_TASK)
         if (why) throw new DoubaoError("豆包读取模型列表失败：" + why, "doubao_ui")
       }
-      const read = await page.eval(MENU)
+      const listed = await page.eval(MENU)
+      const read = listed?.error === "trusted" ? await readMenuAt(page) : listed
       if (read?.error && !rows) throw new DoubaoError("豆包读取模型列表失败：" + read.error, "doubao_ui")
       menu = read?.rows ?? null
     }
@@ -1394,6 +1788,7 @@ export class Doubao {
     // a model whose multiple the menu didn't show this time keeps the one
     // it showed before
     for (const m of Object.values(table)) {
+      if (saidNoRate.has(m.label)) continue
       const was = Object.values(old).find((o) => o?.label === m.label)
       if (!(m.rate > 0) && was?.rate > 0) m.rate = was.rate
     }
@@ -1521,7 +1916,38 @@ export class Doubao {
   // Doubao up (#1117). With the window closed it presses it from here (as a
   // closed window's own `complete` session, the page having made a call of
   // its own when the session was kept).
+  //
+  // A check-in is asked once at a time, and a day that is in is remembered for
+  // checkinTtl: magpie's panel and a second window ask the same question, and
+  // the press is idempotent but the two reads around it are requests Doubao
+  // did not need. Only a day that is in is remembered — a failure is not, so
+  // it can be tried again at once. The shared run carries no caller's signal:
+  // a press already sent is not cut in half by the client that asked for it
+  // going away, and its calls have a deadline of their own
+  // (CHECKIN_CALL_TIMEOUT).
   async checkin({ signal } = {}) {
+    if (this.checkinUntil > Date.now()) return this.checkinResult
+    if (!this.checkinFlight) {
+      const run = this.#checkinOnce()
+        .then((got) => {
+          if (got?.outcome === "claimed" || got?.outcome === "done") {
+            this.checkinResult = got
+            this.checkinUntil = Date.now() + this.checkinTtl
+          }
+          return got
+        })
+        .finally(() => { this.checkinFlight = null })
+      // a run no caller is waiting on any more has still to answer: its
+      // rejection is the caller's to see, not the process's
+      run.catch(() => {})
+      this.checkinFlight = run
+    }
+    return awaitOr(this.checkinFlight, signal)
+  }
+
+  // #checkinOnce is one check-in: through the app's page when the window is
+  // open, from the kept session when it is not.
+  async #checkinOnce({ signal } = {}) {
     const { page, error } = await this.#window(signal)
     if (page) {
       // a window that has only just opened has made no call of its own yet, and
@@ -1641,22 +2067,31 @@ export class Doubao {
     const table = this.modelList()
     const m = lookup(table, model) ?? table.auto ?? MODELS.auto
     const label = m.label
-    let picked = await page.eval(pickModel(label))
+    const pick = async () => {
+      const picked = await page.eval(pickModel(label))
+      return picked === "trusted" ? pickModelAt(page, label) : picked
+    }
+    let picked = await pick()
     if (/^no .* in the model menu$/.test(picked)) {
       // the list has it and the menu doesn't: the menu is the one the page
       // loaded with, older than the list. Load the page again, once.
       await this.#reload(page, signal)
       await step(NEW_TASK, "新建任务")
       await step(CLOUD, "切换到云电脑")
-      picked = await page.eval(pickModel(label))
+      picked = await pick()
     }
     if (picked === "upgrade") throw new DoubaoError(`${label} 需要升级豆包会员。`, "doubao_upgrade", { status: 403 })
     if (picked) throw new DoubaoError(`豆包选择模型失败：${picked}`, "doubao_ui")
     // no effort asked: the model's own default, not the level the last
     // request left the app on (the app keeps that)
-    const level = effortFor(effort, m.efforts) || (m.efforts?.includes(m.effort) ? m.effort : "")
-    if (level) await step(EFFORT(level), "设置推理强度")
+    const level = effortFor(effort, m.efforts) || (m.efforts?.includes(m.effort) ? levelOf(m.effort) || m.effort : "")
+    if (level) {
+      const why = await page.eval(EFFORT(level))
+      const failed = why === "trusted" ? await effortAt(page, level) : why
+      if (failed) throw new DoubaoError(`豆包设置推理强度失败：${failed}`, "doubao_ui")
+    }
     const n = await page.eval(fill(prompt))
+    if (n === -2) throw new DoubaoError("写入内容后，豆包输入框里的云电脑标记不见了，没有发送。", "doubao_ui")
     if (n < 0) throw new DoubaoError("豆包的输入框没有找到。", "doubao_ui")
     signal?.throwIfAborted()
     // the send button, as a person sends; Enter when there is none. Enter
@@ -1689,9 +2124,29 @@ export class Doubao {
     let changed = Date.now()
     const start = Date.now()
     let away = 0
+    // a page that is navigating, or a renderer busy with a long task, answers
+    // no read for a moment: that is not the end of the reply, so the read is
+    // tried again — with the reply's own deadlines still counting, and with a
+    // slower poll while it keeps failing, so a reloading page is not hammered
+    let wait = this.poll
     for (let sent = false; ; ) {
-      await sleep(this.poll, signal)
-      const r = await page.eval(READ)
+      await sleep(wait, signal)
+      let r
+      try {
+        r = await page.eval(READ, { signal, timeout: this.evalTimeout })
+      } catch (e) {
+        if (signal?.aborted) throw e
+        wait = Math.min(this.pollMax, Math.max(this.poll, wait * 2))
+        if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+        continue
+      }
+      if (!r || typeof r !== "object") {
+        wait = Math.min(this.pollMax, Math.max(this.poll, wait * 2))
+        if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+        continue
+      }
       const runtime = r.runtime || ""
       if (runtime || !sent || !local(r.mode)) away = 0
       else away ||= Date.now()
@@ -1699,7 +2154,7 @@ export class Doubao {
       if (r.acts?.length || left) {
         if (drawing && r.images?.length) return r
         const what = r.acts?.length ? r.acts.join("、") : `切到了${local(r.mode) ? r.mode : "本地电脑"}`
-        throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
+        throw actedError(what)
       }
       if (!sent) {
         if (r.sends > 0) sent = true
@@ -1713,6 +2168,12 @@ export class Doubao {
       if (!last || r.text !== last.text || r.reasoning !== last.reasoning || r.images?.length !== last.images?.length) {
         changed = Date.now()
         onUpdate(r)
+        // a reply that is growing is read as fast as the page renders it
+        wait = this.poll
+      } else {
+        // a reply that has gone quiet is read less often: a poll costs a DevTools
+        // round trip, and waiting costs nothing
+        wait = Math.min(this.pollMax, Math.max(this.poll, Math.round(wait * 1.5)))
       }
       last = r
       if (r.finished) {

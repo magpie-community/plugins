@@ -65,6 +65,8 @@ export function createHandler(options = {}) {
     res.setHeader("Cache-Control", "no-store")
     res.setHeader("X-Content-Type-Options", "nosniff")
     res.setHeader("Referrer-Policy", "no-referrer")
+    // only magpie's window may put the page in a frame, not any website
+    res.setHeader("Content-Security-Policy", `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
     if (!hostOK(req) || !originOK(req)) return text(res, 403, "HarnessWeight only serves its own page in magpie")
     // after the sandboxed frame navigates here its origin is opaque ("null"), so
     // even its own module script is cross-origin: allow that, nothing else
@@ -149,8 +151,11 @@ function text(res, code, body) {
 }
 
 // Start listening. A port still held by a previous host is retried in the
-// background instead of failing the host's start.
+// background instead of failing the host's start, for as long as it is held:
+// that host leaves once its last request is done, which can take minutes, and
+// nothing calls serve again.
 export function serve(options = {}) {
+  const retryMs = options.retryMs ?? 2000
   const port = Number(options.port) > 0 ? Number(options.port) : 3496
   const server = createServer(createHandler({ ...options, port }))
   const ready = new Promise((resolve) => {
@@ -158,8 +163,10 @@ export function serve(options = {}) {
     const attempt = () => server.listen(port, "127.0.0.1")
     server.on("listening", () => resolve(port))
     server.on("error", (e) => {
-      if (e.code === "EADDRINUSE" && tries++ < 30) setTimeout(attempt, 2000)
-      else { console.error("[harnessweight] could not listen:", e.message); resolve(null) }
+      if (e.code === "EADDRINUSE") {
+        if (++tries === 30) console.warn(`[harnessweight] port ${port} is still taken, waiting for it`)
+        setTimeout(attempt, retryMs)
+      } else { console.error("[harnessweight] could not listen:", e.message); resolve(null) }
     })
     attempt()
   })

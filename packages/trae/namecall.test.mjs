@@ -132,6 +132,33 @@ test("a whole name main read keeps reading: input, parameters, a string, the fla
   expect(read('{ "name": "bash", "arguments": { "command": "ls" } }').arguments).toBe('{"command":"ls"}')
 })
 
+// Trae's service sometimes hands a DSML call on cut at its parameter tag:
+// the tool's name, the invoke tag's close, then `parameter name=...` with
+// its opening cut away. Measured on trae-cn/DeepSeek-V4.1-Flash-1214-max
+// (2026-12-31, WorkBuddy: `Tool Bash"> parameter name="command" ... not found`).
+const GREP = { type: "function", function: { name: "Grep", parameters: { type: "object", properties: { pattern: { type: "string" } } } } }
+const readIn = (tools, name, args = "{}") => {
+  const nc = new _internal.NativeCalls()
+  nc.push({ id: "c1", function: { name, arguments: args } })
+  return nc.take(tools)[0]
+}
+
+test("a name cut at the parameter tag of a DSML call is read as that call", () => {
+  const c = readIn(TOOLS, 'Bash"> parameter name="command" string="true">cd /d/LC/WMS && node tools/dbquery/runner.js -e "SELECT 1"')
+  expect([c.name, JSON.parse(c.arguments)]).toEqual(["bash", { command: 'cd /d/LC/WMS && node tools/dbquery/runner.js -e "SELECT 1"' }])
+  const g = readIn([...TOOLS, GREP], 'Grep"> parameter name="pattern" string="true">UDFOPRSPPARAMS|udfOprSpParams')
+  expect([g.name, JSON.parse(g.arguments)]).toEqual(["Grep", { pattern: "UDFOPRSPPARAMS|udfOprSpParams" }])
+  // a <parameter> whose < was kept reads the same
+  const p = readIn(TOOLS, 'bash"> <parameter name="command" string="true">ls</parameter>')
+  expect([p.name, JSON.parse(p.arguments)]).toEqual(["bash", { command: "ls" }])
+})
+
+test("a cut name for a tool the request hasn't, or with no value, is left as written", () => {
+  for (const name of ['Nope"> parameter name="x" string="true">1', 'Bash"> parameter name="command" string="true">']) {
+    expect(readIn(TOOLS, name).name).toBe(name)
+  }
+})
+
 // the native call's own arguments win where both have the field, and the
 // name's fill in what they left — whichever side of the wrapper they came
 // from
@@ -196,4 +223,28 @@ test("two calls under one stream keep their own names", () => {
     { id: "n1", name: "bash", arguments: '{"command":"ls"}' },
     { id: "n2", name: "read", arguments: '{"file_path":"a.go"}' },
   ])
+})
+
+test("a call to 写入, with 读取 offered, goes on as 写入 and never runs 读取", async () => {
+  const fn = (name) => ({ type: "function", function: { name, parameters: { type: "object", properties: { path: { type: "string" } } } } })
+  const calls = async (name, ...offered) => {
+    f?.close()
+    f = fakeTrae()
+    f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { tool_calls: [{ id: "n1", function: { name, arguments: '{"path":"a"}' } }] }], ["done", { finish_reason: "tool_calls" }]]))
+    const opts = await (await TraeCNAuthPlugin({ client: {} })).auth.loader(async () => signedIn())
+    const res = await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5.3", stream: true, tools: offered.map(fn), messages: [{ role: "user", content: "hi" }] }) })
+    return (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).flatMap((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta.tool_calls ?? []).map((t) => t.function.name)
+  }
+  // as a tool it has none of does: write goes on as write
+  expect(await calls("write", "读取", "read")).toEqual(["write"])
+  expect(await calls("写入", "读取", "read")).toEqual(["写入"])
+  expect(await calls("写入", "读取", "写入")).toEqual(["写入"])
+  expect(await calls("写入2", "读取2")).toEqual(["写入2"])
+  expect(await calls("读取2", "读取_2", "读取2_")).toEqual(["读取2"])
+  // a separator or a case is still no other name
+  expect(await calls("读取-2", "写入_2", "读取_2")).toEqual(["读取_2"])
+  expect(await calls("Read-File", "读取", "read_file")).toEqual(["read_file"])
+  // the same call written in tags: text, as any tool it wasn't given is
+  const read = (name) => new _internal.TextTools([fn("读取"), fn("read_file")]).push(`<function=${name}><parameter=path>a</parameter></function>`, true).calls.map((c) => c.name)
+  expect([read("写入"), read("write"), read("读取"), read("ReadFile")]).toEqual([[], [], ["读取"], ["read_file"]])
 })

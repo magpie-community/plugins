@@ -53,7 +53,7 @@ test("encodes a refused client phrase quoted inside the restored file text", () 
   const text = out.input[0].content[0].text
   expect(text).not.toContain("Called the Read tool with the following input:")
   expect(text).toContain("Previously read file with these arguments: " + JSON.stringify(args))
-  expect(text).toContain("Tool output encoded as a JSON string")
+  expect(text).toContain("Tool output encoded as a JSON string:\n")
   expect(text).toContain(args.file_path)
 })
 

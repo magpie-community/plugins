@@ -8,6 +8,8 @@ export function fakeBrowserModule({ ticket } = {}) {
     refreshes: 0,
     openedProfiles: [],
     refreshProfiles: [],
+    selectedBrowsers: [],
+    refreshBrowsers: [],
     closed: 0,
     released: 0,
     aborted: false,
@@ -18,9 +20,10 @@ export function fakeBrowserModule({ ticket } = {}) {
   }
   let deliverHarvestNow = undefined
   const module = {
-    startBrowserHarvest({ profilePath } = {}) {
+    startBrowserHarvest({ profilePath, browser } = {}) {
       const session = { promise: undefined, abort: async () => {} }
       state.harvests++
+      state.selectedBrowsers.push(browser)
       const profile = profilePath ?? 'fake-profile-signin'
       state.openedProfiles.push(profile)
       session.promise = new Promise((resolve, reject) => {
@@ -55,9 +58,10 @@ export function fakeBrowserModule({ ticket } = {}) {
       deliverHarvestNow?.()
       deliverHarvestNow = undefined
     },
-    async browserRefreshHarvest({ profilePath } = {}) {
+    async browserRefreshHarvest({ profilePath, browser } = {}) {
       state.refreshes++
       state.refreshProfiles.push(profilePath)
+      state.refreshBrowsers.push(browser)
       if (state.harvestError) throw state.harvestError
       if (!state.refreshCookie) throw new Error('profile 里没有移动云登录态（请先完成浏览器登录）')
       return { cookie: { value: state.refreshCookie, expiresMs: 0 }, profilePath: profilePath ?? 'fake-profile-legacy' }

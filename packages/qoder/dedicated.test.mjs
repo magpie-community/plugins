@@ -27,6 +27,7 @@ const real = globalThis.fetch
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const u = new URL(req.url)
       const host = req.headers.get("x-qoder-host")

@@ -150,6 +150,16 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   ("CodeArts queued the request; try again in 20s"), and magpie asks the next.
 - Chats always go upstream as streams — CodeArts meters only streamed answers — and are folded
   back into one `chat.completion` when the caller asked for JSON.
+- Per-request credits (`officialCredit: true`, off by default): every chat turn already sends a `user-msg-id` (`msg_...`) header, which is
+  the request id CodeArts' own 使用明细 lists. Once a reply finishes, the plugin asks the official
+  `GET {snap}/v1/ops/credit/usage?id=<user-msg-id>&type=msg` (signed with the account's AK/SK,
+  unsigned `Agent-Type: PromptCenter`) and writes the official `creditCost` into the reply's
+  `usage.credit`, the field magpie's native **用量 → 请求** page reads into its credits column
+  (the same field WorkBuddy fills). Content streams at once; only the trailing `usage` / `[DONE]`
+  events wait for the lookup, inside an 8s budget. A timeout, a rate limit or a failed read leaves
+  the original reply untouched (never fails a chat). The record is booked a few seconds after the
+  reply ends, and an agent starts its next step only when the reply is over, so each turn gets that
+  much longer: that is why it has to be switched on.
 - `thinking: { type: "enabled" }` is sent unless the caller set it, so the reasoning lands in
   `reasoning_content` and `content` is only the reply.
 - The reasoning level a caller names in `reasoning_effort` is sent as it is, and the plugin asks
@@ -182,19 +192,40 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   编程助手…") turns a request away for what it asks, not for the account: the same account answers
   the next request. Since 0.3.30 it comes back, inside a `200` or with any status, as a `400` whose
   error is `content_filter`, with CodeArts' words and code, so magpie asks the routing group's next
-  member and rests nothing. Its `.403` never renews or marks the sign-in.
+  member and rests nothing. Its `.403` never renews or marks the sign-in. A refused request is
+  never sent again, and since 0.3.43 the same history sent again is a new turn (a new `user-msg-id`
+  and `x-ot-trace-id`), so CodeArts' content review judges it again (0.3.41 and 0.3.42 sent it once
+  more as the same turn). Since 0.3.45 a refusal that comes after the reply's reasoning has begun is
+  caught too: a stream ends with that same `content_filter` error as its last event, and a caller
+  that asked for JSON gets the `400` (before, CodeArts' raw event passed on as it came).
 - Every request goes out with the user-agent CodeArts Agent's own chats carry,
   `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4` (its agent kernel, CodeArts Agent 26.11.200),
   never the caller's. Since 0.3.32 (#1900): Huawei's WAF answers `magpie/<version>` with `403`
   `TM.00000001` ("网络繁忙，请稍后重试"), so from 2026-12-03 every chat through magpie failed. That `403`
   turns the request away, not the account: it comes back as a `503` that keeps the sign-in, and
   magpie asks the next account or member.
+- **A 403 is not necessarily a signed-out account.** Only the codes CodeArts
+  Agent itself treats as a missing or expired token mark the sign-in as expired:
+  `APIG.0613` and `DEV.00000001` through `DEV.00000003`. Every other ordinary 403 keeps
+  the sign-in (`NOT_IN_WHITELIST`), including the authorisation, free-time and
+  no-project codes `TM.00001005`, `TM.00001021`, `TM.00020025` and
+  `TM.00020007`. The WAF's `TM.00000001` (or any response whose text contains
+  `网络繁忙`) becomes a 503 and keeps the sign-in. On the chat path a
+  stale-token 403 (`APIG.0301`, `APIG.0307`, `APIG.0602`, "security token has
+  expired" or "verify ak sk signature fail") is renewed through STS first: a
+  successful renewal sends the request again once; an STS-confirmed dead sign-in
+  marks it expired, and a temporary renewal failure is a 503 that keeps it.
+  Ordinary 403s (authorisation, free-time, no-project codes) still never renew.
+  The content-safety refusal
+  (`InferHub.ModelArts.81011.403`) is handled separately, as a
+  `400 content_filter` (above).
 
 ## Usage and check-in
 
 - Usage: the credit buckets of `snap-manager/v1/statistics/plugin` (only the package total
   pauses the account; the basic / on-demand / bonus buckets are shown aside) and the free daily
-  token pool.
+  token pool. A read that fails shows CodeArts' status, code and message (since 0.3.42), or why it
+  wasn't reached.
 - When each credit batch expires is read from the CodeArts console's own calls
   (`snap-manager/v1/package/credit/page`, `v1/ops/credit/*`); when those can't be read, the
   plugin falls back to a small ledger of the check-ins it claimed,
@@ -215,7 +246,9 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   same list; a contest's one-time sign-up gift is left to the user. A contest check-in the
   account has not signed up for is not claimable, so it is skipped and the ordinary one is still
   claimed. The dates are the vendor list's own (`extra.endTime`), not hardcoded here, so the
-  campaign stops being claimed when it ends. Turn on
+  campaign stops being claimed when it ends. An account already checked in today (in the IDE,
+  say) is answered `done` with the day's campaigns' listed amounts (`benefitAmount`) as its
+  `credit`, so the card still says what the day gave. Turn on
   *Auto check-in* for CodeArts under **Settings → Usage → Plugins**.
 
 ## OfficeAce (the second provider)
@@ -258,8 +291,8 @@ used to bring a removed account back.
 
 **Models.** OfficeAce's catalog (`GET {maas}/v2/models`) is a registry, not a promise: 26 entries,
 most of which answer `404 ModelArts.81009 Invalid model` at chat. The plugin cuts it down to the
-billable list (`GET {subscription}/v1/model-token-rates`, 9 entries) and never lists three ids
-measured to always 404. A rates read that fails keeps the last good table — an empty one would
+billable list (`GET {subscription}/v1/model-token-rates`, 9 entries) and never lists two ids measured to always 404
+(`deepseek-v4.1-flash-1017` used to be one and answers 200 again, so it is listed). A rates read that fails keeps the last good table — an empty one would
 put the un-callable ids back in front of the user. Before a sign-in a built-in table of 10 stands
 in. Names carry the account's multiplier (`GLM-5.3 · x0.18`), and the vendor's trailing newline in
 `model_name` is trimmed.
@@ -268,8 +301,12 @@ in. Names carry the account's multiplier (`GLM-5.3 · x0.18`), and the vendor's 
 SDK's Bearer header, strips the `officeace/` model prefix, and sends the request to the MaaS base
 the account's own credential names (official direct when it names none). A `401` (or a `4xx`
 naming the Basic pair) renews the credential once and sends it again — but only when the renewal
-changed the pair; the same pair would get the same refusal. An account that signed in without
-opening MaaS gets a `400` saying so, not an empty Basic header sent upstream.
+changed the pair; the same pair would get the same refusal. That refusal is also what an account
+with **0 credits** gets (`APIG.1009`), so when the usage's 总积分 window proves zero the chat
+answers `429 quota_exhausted` with the balance instead of the 401 — a quota failure magpie fails
+over on, not a dead sign-in (#1329); with credit left, or an unreadable usage, the 401 stands. An
+account that signed in without opening MaaS gets a `400` saying so, not an empty Basic header sent
+upstream.
 
 **Usage and check-in.** `GET {subscription}/v1/subscription`: the total of all unexpired plan
 buckets (`skus[].quotas`) and activity bonuses (`bonus_skus`) is the one routing window; each
@@ -308,6 +345,9 @@ for OfficeAce under **Settings → Usage → Plugins**.
 | `retryDelays` | `[2000,4000,6000,8000,10000]` | retry waits in ms (the last repeats) |
 | `queueBudgetMs` | `300000` | how long to wait in the gateway's queue |
 | `thinking` | `true` | `false` stops adding `thinking: { type: "enabled" }` |
+| `officialCredit` | `false` | `true` fills `usage.credit` from the official per-request credit endpoint; every turn then ends a few seconds later (at most `creditBudgetMs`) |
+| `creditBudgetMs` | `8000` | how long the trailing `usage` / `[DONE]` events wait for the official credit read before going out untouched |
+| `creditIntervalsMs` | `[1200,1800,2500,3000]` | retry waits in ms while the official usage record is not billed yet (spaced to stay well under the gateway's AK rate limit) |
 
 ## Credits
 
@@ -386,20 +426,44 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   码道的内容审核（`InferHub.ModelArts.81011.403`「抱歉，我无法提供关于您提问内容的建议…」）拒绝的是这一轮请求的内容，
   不是账号，同一账号下一次请求照常回答。0.3.30 起它不论放在 200 里还是带别的状态码，都换算为错误类型
   `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
-  其中的 `.403` 不会触发续期，也不会把登录标为过期。
+  其中的 `.403` 不会触发续期，也不会把登录标为过期。被拒的请求不会重发；0.3.43 起，同样的对话再次
+  发送会作为新的一轮（新的 `user-msg-id` 与 `x-ot-trace-id`），由码道的内容审核重新判断（0.3.41、0.3.42 曾以同一轮重发一次）。
+  0.3.45 起，回答已开始思考之后才出现的拒绝也一样处理：流式回答以同样的 `content_filter` 错误作为最后一个事件结束，
+  要 JSON 的请求得到那个 `400`（之前码道的原始错误事件会原样传出去）。
+- **403 不都是登录失效**：只有码道客户端自己当作 token 缺失或过期的错误码
+  `APIG.0613`、`DEV.00000001`～`DEV.00000003` 会把登录标为失效；其他普通 403
+  （鉴权、免费时长、无项目，例如 `TM.00001005`、`TM.00001021`、`TM.00020025`、
+  `TM.00020007`）保留登录（`NOT_IN_WHITELIST`）。WAF 的 `TM.00000001`（或正文含
+  `网络繁忙`）换算为保留登录的 503。聊天路径上，带临时凭据失效信息的 403
+  （`APIG.0301`、`APIG.0307`、`APIG.0602`、`security token has expired`、
+  `verify ak sk signature fail`）会先走 STS 续期：续期成功则重发一次；STS 明确
+  判定 refresh token 永久失效才标记登录失效；STS 暂时不可用或暂时失败则是保留
+  登录的 503。普通权限 403 不会触发续期。内容审核拒绝
+  （`InferHub.ModelArts.81011.403`）另按 `400 content_filter` 处理（见上）。
   0.3.32 起（#1900）每个请求都带码道客户端自己对话时的 user-agent `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4`
   （取自 CodeArts Agent 26.11.200 的 agent kernel），不再带调用方的：华为的 WAF 对 `magpie/<版本>` 一律回
   `403 TM.00000001`「网络繁忙，请稍后重试」。这个 `403` 拒绝的是请求而不是账号，换算为保留登录的 `503`，
   magpie 改问下一个账号或成员，不再显示成要重新登录。
-- **用量与签到**：总积分决定账号是否可用，其余积分桶只做明细；另有每日免费额度窗口。各批积分的到期
+- **用量与签到**：总积分决定账号是否可用，其余积分桶只做明细；另有每日免费额度窗口。用量读取失败时（0.3.42 起）
+  显示码道返回的状态码、错误码与原文，或连不上的原因。用量读取成功时，magpie 之前给这个账号打的「已退出登录」
+  标记会去掉（比如请求遇到 401 或续期失败之后；0.3.46，之前额度读得出来，账号却一直显示已退出登录）。各批积分的到期
   时间读自码道控制台同一批接口，读不到时退回插件的签到账本 `~/.config/magpie/codearts-checkins.json`
   （这部分仍在用更多账号验证，请以控制台为准）。`auth.checkin` 与客户端「限时福利 → 每日领取」一致
   （插件领取后确认失败的，当天记在签到账本里，下次签到时补确认；客户端本就不确认的 `id: null` 领取不会被确认），
   活动列表里标题为签到/每日（`签到` / `每日`）的每一个可领活动都会领取：普通每日签到和赛事附带的
   每日签到（例如小红书 Skill 创新赛的每日 1000 积分，2026-11-11–12-05）是同一列表里的不同活动，赛事的一次性报名礼
   留给用户自己领；没报名该赛事的账号，赛事签到不可领，会被跳过，普通每日签到仍照常领取，
-  日期取自服务端活动列表的 `extra.endTime`，代码里没有写死，活动结束后自然不再领取，
+  日期取自服务端活动列表的 `extra.endTime`，代码里没有写死，活动结束后自然不再领取；
+  当天已在客户端等处领过的，返回 `done` 并带上活动列表里写的当日积分（`benefitAmount`），卡片照样显示领到多少，
   在 **设置 → 用量 → Plugins** 打开「每日自动签到」即可。
+- **逐请求官方积分（写进 `usage.credit`，默认关闭，`officialCredit: true` 打开）**：CodeArts 聊天本就在每个回合带上 `user-msg-id`（`msg_...`）请求头，
+  它正是官方「套餐与用量 → 使用明细」里那列请求 id。回复流结束后，插件用账号自己的 STS AK/SK 签名调用官方
+  `GET {snap}/v1/ops/credit/usage?id=<user-msg-id>&type=msg`（另带不签名的 `Agent-Type: PromptCenter`；不要 Cookie），
+  把返回的官方 `creditCost` 写进响应的 `usage.credit`——magpie 原生「设置 → 用量 → 请求」页的积分列读的就是这个字段
+  （与 WorkBuddy 同一字段，已实测两条接口的 prompt/completion/cached/total token 四项完全一致）。正文照常即时流出，
+  只暂留末尾的 `usage`/`[DONE]` 事件等查询结果（默认预算 8s、间隔重试避免触发 AK 限流）；超时或查询失败按原样发出，
+  不会让对话失败。官方记录要在回复结束几秒后才入账，而 agent 要等回复完整结束才会走下一步，
+  所以打开后每个回合都会晚几秒结束，这也是默认关闭的原因。注意官方查询接口不支持分页列全部明细，只能按 id 查单条。
 - **OfficeAce（第二个供应商）**：officeace 卡片提供与 CodeArts 卡片相同的「华为云登录」，账号体系是同一套：
   码道的 STS 三元组能签 OfficeAce 的订阅接口（V11-HMAC）并通过它的 CLAW 权限校验，反之 OfficeAce 的三元组也能签
   码道的 `snap-access` 接口。但**两张卡各写各的记录、各持自己的 refresh token**——一次登录只写当前这张卡的记录。
@@ -418,14 +482,17 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   各自保留自己的 MaaS 凭据；**续期只写被续的那条记录，绝不写另一条**（`auth.set` 会把不存在的账号创建出来），
   续期失败就是失败，绝不借用另一条链的凭据。
 - **OfficeAce 的模型**：目录 `/v2/models` 是注册表（26 条，多数对话时回 `404 ModelArts.81009 Invalid model`），
-  插件只保留计费清单（`/v1/model-token-rates`，9 条）里的，并永不列出三个实测必 404 的 id；倍率表读取失败时保留上
+  插件只保留计费清单（`/v1/model-token-rates`，9 条）里的，并永不列出两个实测必 404 的 id（`deepseek-v4.1-flash-1017` 已恢复 200，正常列出）；倍率表读取失败时保留上
   一份好表（空表会让不可调的 id 全部回到用户面前）；未登录时用 10 个内置模型兜底。模型名带上倍率（`GLM-5.3 · x0.18`），
   上游 `model_name` 的尾部换行会去掉。目录读取被拒（`401`/`403`，华为在 `client-permission-validate` 换发 Basic 对子，
   另一个客户端续期就作废这一份）**只回退静态表，不当登录失效**：这条读的是 MaaS 的 Basic 对子，聊天会自己续期后照常
   200，真失效由聊天、用量与签到各自的 401 / `signIn: "expired"` 去说。
 - **OfficeAce 的请求**：MaaS 要 `Authorization: Basic base64(appKey:appSecret)`，插件把 SDK 的 Bearer 改写掉，
   去掉 `officeace/` 前缀，发到凭据里自带的 MaaS 地址（为空时用官方直连）。`401`（或 4xx 但报文点名这对 Basic 凭据）
-  会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
+  会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。积分用尽（0 剩余）的账号收到的也是同一条
+  `APIG.1009`，所以续期没换凭据时插件会读一次用量：若「总积分」确实为 0，就回 `429 quota_exhausted`
+  并在消息里带上余额（这是额度失败，magpie 会换账号，而不是判定登录失效，#1329）；还有余额或用量读不到时
+  仍回原来的 401。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
   不会把空的 Basic 头发给上游。
 - **OfficeAce 的用量与签到**：`/v1/subscription` 中所有未过期套餐桶（`skus[].quotas`）和活动桶（`bonus_skus`）
   汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示。窗口名不带余额（余额在显示的数值里），

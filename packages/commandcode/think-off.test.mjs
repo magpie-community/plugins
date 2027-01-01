@@ -6,7 +6,7 @@
 // 'does not support reasoning_effort "off"'), as measured on a GOAT key on
 // 2026-10-23. So the five models that took it offer magpie's off level,
 // none, and are sent "off" for it; any other is sent no level for it, and
-// Go's /alpha/generate, not measured, is sent none either.
+// Go's /v1/generate, not measured, is sent none either.
 import { afterEach, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -83,8 +83,8 @@ test("any other level, or none asked, goes as it came", async () => {
 test("the Provider API's list offers the off level for those models alone", async () => {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return new Response(GOAT_SUB)
-    if (path === "/alpha/billing/credits") return new Response(CREDITS)
+    if (path === "/v1/billing/subscriptions") return new Response(GOAT_SUB)
+    if (path === "/v1/billing/credits") return new Response(CREDITS)
     if (path === "/provider/v1/models") return new Response(LIST)
     return new Response("", { status: 404 })
   }
@@ -110,11 +110,11 @@ test("the default list, standing in for the Provider API's, offers it too", asyn
   expect(ms["moonshotai/Kimi-K3"].variants).toBeUndefined()
 })
 
-test("Go's /alpha/generate, not known to take \"off\", is sent no level for off, and Go's levels have none", async () => {
+test("Go's /v1/generate, not known to take \"off\", is sent no level for off, and Go's levels have none", async () => {
   const sent = []
   globalThis.fetch = async (input, init = {}) => {
     const path = new URL(typeof input === "string" ? input : input.url ?? String(input)).pathname
-    if (path === "/alpha/generate") {
+    if (path === "/v1/generate") {
       sent.push(JSON.parse(init.body).params)
       return new Response(JSON.stringify({ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } }) + "\n")
     }

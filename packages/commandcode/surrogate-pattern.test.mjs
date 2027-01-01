@@ -2,7 +2,7 @@
 // of its tools had REA's path guard, ^[^\uD800-\uDFFF]*$: 400 "Invalid
 // schema for function "mcp__rea__close_binary": a surrogate-range regex is
 // not a valid regex". A pattern that names a surrogate is left out of the
-// tools sent, on the Provider API and on Go's /alpha/generate, for every
+// tools sent, on the Provider API and on Go's /v1/generate, for every
 // model; every other keyword, allOf, anyOf and $schema among them, and
 // every other pattern go as they came, and so does a property named
 // pattern.
@@ -91,7 +91,7 @@ async function sent(plan, model, tools) {
       out.push({ raw: b, schemas: JSON.parse(b).tools.map((t) => t.function.parameters) })
       return Response.json({ choices: [] })
     }
-    if (path === "/alpha/generate") {
+    if (path === "/v1/generate") {
       out.push({ raw: init.body, schemas: JSON.parse(init.body).params.tools.map((t) => t.input_schema) })
       return new Response(JSON.stringify({ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } }) + "\n")
     }

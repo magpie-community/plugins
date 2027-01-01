@@ -59,8 +59,10 @@ windows and reasoning levels. Use `opencode-zen-free/<model>`, for example
 Retired models and SystemOne models are excluded. The list is asked
 again each time the host lists models (magpie does this on start and every
 hour): a model Zen no longer gives free leaves it, and a new free one joins
-it. The catalog behind the list is read at most once an hour: a model it
-retires can stay listed for up to that hour, then answers 404. A model Zen lists as `-free` that OpenCode's catalog and docs don't
+it. The plugin caches a valid OpenCode catalog in memory for one hour.
+If Zen's list is unavailable, a model retired during that hour can still
+appear and return 404 until the catalog is refreshed.
+A model Zen lists as `-free` that OpenCode's catalog and docs don't
 describe yet (or can't be read) is offered too, on Chat Completions, as
 OpenCode asks a model with no package of its own. When Zen's list can't be
 read, the last list is kept, less any model OpenCode's catalog has retired
@@ -140,6 +142,12 @@ names none. A fixed placeholder there is refused: since 2026-10-29 Zen
 answers `Working directory: unknown`, which 0.1.15 to 0.1.17 sent, with
 that 429 at once.
 
+A request from another computer, through a magpie here, is always told its
+own folder and system: from 0.1.37 the block and the project id hold what
+its agent says of them, and for what it leaves out `/` (`C:\` on Windows)
+for the folder, "no" for a repository, and the system the folder's path is
+of. This was not tried against Zen itself.
+
 That 429's message reads as the address's free allowance spent. For a
 request Zen doesn't take for OpenCode's own it isn't: OpenCode itself is
 still served from the same address meanwhile (#1661). From 0.1.31 the
@@ -150,7 +158,10 @@ somewhere. The status, error type and headers go as Zen sent them.
 Now and then Zen closes a streamed Chat Completions reply before its
 `[DONE]`. When the reply has said something and no tool call of it is
 unfinished, it ends there as an ordinary answer, and its text says it was
-cut short; asking again goes on. A reply cut short with a tool call
+cut short; asking again goes on. An agent that doesn't speak Chat
+Completions itself (Claude Code, Codex) gets an error there and asks again
+by itself, since 0.1.38 (#2685), with a magpie that names the API the agent
+speaks (`x-magpie-caller-api`). A reply cut short with a tool call
 unfinished, with nothing said, or collapsed for a client that doesn't
 stream fails with an error naming the reply's id and how much of it came.
 An Anthropic Messages or Responses reply cut short fails too: magpie

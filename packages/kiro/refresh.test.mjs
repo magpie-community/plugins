@@ -11,7 +11,7 @@ let plugin, internal
 beforeAll(async () => {
   // Bun reads HOME once, at start: run as HOME=$(mktemp -d) bun test, so
   // no real sign-in (~/.kiro, ~/.aws, kiro-cli's) is ever read or written
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ KiroAuthPlugin: plugin, _internal: internal } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }
@@ -247,4 +247,18 @@ test("auth.refresh renews a kept renewal near its end from its own token (plugin
   const got = await hooks.auth.refresh(stored)
   expect(got).toMatchObject({ access: "newer", refresh: "r3" })
   expect(seen.refreshes).toEqual([{ refreshToken: "r1" }, { refreshToken: "r2" }])
+})
+
+test("refresh falls back to the refresh token when execFile throws synchronously (plugins#2604)", async () => {
+  const { _internal } = await import("./index.mjs")
+  const seen = kiro()
+  const got = await _internal.refresh(
+    { ...signIn(), dbKey: "kirocli:social:token", method: "social", region: "us-east-1" },
+    {
+      which: () => "kiro-cli.cmd",
+      run: () => { throw Object.assign(new Error("spawn EINVAL"), { code: "EINVAL" }) },
+    },
+  )
+  expect(got).toMatchObject({ access: "new", refresh: "r2" })
+  expect(seen.refreshes).toEqual([{ refreshToken: "r1" }])
 })

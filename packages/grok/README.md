@@ -37,6 +37,8 @@ translations are refused.
   - If it is signed in, the sign-in goes to a home of this plugin's,
     `$XDG_CONFIG_HOME/opencode-grok-auth/<random>` (else under
     `~/.config`). Grok Build's own sign-in stays as it is.
+  - If the system refuses to start `grok login`, the plugin reports the
+    launch error and removes the empty home it created for that attempt.
   - The account is told apart by its email, else its xAI user id (an
     account signed in through X can have no email). `GROK_AUTH_PATH` is
     left out of the CLI's run, so the sign-in lands in that home.
@@ -56,6 +58,12 @@ The CLI keeps the sign-in in its home, as `auth.json`. OpenCode (or
 magpie) keeps where that home is, the token and its expiry. Importing a CPA
 account writes only its translated xAI OAuth fields to a private home owned
 by this plugin; the selected CPA file is left unchanged.
+
+When magpie syncs the account to another computer, that folder isn't there.
+The plugin then uses the same account's sign-in on that computer: its own
+folder of the same name, Grok Build's home, or another of its folders. It
+never uses another account's. With none, the request fails and says to sign
+Grok Build in to the same account there, or to add the account again.
 
 The plugin reads `auth.json`; Grok Build refreshes the token, which changes
 each time. The plugin runs `grok models` in that home, so the CLI renews

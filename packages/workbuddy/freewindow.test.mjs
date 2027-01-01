@@ -15,7 +15,7 @@ let routingReads
 let routingParsed
 beforeAll(async () => {
   // as usage.test.mjs: run with HOME=$(mktemp -d) bun test
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ _internal } = await import("./index.mjs"))
   ;({ routingReads, routingParsed } = _internal)
 })
@@ -74,15 +74,27 @@ test("a window counts in + cache_read + out", async () => {
   const rows = [row("2026-10-20T19:53:48+08:00", { in: 1_000_000, cache: 4_000_000, out: 100_000 }), row("2026-10-20T20:00:00+08:00", { in: 500_000, cache: 2_000_000 })]
   const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-10-20T21:00:00+08:00"))
   expect(w.amount).toBe(7_600_000)
-  expect(w.used).toBeCloseTo(7.6, 6)
+  expect(w.used).toBeCloseTo(15.2, 6)
   expect(w.resetsAt).toBe(iso("2026-10-21T19:53:48+08:00"))
   expect(w.span).toBe(86400)
-  expect(w.limit).toBe(1e8)
+  expect(w.limit).toBe(5e7)
   // no unit: the name says tokens (as the China card's), and the cap is
   // an estimate (plugins#1567)
   expect(w.unit).toBe("")
-  expect(w.display).toBe("7.6M / ~100M")
+  expect(w.display).toBe("7.6M / ~50M")
   expect(w.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
+})
+
+// what four Free accounts had spent at the first refusal of 26 windows, from
+// 2026-12-15 to 12-23 (feixueck, plugins#2877): the smallest, the first and
+// the largest. The card said about 50% there while the cap was still 1e8.
+test("WorkBuddy AI's estimate is nearly full where accounts are refused", async () => {
+  for (const n of [48_704_640, 49_311_179, 50_457_810]) {
+    const w = _internal.freeWindowOf([row("2026-12-22T14:20:08+08:00", { in: 1_000_000, cache: n - 1_000_000 })], "me@example.com", at("2026-12-22T16:53:54+08:00"))
+    expect(w.amount).toBe(n)
+    expect(w.used).toBeGreaterThan(97)
+    expect(w.used).toBeLessThanOrEqual(100)
+  }
 })
 
 // reading in + out alone is 20x too small and never reaches a cap, so a
@@ -232,7 +244,7 @@ test("the two builds' rows stay apart over one account", async () => {
   ]
   const ai = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"))
   expect(ai.amount).toBe(40_000_000)
-  expect(ai.limit).toBe(1e8)
+  expect(ai.limit).toBe(5e7)
   const cn = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), cnCounted())
   expect(cn.amount).toBe(98_000_000)
   expect(cn.limit).toBe(2e8)
@@ -1172,9 +1184,9 @@ test("a window the vendor hasn't refused is set aside on WorkBuddy AI, and no ca
     _internal.CN_WINDOWS[0],
   )
   expect(cn).toBeNull()
-  const ai = _internal.freeWindowOf([row("2026-11-02T11:08:53+08:00", { in: 87_701_367 })], "me@example.com", now)
-  expect(ai.amount).toBe(87_701_367)
-  expect(ai.display).toBe("87.7M / ~100M")
+  const ai = _internal.freeWindowOf([row("2026-11-02T11:08:53+08:00", { in: 47_701_367 })], "me@example.com", now)
+  expect(ai.amount).toBe(47_701_367)
+  expect(ai.display).toBe("47.7M / ~50M")
   expect(ai.aside).toBe(true)
   expect(ai.refused).toBeUndefined()
   // a sum over the cap is still only the sum
@@ -1459,6 +1471,7 @@ test("the ledger read for every account at once, and read on, answers as the who
   let relevant = 0
   for (const seed of [3, 8, 29, 46, 101, 976]) {
     const { lines, accounts } = randomLedger(seed, 3000, at("2026-10-01T00:00:00+08:00"))
+    const parsed = lines.map((l) => JSON.parse(l))
     const root = mkdtempSync(join(tmpdir(), "wb-window-"))
     const path = join(root, "usage.jsonl")
     _internal.LEDGER_PRUNE.least = 40
@@ -1471,7 +1484,7 @@ test("the ledger read for every account at once, and read on, answers as the who
         const body = lines.slice(written, upto).join("\n") + "\n"
         appendFileSync(path, body + (torn ? lines[upto].slice(0, 40) : ""))
         written = upto
-        const whole = lines.slice(0, upto).map((l) => JSON.parse(l))
+        const whole = parsed.slice(0, upto)
         const last = Date.parse(whole.filter((r) => !r.source).at(-1).t)
         for (const now of [last + 60_000, last + 20 * AN_HOUR]) {
           for (const [provider, account] of accounts) {
@@ -1507,7 +1520,7 @@ test("the ledger read for every account at once, and read on, answers as the who
   expect(held).toBeLessThan(relevant * 0.8)
   // most of what was compared was a window, not two nulls
   expect(open).toBeGreaterThan(compared / 4)
-})
+}, 30_000)
 
 test("the usage polls of many accounts read the ledger once", async () => {
   const now = at("2026-11-02T12:00:00+08:00")
@@ -1609,4 +1622,108 @@ test("rows under an account's edge are let go of as the ledger grows", async () 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+}, 30_000)
+
+// WorkBuddy AI's second measured free window: kimi-k3.2-flash's. On
+// 2026-12-24 eleven Free-plan accounts were refused at 24,915,440 to
+// 25,622,150 tokens, counted the same way as deepseek's; every refusal
+// named a reset exactly 5h after the account's first request in the window.
+const kimiRow = (t, opts = {}) => row(t, { ...opts, model: "kimi-k3.2-flash" })
+
+test("kimi-k3.2-flash's window is 5 hours and counts in + cache_read + out", () => {
+  const rows = [
+    kimiRow("2026-12-24T11:30:58+08:00"),
+    kimiRow("2026-12-24T11:37:08+08:00", { in: 1_000_000, cache: 23_000_000, out: 100_000 }),
+  ]
+  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T14:00:00+08:00"), _internal.KIMI_WINDOW_AI)
+  expect(w.amount).toBe(24_100_000)
+  expect(w.used).toBeCloseTo(96.4, 6)
+  expect(w.span).toBe(18000)
+  expect(w.limit).toBe(25e6)
+  expect(w.name).toBe("kimi-k3.2-flash tokens (est.)")
+  expect(w.display).toBe("24.1M / ~25M")
+  expect(w.models).toEqual(["kimi-k3.2-flash"])
+  // the 11:30:58 probe opened the window: the reset is 5h from it
+  expect(w.resetsAt).toBe(iso("2026-12-24T16:30:58+08:00"))
+  // deepseek's window is not kimi's
+  expect(_internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T14:00:00+08:00"))).toBeNull()
+})
+
+test("a kimi window lapses 5h after its first request and the next opens at the next request", () => {
+  const rows = [
+    kimiRow("2026-12-24T11:30:58+08:00"),
+    kimiRow("2026-12-24T11:37:08+08:00", { in: 1_000_000, cache: 23_000_000 }),
+  ]
+  expect(_internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T16:29:59+08:00"), _internal.KIMI_WINDOW_AI)).not.toBeNull()
+  // at the reset the window is over; nothing is reported until a request opens the next
+  expect(_internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T16:31:00+08:00"), _internal.KIMI_WINDOW_AI)).toBeNull()
+  const next = [...rows, kimiRow("2026-12-24T16:47:23+08:00", { in: 3632, cache: 3072, out: 928 })]
+  const w = _internal.freeWindowOf(next, "me@example.com", at("2026-12-24T17:00:00+08:00"), _internal.KIMI_WINDOW_AI)
+  expect(w.amount).toBe(7632)
+  expect(w.resetsAt).toBe(iso("2026-12-24T21:47:23+08:00"))
+})
+
+test("a kimi refusal fills its window to the reset it names", () => {
+  const rows = [
+    kimiRow("2026-12-24T11:30:58+08:00"),
+    kimiRow("2026-12-24T11:37:08+08:00", { in: 1_000_000, cache: 23_000_000 }),
+    kimiRow("2026-12-24T14:03:33+08:00", {
+      status: 429,
+      err: `${TIMEOUT_BEFORE_RESET}2026-12-24 16:30:58 UTC+8, alternatively, you can switch to the other models to continue using it.`,
+    }),
+  ]
+  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-12-24T15:00:00+08:00"), _internal.KIMI_WINDOW_AI)
+  expect(w.refused).toBe(true)
+  expect(w.used).toBe(100)
+  expect(w.display).toBe("")
+  expect(w.resetsAt).toBe(iso("2026-12-24T16:30:58+08:00"))
+  expect(w.span).toBe(18000)
+})
+
+test("the shared ledger read keeps kimi-k3.2-flash rows for its window", async () => {
+  const now = at("2026-12-24T17:00:00+08:00")
+  const root = writeLedger([JSON.stringify(kimiRow("2026-12-24T16:47:23+08:00", { in: 3632, cache: 3072, out: 928 }))])
+  try {
+    const rows = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.KIMI_WINDOW_AI)
+    expect(rows.length).toBe(1)
+    expect(_internal.freeWindowOf(rows, "me@example.com", now, _internal.KIMI_WINDOW_AI).amount).toBe(7632)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// plugins#3096: the WorkBuddy AI switch AI_ESTIMATE. Off, the two free-model
+// windows are set aside (aside: true), shown only — the China build's
+// behaviour before #1806. On, each is routed on the same sum, so routing sees
+// the model's own window and when it resets.
+test("the WorkBuddy AI switch off leaves both windows set aside", () => {
+  expect(_internal.aiWindows(false)).toBe(_internal.AI_WINDOWS)
+  for (const w of _internal.AI_WINDOWS) {
+    expect(w.routed).toBeUndefined()
+    expect(w.name.endsWith("tokens (est.)")).toBe(true)
+  }
+})
+
+test("the WorkBuddy AI switch on routes both windows on the measured caps (plugins#3096)", () => {
+  const [deepseek, kimi] = _internal.aiWindows(true)
+  expect(deepseek).toMatchObject({ provider: "workbuddy-ai", model: "deepseek-v4.1-flash", cap: 5e7, routed: true })
+  expect(kimi).toMatchObject({ model: "kimi-k3.2-flash", cap: 25e6, routed: true, span: 5 * 3600 * 1000 })
+
+  const now = at("2026-11-02T12:00:00+08:00")
+  // one window opened at 09:00 with 12M of deepseek tokens, and a kimi row
+  // that is not this window's model
+  const rows = [
+    row("2026-11-02T09:00:00+08:00", { in: 2_000_000, cache: 9_000_000, out: 1_000_000 }),
+    row("2026-11-02T10:00:00+08:00", { in: 40_000_000, model: "kimi-k3.2-flash" }),
+  ]
+  const w = _internal.routedWindowOf(rows, "me@example.com", now, deepseek)
+  // routed: not set aside, so magpie counts it as the account's allowance
+  expect(w.aside).toBeUndefined()
+  expect(w.amount).toBe(12_000_000)
+  expect(w.display).toBe("12.0M / ~50M")
+  expect(w.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
+
+  // still off with the switch: the very rows give an aside card
+  const aside = _internal.freeWindowOf(rows, "me@example.com", now, _internal.aiWindows(false)[0])
+  expect(aside.aside).toBe(true)
 })

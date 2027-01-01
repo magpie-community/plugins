@@ -45,7 +45,11 @@ The package exports `WorkBuddyAuthPlugin` (`workbuddy`) and
   renewed with WorkBuddy before it is added, as a browser sign-in is, so
   the app or tool the file came from is signed out of that account. An
   encrypted file (WorkBuddy 5.6 and later) and the other build's sign-in
-  are refused with why.
+  are refused with why. When a file contains a provider map keyed by
+  `workbuddy` and `workbuddy-ai`, import reads only the selected build's
+  entries, including numbered copies such as `workbuddy-1`. A sign-in that
+  names its own domain goes by that instead, and one of the other build is
+  refused before renewal.
 
 A browser sign-in is kept as an OpenCode `oauth` auth: the access and
 refresh tokens, their expiry, the user id and the domain; desktop's as a
@@ -67,6 +71,22 @@ that fails is tried again after a minute, and after twice as long for each
 failure in a row. Since 0.2.64 each such failure is a warning in magpie's
 app.log (`renewing the WorkBuddy sign-in … failed`), with WorkBuddy's words
 and code or the network's error (ECONNRESET), never a token (plugins#2156).
+Since 0.2.86 a renewal that went well has a line there too, and so has one
+that a refused request led to. Each says what asked for it (`a chat was
+refused (401)`, `a usage read was refused (401)`, `a day old`, `near its
+end`, `magpie's own renewal`), how old the access token was, and `sign-in
+1a2b3c4d`: a hash of the account, the same on every line of that account,
+which names nobody. Since 0.2.100 a 401 that didn't refuse the access token
+has a line as well (`a chat was answered 401 without invalid_token`), with
+nothing spent. Up to 0.2.103 that held for a chat's own 401 only when it was
+an HTML page; since 0.2.104 it holds for any that has neither `invalid_token`
+nor a WorkBuddy code, and the line of one that did refuse the sign-in says
+which of the two it had (`a chat was refused (401) with invalid_token`,
+`… with code 12153`). Since 0.2.88 the line of a refused sign-in also says when
+the account last had a good answer and to what, and how many other accounts
+were refused in the ten minutes before it: a time and a count, kept in memory
+and naming no account. Sign-ins renewed for being a day old go one at a time,
+five minutes apart, instead of all at magpie's start.
 
 In magpie (0.1.684 or later) the plugin also gives `auth.refresh` with
 `refreshLead` of 5 minutes: magpie renews a browser sign-in 5 minutes
@@ -80,6 +100,29 @@ spent twice. A failed renewal, a refresh token past its end included,
 doesn't mark the account, as the built-in never did; magpie tries again
 later, and the old token is used meanwhile.
 OpenCode doesn't call `auth.refresh`; the check before each request stays.
+
+### Backups, Sync and a reinstall
+
+Each renewal spends the refresh token and WorkBuddy hands out a new one,
+so a copied sign-in stops working the next time either copy renews
+(the auth hook says `rotating: true`). magpie therefore leaves WorkBuddy's
+sign-ins out of Sync, out of "Back up by itself" and out of an export,
+even with sign-ins ticked: after a reinstall restored from any of them,
+every WorkBuddy account has to be signed in again, and nothing brings
+back sign-ins that were only on the wiped disk. A copy of
+`plugin-auth.json` doesn't help either.
+
+To take them across a reinstall or to another computer, move them into a
+backup file **before** the old system is gone (magpie 0.1.6124 or later):
+Settings › Sync and backup › Export…, tick "With the sign-ins:
+subscription accounts and plugin sign-ins", then under Advanced tick
+"Move the sign-ins that work on one computer at a time into the file"
+(`magpie backup --move-sign-ins <file>` on the command line). The
+computer stops using those accounts from then on. On the new system,
+Settings › Sync and backup › Import… with "Bring in the sign-ins too"
+on (`magpie restore <file>`). Import it on one computer only, and soon:
+the refresh tokens in it end when they would have here, about 30 days
+after their last renewal for a browser sign-in.
 
 An enterprise (team) account is asked for as the enterprise. A browser
 sign-in keeps the enterprise id WorkBuddy names for the account (from
@@ -100,10 +143,25 @@ WorkBuddy's `product.ioa.json`. Before 0.2.32 every account was sent to
 the build's own endpoint. A self-hosted enterprise's host isn't known to
 the plugin and isn't routed.
 
+Such an enterprise's account signs in with **WorkBuddy enterprise account
+(browser)**, which asks for the enterprise's address
+(`acme.sso.copilot.tencent.com`) and then signs in there; the usual browser
+sign-in goes to WorkBuddy's public site, which has no place to name it. The
+account is named by its `displayName`, as WorkBuddy's client names one,
+since the nickname may be a login name such as `admin`. Its credits are
+read from `/billing/meter/get-enterprise-user-usage` where the enterprise
+answers 404 to the personal summary.
+
 An enterprise's own models (`custom:<name>|<name>`) are listed after the
 plan's, as WorkBuddy's own client lists them, with their context, output,
-images and efforts; the id goes to WorkBuddy as it is. Before 0.2.28 they
-were left out of the list.
+images and efforts; the id goes to WorkBuddy as it is. The client reads
+them from `GET /console/enterprises/{enterpriseId}/config/models`, not
+`/v3/config`, which does not carry them for every enterprise; the plugin
+asks the console's list too and appends their `custom:` entries. A
+failure there leaves the plan's models as they are. Before 0.2.28 they
+were left out of the list. A cloud-hosted enterprise's `/v3/config` can name
+no models at all; its `custom:` models are then listed after the plugin's
+own list of the plan's models. Before 0.2.85 only that list was shown.
 
 Which account a browser sign-in gives is chosen on WorkBuddy's own sign-in
 page. After a phone sign-in it lists the person's accounts (personal, a
@@ -131,12 +189,57 @@ token, ends in a 401 that says to sign in again (Providers → WorkBuddy →
 this account's Sign in again in magpie; WorkBuddy desktop for a desktop
 sign-in). The plugin marks the account expired in magpie
 (`X-Magpie-Sign-In: expired`, usage's `signIn`) only on WorkBuddy's word
-that the sign-in is gone: the refresh token refused (401, `invalid_grant`),
+that the sign-in is gone: the refresh token refused as `invalid_grant`,
 or the access token refused (`WWW-Authenticate: … error="invalid_token"`)
 with no refresh token left to renew it with or just after renewing. A
 failed renewal for another reason, or a bare 401 without `invalid_token`,
-leaves the account as it is; a desktop sign-in is never marked. A 401
-after a renewal takes a mark off (`renewed`).
+leaves the account as it is (and a bare HTML 401, or a card read's 401
+without `invalid_token` or a WorkBuddy code, never spends a refresh token
+on it: only an already-saved token of another process is tried once);
+a desktop sign-in is never marked. A 401 after a renewal takes a mark
+off (`renewed`).
+
+Since 0.2.72 a refresh WorkBuddy says is gone (its words: 0.2.89 below) marks
+the account and keeps the mark in `state.json`: its requests are answered 401
+unsent, its usage card and check-in say so, and a restart doesn't try it
+again. The mark is dropped when the account is signed in again (other tokens);
+a network error, a timeout, a 429 or a 5xx marks nothing.
+
+Since 0.2.74 an unsent answer says so: it keeps WorkBuddy's words from the
+first refusal and adds `first at <time>; not sent to WorkBuddy`, so in
+magpie's routing records a repeat reads apart from a new refusal. The first
+refusal's answer has no such words.
+
+Since 0.2.89 it is WorkBuddy's words that say a sign-in is gone, not its code:
+`invalid_grant`, or `revoked` with code 12153 or on a 401. 12153 says only
+that a refresh failed and its text says why, so a passing fault under it
+signed the account out until the user signed in again. A refresh refused in
+other words leaves the account as it is: its access token goes on, and the
+refresh is asked again after 1, 2, 4, 8 and 16 minutes. The same words six
+times in a row (or any twelve) end the asking: the refresh token is kept, but
+not asked for again until the account is signed in again or magpie restarts,
+and the account is shown as needing a sign-in once WorkBuddy refuses its
+access token as well. A mark an older version kept in `state.json` for such
+words is dropped, and its sign-in tried again. Requests that waited for a
+renewal which was refused take that refusal rather than spending the token
+again.
+
+Since 0.2.90 an access token refused right after it was renewed leaves the
+account as it is too: WorkBuddy had just taken its refresh token. It is renewed
+again after the same waits, and the account is shown as needing a sign-in after
+six such refusals in a row, its tokens kept; it isn't renewed for a refusal
+after that until it is signed in again, its access token is taken, or magpie
+restarts. And a chat or a usage read that goes through takes magpie's "sign in
+again" off the account. Before, one such refusal marked the account, and only
+signing in again took the mark off.
+
+Since 0.2.81 a renewal in a request is made only under magpie's renewal
+lock of the account. When magpie can't take the lock, or can't read the
+sign-in as it is saved now, nothing is renewed that time: the access token
+goes on, and renewal is tried again later. Before, such a renewal went on
+without the lock, and could spend a refresh token another magpie process
+had just spent and saved, so WorkBuddy revoked the sign-in (12153; five
+accounts at once in plugins#2156).
 
 ## Requests
 
@@ -220,10 +323,17 @@ written whole through a rename; one that can't be read is started over.
 Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
-  `WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0` on the China build and
-  `WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0` on WorkBuddy AI, each
-  build's current app on 2026-10-29; `X-IDE-Version` is the app's version.
-  A User-Agent not starting `WorkBuddy/<version>` is answered error 10085;
+  `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0` on the China build and
+  `WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0` on WorkBuddy AI, each
+  build's current app (the China build's 5.13.2 from its update feed on
+  2026-12-20, the AI build's from its 5.13.4 installers on 2026-12-29);
+  `X-IDE-Version` is the app's version. A User-Agent not starting
+  `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
+  requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
+  there, else as the version above. `WORKBUDDY_APP_VERSION` and
+  `WORKBUDDY_CLI_VERSION` name the versions explicitly (they win over both),
+  and `WORKBUDDY_AI_APP_VERSION` / `WORKBUDDY_AI_CLI_VERSION` do for
+  WorkBuddy AI; a value that isn't a version is ignored;
 - the client's, which WorkBuddy's usage list shows as the client that asked
   (使用端): `X-Agent-Purpose: conversation`, `X-IDE-Name: WorkBuddy`,
   `X-IDE-Version`, `X-Agent-Intent: craft`, `X-Requested-With`. Both builds
@@ -246,12 +356,21 @@ Each chat carries WorkBuddy's headers:
 - what the CLI adds to a model request alone: `X-Agent-Type: main` on both
   builds, `X-Agent-Runtime: local-agent` (new in 5.9),
   `Accept: application/json`, and the `X-Stainless-*` headers of the OpenAI
-  SDK it sends through (openai 6.25.0 on Electron 37's Node v22.21.1, a
-  1200s timeout, no retries).
+  SDK it sends through (openai 7.39.0 on Electron 37's Node v22.21.1, a
+  1200s timeout, no retries);
+- `X-Private-Data: true`, which the CLI sets on every model request from
+  the user's "model optimization" setting: `true` says the user's data is
+  not used to optimize WorkBuddy's models (always so for an enterprise).
+  The plugin sends `true` whatever the agent sent. A chat to a custom
+  model (`custom:` or `custom-local:`) goes without it and without
+  `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
+  without `X-Private-Data` too.
 
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, and a `traceparent`, which the CLI
-adds only while its server-side tracing is on.
+native device SDK before each prompt, a `traceparent`, which the CLI
+adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
+client sends on its WebFetch and knowledge-search calls only, never on a
+chat.
 
 A WorkBuddy AI chat also carries, in its body, the `extra_vars` its own
 client sends (#691): `initiator: "user"` and `growthEvent`, a JSON string
@@ -270,8 +389,11 @@ message opened the step, and `chat_request_response` last when the step
 ends the turn), then `agent_task_completed` and `chat_response_complete`
 for a step that ends it. They carry the chat's ids, model, token counts and
 finish reason, and the client's common fields: the account's id and name,
-WorkBuddy's version, this computer's OS, CPU and memory, and a machine id
-that is a hash of the host's and user's names. Only the user's own chats
+WorkBuddy's version, the desktop the CLI runs in (`extName:
+"workbuddy-desktop"`, `extVersion` the app's version), its build's
+`commit` and `releaseDate` (5.13.4's product.json, for this computer's
+platform), this computer's OS, CPU and memory, and a machine id that is a
+hash of the host's and user's names. Only the user's own chats
 are reported, never a message of the plugin's own; a reply cut off, a
 refusal, a key account and the China build send none, and a report that
 fails is dropped. Whether the daily credit reads these reports is not
@@ -395,6 +517,19 @@ space around it no longer lets it through. It also puts `"tool_calls": []` on
 every delta; since 0.2.6 only a list with a call in it lets the reply
 through as it came.
 
+DeepSeek's models may write a tool call in DeepSeek's own text markup
+(`<｜｜DSML｜｜ invoke name="…">`, one or two U+FF5C bars), and lose all but
+its closing tags: `deepseek-v4.1-flash-sg` answered a chat that offered tools
+with only `</｜｜DSML｜｜ invoke>` and `</｜｜DSML｜｜ calls>`, `finish_reason:
+"stop"` and no `tool_calls` (#2381), which the agent took as the answer.
+Since 0.2.69, in a chat that offered tools, a line that is nothing but such
+closing tags is dropped (a tag split across deltas is held until its line is
+whole), and a reply left with no visible text and no tool call ends as
+"the model's tool call, written as text, was cut short" (status 502; a JSON
+answer is a 502): magpie asks again or the group's next member, and rests
+nobody. Text that quotes a tag among other words goes as it came, and a chat
+that offered no tools is left alone.
+
 ## Models
 
 When you are signed in, the models are the ones WorkBuddy's product config
@@ -516,7 +651,8 @@ Since 0.2.43 each site also lists two models that don't chat (#1617):
 | Model | Route | WorkBuddy's API |
 |---|---|---|
 | `workbuddy-tts` | `/v1/audio/speech` | `POST /agenttool/v1/tts`, `{"text"}`, answered as SSE `audio` events of base64 16 kHz mono PCM16 |
-| `workbuddy-transcribe` | `/v1/audio/transcriptions` | `POST /agenttool/v1/asr`, multipart `audio`, answered `{code, msg, text}` |
+| `workbuddy-transcribe`, WorkBuddy | `/v1/audio/transcriptions` | `POST /agenttool/v1/asr`, multipart `audio`, answered `{code, msg, text}` |
+| `workbuddy-transcribe`, WorkBuddy AI | `/v1/audio/transcriptions` | WebSocket `/v2/audio/asr?model=cloud-asr-3`, 16 kHz mono PCM16, answered in `asr.result` and `asr.done` messages |
 
 Both are the APIs WorkBuddy's own app calls for read-aloud and voice
 input (`workbuddy-server`'s tts and asr services), with the same headers,
@@ -528,8 +664,15 @@ voice is all there is, and `voice` and `speed` are ignored.
   is `wav` (16 kHz) for every format but `pcm`, which is raw 24 kHz PCM16 as
   OpenAI's. Asking for `mp3`, `opus`, `aac` or `flac` gets WAV too, with
   its own Content-Type.
-- Transcription: the file goes as sent; the app sends 16 kHz mono WAV.
-  `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
+- Transcription on WorkBuddy: the file goes as sent; the app sends 16 kHz
+  mono WAV.
+- Transcription on WorkBuddy AI: its server fails every file posted to the
+  route above (502, code 15053; #3152), so the recording goes over the
+  WebSocket its app opens. It takes PCM only: a PCM WAV of 4 kHz or more, up
+  to two hours long, is converted whatever its channels, and any other file
+  is refused unsent with a message asking for WAV. It is sent at ten times
+  the speed it was spoken, since 40 seconds sent at once lost the connection.
+- On both, `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
   are refused, since WorkBuddy gives no timings. `/v1/audio/translations`
   is refused.
 - With "Free models only" on, neither is listed and their requests are
@@ -543,6 +686,19 @@ many: `runsOut`), from the paid and free package lists WorkBuddy's own
 client reads. The daily Free Plan slice isn't counted: it ends at the same
 midnight on every account. magpie's smart routing spends the account whose
 credits run out first.
+
+A read of the card takes up to four requests: the summary, the two package
+lists and `/v3/config` (which models are free). Since 0.2.88 a read magpie
+makes by itself (the menu bar, an alert, routing, the open Usage page) asks
+for the summary alone while the other three are under 30 minutes old. They
+are read at once when you refresh, when the account has just signed in or
+its last read failed, after a check-in or a refused chat, when the summary
+shows new credits, when a package begins, renews or ends, at midnight
+(UTC+8), and when a model's free time starts or ends. Extra credits that
+only the lists carry are read again while chats spend them. Updating the
+plugin alone saves no request: it takes a newer magpie too, one that tells
+the plugin which reads are its own (`timed`). With an older magpie every
+read asks for everything, as before.
 
 The plan's own credits and the rest are two windows. "Credits" is the
 plan's base credits: what the subscription grants each cycle (Pro monthly
@@ -583,7 +739,7 @@ credits are read from the enterprise meter
 page reads: the cycle's credits used of its limit, and when the cycle
 resets (magpie #1904).
 
-## The free model's daily window (both builds)
+## The free models' token windows (both builds)
 
 The credits above are not the only limit. `deepseek-v4.1-flash` is served at
 `x0.00` and costs the plan nothing, yet WorkBuddy AI refuses it long before
@@ -595,32 +751,40 @@ The credits above are not the only limit. `deepseek-v4.1-flash` is served at
 to continue using it.
 ```
 
-That is a token allowance of its own — per account, per 24 hours, about 1e8
+That is a token allowance of its own — per account, per 24 hours, about 5e7
 tokens, counted as prompt + cache-read + completion. Nothing the vendor
 answers with reports it, so the plugin rebuilds the current window from
 magpie's `usage.jsonl` and gives it to the card as
-**deepseek-v4.1-flash tokens (est.)** (~100M) beside **Credits**, while the
+**deepseek-v4.1-flash tokens (est.)** (~50M) beside **Credits**, while the
 account's model list has deepseek-v4.1-flash at x0.00. Once the list prices
 it or drops it, the card goes, and no other free model takes its count or
-cap: nothing has measured another model's window (plugins#1567). `quota alert` and `magpie quota` show it too; before,
+cap: each measured model has a window of its own (plugins#1567; the
+kimi-k3.2-flash window is below). `quota alert` and `magpie quota` show it too; before,
 the card read 0% on an account that was already refused.
 
 What is measured, and what is easy to read wrongly:
 
 - **`cache_read` counts.** Prompt and completion alone are 20× smaller and
   never approach the cap, so a window read that way looks empty while full.
-- **The window is fixed, not sliding.** It runs 24 hours from the first
+- **The window is fixed, not sliding.** It runs 24 hours (kimi's 5, below) from the first
   request answered after the previous window ended, not from the reset
   instant; a gap between the two means the new window starts later.
+- **An ended window reads 0.** Until the next request opens a new one, the
+  card stays with nothing spent and no reset, for an account that asked the
+  model in the last day. magpie's *Free quota by expiry* then still knows of
+  the free tokens and spends them before the credits. Before 0.2.93 the card
+  went away until a request opened a window. After a day without a request it
+  still does.
 - **`deepseek-v4.1-flash-sg` shares the window.** It is the paid id of the
   same model (`ModelRateLimitCap` in the product config), not a second
   allowance — switching to it continues the same window, at `x0.03`.
-- **1e8 is an estimate within 0.2%.** The largest value seen to still be
-  answered is 100,183,315, and the next request is refused, so it cannot be
-  probed higher.
+- **5e7 is an estimate within 3%.** From 2026-12-15 to 12-23 four Free-plan
+  accounts were refused in 26 windows at 48,704,640 to 50,457,810 tokens
+  (plugins#2877). In October the cap was about 1e8, so WorkBuddy does move
+  it, and says nothing when it does.
 - **A refusal is exact, and the sum is not.** The ledger is this machine's
-  only: one window was refused at 92,792,962 because the rest of that
-  account's spending happened on another machine, which read as 93%. So a
+  only: one October window was refused at 92,792,962 of 1e8 because the rest of
+  that account's spending happened on another machine, which read as 93%. So a
   429 whose named reset is still ahead makes the window full — `used: 100`,
   `resetsAt` the reset the vendor named — whatever the rows add up to. The
   sum carries the window only until the first refusal.
@@ -675,6 +839,39 @@ What is measured, and what is easy to read wrongly:
 
 A window that has lapsed reports nothing rather than 0%: nothing is
 exhausted, and the next request opens a fresh one.
+
+### kimi-k3.2-flash's 5-hour window
+
+`kimi-k3.2-flash` is served at `x0.00` too and has a token window of its
+own, measured 2026-12-24: eleven Free-plan accounts on WorkBuddy AI were
+refused at 24,915,440 to 25,622,150 tokens, counted the same way (in +
+cache_read + out; 93% of it cache_read). The window is **5 hours**, not 24:
+all eleven refusals named a reset exactly 5h after the account's first
+request in the window, and one account answered again 16 minutes after the
+reset it named, opening the next window. Its card is
+**kimi-k3.2-flash tokens (est.)** (~25M) beside **Credits** and the deepseek
+card: the sum is shown and set aside, and a refusal still wins, as above.
+25e6 is an estimate within 3% — the eleven accounts were refused at
+24.92M–25.62M — and WorkBuddy can move it without saying so.
+
+Only `kimi-k3.2-flash` was measured; `kimi-k3.2-flash-paid` (`x0.10`) was
+not, and nothing says it shares this window.
+
+#### Counting them yourself (since 0.2.103, off by default)
+
+WorkBuddy AI has a switch in its provider's editor, **Count free models'
+token windows** (`ai_flash_estimate`, plugins#3096), the AI build's
+counterpart of the China one above (`cn_flash_estimate`). It is for accounts
+used **only through this magpie**, for the same reason: the ledger holds
+this machine's spending alone.
+
+With it on, both cards are routed, not set aside: magpie counts them as the
+account's allowance, so a window can be capped ("cap at 90%"), a window
+about to reset can be spent first, and a routing group sees which of several
+Free-plan accounts has the most of a window left. Their names, sizes and
+lengths do not change — `(est.)` already says they are estimates — and a
+vendor's refusal still wins, as it does with the switch off. With it off
+(the default), both are shown and set aside exactly as above.
 
 ### The China build's windows (measured, shown only when refused)
 
@@ -786,8 +983,21 @@ that WorkBuddy answers 1001, 1002 or 1003 is `done`, `ineligible` or
 `inactive`. A claim turned away 401 while the account's credits still read
 is `ineligible`: that check-in takes WorkBuddy's own app. A transient
 billing failure is retried twice before the card shows the failure.
-Only WorkBuddy (China) checks in: the AI build has no claim endpoint, and
-its plugin carries no check-in hook.
+A check-in WorkBuddy's security check turns away (*This check-in was
+blocked for security reasons*) stands for the day: the account isn't asked
+again until the next Beijing day, unless you press *Check in now* (#2845).
+Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
+(2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
+and the plugin does too (#2538). From 5.12.0 its desktop sends both
+check-in calls with its Electron app's own user agent (`Mozilla/5.0 (…)
+AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.13.4
+workbuddy-ai/5.13.4 Chrome/138.0.7204.251 Electron/37.10.3
+Safari/537.36`, the Mac's or Windows' platform text), and its credit reads
+(the summary and the paid and free package lists) with `Accept-Language:
+en`; the plugin does the same on WorkBuddy AI (#2732). Its desktop's
+Turing device token (`X-Device-Token`) can't be made outside the app and
+isn't sent. The China build's check-in and credit reads keep
+`WorkBuddy/<app>` and no language: they weren't read from its installer.
 A request that gets no answer at all leaves the hook as a thrown error, so
 magpie retries it on its 1-minute offline backoff rather than the 30-minute
 one it gives a failed answer (#149).

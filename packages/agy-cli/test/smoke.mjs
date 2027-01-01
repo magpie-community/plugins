@@ -31,6 +31,9 @@ const bridgeStateFile = path.join(stateDir, "bridge-sessions.json")
 process.env.AGY_BRIDGE_STATE_FILE = bridgeStateFile
 process.env.AGY_BRIDGE_TOOL_TIMEOUT_MS = "1000"
 process.env.AGY_BRIDGE_TURN_TIMEOUT_MS = "5000"
+// This fake agy never logs a preload of its sessions' MCP servers
+// (plugins#2297): a session with tools waits this long for it, once per agy
+process.env.AGY_BRIDGE_SESSION_MCP_MS = "50"
 
 // Windows has no POSIX mode bits (stat mirrors the owner bits into group and other),
 // so "private" is judged on the file ACL: no broad-group ACE may be present.
@@ -120,6 +123,9 @@ if (argv.includes("models") && fs.existsSync(signedOut)) {
 }
 if (argv.includes("models")) {
   log({ type: "models", update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE })
+  // Hold file verification until the test sees all the concurrent probes.
+  const hold = path.join(process.env.FAKE_AGY_STATE, "hold-models")
+  while (fs.existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 20))
   process.stdout.write("gemini-test-medium\tGemini Test (Medium)\ngemini-test-high\tGemini Test (High)\ngemini-test-low\tGemini Test (Low)\nclaude-test-medium\tClaude Test (Medium)\n")
   process.exit(0)
 }
@@ -138,12 +144,9 @@ const agentName = flag("--agent")
 // agy's default agent (default-agent.mjs): the instructions a workspace rule, the tools a hook's
 const workspaceFile = name => { try { return fs.readFileSync(path.join(process.cwd(), name), "utf8") } catch { return "" } }
 const agentConfig = workspaceFile("AGENTS.md")
-const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["magpie-tool-gate"].PreToolUse[0] } catch { return null } })()
+const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["tool-gate"].PreToolUse[0] } catch { return null } })()
 const agentDefinitions = fs.existsSync(path.join(process.cwd(), ".agents", "agents"))
 const agentLog = flag("--log-file")
-// agy has the experiments it fetches after signing in (plugins#2297); the
-// bridge waits for this line before a session's first prompt with tools
-if (agentLog) fs.appendFileSync(agentLog, "I1103 17:11:20.000000 685 experiment_manager.go:120] Experiments refreshed after login\n")
 const idePort = flag("--ide-mcp-port")
 const addDir = flag("--add-dir")
 const statePath = id => path.join(process.env.FAKE_AGY_STATE, id + ".json")
@@ -186,8 +189,14 @@ function connectIde() {
     let error = ""
     mcp.stderr.on("data", data => { error += data })
     mcp.on("exit", code => { if (code) log({ type: "ncExit", code, error }) })
-    readline.createInterface({ input: mcp.stdout }).on("line", line => {
+    // agy reads this pipe apart from its stdin, and later than a prompt
+    // written there on a loaded machine (plugins#1707): each line waits, in order
+    readline.createInterface({ input: mcp.stdout }).on("line", line => setTimeout(() => {
       const message = JSON.parse(line)
+      if (message.method === "ping") {
+        mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\n")
+        return
+      }
       if (message.method === "notifications/tools/list_changed") {
         listTools("list_changed").catch(() => {})
         return
@@ -197,7 +206,7 @@ function connectIde() {
       mcpPending.delete(message.id)
       if (message.error) waiter.reject(new Error(message.error.message))
       else waiter.resolve(message.result)
-    })
+    }, 25))
     await mcpRequest("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } }).catch(() => {})
     await mcpRequest("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "antigravity-client", version: "v1.0.0" } })
     mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n")
@@ -549,7 +558,9 @@ async function handle(message) {
         cwd: process.cwd(), addDir, agentName, agentConfig, toolGate, agentDefinitions, clientInfo, systemAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
         tools, idePort,
       })
-      return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions() }
+      const tier = process.env.FAKE_AGY_TIER
+      return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions(),
+        ...(tier ? { _meta: { antigravity: { tier: { id: tier } } } } : {}) }
     }
     case "session/set_config_option": {
       log({ type: "setConfig", convId: session.id, configId: params.configId, value: params.value })
@@ -773,7 +784,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   const pw = usage.windows?.find(w => !w.model)
   check("auth.usage exposes measured CLI quota", pw?.used === 40 && pw.pool === "Gemini" && pw.name === "7 days")
   check("auth.usage preserves explicit cadence and reset", pw?.span === 604800 && pw.resetsAt === "2026-10-27T00:00:00.000Z")
-  check("auth.usage sets the pools' windows aside, its models' not, and keeps bridge auth", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "kept")
+  check("auth.usage sets the pools' windows aside, its models' not, and says the sign-in works", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "renewed")
   // agy -p /usage (checked below) names no account or plan; only a direct
   // read does
   check("auth.usage does not invent Google account identity", !usage.user && !usage.plan)
@@ -850,13 +861,37 @@ const legacyModel = "agy-cli/gemini-test-low"
     check("signed in already, adding an account still opens Google's link", /^https:\/\/accounts\.google\.com\//.test(a.url ?? "") && a.method === "code", JSON.stringify(a))
     const login = logs().filter(event => event.type === "login")
     check("adding an account runs agy's own sign-in", login.length === before + 1)
-    const accounts = path.join(xdg, "magpie-agy-bridge", "accounts")
+    const accounts = path.join(xdg, "agy-bridge", "accounts")
     const home = login.at(-1)?.home ?? ""
     check("the added account's agy signs in with a home of its own", path.dirname(home) === accounts, home)
     check("the added account's agy keeps its sign-in in a file there, not the keyring", login.at(-1)?.ssh === "127.0.0.1 0 127.0.0.1 0", login.at(-1)?.ssh)
+    // Several codes may be outstanding. Finish the newer login first,
+    // then cancel a third while the original login is still waiting.
+    check("only isolated sign-ins allow parallel logins", adder.parallel === true && !plugin.auth.methods[0].parallel)
+    process.env.FAKE_AGY_FILE_EMAIL = "other@example.com"
+    const b = await adder.authorize()
+    const otherHome = lastOf("login").home
+    const other = await b.callback("good-code")
+    check("a second authorization finishes in its own home", otherHome !== home && other?.metadata?.email === "other@example.com" && other.metadata.agyHome === path.basename(otherHome))
+    await b.cancel?.()
+    const pending = await Promise.all(Array.from({ length: 7 }, () => adder.authorize()))
+    const extra = await adder.authorize()
+    check("eight links can wait and a ninth starts no child",
+      pending.every(link => link.method === "code") && extra.type === "failed" && fs.readdirSync(accounts).length === 9)
+    for (const link of [...pending, extra]) await link.cancel?.()
+    const canceled = await adder.authorize()
+    const canceledHome = lastOf("login").home
+    await canceled.cancel?.()
+    const late = await canceled.callback("good-code")
+    check("cancel drops only the canceled login's home and rejects a late code",
+      late?.type === "failed" && !fs.existsSync(canceledHome) && fs.existsSync(otherHome) && fs.existsSync(home))
+    process.env.FAKE_AGY_FILE_EMAIL = "second@example.com"
+    process.env.FAKE_AGY_TIER = "g1-pro-tier"
     const good = await a.callback("good-code")
+    delete process.env.FAKE_AGY_TIER
     check("the added account is saved beside agy's own, named by its Google account",
       good?.type === "success" && good.key !== "agy" && good.metadata?.email === "second@example.com" && good.metadata?.agyHome === path.basename(home), JSON.stringify(good))
+    check("Google sign-in reports the plan of its own ACP session", good?.metadata?.plan === "Google AI Pro")
     const second = { type: "api", key: good?.key, metadata: good?.metadata }
 
     const usageBefore = logs().filter(event => event.type === "usage").length
@@ -903,7 +938,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   const savedState = process.env.XDG_STATE_HOME
   const xdg = path.join(stateDir, "xdg-import")
   process.env.XDG_STATE_HOME = xdg
-  const accounts = path.join(xdg, "magpie-agy-bridge", "accounts")
+  const accounts = path.join(xdg, "agy-bridge", "accounts")
   try {
     check("accounts can be brought in from a file", typeof plugin.auth.import === "function" && /Antigravity/.test(plugin.auth.importFrom) && !!plugin.auth.importFroms?.zh)
     const old = {
@@ -915,6 +950,7 @@ const legacyModel = "agy-cli/gemini-test-low"
     const [moved, revoked] = got
     check("a moved sign-in is kept as an account home, named by its email",
       moved?.type === "success" && moved.key === `agy:${moved.metadata?.agyHome}` && moved.metadata?.email === "moved-a@example.com", JSON.stringify(moved))
+    check("an import without a tier inherits no plan from the previous login", !Object.hasOwn(moved.metadata, "plan"))
     const home = path.join(accounts, moved?.metadata?.agyHome ?? "none")
     const file = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
     const kept = JSON.parse(fs.readFileSync(file, "utf8"))
@@ -940,8 +976,50 @@ const legacyModel = "agy-cli/gemini-test-low"
       again?.[0]?.type === "success" && again[0].key === moved.key && fs.readdirSync(accounts).length === 1, JSON.stringify(again))
 
     const agyOwn = JSON.stringify({ token: { access_token: "ya29.c", refresh_token: "1//own-c", expiry: "2026-01-01T00:00:00Z", token_type: "Bearer" }, auth_method: "consumer", id_token_email: "own-c@example.com" })
+    process.env.FAKE_AGY_TIER = "g1-ultra-lite-tier"
     const fromFile = await plugin.auth.import(["go-keyring-base64:" + Buffer.from(agyOwn).toString("base64")])
+    delete process.env.FAKE_AGY_TIER
     check("agy's own stored sign-in is taken too", fromFile?.[0]?.type === "success" && fromFile[0].metadata?.email === "own-c@example.com", JSON.stringify(fromFile))
+    check("a token file import reports the plan from its ACP probe", fromFile[0].metadata.plan === "Google AI Ultra")
+
+    // A failed probe must not count as a saved login to another worker.
+    const record = (email, refresh) => JSON.stringify({ type: "oauth", accountId: email, refresh })
+    const retry = await plugin.auth.import([
+      record("retry@example.com", "1//revoked"), record("retry@example.com", "1//retry"),
+      record("RETRY@example.com", "1//again"),
+    ])
+    check("duplicate emails keep input order, retry after a failure and reuse the first success",
+      retry.length === 3 && retry[0].type === "failed" && retry[1].type === "success" && retry[2].key === retry[1].key &&
+      fs.existsSync(path.join(accounts, retry[1].metadata.agyHome)), JSON.stringify(retry))
+
+    const hold = path.join(stateDir, "hold-models")
+    const prior = fs.readdirSync(accounts).sort()
+    const probes = () => logs().filter(e => e.type === "models" && path.dirname(e.home) === accounts).length
+    const before = probes()
+    fs.writeFileSync(hold, "")
+    const controller = new AbortController()
+    const batch = Array.from({ length: 6 }, (_, i) => record("held" + i + "@example.com", "1//held" + i))
+    const importing = plugin.auth.import(batch, { signal: controller.signal }).catch(error => error)
+    let queued
+    try {
+      for (let i = 0; i < 500 && probes() - before < 4; i++) await new Promise(resolve => setTimeout(resolve, 20))
+      check("four independent probes run together and the rest wait",
+        probes() - before === 4 && fs.readdirSync(accounts).length === prior.length + 4, probes() - before)
+
+      const next = new AbortController()
+      queued = plugin.auth.import([record("queued@example.com", "1//queued")], { signal: next.signal }).catch(error => error)
+      next.abort()
+      let timer
+      const timeout = new Promise(resolve => { timer = setTimeout(resolve, 5000) })
+      check("a canceled batch stops waiting without needing a free worker", await Promise.race([queued, timeout]) === next.signal.reason)
+      clearTimeout(timer)
+    } finally {
+      controller.abort()
+      fs.rmSync(hold, { force: true })
+    }
+    const [aborted] = await Promise.all([importing, queued])
+    check("abort skips queued probes and removes only this batch's new homes",
+      aborted === controller.signal.reason && probes() - before === 4 && JSON.stringify(fs.readdirSync(accounts).sort()) === JSON.stringify(prior))
 
     const other = await plugin.auth.import([JSON.stringify({ refresh_token: "1//someone-else", client_id: "x.apps.googleusercontent.com" }), "1//bare-token"])
     check("a refresh token that may be another client's isn't taken", other?.type === "failed" && /no Antigravity sign-in/.test(other.error), JSON.stringify(other))
@@ -1178,7 +1256,7 @@ for (const [name, system, headers, named] of [
   check(`${name} keeps project customizations outside agy`, stopOf(final) === "end_turn" && !init.args.includes("--add-dir"))
   const told = lastOf("user").text
   check(`${name} identifies where client tools run`, told.includes(JSON.stringify(named)) && told.includes("where every tool runs"), told)
-  check(`${name} keeps agent configuration isolated`, init.cwd !== named && init.cwd.includes("magpie-agy-bridge-"))
+  check(`${name} keeps agent configuration isolated`, init.cwd !== named && init.cwd.includes("agy-bridge-"))
 }
 
 let nativeBody
@@ -2363,7 +2441,10 @@ for (const location of ["inline", "system", "developer", "user"]) {
   check("the ToolSearch result reached agy in the first prompt",
     mcpResultText(old.convId).includes("Loaded tool: loaded_tool"))
   check("agy listed the grown catalog before the next prompt",
-    logs().some(event => event.type === "toolsList" && event.convId === old.convId && event.tools.includes("loaded_tool")))
+    ((events) => {
+      const listed = events.findIndex(event => event.type === "toolsList" && event.convId === old.convId && event.tools.includes("loaded_tool"))
+      return listed >= 0 && listed < events.findIndex(event => event.type === "user" && event.convId === old.convId && event.prompt === next.prompt)
+    })(logs()))
   check("no call to the loaded tool reaches agy's validator in the old prompt",
     !logs().some(event => event.type === "unknownTool"))
   const calls = toolCalls(secondEvents)

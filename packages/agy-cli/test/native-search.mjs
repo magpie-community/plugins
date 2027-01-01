@@ -97,7 +97,7 @@ function searchesThenAnswers(kit, seen = {}) {
 }
 
 function gate(seen) {
-  return seen.hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  return seen.hooks["tool-gate"].PreToolUse[0].hooks[0].command
 }
 
 test("the provider says it searches only to a magpie that never picks it to search by itself", async () => {
@@ -133,6 +133,7 @@ for (const stream of [true, false]) {
       assert.match(gate(seen), /'search_web'/)
       assert.doesNotMatch(gate(seen), /'run_command'|'view_file'/)
       assert.match(seen.agent, /but for search_web/)
+      assert.match(seen.agent, /due to a server restart is about Antigravity's own process only/)
       // the blocks in the order agy said them
       assert.deepEqual(parsed.content.map((b) => b.type), ["text", "server_tool_use", "web_search_tool_result", "text"])
       const [, use, result, answer] = parsed.content
@@ -281,6 +282,25 @@ test("concurrent search_web completions with identical queries claim distinct st
     assert.equal(parsed.usage.server_tool_use?.web_search_requests, 2)
     const titles = parsed.content.filter((b) => b.type === "web_search_tool_result").flatMap((r) => r.content.map((p) => p.title)).sort()
     assert.deepEqual(titles, ["first.example", "second.example"])
+  }, { pluginInput: ASKED_ONLY })
+})
+
+test("a turn that searched and then ended with no words hands over the search's results, and is not asked again", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      const spawn = kit.acpSpawns.at(-1)
+      const dir = path.join(stepsOf(spawn, agent.sessionId), "3")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "output.txt"), OUTPUT)
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "s1", name: "search_web", title: "search_web", rawInput: { query: "opencode plugin hooks" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed" })
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "hooks" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(parsed.content.find((b) => b.type === "web_search_tool_result").content.length, 6)
+    assert.equal(kit.acpLog.filter((entry) => entry.method === "session/prompt").length, 1)
   }, { pluginInput: ASKED_ONLY })
 })
 
@@ -749,7 +769,7 @@ test("a client's web_fetch without its search is no search session: the page com
         const dir = path.join(stepsOf(spawn, agent.sessionId), "2")
         fs.mkdirSync(dir, { recursive: true })
         fs.writeFileSync(path.join(dir, "output.txt"), "saved")
-        const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+        const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
         decision = JSON.parse(spawnSync("sh", ["-c", command], {
           input: JSON.stringify({ hookEventName: "PreToolUse", conversationId: agent.sessionId, toolCall: { name: "read_file", args: { Path: path.join(dir, "output.txt") } } }),
           encoding: "utf8",
@@ -782,7 +802,7 @@ test("a native search session's hook opens that session's saved tool output for 
         fs.mkdirSync(path.dirname(file), { recursive: true })
         fs.writeFileSync(file, "saved")
       }
-      const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+      const command = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
       const ask = (file) => JSON.parse(spawnSync("sh", ["-c", command], {
         input: JSON.stringify({ hookEventName: "PreToolUse", conversationId: agent.sessionId, toolCall: { name: "read_file", args: { Path: file, StartLine: 1, EndLine: 800 } } }),
         encoding: "utf8",

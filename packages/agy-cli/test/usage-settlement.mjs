@@ -2454,7 +2454,7 @@ test("#1166: an agy given the bridge's own --gemini-dir has its steps read from 
   ])))
 
   await withKit({ acpHelp: "  --gemini-dir\n    \tPath where Gemini files are stored (default .gemini)\n" }, async (kit) => {
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
     const convDir = path.join(own, "antigravity-cli", "conversations")
     // the machine's own folder holds a different count, which must not be read
     const machineDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")

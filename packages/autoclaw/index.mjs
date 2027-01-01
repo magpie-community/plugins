@@ -743,15 +743,21 @@ function refusalWords(text) {
   return { code, message };
 }
 
-/** signInHolds is true when a host's wallets route takes the token, false when every answer refused it, null when unknown. */
-async function signInHolds(accessToken, hosts) {
+/**
+ * signInHolds is true when a credits route takes the token, false when every
+ * one refused it, null when unknown. Refused is a 401/403 or code 410000,
+ * which these routes answer with HTTP 200 (a 200 + 410000 was unknown
+ * before, the same gap as the usage row's). Routes are walletRoutes', or
+ * bare hosts read the old way.
+ */
+async function signInHolds(accessToken, routes) {
   let refused = 0;
-  const uniqueHosts = dedupe(hosts);
-  for (const host of uniqueHosts) {
+  const all = asRoutes(routes);
+  for (const route of all) {
     try {
-      const res = await fetch(host + WALLETS_PATH, {
+      const res = await fetch(route.host + WALLETS_PATH, {
         method: "GET",
-        headers: bizHeaders(accessToken),
+        headers: route.headers(accessToken),
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
@@ -766,9 +772,10 @@ async function signInHolds(accessToken, hosts) {
       }
       const payload = await res.json().catch(() => null);
       if (payload && payload.code === 0) return true;
+      if (payload && payload.code === SIGNED_OUT_CODE) refused++;
     } catch {}
   }
-  return refused === uniqueHosts.length ? false : null;
+  return refused === all.length ? false : null;
 }
 
 /**
@@ -777,8 +784,8 @@ async function signInHolds(accessToken, hosts) {
  * sizes and counts, no content) for the next report, and the sign-in kept;
  * or null.
  */
-async function keptRefusal(status, text, accessToken, hosts, sentBody) {
-  if ((await signInHolds(accessToken, hosts)) !== true) return null;
+async function keptRefusal(status, text, accessToken, routes, sentBody) {
+  if ((await signInHolds(accessToken, routes)) !== true) return null;
   const { code, message: words } = refusalWords(text);
   const message = `AutoClaw: the chat gateway answered ${status} ${words ? `"${words}"` : "with no message"}, while the credits route takes the same sign-in, so the account is not signed out.${sentBody ? ` ${shapeSaid(requestShape(sentBody))}` : ""}`;
   return new Response(JSON.stringify({ error: { message, type: status === 401 ? "authentication_error" : "permission_error", code } }), {
@@ -1459,31 +1466,153 @@ function balanceObserve(key, total) {
   return { peak, used, daySpent, dayGained };
 }
 
-async function fetchWallets(accessToken, hosts) {
-  for (const host of dedupe(hosts)) {
-    let payload;
-    try {
-      const res = await fetch(host + WALLETS_PATH, {
-        method: "GET",
-        headers: bizHeaders(accessToken),
-        redirect: "error",
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) {
-        // a banned account is so on every host: say it instead of "no data"
-        const banned = (res.status === 401 || res.status === 403) ? bannedText(await res.text().catch(() => "")) : "";
-        if (banned) throw Object.assign(new Error(`AutoClaw: ${banned}`), { banned: true });
-        continue;
-      }
-      payload = await res.json();
-    } catch (e) {
-      if (e?.banned) throw e;
-      continue;
-    }
-    if (!payload || payload.code !== 0 || !payload.data) continue;
-    return payload.data;
+// 积分余额读法照官方客户端（AutoClaw 2.9.0 国内版、2.8.3 海外版的 EV 类）：
+// 先 GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw，data 里没有
+// wallets 列表就退回 GET /agent-assetmgr/api/v1/wallet-instances?wallet_type=all
+// &wallet_scope=all。两条都走 identity_gateway，也就是该版本的 httpOrigin：国内
+// 是加速域名 autoglm-acceleration-api.zhipuai.cn（对话本来就走这里），海外 2.8.3
+// 是 autoglm-api.z.ai。
+//
+// 登录被拒在这些路由上**不是 401**：无效、过期或被顶掉的 token 一律是 HTTP 200
+// {"code":410000,"msg":"用户未登录，请重新登录"}（2026-12-19 用假 token 实测四个
+// host 都是如此）。以前只认 401/403，410000 落进「无数据（token 可能不属于该
+// host）」（煮酒 12-19：「3个账号有2个都是这样的报错」）。
+const WALLETS_V1_PATH = "/agent-assetmgr/api/v1/wallet-instances?wallet_type=all&wallet_scope=all";
+const ZAI_HOST = "https://autoglm-api.z.ai";
+const SIGNED_OUT_CODE = 410000;
+
+/**
+ * walletRoutes 是读积分要问的地方，按顺序：本区先问官方客户端的
+ * identity_gateway（2.6 请求头），再问插件一直在用的那个 host（旧请求头）；
+ * 另一个区排最后，它的拒绝只是跨区噪音（home: false）。
+ *
+ * signIn 标出确知收这份登录的 host：它说 410000/401/403 才是登录被拒。国内两个
+ * host 都是（对话走加速域名，登录和续期在 autoglm-api.zhipuai.cn）；海外只有
+ * autoglm.ai，插件的 z.ai/Google 登录和续期都在那里。autoglm-api.z.ai 是海外
+ * 2.8.3 客户端的 identity_gateway，但它从没被证实收 autoglm.ai 发的 token：
+ * 煮酒 12-19（0.2.45）的 z.ai 账号重新登录后仍是「积分接口拒绝了当前登录（410000
+ * 「用户未登录，请重新登录」）」，海外本区 host 里这句中文只有 z.ai 会说（autoglm.ai 说的是
+ * "Please log in to continue."），说明 autoglm.ai 没拒，是 z.ai 不收。它的拒绝
+ * 只是一条读不到的原因，不能说成登录失效、叫人重新登录。
+ */
+function walletRoutes(providerId) {
+  const cn = providerId === "autoclaw-cn";
+  const official = (host, signIn) => ({ host, home: true, signIn, headers: (t) => checkinHeaders(t, cn) });
+  const legacy = (host, home) => ({ host, home, signIn: home, headers: (t) => bizHeaders(t) });
+  return cn
+    ? [official(MANAGED_HOST, true), legacy(CN_HOST, true), legacy(GLOBAL_HOST, false)]
+    : [legacy(GLOBAL_HOST, true), official(ZAI_HOST, false), legacy(CN_HOST, false)];
+}
+
+/** asRoutes takes routes, or bare hosts (read the old way, every one home and signed in there). */
+function asRoutes(routes) {
+  const out = [];
+  const seen = new Set();
+  for (const r of routes ?? []) {
+    const route = typeof r === "string" ? { host: r, home: true, signIn: true, headers: (t) => bizHeaders(t) } : r;
+    if (!route?.host || seen.has(route.host)) continue;
+    seen.add(route.host);
+    out.push(route);
   }
-  return null;
+  return out;
+}
+
+const numeric = (v) => v != null && v !== "" && Number.isFinite(Number(v));
+
+/**
+ * walletRead is one GET of a credits route: {data} when it answered code 0,
+ * else what it said: {refused} (401/403 or code 410000), {gone} (404), or
+ * {status, code, said, why}. A ban is thrown: it is the account's on every
+ * host.
+ */
+async function walletRead(route, path, accessToken) {
+  let res;
+  try {
+    res = await fetch(route.host + path, {
+      method: "GET",
+      headers: route.headers(accessToken),
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (e) {
+    const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
+    return { why: timeout ? "20 秒没有回复" : `连不上（${e?.cause?.code ?? e?.cause?.message ?? e?.message ?? e}）` };
+  }
+  const read = await replyText(res);
+  const status = res.status;
+  let payload = null;
+  if (read.text !== undefined) {
+    try { payload = JSON.parse(read.text); } catch {}
+  }
+  const said = replySaid(read, accessToken);
+  if (status === 401 || status === 403) {
+    const banned = payload ? bannedSaid(payload) : "";
+    if (banned) throw Object.assign(new Error(`AutoClaw: ${banned}`), { banned: true });
+  }
+  const code = payload && typeof payload === "object" ? payload.code : undefined;
+  if (status === 401 || status === 403 || code === SIGNED_OUT_CODE) return { refused: true, status, code, said };
+  if (status === 404) return { gone: true, status, said };
+  if (!res.ok) return { status, said };
+  if (!payload || typeof payload !== "object") return { status, said: said ? `不是 JSON：${said}` : "回复是空的" };
+  if (code !== 0) return { status, code, said };
+  if (!payload.data || typeof payload.data !== "object") return { status, code, said: "code 0 但没有 data" };
+  return { data: payload.data };
+}
+
+/**
+ * fetchWallets reads the credits as the official client does, route by
+ * route: v2 wallets, then the v1 wallet instances when v2 has no total,
+ * never a total that isn't there (the official client reads a missing one
+ * as 0; that would say a pool is spent). It is {data} with a
+ * numeric total_balance, or {data: null, tries} with each route's answer for
+ * the message.
+ */
+async function fetchWallets(accessToken, routes) {
+  const tries = [];
+  for (const route of asRoutes(routes)) {
+    const v2 = await walletRead(route, WALLETS_PATH, accessToken);
+    if (v2.data && numeric(v2.data.total_balance)) return { data: v2.data, tries };
+    // a refused token or a host that didn't answer: v1 is the same gateway
+    if (v2.refused || v2.why) { tries.push({ route, ...v2 }); continue; }
+    const v1 = await walletRead(route, WALLETS_V1_PATH, accessToken);
+    if (v1.data && numeric(v1.data.total_balance)) {
+      return { data: { total_balance: v1.data.total_balance, wallets: Array.isArray(v2.data?.wallets) ? v2.data.wallets : [] }, tries };
+    }
+    // v2 answered without a total and v1 had none either
+    if (v2.data) tries.push({ route, status: 200, code: 0, said: "回复里没有积分余额（total_balance）" });
+    else tries.push({ route, ...v2, v1 });
+  }
+  return { data: null, tries };
+}
+
+/** walletTrySaid is one route's failed read, in words for the usage row. */
+function walletTrySaid(t) {
+  const host = new URL(t.route.host).host;
+  if (t.why) return `${host} ${t.why}`;
+  const words = t.said ? `：${t.said}` : "";
+  // a refusal from a host not known to take this sign-in (walletRoutes' signIn)
+  if (t.refused) return `${host} 不认这个登录（${t.code === SIGNED_OUT_CODE ? `code ${SIGNED_OUT_CODE}` : `HTTP ${t.status}`}）`;
+  if (t.gone) return `${host} HTTP 404（没有这条路由）${words}`;
+  if (t.code !== undefined && t.code !== null && t.status === 200) return `${host} code ${t.code}${words}`;
+  return `${host} HTTP ${t.status}${words}`;
+}
+
+/** walletsError is the usage row's error when no route gave the credits. */
+function walletsError(tries) {
+  const home = tries.filter((t) => t.route.home);
+  const refused = home.find((t) => t.refused && t.route.signIn !== false);
+  if (refused) {
+    // 收这份登录的本区 host 说这个 token 没登录：说成登录被拒、请重新登录。另一个
+    // 区的拒绝是跨区噪音，不算（#2706）；z.ai 不收 autoglm.ai 的登录，它的拒绝
+    // 也不算，重新登录改变不了它（煮酒 12-19）。
+    const what = refused.code === SIGNED_OUT_CODE
+      ? `${SIGNED_OUT_CODE}${refused.said ? `「${refused.said}」` : ""}`
+      : `HTTP ${refused.status}`;
+    return `积分接口拒绝了当前登录（${what}），请重新登录该账号`;
+  }
+  const said = (home.length ? home : tries).map(walletTrySaid).join("；");
+  const text = `积分读不到（${said || "没有可问的 host"}），不是余额为 0；会自动再读，一直如此请把这行报给插件`;
+  return text.length > 600 ? text.slice(0, 600) + "…" : text;
 }
 
 // ---------------------------------------------------------------------------
@@ -1735,10 +1864,69 @@ async function fetchExpiring(accessToken, providerId) {
   return pages;
 }
 
+// replyText 读一份回复的正文：读得到是 { text }，读不出来是 { why }（正文
+// 未知，不能当成空的）。
+async function replyText(res) {
+  try {
+    return { text: await res.text() };
+  } catch (e) {
+    return { why: e?.cause?.message ?? e?.message ?? String(e) };
+  }
+}
+
+const SAID_MAX = 200
+
+// replySaid 是回复正文的原话，短且能安全上卡、进日志：JSON 里有 message/msg/
+// error 字段就用它（没有 message 但有非 0 code 就用 code），否则取正文前
+// ~200 字，压掉空白、去掉 HTML 页面的标签。以前失败的签到只有状态可看
+// （plugins#2342）。只读回复自己的话：请求里的 token 不进消息，回复里回显的
+// accessToken、JWT 和 Bearer 值都打码。
+function replySaid(read, access) {
+  if (!read) return "";
+  if (read.text === undefined) return `回复读不出来（${read.why ?? "未知原因"}）`;
+  const raw = read.text.trim();
+  if (!raw) return "";
+  let parsed = false;
+  let d = null;
+  try { d = JSON.parse(raw); parsed = true; } catch {}
+  let out = "";
+  if (parsed) {
+    if (d && typeof d === "object" && !Array.isArray(d)) {
+      const { code, message } = said(d);
+      const err = d.error;
+      out = message
+        || (typeof err === "string" ? err : "")
+        || (typeof d.error_description === "string" ? d.error_description : "");
+      if (!out && code !== null && String(code) !== "0") out = `code ${code}`;
+    }
+  } else {
+    const head = raw.slice(0, 16384); // 页面开头就够读到它说的第一句
+    out = /^\s*</.test(head)
+      ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+      : head;
+  }
+  out = out.replace(/\s+/g, " ").trim();
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…");
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;）)]+/gi, "$1 …");
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out;
+}
+
+// saidTail 是失败行后面补上的「状态 + 最后一份回复的原话」；正文没话说
+// （空正文、没有 message 的 JSON）时为空，保持原来的文案。
+function saidTail(last, access) {
+  const said = replySaid(last?.read, access);
+  if (!said) return "";
+  const status = Number(last?.status) > 0 ? `HTTP ${last.status}：` : "";
+  return `（${status}${said}）`;
+}
+
 /** 每日签到（幂等）。失败（含封禁/登录失效/额度用尽）一律返回 null——
  * 补签只是尽力而为，封禁/失效由 taskList 的检查先行暴露（checkin 里任务列表
- * 先于 task-complete 调用），这里无需再抛。 */
-async function dailySignin(accessToken, host) {
+ * 先于 task-complete 调用），这里无需再抛。onFail 拿到最后一次失败回复的状态
+ * 与正文，供 checkinOutcome 把回复的原话补进失败文案（plugins#2342）。 */
+async function dailySignin(accessToken, host, onFail) {
   try {
     const res = await fetch(`${host}/autoclaw-proxy/proxy/autoclaw-task-complete`, {
       method: "POST",
@@ -1746,15 +1934,31 @@ async function dailySignin(accessToken, host) {
       body: JSON.stringify({ task_id: "daily_signin", source_id: PRODUCT }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) return null;
-    const env = await res.json().catch(() => null);
-    return env?.data ?? null; // { success, already_completed, reward_points, continuous_days }
+    const read = await replyText(res);
+    if (!res.ok) {
+      onFail?.({ status: res.status, read });
+      return null;
+    }
+    let env = null;
+    if (read.text !== undefined) {
+      try { env = JSON.parse(read.text); } catch {}
+    }
+    const data = env?.data ?? null;
+    if (!data) onFail?.({ status: res.status, read });
+    return data; // { success, already_completed, reward_points, continuous_days }
   } catch {
     return null;
   }
 }
 
-/** 查任务列表；401/403 throw（登录失效），HTTP 其他失败/非 envelope 返回 null，网络错误 throw。 */
+/** taskList 的「这个网关没有任务路由」：Go 路由层的 404 page not found。2026-12-18
+ * 起国内网关撤掉了 autoclaw-task-list/complete（签到改走 2.6 的签到卡片，
+ * plugins#2706），海外网关的 task-complete 也回 404。与 5xx/非 envelope 的「这次
+ * 没答上来」不同：路由没了，重试也不会有。 */
+const TASKS_GONE = Object.freeze({ gone: true });
+
+/** 查任务列表；401/403 throw（登录失效），404 返回 TASKS_GONE（路由已撤），
+ * HTTP 其他失败/非 envelope 返回 null，网络错误 throw。 */
 async function taskList(accessToken, host) {
   const res = await fetch(`${host}/autoclaw-proxy/proxy/autoclaw-task-list`, {
     method: "GET",
@@ -1777,6 +1981,10 @@ async function taskList(accessToken, host) {
     // 也让 magpie 不再把过期账号当成普通失败重试一整天。
     throw Object.assign(new Error(`登录已失效（HTTP ${res.status}）`), { signIn: "expired" });
   }
+  if (res.status === 404) {
+    await res.text().catch(() => "");
+    return TASKS_GONE;
+  }
   if (!res.ok) return null;
   const env = await res.json().catch(() => null);
   return Array.isArray(env?.data) ? env.data : null;
@@ -1786,7 +1994,7 @@ async function taskList(accessToken, host) {
 async function signinStatus(accessToken, host) {
   try {
     const tasks = await taskList(accessToken, host);
-    if (!tasks) return null;
+    if (!Array.isArray(tasks)) return null;
     const t = tasks.find((x) => x?.task_id === "daily_signin");
     return t ? { status: String(t.status ?? ""), desc: String(t.status_description ?? ""), reward: Number(t.reward_points ?? 0) } : null;
   } catch {
@@ -1794,15 +2002,19 @@ async function signinStatus(accessToken, host) {
   }
 }
 
+/** 任务那一套签到下线时这一套的文案（只在卡片也没结果时上卡）。 */
+const DAILY_TASK_GONE = "每日签到任务接口已下线";
+
 /** 可选数字：>0 才返回，否则 undefined（checkin 的 credit/streak 允许缺省）。 */
 function optNumber(v) {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-/** dailySignin 结果 → magpie 原生 checkin outcome（{outcome, credit?, streak?, message?}）。 */
-function checkinOutcome(r) {
-  if (!r) return { outcome: "failed", message: "签到接口无响应" };
+/** dailySignin 结果 → magpie 原生 checkin outcome（{outcome, credit?, streak?, message?}）。
+ * fail 是最后一次失败回复（{status, read}）：有原话就补在「签到接口无响应」后面。 */
+function checkinOutcome(r, fail, access) {
+  if (!r) return { outcome: "failed", message: `签到接口无响应${saidTail(fail, access)}` };
   if (r.success) {
     return {
       outcome: "claimed",
@@ -1876,21 +2088,42 @@ function checkinHeaders(accessToken, cn) {
   return h;
 }
 
-/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑返回 null。 */
+/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑
+ * 返回 {unreachable: true, status, read}（最后一个 HTTP 回复的状态与正文，好让
+ * 失败文案带上它说了什么；plugins#2342）。 */
 async function checkinCall(hosts, path, init) {
+  let last = null;
   for (const h of hosts) {
     try {
       const res = await fetch(`${h}${path}`, { ...init, headers: init.headers(), signal: AbortSignal.timeout(15_000) });
-      if (res.status >= 500) continue;
-      const env = await res.json().catch(() => null);
+      const read = await replyText(res);
+      if (res.status >= 500) {
+        last = { status: res.status, read };
+        continue;
+      }
+      let env = null;
+      if (read.text !== undefined) {
+        try { env = JSON.parse(read.text); } catch {}
+      }
       if (!env || typeof env !== "object" || typeof env.code !== "number") {
-        if (res.ok) return { env: null, status: res.status };
+        if (res.ok) return { env: null, status: res.status, read };
+        last = { status: res.status, read };
         continue;
       }
       return { env, status: res.status };
     } catch { /* 换下一个 host */ }
   }
-  return null;
+  return { unreachable: true, ...(last ?? {}) };
+}
+
+/** 只读连续签到卡片（不领取）；读不到或无法解析返回 null。供用量卡片显示今日签到状态（#2688）。 */
+async function readCheckinCard(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const r = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+  if (!r.env || r.env.code !== 0) return null;
+  const card = r.env.data;
+  return card && typeof card === "object" && typeof card.biz_date === "string" ? card : null;
 }
 
 /** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
@@ -1923,18 +2156,20 @@ async function checkinCard(accessToken, providerId) {
   const hosts = checkinCardHosts(providerId);
   const cn = providerId === "autoclaw-cn";
   const read = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
-  if (!read) return { outcome: "failed", message: "连续签到卡片无响应" };
-  if (!read.env) return { outcome: "failed", message: "连续签到卡片无法解析" };
+  if (read.unreachable) return { outcome: "failed", message: `连续签到卡片无响应${saidTail(read, accessToken)}` };
+  if (!read.env) return { outcome: "failed", message: `连续签到卡片无法解析${saidTail(read, accessToken)}` };
   if (read.env.code !== 0) return cardRefusal(read.env, "卡片读取");
   const card = read.env.data && typeof read.env.data === "object" ? read.env.data : null;
   if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
     return { outcome: "failed", message: "连续签到卡片无法解析" };
   }
-  if (card.card_visible !== true) return { outcome: "inactive" };
   const streakBefore = card.daily?.streak;
+  // 今天已领就是已签到，不论卡片是否对该账号展示：任务那一套下线后（plugins#2706）
+  // 这是当天签到唯一的凭据，不能因为缺了 card_visible 报成「没有签到活动」。
   if (card.claim_status === "claimed") {
     return { outcome: "done", credit: optNumber(card.claimed_amount), streak: cardStreak(streakBefore) };
   }
+  if (card.card_visible !== true) return { outcome: "inactive" };
   if (card.claim_status === "processing") return { outcome: "failed", message: "连续签到奖励发放中，稍后再查" };
 
   const key = randomUUID();
@@ -1943,8 +2178,8 @@ async function checkinCard(accessToken, providerId) {
     headers: () => ({ ...checkinHeaders(accessToken, cn), "Content-Type": "application/json" }),
     body: JSON.stringify({ client_request_id: key }),
   });
-  if (!claimed) return { outcome: "failed", message: "连续签到领取无响应" };
-  if (!claimed.env) return { outcome: "failed", message: "连续签到领取结果无法解析" };
+  if (claimed.unreachable) return { outcome: "failed", message: `连续签到领取无响应${saidTail(claimed, accessToken)}` };
+  if (!claimed.env) return { outcome: "failed", message: `连续签到领取结果无法解析${saidTail(claimed, accessToken)}` };
   if (claimed.env.code !== 0) {
     const r = cardRefusal(claimed.env, "领取");
     if (r.outcome !== "done") return r;
@@ -2159,6 +2394,9 @@ function accountDisplayName(profile, fallback) {
 // 刷新（refresh token 轮换；host 必须与账号来源匹配）
 // ---------------------------------------------------------------------------
 
+/** 400000 是通用错误码；带上这句才是说登录没了。 */
+const NOT_SIGNED_IN = /用户未登录|请重新登录|not (?:logged|signed) in/i;
+
 async function refreshTokens(refreshToken, preferredHosts) {
   const deviceId = nonEmptyString(jwtClaim(refreshToken, "device_id")) ?? "";
   const body = JSON.stringify({ source_id: PRODUCT, device_id: deviceId, refresh_token: refreshToken });
@@ -2169,6 +2407,7 @@ async function refreshTokens(refreshToken, preferredHosts) {
 
   let result = null;
   let lastErr = null;
+  let unsaid = false; // 有 host 回了 400000，却没说「未登录」
   for (const base of dedupe(ordered)) {
     try {
       result = await callEnvelope("/userapi/v1/refresh", { method: "POST", body, base });
@@ -2183,13 +2422,18 @@ async function refreshTokens(refreshToken, preferredHosts) {
       continue;
     }
     if (result.code !== 400000) break;
+    if (!NOT_SIGNED_IN.test(String(result.msg ?? ""))) unsaid = true;
   }
   if (!result) throw lastErr ?? new Error("AutoClaw refresh: no host attempted");
   if (result.code !== 0 || !result.data) {
     // a banned account is refused, not signed out: the sign-in is kept
     if (result.banned) throw Object.assign(new Error(`AutoClaw: ${result.banned}`), { signIn: "kept" });
     const dead = result.status === 401 || result.status === 403
-      || /invalid[_ ]?grant|revoked|expired|登录已失效|token 失效/i.test(String(result.msg ?? ""));
+      || /invalid[_ ]?grant|revoked|expired|登录已失效|token 失效/i.test(String(result.msg ?? ""))
+      // 每个 host 都答了，且都说「用户未登录」：这个 refresh token 作废了，再试
+      // 也一样（plugins#3177，每半小时重试一次、一天 693 条警告）。有 host 没答上
+      // 来（超时、断连）或 400000 说的是别的，就不下这个结论。
+      || (result.code === 400000 && !lastErr && !unsaid);
     const err = new Error(`AutoClaw token refresh failed (HTTP ${result.status}): ${result.msg ?? `code ${result.code}`}`);
     if (dead) err.signIn = "expired";
     throw err;
@@ -2516,6 +2760,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         if (auth?.type !== "oauth" || !auth.access) return {};
         const accessToken = bareToken(auth.access);
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
+        // 登录还在不在，问的是积分路由，问法同 usage（官方客户端的 host 在先）
+        const credits = walletRoutes(providerId);
         // 按模型记账的键：**只**用 signinAccountKey（uid，没 uid 按 refresh 哈希），
         // 与余额账本同一把。不用 magpie.account()：它读的是宿主的 AsyncLocalStorage
         // 作用域，而 loader.fetch 是在作用域之外被调用的（宿主缓存了 loader 的结果），
@@ -2574,7 +2820,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               const fingerprint = fingerprint2 ?? fingerprint1;
               if (fingerprint && (res2.status === 401 || res2.status === 403)) {
                 try { res2.body?.cancel?.(); } catch {}
-                const holds = await signInHolds(accessToken, hosts);
+                const holds = await signInHolds(accessToken, credits);
                 if (holds === true) {
                   return new Response(JSON.stringify({ error: {
                     message: "AutoClaw: forbidden — 上游拒绝了当前客户端指纹，登录仍然有效",
@@ -2601,8 +2847,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               if (res2.status === 401 || res2.status === 403) {
                 const said2 = await res2.text().catch(() => "");
                 const kept = refusalWords(said1).message
-                  ? await keptRefusal(res1.status, said1, accessToken, hosts, nextBody)
-                  : await keptRefusal(res2.status, said2, accessToken, hosts, nextBody);
+                  ? await keptRefusal(res1.status, said1, accessToken, credits, nextBody)
+                  : await keptRefusal(res2.status, said2, accessToken, credits, nextBody);
                 if (kept) return kept;
                 return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效（两个 host 均拒绝该 token）", type: "invalid_request_error" } }), {
                   status: 401,
@@ -2630,7 +2876,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             }
             const spent = await refusedNotSignIn(res, { accountKey, model, providerId });
             if (spent) return spent;
-            const kept = await keptRefusal(res.status, await res.text().catch(() => ""), accessToken, hosts, sentBody);
+            const kept = await keptRefusal(res.status, await res.text().catch(() => ""), accessToken, credits, sentBody);
             if (kept) return kept;
             return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效", type: "invalid_request_error" } }), {
               status: 401,
@@ -2647,25 +2893,35 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         const token = bareToken(auth.access);
         const cfg = signinConfig(options);
         try {
-          const [data, signin] = await Promise.all([
-            fetchWallets(token, hosts),
+          const [{ data, tries }, signin] = await Promise.all([
+            fetchWallets(token, walletRoutes(providerId)),
             signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])),
           ]);
           // 旧链路自动补签（默认关，需 signinOnUsage=true）：查额度且未签才触发。
           if (signin && signin.status !== "completed" && (cfg.signin && cfg.signinOnUsage)) {
             await maybeSignin(token, hosts[0], options, "usage", signinAccountKey(providerId, auth));
           }
-          const signinFinal = signin?.status === "completed"
+          let signinFinal = signin?.status === "completed"
             ? signin
             : (await signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])) ?? signin);
-          if (!data) return { error: "积分接口无数据（token 可能不属于该 host）", windows: [] };
-          // total_balance 为 null/空串/非数时按「未知」处理，不记账：Number(null)===0
-          // 会把账号记成整池花光（used 100%），路由也会把它当成已耗尽。
-          const raw = data.total_balance;
-          if (raw == null || raw === "" || !Number.isFinite(Number(raw))) {
-            return { error: "积分响应异常", windows: [] };
+          // 旧 daily_signin 任务已下线（国内 task 路由 404；海外 task-complete 404，task-list
+          // 停在 pending），今天签没签看 2.6 连续签到卡片（只读，不领取；#2688）。已领的卡片
+          // 不要求 card_visible（#2706 的卡片原文没有这一项），未领的要卡片可见才算。
+          if (signinFinal?.status !== "completed") {
+            const card = await readCheckinCard(token, providerId).catch(() => null);
+            if (card?.claim_status === "claimed") {
+              signinFinal = { status: "completed", desc: "", reward: optNumber(card.claimed_amount) ?? signinFinal?.reward };
+            } else if (card?.card_visible === true && card.claim_status === "unclaimed") {
+              signinFinal = { ...(signinFinal ?? {}), status: "pending", reward: optNumber(card.daily?.amount) ?? signinFinal?.reward };
+            }
           }
-          const total = Number(raw);
+          // 读不到就说哪里、怎么读不到：本区网关拒绝了这个 token（401/403 或
+          // 200 + 410000）说成登录被拒、请重新登录；其余说出每个本区 host 的
+          // 状态和原话，不再是含糊的「无数据（token 可能不属于该 host）」
+          // （煮酒 12-18、12-19）。total_balance 为 null/空串/非数的回复不算读到：
+          // Number(null)===0 会把账号记成整池花光，路由也会当它已耗尽。
+          if (!data) return { error: walletsError(tries), windows: [] };
+          const total = Number(data.total_balance);
 
           const rows = Array.isArray(data.wallets) ? data.wallets : [];
           const named = rows
@@ -2867,14 +3123,26 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             let lastErr = null;
             let expiredErr = null;
             let answered = 0;
-            for (const h of hosts) {
+            let homeGone = false;
+            for (const [i, h] of hosts.entries()) {
               try {
                 const tasks = await taskList(token, h);
+                if (tasks === TASKS_GONE) {
+                  // 主 host 撤了任务路由：这一套签到在本区已下线（plugins#2706）。
+                  if (i === 0) homeGone = true;
+                  continue;
+                }
                 if (!Array.isArray(tasks)) continue; // 本 host 无响应（5xx/非 envelope）
                 answered++;
                 const t = tasks.find((x) => x?.task_id === "daily_signin") ?? null;
                 if (t) { task = t; break; }
               } catch (e) {
+                // 备用 host 是另一个区：国内签发的 token 海外网关不认（401
+                // {"error":"Invalid token"}），反之亦然。那里的 401 是跨区噪音，
+                // 不是本账号登录失效；当成 expired 会白白花掉一次 refresh token，
+                // 续期后照样 401，报「续期后仍被拒」（plugins#2706、#2692）。
+                // 登录失效只由主 host 判定。
+                if (i > 0 && e?.signIn === "expired") continue;
                 lastErr = lastErr ?? e;
                 // 混合失败时保住 expired 标记：主 host 401、备用 host 网络抖动，
                 // 丢了标记就永远不会 refresh（账号被误标失败一整天）。
@@ -2883,6 +3151,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               }
             }
             if (!task && expiredErr) throw expiredErr;
+            if (!task && homeGone) return { outcome: "inactive", message: DAILY_TASK_GONE };
             if (!task && answered === 0) throw lastErr ?? new Error("AutoClaw task-list 双 host 无响应");
             if (!task) return { outcome: "inactive", message: "当前没有签到活动" };
             if (String(task.status ?? "") === "completed") {
@@ -2891,9 +3160,16 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
             // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
             // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
-            const r = await dailySignin(token, hosts[0]).catch(() => null)
-              ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
-            return checkinOutcome(r);
+            // fail 收下最后一次失败回复，失败文案才能带上状态与它的原话。
+            // 主 host 的 task-complete 回 404：路由已撤（海外网关也撤了，泠夜Soul
+            // 12-18「签到接口无响应（HTTP 404：404 page not found）」），这一套已下线，
+            // 不再每 30 分钟报失败；签到由卡片那一套完成。备用 host 是另一个区，
+            // 它的回复不替主 host 下结论，失败文案也优先带主 host 的原话。
+            const fail = {};
+            let r = await dailySignin(token, hosts[0], (f) => { fail.last = f; fail.home = f; }).catch(() => null);
+            if (!r && fail.home?.status === 404) return { outcome: "inactive", message: DAILY_TASK_GONE };
+            r = r ?? await dailySignin(token, hosts[1] ?? hosts[0], (f) => { fail.last = f; }).catch(() => null);
+            return checkinOutcome(r, fail.home ?? fail.last, token);
           };
 
           // 每日签到的封禁/额度用尽/登录失效照旧抛出（账号问题、续期重试）；
@@ -3430,7 +3706,7 @@ export const AutoclawCnAuthPlugin = makeAutoclawPlugin({
 export const _internal = {
   settleMs: SETTLE_MS, unsavedRenewals,
   quotaRefusal, accountRefusal, fingerprintRefusal, bannedSaid,
-  signInHolds, refusalWords,
+  signInHolds, refusalWords, walletRoutes, fetchWallets, walletsError,
   makePluginForTest: makeAutoclawPlugin,
   catalogModels, catalogEntry, catalogHeaders, catalogUrl, gatedOut, autoclawModels,
   catalogQuotaFacts, catalogFactsOf, noticeResetSeconds, beijingClock,

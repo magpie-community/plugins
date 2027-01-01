@@ -5,21 +5,13 @@
 // copies of the service.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 
 import { startDiagnosticsService } from "../diagnostics.mjs";
 import { openPage } from "../../../scripts/fake-page.mjs";
+import { startOnFreePort } from "../../../scripts/free-port.mjs";
 
 const app = readFileSync(new URL("../page/app.js", import.meta.url), "utf8");
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 async function copy(port) {
   const service = startDiagnosticsService({ port });
@@ -48,8 +40,8 @@ async function open(url, answers, token) {
 }
 
 test("a page served by a copy that went away loads itself again for the new token", async () => {
-  const port = await freePort();
-  let service = await copy(port);
+  const { port, value } = await startOnFreePort(copy);
+  let service = value;
   try {
     const url = `http://127.0.0.1:${port}/?theme=dark&lang=en`;
     const answers = [];
@@ -82,8 +74,7 @@ test("a page served by a copy that went away loads itself again for the new toke
 });
 
 test("a token that stays refused shows the error instead of reloading again", async () => {
-  const port = await freePort();
-  const service = await copy(port);
+  const { port, value: service } = await startOnFreePort(copy);
   try {
     const answers = [];
     const url = `http://127.0.0.1:${port}/?lang=en`;

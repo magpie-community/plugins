@@ -307,6 +307,8 @@ test("a host that starts while the old one stops resumes the rebase entry only o
     assert.match(seen.prompts[0], /not in the client's conversation/)
     assert.equal(seen.prompts[0].split("start the task").length, 2, "no replay")
     await (await pending).text()
+    // it keeps the words its instructions began with (session-continuity)
+    assert.match(fs.readFileSync(path.join(entry.workspace, "AGENTS.md"), "utf8"), /due to a server restart is about Antigravity's own process only/)
     // the old host left the folder to the host that resumed in it
     assert.ok(fs.existsSync(entry.workspace), "the resumed session's folder is not removed by the old host")
   })
@@ -361,12 +363,12 @@ for (const reclaimed of [false, true]) {
         await holder.release()
       }
 
-      const newOwner = path.join(entry.workspace, ".magpie-agy-owner")
+      const newOwner = path.join(entry.workspace, ".agy-bridge-owner")
       if (reclaimed) fs.writeFileSync(newOwner, "another host now owns the directory")
       for (const kit of [old, fresh]) {
         for (const proc of [...kit.module.__agyTestAllProcs]) await proc.stop()
       }
-      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^magpie-agy-bridge-(?!bin)/.test(name)),
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^agy-bridge-(?!bin)/.test(name)),
         reclaimed ? [path.basename(entry.workspace)] : [])
       if (reclaimed) assert.equal(fs.readFileSync(newOwner, "utf8"), "another host now owns the directory")
     })

@@ -175,3 +175,17 @@ test("signer includes empty headers in GET and POST signatures against independe
     for (const key of Object.keys(extra)) assert.equal(signed.get(key), "")
   }
 })
+
+test("a forgotten turn gives the same history a new message and trace id in the same session", () => {
+  const state = createTurnState("ns")
+  const first = [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "c" }]
+  const before = state.resolve(first.slice(0, 1))
+  const turn = state.resolve(first)
+  assert.equal(state.resolve(first), turn)
+  state.forget(turn)
+  const next = state.resolve(first)
+  assert.notEqual(next.messageId, turn.messageId)
+  assert.notEqual(next.traceId, turn.traceId)
+  assert.equal(next.sessionId, turn.sessionId)
+  assert.equal(state.resolve(first.slice(0, 1)), before)
+})

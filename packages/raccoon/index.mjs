@@ -6,17 +6,27 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
-import { createHash, randomUUID, randomBytes } from "node:crypto"
+import { createHash, createCipheriv, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
+// Exact short ids measured with magpie#7668's double-reasoning 400:
+// the raccoon flash and flash-lite ids plus the issue's own -p spelling.
+const FLASH68_RACCOON_IDS = new Set([
+  "sn-sensenova-6-8-flash-lite", "sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-p",
+])
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
-const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || "https://xiaohuanxiong.com").replace(/\/+$/, "")
+// www, not the bare domain: on some networks Volcengine's WAF in front of
+// both turns away every request whose Host is the bare xiaohuanxiong.com
+// (403, empty body) while www, the same service at the same address, is
+// served (plugins#2429). RACCOON_MAIN_SITE_URL still overrides it.
+const SITE = "https://www.xiaohuanxiong.com"
+const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || SITE).replace(/\/+$/, "")
 const authBase = () => (process.env.RACCOON_AUTH_API_BASE || `${mainOrigin()}/api/web/auth/v1`).replace(/\/+$/, "")
 const llmBase = () => (process.env.RACCOON_LLM_BASE_URL || `${mainOrigin()}/api/web/llm/v2`).replace(/\/+$/, "")
 
@@ -238,6 +248,121 @@ function vendorErrorText(payload, fallback) {
   return fallback
 }
 
+// replySaid is what a reply's body says when vendorErrorText finds no message
+// in its JSON: the first ~200 characters of a body that isn't JSON, an HTML
+// page's tags dropped and whitespace collapsed, a token-like run masked. A
+// failed check-in's card and magpie's log then say more than the status
+// (plugins#2342). "" for an empty body and for one that is JSON, which read
+// as before.
+const SAID_MAX = 200
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+}
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full
+  })
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "")
+  if (!s.includes("&")) return s
+  const once = decodeHtmlOnce(s)
+  return once.includes("&") ? decodeHtmlOnce(once) : once
+}
+
+function secretForms(secret) {
+  const bases = new Set()
+  const s = String(secret ?? "").trim()
+  if (s.length >= 8) bases.add(s)
+  if (/%[0-9a-f]{2}/i.test(s)) {
+    try {
+      const dec = decodeURIComponent(s).trim()
+      if (dec.length >= 8) bases.add(dec)
+    } catch {}
+  }
+  const forms = new Set()
+  for (const base of bases) {
+    const jsonEsc = JSON.stringify(base).slice(1, -1)
+    const uriComp = encodeURIComponent(base)
+    const uri = encodeURI(base)
+    for (const f of [
+      base,
+      base.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f)
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+function maskSaid(text, secret, max = SAID_MAX) {
+  let said = decodeHtmlEntities(text).replace(/\s+/g, " ").trim()
+  if (!said) return ""
+  for (const form of secretForms(secret)) said = said.replaceAll(form, "…")
+  said = said
+    .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
+    .replace(/\b(bearer)(?:\s|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+  return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
+}
+
+function replySaid(text, secret) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  try {
+    JSON.parse(raw)
+    return ""
+  } catch {}
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  const plain = /^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head
+  return maskSaid(plain, secret)
+}
+
+// vendorSaid is vendorErrorText's words, and what the reply's body says when
+// it has none of them.
+function vendorSaid(payload, fallback, text, secret) {
+  const fromJson = vendorErrorText(payload, "")
+  const said = fromJson ? maskSaid(fromJson, secret) : fallback
+  const more = replySaid(text, secret)
+  return more ? `${said}：${more}` : said
+}
+
 // ---- Desktop auth.json (read-only) ------------------------------------------
 //
 // The desktop app has moved this file between releases. Builds that keep a
@@ -324,7 +449,7 @@ async function callRefreshApi(refreshToken) {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (!res.ok) {
-    const msg = vendorErrorText(payload, `HTTP ${res.status}`)
+    const msg = vendorSaid(payload, `HTTP ${res.status}`, text, refreshToken)
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     if (res.status >= 400 && res.status < 500) err.signIn = "expired"
     throw err
@@ -332,7 +457,8 @@ async function callRefreshApi(refreshToken) {
   const data = payload?.data ?? {}
   const access = stripBearer(data?.access_token)
   if (!access) {
-    const msg = vendorErrorText(payload, "未返回新 Token")
+    const fromJson = vendorErrorText(payload, "")
+    const msg = (fromJson ? maskSaid(fromJson, refreshToken) : "") || "未返回新 Token"
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     err.signIn = "expired"
     throw err
@@ -347,12 +473,15 @@ async function callRefreshApi(refreshToken) {
 
 async function renewToken(a, save) {
   const key = a.refresh
-  const done = renewed.get(key)
-  if (done && Date.now() - done.at < KEEP_RENEWED_MS) {
-    const merged = { ...a, ...done.next }
-    await save?.(merged)
+  // a browser sign-in's refresh token is its access token, and Raccoon hands
+  // the same one back (plugins#2827): nothing to save
+  const keep = async (next) => {
+    const merged = { ...a, ...next }
+    if (next.access !== a.access || next.refresh !== a.refresh) await save?.(merged)
     return merged
   }
+  const done = renewed.get(key)
+  if (done && Date.now() - done.at < KEEP_RENEWED_MS) return keep(done.next)
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -362,10 +491,7 @@ async function renewToken(a, save) {
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
-  const next = await r
-  const merged = { ...a, ...next }
-  await save?.(merged)
-  return merged
+  return keep(await r)
 }
 
 // SETTLE_MS are the waits, one after another, for a save another process
@@ -450,6 +576,66 @@ function sameAccount(seat, read) {
   return true
 }
 
+// ---- Phone + password sign-in ------------------------------------------------
+// The login page encrypts phone and password with AES-CFB using config.publicKey
+// (senseraccoon2023) and base64(IV + ciphertext), no padding.
+const PASSWORD_PUBLIC_KEY = "senseraccoon2023"
+
+function encryptCredential(value, key = PASSWORD_PUBLIC_KEY) {
+  const raw = Buffer.from(String(key), "utf8")
+  if (![16, 24, 32].includes(raw.length)) throw new Error("INVALID_ENCRYPTION_CONFIG")
+  const iv = randomBytes(16)
+  const cipher = createCipheriv(`aes-${raw.length * 8}-cfb`, raw, iv)
+  return Buffer.concat([iv, cipher.update(String(value), "utf8"), cipher.final()]).toString("base64")
+}
+
+// The nation codes the password endpoint takes: the login page's own
+// regions list (中国大陆 / 中国香港 / 中国澳门 / 日本), and nothing else —
+// every other code answers COMMON_NATION_CODE_UNSUPPORTED. Longest first,
+// so +852 is read as +852 and not +85.
+const NATION_CODES = ["+852", "+853", "+86", "+81"]
+const DEFAULT_NATION = "+86"
+
+// Splits what a person types into the code the vendor wants and the number
+// after it. A listed code is taken as a whole; a number with no + is the
+// mainland's. Any other code is reported rather than truncated to its first
+// digit — "+44…" used to split as +4 and "+886…" as +8, which the endpoint
+// then refused as an unsupported nation code while naming a code the person
+// never typed.
+function splitPhone(raw) {
+  const text = String(raw ?? "").trim().replace(/[\s-]/g, "")
+  if (!text.startsWith("+")) {
+    if (!/^\d{6,15}$/.test(text)) throw new Error("手机号格式不正确")
+    return { nation: DEFAULT_NATION, phone: text }
+  }
+  for (const code of NATION_CODES) {
+    if (!text.startsWith(code)) continue
+    const phone = text.slice(code.length)
+    if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
+    return { nation: code, phone }
+  }
+  // The typed code is not guessed: a greedy +\d{1,3} would read +16505551234
+  // as +165. The number as typed is what the message shows.
+  throw new Error(`商汤小浣熊的密码登录只支持 ${NATION_CODES.join(" / ")}，不支持 ${text}`)
+}
+
+async function passwordSignIn(rawPhone, password) {
+  const { nation, phone } = splitPhone(rawPhone)
+  if (!password) throw new Error("密码不能为空")
+  const res = await fetch(`${mainOrigin()}/api/iam/v1/auth/login/password/phone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Origin: mainOrigin(), Referer: `${mainOrigin()}/login` },
+    body: JSON.stringify({ nation_code: nation, phone: encryptCredential(phone), password: encryptCredential(password) }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const payload = await res.json().catch(() => ({}))
+  const data = payload?.data ?? {}
+  const access = stripBearer(data?.access_token)
+  if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
+  return toSuccessAuth(access, stripBearer(data?.refresh_token))
+}
+
+
 // opts.getAuth reads the store again (the request path, usage, checkin): a
 // refresh token Raccoon turned away is then waited on for another process's
 // save. opts.host is magpie's auth.refresh, which saves what it gives itself.
@@ -524,6 +710,12 @@ async function currentAuth(client, auth, force = false, opts = {}) {
   let next
   try {
     next = await renewToken(a, save)
+    // handed back what has ended: Raccoon has no newer one to give (#2827)
+    if (isStale(next, 0)) {
+      const err = new Error("商汤小浣熊登录已到期，小浣熊没有签发新 Token，无法自动续期，请重新登录")
+      err.signIn = "expired"
+      throw err
+    }
   } catch (e) {
     // spent by someone else (another process of magpie's), who saved the
     // new one, or is saving it: that one is used. Expired only when the
@@ -534,12 +726,66 @@ async function currentAuth(client, auth, force = false, opts = {}) {
     const theirs = await currentAuth(client, now, false, { ...opts, again: again + 1 })
     return { a: theirs.a, didRenew: true }
   }
-  return { a: next, didRenew: true }
+  // the same token back is no renewal: it is used to its end, and magpie
+  // isn't told the sign-in was renewed (plugins#2827)
+  return { a: next, didRenew: alreadyRenewed || next.access !== a.access }
 }
 
 // ---- Models catalog ---------------------------------------------------------
 
-let catalogCache = { origin: "", models: null, at: 0 }
+//
+// The catalog is the account's own. Raccoon lists a paid account's models with
+// a "-p" suffix on every id (`sn-qwen4-max-p`) and a free account's without one
+// (`sn-kimi-k3-1-pro`), and a paid account is listed models a free one is not
+// (`sn-qwen4-max`). magpie asks each account's list with that account's own
+// sign-in (host.js: `ph.models(given, { auth: authCopy(k) })`) and tries the
+// accounts that list a model first, so one account's list must never answer for
+// another: a cache shared by every account gave the free account's bare ids to
+// the paid ones, and the paid ones' `-p` ids to it, for as long as the entry
+// was fresh.
+const CATALOG_MAX_ACCOUNTS = 32
+// catalogs keeps each account's list: `${base}\n${accountKey}` → { models, at }.
+const catalogs = new Map()
+// catalogPending is the read under way for a key, so two asks share one fetch.
+const catalogPending = new Map()
+// kinds are the spellings of catalog this host has read: "paid" for one that
+// puts "-p" on its ids, "free" for one that does not. A model is listed once,
+// without the suffix, only once both have been read: with one kind alone the
+// vendor's own ids say everything, and nothing a user picked changes.
+const kinds = new Set()
+// kindsWait is how long a listing waits for the other kind to be read. The host
+// asks every account side by side, so a second account's catalog lands within a
+// moment of the first; the wait keeps a listing from depending on which was read
+// first. A host with one kind alone waits it out, once a listing.
+const kindsWait = { ms: 150 }
+
+// accountKeyOf names the account a sign-in belongs to without keeping its
+// token: the account's own id or uid when the record has one, else a digest of
+// the access token (a record with neither, and a token renewed in between).
+function accountKeyOf(a) {
+  const id = String(a?.accountId ?? a?.uid ?? "").trim()
+  if (id) return id
+  const access = stripBearer(a?.access ?? "")
+  return access ? createHash("sha256").update(access).digest("hex").slice(0, 16) : ""
+}
+
+const catalogKey = (base, accountKey) => `${base}\n${accountKey}`
+
+function keepCatalog(key, models) {
+  catalogs.delete(key)
+  catalogs.set(key, { models, at: Date.now() })
+  // the least recently read accounts go first when the map is full
+  while (catalogs.size > CATALOG_MAX_ACCOUNTS) catalogs.delete(catalogs.keys().next().value)
+}
+
+// catalogOf is the account's own list as last read, or null when none was.
+function catalogOf(accountKey) {
+  return catalogs.get(catalogKey(llmBase(), accountKey))?.models ?? null
+}
+
+// outputsNamed remembers the models whose output limit the vendor's catalog
+// names, as apart from the 64,000 a catalog that names none is given.
+const outputsNamed = new WeakSet()
 
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
@@ -619,6 +865,155 @@ function levelForEffort(effort, thinking) {
   return ordered[index]?.value ?? null
 }
 
+// objectParams gives every Chat Completions function tool whose parameters
+// schema says no type the type a tool's arguments always have, an object, and
+// an empty properties map when it has none. SenseTime answers a tool with
+// `"parameters": {}` (what dsh sends for list_agents) with 400 "tools.N.
+// function.parameters must be a JSON Schema of type object" (plugins#2768),
+// so one argument-less tool fails the whole turn. A schema that names a type
+// goes as given, and nothing below the root is touched. Returns whether the
+// body changed.
+function objectParams(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools)) return false
+  let changed = false
+  for (const tool of body.tools) {
+    const fn = tool && typeof tool === "object" ? tool.function : null
+    const p = fn && typeof fn === "object" ? fn.parameters : undefined
+    if (!p || typeof p !== "object" || Array.isArray(p) || "type" in p) continue
+    fn.parameters = { type: "object", ...p, ...(p.properties ? {} : { properties: {} }) }
+    changed = true
+  }
+  return changed
+}
+
+// A tool whose schema's $refs lead back into themselves is refused before
+// generation: 400 "tools[60].***.parameters contains cyclic $ref"
+// (plugins#3066, a Gmail draft tool's recursive MIME parts). One such tool
+// fails the whole turn though every other tool is usable, so a refused
+// request is asked once more with the recursion cut. Only a tool that
+// carries a cycle is rewritten; the others go out as they came. CYCLELESS
+// are the models that refused one, whose later requests go that way from the
+// start: a conversation sends its tools with every turn.
+const CYCLELESS = new Set()
+const CYCLIC_REF = /\bcyclic \$ref/i
+// CYCLE_DEPTH is how many definitions of a cycle may stand inside each
+// other. Four levels of MIME parts were taken (measured in #3066).
+// DEEP_NODES is how much one tool may come to at more than a single level,
+// for every turn pays for it: definitions that name each other many times over (an editor's 20 kinds
+// of block, each holding any of them) would come to millions at four, so a
+// tool past it is cut a level sooner. REF_NODES bounds the single level.
+const CYCLE_DEPTH = 4
+const DEEP_NODES = 1_000
+const REF_NODES = 20_000
+
+const isSchema = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+// a property may itself be named $ref: its value is a schema, no string
+const refOf = (node) => (typeof node.$ref === "string" ? node.$ref : "")
+
+// refTarget is what a pointer names inside the tool's own schema ("#",
+// "#/$defs/X", "#/properties/parts/items"), undefined for anything else.
+function refTarget(root, ref) {
+  if (ref === "#") return root
+  if (!ref.startsWith("#/")) return undefined
+  let at = root
+  for (const raw of ref.slice(2).split("/")) {
+    let key = raw
+    try {
+      key = decodeURIComponent(raw)
+    } catch {}
+    key = key.replaceAll("~1", "/").replaceAll("~0", "~")
+    if (!at || typeof at !== "object" || !Object.hasOwn(at, key)) return undefined
+    at = at[key]
+  }
+  return isSchema(at) ? at : undefined
+}
+
+// cyclicRefs are a schema's pointers that lead back to themselves: a
+// definition naming itself, or several naming each other.
+function cyclicRefs(root) {
+  const named = (node, into = new Set()) => {
+    if (Array.isArray(node)) for (const v of node) named(v, into)
+    else if (isSchema(node)) {
+      if (refOf(node)) into.add(refOf(node))
+      for (const v of Object.values(node)) named(v, into)
+    }
+    return into
+  }
+  const leads = new Map() // a pointer to those in what it names
+  for (const todo = [...named(root)]; todo.length; ) {
+    const ref = todo.pop()
+    if (leads.has(ref)) continue
+    leads.set(ref, named(refTarget(root, ref)))
+    todo.push(...leads.get(ref))
+  }
+  const back = (ref) => {
+    const been = new Set()
+    for (const todo = [...leads.get(ref)]; todo.length; ) {
+      const next = todo.pop()
+      if (next === ref) return true
+      if (been.has(next)) continue
+      been.add(next)
+      todo.push(...leads.get(next))
+    }
+    return false
+  }
+  return new Set([...leads.keys()].filter(back))
+}
+
+// uncycled is a tool's schema with what its pointers name written where they
+// stood, the words beside a pointer kept over it, and no $ref left that could
+// lead back. Past depth definitions of the cycle inside each other only the
+// next one's type is said, and nothing where it has none, which allows
+// anything there. The single level stops writing definitions out at REF_NODES.
+function uncycled(schema, cyclic = cyclicRefs(schema)) {
+  const { $defs, definitions, ...rest } = schema // nothing points at them after
+  for (let depth = CYCLE_DEPTH; depth > 0; depth--) {
+    let left = depth > 1 ? DEEP_NODES : REF_NODES
+    const walk = (node, inside) => {
+      if (Array.isArray(node)) return node.map((v) => walk(v, inside))
+      if (!isSchema(node)) return node
+      left--
+      if (left < 0 && depth > 1) return {}
+      const ref = refOf(node)
+      const own = {}
+      for (const [k, v] of Object.entries(node)) if (k !== "$ref" || !ref) own[k] = walk(v, inside)
+      if (!ref) return own
+      const at = ref === "#" ? rest : refTarget(schema, ref)
+      if (!at) return own
+      const turns = cyclic.has(ref)
+      if (left < 0 || (turns && inside >= depth)) {
+        const end = typeof at.type === "string" ? { type: at.type } : {}
+        if (end.type === "array") end.items = {}
+        return { ...end, ...own }
+      }
+      return { ...walk(at, turns ? inside + 1 : inside), ...own }
+    }
+    const out = walk(rest, 0)
+    if (left >= 0 || depth === 1) return out
+  }
+}
+
+// uncycledTools is a request body with the recursion of its tools cut, null
+// when none recurses.
+function uncycledTools(bodyText) {
+  let body
+  try {
+    body = JSON.parse(bodyText)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(body?.tools)) return null
+  let changed = false
+  for (const tool of body.tools) {
+    const p = tool?.function?.parameters
+    const cyclic = isSchema(p) ? cyclicRefs(p) : null
+    if (!cyclic?.size) continue
+    tool.function.parameters = uncycled(p, cyclic)
+    changed = true
+  }
+  return changed ? JSON.stringify(body) : null
+}
+
 // applyThinkingLevel rewrites a request body for the vendor: the level is set for
 // the effort asked for, and the effort name never goes out — the vendor reads it
 // as a different knob and thinks measurably less when it sees one, so once the
@@ -672,7 +1067,7 @@ function variantsFor(thinking) {
 // same model have to meet: the id the catalog carries (which some builds suffix
 // with "-p"), the bare id a client asks for, and the id the gateway prefixes with
 // its provider.
-function thinkingOf(modelId, models = catalogCache.models) {
+function thinkingOf(modelId, models) {
   const id = String(modelId ?? "").trim()
   if (!id) return null
   const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id
@@ -681,6 +1076,62 @@ function thinkingOf(modelId, models = catalogCache.models) {
   if (!wanted) return null
   const hit = (models ?? []).find((m) => norm(m.id) === wanted)
   return hit?.thinking ?? null
+}
+
+// modelFor names the model an account's own catalog gives a request: the id as
+// asked when the account lists it, the account's own spelling of it when it
+// lists the other one (a paid account's "-p" id for a bare one, a free
+// account's bare id for a "-p" one), and null when it lists neither. A
+// gateway's provider prefix (`raccoon/…`) is not part of a vendor's id.
+function modelFor(requestedModel, models) {
+  const asked = String(requestedModel ?? "").trim()
+  if (!asked) return null
+  const bare = asked.includes("/") ? asked.slice(asked.lastIndexOf("/") + 1) : asked
+  const ids = new Set((models ?? []).map((m) => String(m?.id ?? "")))
+  if (ids.has(bare)) return asked
+  const other = bare.endsWith("-p") ? bare.slice(0, -2) : `${bare}-p`
+  return ids.has(other) ? other : null
+}
+
+// capOutput lowers a request's output limit to what the model takes. Raccoon
+// refuses a chat whose `max_completion_tokens` is above the model's own
+// `params.max_tokens` ("model[MiniMax-M4] does not support max tokens > 262144
+// (2013)", measured; `max_tokens` is not checked, 4,194,304 was served), and an
+// agent that asks for the window it was told — a routing group's 1M, pi-ai's 4M
+// default — is then refused outright, with no other member tried. Only a limit
+// the catalog names caps: the 64,000 a catalog that names none is given is a
+// guess, and a guess never shortens a request. Returns true when the body changed.
+function capOutput(body, model) {
+  const limit = model?.output
+  if (!body || typeof body !== "object" || !outputsNamed.has(model) || !Number.isFinite(limit) || limit <= 0) return false
+  let changed = false
+  for (const field of ["max_tokens", "max_completion_tokens"]) {
+    if (typeof body[field] === "number" && body[field] > limit) {
+      body[field] = limit
+      changed = true
+    }
+  }
+  return changed
+}
+
+// unservedAnswer says an account does not serve a model, in the words magpie
+// reads as the model's own refusal (provider.ModelUnserved): a 403 or 404 that
+// names the model, with nothing of a quota, a balance or a rate limit, fails the
+// request over to the provider's next account and leaves the sign-in alone. A
+// 401 for a model marked every account as needing a new sign-in (plugins#468).
+function unservedAnswer(requestedModel, signInState) {
+  const named = String(requestedModel ?? "").slice(0, 120)
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `商汤小浣熊: this account does not serve model ${named} (model_not_found)`,
+        type: "invalid_request_error",
+        code: "model_not_found",
+        param: "model",
+      },
+    }),
+    { status: 404, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": signInState } },
+  )
 }
 
 function parseCatalog(payload) {
@@ -698,7 +1149,8 @@ function parseCatalog(payload) {
       const tags = (Array.isArray(entry?.tags) ? entry.tags : []).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean)
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
       const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
-      const output = Math.floor(numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens) || 64_000)
+      const listedOutput = numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens)
+      const output = Math.floor(listedOutput || 64_000)
       const baseRate = numOf(entry?.billing_multiplier)
       const effRate = numOf(entry?.billing_effective_multiplier)
       const rate = effRate ?? baseRate
@@ -711,7 +1163,7 @@ function parseCatalog(payload) {
       const rawThinking = entry?.params?.raccoon_thinking
       const thinking = normalizeRaccoonThinking(rawThinking)
       const declaresThinking = !!rawThinking && typeof rawThinking === "object" && !Array.isArray(rawThinking)
-      out.push({
+      const model = {
         id,
         name: displayName,
         context,
@@ -722,7 +1174,9 @@ function parseCatalog(payload) {
         free,
         ...(rate !== undefined ? { rate } : {}),
         ...(rateWas !== undefined ? { rateWas } : {}),
-      })
+      }
+      if (Number.isFinite(listedOutput)) outputsNamed.add(model)
+      out.push(model)
     }
   }
   if (!seen.has("raccoon-chat-ml-5-5")) {
@@ -731,23 +1185,95 @@ function parseCatalog(payload) {
   return out
 }
 
-async function fetchLiveModels(token) {
-  const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.models
+// Raccoon refuses the model service itself with code 200114, HTTP 403
+// "当前请求无权访问模型服务": on 2026-12-23 six accounts and Raccoon's own
+// desktop client stopped getting a catalog while the balance, the sign-in and
+// the account's other routes all answered 200 (plugins#2917). It is not the
+// 429 family (200108 a rate limit, 200109 a restriction), so no account is
+// rested for it: the read is told apart from a broken answer and the vendor's
+// own words are kept.
+const NO_SERVICE_CODE = 200114
+
+// catalogSaid is the refusal last logged, so a listing refreshed every few
+// minutes doesn't repeat one line each time (plugins#2917).
+let catalogSaid = ""
+
+// refusedCatalog is the error for an answer that is no catalog: Raccoon's
+// 200114 and its words when it declined to serve the model list, the status
+// alone for any other. The list is what a user takes for the plugin working,
+// so the message says which side refused.
+async function refusedCatalog(res) {
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {}
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  const code = [payload?.code, payload?.error?.code].find((c) => c != null && String(c).trim() === String(NO_SERVICE_CODE))
+  if (code != null) {
+    const said = vendorErrorText(payload, "当前请求无权访问模型服务")
+    return new Error(`HTTP ${res.status} [${NO_SERVICE_CODE}] 上游拒绝模型服务：${said}`)
   }
-  const headers = { Accept: "application/json" }
-  if (token) headers.Authorization = "Bearer " + stripBearer(token)
-  const res = await fetch(`${base}/model_catalog`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const payload = await res.json()
-  const models = parseCatalog(payload)
-  if (!models.length) throw new Error("empty catalog")
-  catalogCache = { origin: base, models, at: Date.now() }
-  return models
+  return new Error(`HTTP ${res.status}`)
+}
+
+async function fetchLiveModels(token, accountKey = "", { refresh = false } = {}) {
+  const base = llmBase()
+  const key = catalogKey(base, accountKey)
+  const kept = catalogs.get(key)
+  if (!refresh && kept && Date.now() - kept.at < CATALOG_TTL_MS) {
+    noteKind(kept.models)
+    return kept.models
+  }
+  const running = catalogPending.get(key)
+  if (running) return running
+  const read = (async () => {
+    const headers = { Accept: "application/json" }
+    if (token) headers.Authorization = "Bearer " + stripBearer(token)
+    const res = await fetch(`${base}/model_catalog`, {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) {
+      const refused = await refusedCatalog(res)
+      if (refused.message !== catalogSaid) {
+        catalogSaid = refused.message
+        console.warn(`raccoon: the account's model list was refused (${refused.message}); serving the built-in list until it reads`)
+      }
+      throw refused
+    }
+    const payload = await res.json()
+    const models = parseCatalog(payload)
+    if (!models.length) throw new Error("empty catalog")
+    catalogSaid = ""
+    noteKind(models)
+    keepCatalog(key, models)
+    return models
+  })()
+  catalogPending.set(key, read)
+  try {
+    return await read
+  } finally {
+    if (catalogPending.get(key) === read) catalogPending.delete(key)
+  }
+}
+
+// noteKind records which spelling of catalog models is: the kind this host has
+// now read.
+function noteKind(models) {
+  kinds.add((models ?? []).some((m) => /-p$/.test(String(m?.id ?? ""))) ? "paid" : "free")
+}
+
+// settled says whether both kinds have been read, waiting kindsWait.ms for the
+// other one when only one has been: a listing that has read one kind alone keeps
+// the vendor's ids, so it must not answer before the account asked beside it has
+// had its moment to be read.
+async function settled() {
+  const until = Date.now() + kindsWait.ms
+  while (kinds.size < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 10))
+  return kinds.size >= 2
 }
 
 // warmCatalog reads the catalog for a chat request that arrives before any model
@@ -756,16 +1282,22 @@ async function fetchLiveModels(token) {
 // request up for fetchLiveModels' 10s.
 const WARM_WAIT_MS = 2_000
 const WARM_RETRY_MS = 60_000
-let catalogWarm = { origin: "", retryAt: 0, pending: null }
+// catalogWarm keeps, per account, the read a chat is waiting for and when a read
+// that failed may be tried again.
+const catalogWarm = new Map()
 
-async function warmCatalog(token) {
-  const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base) return
-  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0, pending: null }
-  const w = catalogWarm
+async function warmCatalog(token, accountKey = "") {
+  const key = catalogKey(llmBase(), accountKey)
+  if (catalogs.has(key)) return
+  let w = catalogWarm.get(key)
+  if (!w) {
+    w = { retryAt: 0, pending: null }
+    catalogWarm.set(key, w)
+    while (catalogWarm.size > CATALOG_MAX_ACCOUNTS) catalogWarm.delete(catalogWarm.keys().next().value)
+  }
   if (!w.pending) {
     if (Date.now() < w.retryAt) return
-    w.pending = fetchLiveModels(token)
+    w.pending = fetchLiveModels(token, accountKey)
       .catch(() => {
         w.retryAt = Date.now() + WARM_RETRY_MS
       })
@@ -833,6 +1365,44 @@ function runtimeModel(provider, m) {
   }
 }
 
+// listedModels is an account's catalog as magpie lists it.
+//
+// With both kinds of account on this host (mixed), each model is listed once,
+// under the id without the "-p" a paid account's catalog puts on every model.
+// Raccoon gives a paid account `sn-kimi-k3-1-pro-p` and a free one
+// `sn-kimi-k3-1-pro`; listed as the vendor spells them, one model is two in
+// every picker, and a routing group has to be told which accounts may serve
+// which. A request goes out as the serving account's own catalog spells it
+// (modelFor), and a model only a paid account is given is listed by that
+// account alone. Each model says it was listed by `<id>-p` before (`former`):
+// a pick, a group member, a fallback or an agent's setting naming that id stays
+// this model's, and the request reaches the loader under it. The host takes a
+// model's entry from the first account that lists it, so an account whose own
+// catalog never carried the `-p` says it too; an id no account lists is one no
+// picker offers.
+//
+// With one kind alone, the vendor's ids are listed as they are: they say
+// everything already, and nothing a user picked changes. A paid account's model
+// then says the id without the suffix was its model's (`former`), the id a host
+// that comes to hold both kinds lists it under. An account whose catalog carries
+// both spellings of one model keeps the first of each kind.
+function listedModels(provider, models, mixed) {
+  const out = {}
+  for (const m of models ?? []) {
+    const vendorId = String(m?.id ?? "")
+    const id = vendorId.replace(/-p$/, "")
+    if (!id) continue
+    if (mixed) {
+      if (out[id]) continue
+      out[id] = { ...runtimeModel(provider, { ...m, id }), former: [`${id}-p`] }
+    } else {
+      if (out[vendorId]) continue
+      out[vendorId] = { ...runtimeModel(provider, m), ...(vendorId !== id ? { former: [id] } : {}) }
+    }
+  }
+  return out
+}
+
 // ---- An account Raccoon restricted ------------------------------------------
 //
 // Raccoon answers a chat on an account its risk control flagged with code
@@ -864,7 +1434,7 @@ function restrictedSaid(payload, text) {
 // 200109, and null for any other answer, which goes on as it came. Only a
 // 429's body is read here: it is the status the restriction comes with,
 // and any other answer, a stream above all, is left unread.
-async function restrictedAnswer(res, signInState) {
+async function restrictedAnswer(res, signInState, secret) {
   if (res.status !== 429) return null
   let text = ""
   try {
@@ -878,7 +1448,8 @@ async function restrictedAnswer(res, signInState) {
   } catch {}
   if (!restrictedSaid(payload, text)) return null
   res.body?.cancel().catch(() => {})
-  const said = vendorErrorText(payload, "") || text.trim().slice(0, 500) || "商汤小浣熊已临时限制这个账号"
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "商汤小浣熊已临时限制这个账号"
   const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
   const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
   return new Response(
@@ -888,6 +1459,66 @@ async function restrictedAnswer(res, signInState) {
       headers: {
         "Content-Type": "application/json",
         "Retry-After": String(RESTRICTED_REST_S),
+        "X-Magpie-Sign-In": signInState,
+      },
+    },
+  )
+}
+
+// ---- Credits short -----------------------------------------------------------
+//
+// CREDITS_CODE is Raccoon's 1000007 ("积分余额不足，请充值后重试"): the account's
+// credits do not cover the request. It is the vendor's own code for a short
+// balance, and it says nothing about the sign-in: the account is neither
+// signed out nor banned (plugins#2792).
+//
+// The catalog may call the model free (billing_effective_multiplier 0, a
+// promo), and the vendor refuses it all the same on an account whose balance
+// is short: the reporter was refused on sn-sensenova-6-9-flash, a model the
+// catalog marks free, with 85 credits on the account. So the refusal is about
+// the balance, not about what the model costs.
+const CREDITS_CODE = 1000007
+
+// creditsSaid says a refusal's body is Raccoon's 1000007: as its code, at the
+// top or under error, or written in its words ("… [1000007]").
+function creditsSaid(payload, text) {
+  if ([payload?.code, payload?.error?.code].some((c) => c != null && String(c).trim() === String(CREDITS_CODE))) return true
+  return text.includes(`[${CREDITS_CODE}]`)
+}
+
+// creditsAnswer is the answer for res when Raccoon's 400 carries code
+// 1000007, and null for any other answer, which goes on as it came. Only a
+// 400's body is read here: it is the status the refusal comes with, and any
+// other answer, a stream above all, is left unread.
+//
+// Raccoon's own words are kept, and the plugin's are added beside them: the
+// account's credits are short, and a model the catalog marks free may be
+// refused as well unless the account holds a balance (plugins#2792). A user
+// on a free model is told what the refusal means instead of reading a bare
+// "insufficient credits". The sign-in is left alone.
+async function creditsAnswer(res, signInState, secret) {
+  if (res.status !== 400) return null
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {
+    return null
+  }
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!creditsSaid(payload, text)) return null
+  res.body?.cancel().catch(() => {})
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "积分余额不足，请充值后重试"
+  const message = `${said}${said.includes(String(CREDITS_CODE)) ? "" : ` [${CREDITS_CODE}]`}（这个账号的积分不够这次请求；目录里标为限免（免费）的模型，也可能需要账户里有余额才会放行）`
+  return new Response(
+    JSON.stringify({ error: { message, type: "insufficient_quota", code: CREDITS_CODE } }),
+    {
+      status: 400,
+      headers: {
+        "Content-Type": "application/json",
         "X-Magpie-Sign-In": signInState,
       },
     },
@@ -974,12 +1605,12 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (res.status === 401) {
-    const err = new Error(vendorErrorText(payload, "登录态已过期"))
+    const err = new Error(vendorSaid(payload, "登录态已过期", text, stripBearer(token)))
     err.status = 401
     err.signIn = "expired"
     throw err
   }
-  if (!res.ok) throw new Error(vendorErrorText(payload, `HTTP ${res.status}`))
+  if (!res.ok) throw new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
   if (typeof payload?.code === "number" && payload.code !== 0) {
     const err = new Error(vendorErrorText(payload, `code=${payload.code}`))
     if (payload.code === 200001 || payload.code === 200003) {
@@ -1440,11 +2071,11 @@ async function grantBillsToday(token, today) {
 // needs a human to answer that captcha, so the plugin never claims: it
 // says the credits wait, and where.
 const DAILY_CLAIM_HINT =
-  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://www.xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
 
 // CLAIM_PAGE is where the day's credits are claimed: Raccoon's web app,
 // whose sidebar opens the day's claim card on its own while they wait.
-const CLAIM_PAGE = "https://xiaohuanxiong.com/work"
+const CLAIM_PAGE = `${SITE}/work`
 
 // CLAIM_ACTION is the card's button while the day's credits wait (plugins
 // #2290): a click opens CLAIM_PAGE in the user's own browser, where
@@ -1585,7 +2216,10 @@ async function performCheckIn(a, save) {
     // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
-        outcome: "claimed",
+        // the day's credits still wait for their captcha, so the check-in
+        // reads captcha (with the credit it did claim): a claimed row keeps
+        // the message in its tooltip alone (plugins #2226)
+        outcome: claim === "claimable" ? "captcha" : "claimed",
         credit: onboardingPts,
         message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
@@ -1623,7 +2257,10 @@ async function performCheckIn(a, save) {
   const totalCredit = newlyGranted
   if (totalCredit > 0) {
     return {
-      outcome: "claimed",
+      // the day's credits still wait for their captcha, so the check-in reads
+      // captcha (with the credit it did claim): a claimed row keeps the
+      // message in its tooltip alone (plugins #2226)
+      outcome: claim === "claimable" ? "captcha" : "claimed",
       credit: totalCredit,
       // the onboarding grant came, and the day's credits still wait
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
@@ -1974,16 +2611,20 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
     },
     provider: {
       id: PROVIDER_ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, refresh } = {}) {
         try {
           let token = ""
+          let accountKey = ""
           if (auth?.type === "oauth" && (auth.access || auth.source === "desktop")) {
             const { a } = await currentAuth(client, auth)
             token = a.access
+            accountKey = accountKeyOf(a)
           }
-          const ms = await fetchLiveModels(token)
+          // the user's own refresh asks the vendor again, as it does of every
+          // plugin that reads it (`refresh: true` beside `auth`)
+          const ms = await fetchLiveModels(token, accountKey, { refresh: refresh === true })
           if (!ms.length) return fellBack(provider.models)
-          return Object.fromEntries(ms.map((m) => [m.id, runtimeModel(provider, m)]))
+          return listedModels(provider, ms, await settled())
         } catch {
           // the defaults aren't this account's list: magpie keeps the one
           // it read last, or takes the account to serve every model
@@ -2028,6 +2669,42 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
             const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
+            // magpie#7668: direct probes saw SenseNova 6.8 Flash reject
+            // a replayed `reasoning` alias on stream and non-stream chat, with
+            // equal/different values, and on any message role — but that is
+            // what the probes saw, not what this code does. Only an assistant
+            // turn carrying both `reasoning` and `reasoning_content` is
+            // rewritten below; a lone `reasoning` is real reasoning text and
+            // is left intact, and user/tool turns are never touched. Magpie
+            // core keeps `reasoning_content` and drops only `reasoning`, so
+            // the reasoning text survives. Exact ids measured with that 400;
+            // an id-parts test would also match never-measured ids.
+            const modelName = String(requestedModel).split("/").pop() || ""
+            const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
+            let chatPath = false
+            try {
+              chatPath = new URL(req?.url ?? String(input), "http://localhost").pathname.endsWith("/chat/completions")
+            } catch {}
+            if (inScope && Array.isArray(parsedBody.messages) && chatPath) {
+              let changed = false
+              for (const message of parsedBody.messages) {
+                // A lone `reasoning` carries real thinking (pi sends it that
+                // way); only drop the replayed alias when reasoning_content
+                // is present too, as magpie#7668 measured.
+                if (message && typeof message === "object" && message.role === "assistant" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
+                  delete message.reasoning
+                  changed = true
+                }
+              }
+              if (changed) {
+                bodyText = JSON.stringify(parsedBody)
+                parsedBody = JSON.parse(bodyText)
+              }
+            }
+            if (chatPath && objectParams(parsedBody)) {
+              bodyText = JSON.stringify(parsedBody)
+              parsedBody = JSON.parse(bodyText)
+            }
 
             let a
             let didRenew = false
@@ -2054,11 +2731,39 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // The levels a model takes come from the catalog. Warm it here, and
             // again when the base URL changed, so a request that arrives before
             // any model listing still gets levelled.
-            await warmCatalog(a.access)
-            const thinking = thinkingOf(requestedModel)
+            const accountKey = accountKeyOf(a)
+            await warmCatalog(a.access, accountKey)
+            const accountModels = catalogOf(accountKey)
+            const thinking = thinkingOf(requestedModel, accountModels)
             if (thinking) {
               const levelled = applyThinkingLevel(bodyText, thinking)
               if (levelled) bodyText = levelled
+            }
+            // What the account's own catalog says of the model asked for. Its own
+            // spelling goes out in place of the other one, and a model it lists
+            // neither way is not sent at all: on a paid account Raccoon answers an
+            // id it does not know with the account's default model (measured:
+            // `sn-does-not-exist` came back as `raccoon-090dd3-p`), which bills a
+            // request for one model as another.
+            if (chatPath && requestedModel && accountModels) {
+              let models = accountModels
+              let sent = modelFor(requestedModel, models)
+              if (sent === null) {
+                // the list may be from before the account was given the model:
+                // one past its time is read again first, and when that fails
+                // nothing is known, so the request goes as it came
+                models = await fetchLiveModels(a.access, accountKey).catch(() => null)
+                sent = models ? modelFor(requestedModel, models) : requestedModel
+              }
+              if (sent === null) return unservedAnswer(requestedModel, didRenew ? "renewed" : "kept")
+              // changed on what goes out, its thinking level included:
+              // parsedBody is what the host sent
+              const out = JSON.parse(bodyText)
+              let changed = sent !== requestedModel
+              if (changed) out.model = sent
+              const vendorId = sent.slice(sent.lastIndexOf("/") + 1)
+              if (capOutput(out, models?.find((m) => m.id === vendorId))) changed = true
+              if (changed) bodyText = JSON.stringify(out)
             }
 
             const sendOnce = (cred) => {
@@ -2082,18 +2787,35 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               })
             }
 
-            let res = await sendOnce(a)
+            // One tool whose schema recurses fails the turn before it is
+            // generated: the recursion is cut in what was sent (the model,
+            // level and output limit it was given stay) and asked once more.
+            const send = async (cred) => {
+              const res = await sendOnce(cred)
+              if (!chatPath || res.status !== 400) return res
+              const said = await res.clone().text().catch(() => "")
+              const cut = CYCLIC_REF.test(said) ? uncycledTools(bodyText) : null
+              if (cut === null) return res
+              CYCLELESS.add(requestedModel)
+              bodyText = cut
+              return sendOnce(cred)
+            }
+            if (chatPath && CYCLELESS.has(requestedModel)) bodyText = uncycledTools(bodyText) ?? bodyText
+
+            let res = await send(a)
             if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
                 const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
                 didRenew = true
-                res = await sendOnce(a)
+                res = await send(a)
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
-            const restricted = await restrictedAnswer(res, signInState)
+            const restricted = await restrictedAnswer(res, signInState, a?.access)
             if (restricted) return restricted
+            const short = await creditsAnswer(res, signInState, a?.access)
+            if (short) return short
             return rewriteSseModel(res, requestedModel, signInState)
           },
         }
@@ -2127,7 +2849,14 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // own claim page (plugins #2290); a magpie that shows card
             // buttons says so, an older one and OpenCode ignore the field
             ...(magpie?.cardActions && claimWaitsToday(usageAccount(a)) ? { actions: [CLAIM_ACTION] } : {}),
-            signIn: didRenew ? "renewed" : "kept",
+            // the balance was just read with the token requests use (a 401 or
+            // 200001/200003 throws), so this sign-in works now: "renewed"
+            // takes off a lapse magpie marked before (a request's 401, a
+            // refresh that failed), as agy-cli (plugins#2309) and agy-tui
+            // (0.1.96) do. "kept" unless it had just refreshed left the
+            // account signed out in magpie while its credits read fine. A
+            // failed read below still says "kept", or "expired".
+            signIn: "renewed",
           }
         } catch (e) {
           return {
@@ -2179,6 +2908,31 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           label: "手动粘贴回调链接或 Token（非短信验证码）",
           authorize: async () => manualSignIn(),
         },
+        {
+          type: "oauth",
+          label: "商汤小浣熊手机号 + 密码（仅本次登录，不保存密码）",
+          prompts: [
+            { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
+            { type: "password", key: "password", message: "密码" },
+          ],
+          authorize: async (inputs) => {
+            const phone = String(inputs?.phone ?? "").trim()
+            const password = String(inputs?.password ?? "")
+            return {
+              url: "",
+              instructions: "正在用手机号和密码登录商汤小浣熊…",
+              method: "auto",
+              opened: true,
+              callback: async () => {
+                try {
+                  return await passwordSignIn(phone, password)
+                } catch (e) {
+                  return { type: "failed", error: e?.message ?? String(e) }
+                }
+              },
+            }
+          },
+        },
       ],
     },
   }
@@ -2194,14 +2948,30 @@ export const _internal = {
   sameAccount,
   stripBearer,
   decodeJwtClaims,
+  passwordSignIn,
+  encryptCredential,
+  splitPhone,
   jwtExpiryMs,
   hexIdToDecimal,
   extractUserId,
   extractDisplayName,
   parseCatalog,
+  accountKeyOf,
+  modelFor,
+  listedModels,
+  kinds,
+  kindsWait,
+  capOutput,
+  catalogs,
+  catalogPending,
+  catalogWarm,
   normalizeRaccoonThinking,
   levelForEffort,
   applyThinkingLevel,
+  objectParams,
+  CYCLELESS,
+  uncycled,
+  cyclicRefs,
   variantsFor,
   thinkingOf,
   parseCallbackInput,
@@ -2217,6 +2987,8 @@ export const _internal = {
   clientChatHeaders,
   clientPlatform,
   desktopOnboardingSettled,
+  maskSaid,
+  replySaid,
   renewed,
   renewing,
 }

@@ -33,6 +33,7 @@ import {
   appIdForApi,
   parseMultipartAudio,
   parseWavToPcm16k,
+  MAX_DECODED_PCM_BYTES,
   speak,
   transcribePcm16k,
   claimCheckin,
@@ -105,6 +106,7 @@ export function credOf(auth) {
   return {
     tk,
     apiKey,
+    apiKeyBaseUrl: moBookBaseUrl(meta.apiKeyBaseUrl),
     uid,
     orgId: Number(meta.orgId) || ORG_ID,
     appId,
@@ -146,20 +148,21 @@ export function chatFetch(cred, input, init = {}, deps = {}) {
         return errResponse('墨宝的画图 / 语音能力需要账号级 API Key（dcg-…）：插件已尝试自动补取但仍未取到，请重新登录墨宝一次')
       }
       cred.apiKey = keyed.apiKey
+      if (keyed.apiKeyBaseUrl) cred.apiKeyBaseUrl = keyed.apiKeyBaseUrl
       return gatewayFetch(cred, input, init, deps)
     })()
   }
   return chatResponse(cred, input, request, init, deps)
 }
 
-// gatewayUrlForChat 把网页网关上的对话地址换成 model-gateway 上的同名路径：
-// https://api-gateway…/modelgw/v1/chat/completions → https://model-gateway…/v1/chat/completions。
+// gatewayUrlForChat 把网页网关上的对话地址换成原生网关上的同名路径：
+// https://api-gateway…/modelgw/v1/chat/completions → <base>/chat/completions。
 // 只有「懒补到 API Key 之后要把会话请求改走原生网关」这条路径会用到它。
-function gatewayUrlForChat(url) {
+function gatewayUrlForChat(url, base = MODEL_GATEWAY) {
   const path = String(url ?? '').replace(/^[a-z]+:\/\/[^/]+/i, '')
   const at = path.indexOf('/v1/')
   const tail = at >= 0 ? path.slice(at + 4) : path
-  return String(MODEL_GATEWAY).replace(/\/+$/, '') + (tail.startsWith('/') ? tail : '/' + tail)
+  return String(base).replace(/\/+$/, '') + (tail.startsWith('/') ? tail : '/' + tail)
 }
 
 // gatewayFetch 是走客户端 API Key 时的 fetch：请求本身由 AI SDK 发到 model-gateway，
@@ -346,8 +349,6 @@ async function requestAudioBytes(request, init) {
   return { bytes: Buffer.from(body), contentType: headerCT, filename: '' }
 }
 
-// 3 小时 16k/16bit/单声道 PCM ≈ 346MB，上限盖住平台上限。
-const MAX_DECODED_PCM_BYTES = 384 * 1024 * 1024
 const FFMPEG_TIMEOUT_MS = 10 * 60 * 1000
 
 async function decodeAudioToPcm16k(bytes, contentType) {
@@ -505,9 +506,10 @@ async function chatResponse(cred, input, request, init, deps) {
       return errResponse('图片输入需要账号级 API Key（dcg-…）：插件已尝试自动补取但仍未取到，请重新登录墨宝一次；或去掉图片改用网页会话通道')
     }
     cred.apiKey = keyed.apiKey
-    // 这里的 input 指向网页网关（本函数的 baseURL），原生对话在 model-gateway 上，
+    if (keyed.apiKeyBaseUrl) cred.apiKeyBaseUrl = keyed.apiKeyBaseUrl
+    // 这里的 input 指向网页网关（本函数的 baseURL），原生对话在账号的原生网关上，
     // 先把路径换过去再重试；否则会把 /modelgw/v1/... 发错主机。
-    return gatewayFetch(cred, gatewayUrlForChat(requestUrl), { ...init, method: 'POST', body: JSON.stringify(body) }, deps)
+    return gatewayFetch(cred, gatewayUrlForChat(requestUrl, cred.apiKeyBaseUrl || MODEL_GATEWAY), { ...init, method: 'POST', body: JSON.stringify(body) }, deps)
   }
   const prompt = promptFromMessages(body?.messages)
   if (!prompt.trim()) return errResponse('messages 里没有可发送的文本')
@@ -674,25 +676,47 @@ export function speechModels() {
 
 export const SHOW_ALL_MODELS = 'show_all_models'
 
+// moBookBaseUrl 只认墨宝自己的 https 端点（mobook.me / shuwenda.com 及其子域），
+// 去掉结尾的斜杠；其它一律返回空串——API Key 配置里的 baseUrl 不能把请求引到别处去。
+export function moBookBaseUrl(value) {
+  const text = String(value ?? '').trim()
+  if (!text) return ''
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    return ''
+  }
+  if (url.protocol !== 'https:') return ''
+  const host = url.hostname.toLowerCase()
+  if (host !== 'mobook.me' && !host.endsWith('.mobook.me') && host !== 'shuwenda.com' && !host.endsWith('.shuwenda.com')) return ''
+  if (url.search || url.hash) return ''
+  return (url.origin + url.pathname).replace(/\/+$/, '')
+}
+
 // 老凭据/登录时没拿到 key 的账号：首次用到时按桌面作用域自动补取一次，放内存里缓存 10 分钟。
+// 0.9.8 之前登录的账号存了 Key 却没存它的 baseUrl，也在这里补：不必重新登录。
 // 取不到也记一笔（60 秒内不再重试）：宁可当次失败，也不要每个请求都去撞一次接口。
 const lazyKeys = new Map()
 const lazyKeyMisses = new Map()
 const LAZY_KEY_TTL = 10 * 60 * 1000
 const LAZY_KEY_MISS_TTL = 60 * 1000
 async function ensureApiKey(cred, deps = {}) {
-  if (cred?.apiKey) return cred
+  if (cred?.apiKey && cred.apiKeyBaseUrl) return cred
   const id = String(cred?.uid ?? '') || 'anonymous'
+  // 已存的 Key 不换，只补缺的那一项。
+  const filled = (key, baseUrl) => ({ ...cred, apiKey: cred.apiKey || key, ...(baseUrl ? { apiKeyBaseUrl: baseUrl } : {}) })
   const hit = lazyKeys.get(id)
-  if (hit && Date.now() - hit.at < LAZY_KEY_TTL) return { ...cred, apiKey: hit.key }
+  if (hit && Date.now() - hit.at < LAZY_KEY_TTL) return filled(hit.key, hit.baseUrl)
   const miss = lazyKeyMisses.get(id)
   if (miss && Date.now() - miss < LAZY_KEY_MISS_TTL) return cred
   try {
     const cfg = await fetchApiKeyConfig(cred, deps)
     if (cfg?.apiKey) {
-      lazyKeys.set(id, { key: cfg.apiKey, at: Date.now() })
+      const baseUrl = moBookBaseUrl(cfg.baseUrl)
+      lazyKeys.set(id, { key: cfg.apiKey, baseUrl, at: Date.now() })
       lazyKeyMisses.delete(id)
-      return { ...cred, apiKey: cfg.apiKey }
+      return filled(cfg.apiKey, baseUrl)
     }
   } catch {}
   lazyKeyMisses.set(id, Date.now())
@@ -793,9 +817,14 @@ async function authorizeFromLocalClient() {
   const user = await fetchUser(cred).catch(() => null)
   const uid = String(user?.id ?? state.uid ?? '')
   const name = accountNameOf(user, uid)
-  const apiKeyConfig = state.apiKey
+  let apiKeyConfig = state.apiKey
     ? { apiKey: state.apiKey }
     : await fetchApiKeyConfig(cred).catch(() => null)
+  // 本机客户端的凭据里只有 Key：补读一次配置拿 baseUrl（客户端内置 DSH 用的就是它）。
+  if (apiKeyConfig?.apiKey && !apiKeyConfig.baseUrl) {
+    const cfg = await fetchApiKeyConfig(cred).catch(() => null)
+    if (cfg?.baseUrl) apiKeyConfig = { ...apiKeyConfig, baseUrl: cfg.baseUrl }
+  }
   const bot = await ensureBot(cred).catch(() => null)
   return {
     type: 'success',
@@ -1096,7 +1125,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         // 有桌面客户端的 API Key 就走原生 OpenAI 网关：真流式、有 token 用量。
         if (cred.apiKey) {
           return {
-            baseURL: MODEL_GATEWAY,
+            baseURL: cred.apiKeyBaseUrl || MODEL_GATEWAY,
             apiKey: cred.apiKey,
             fetch: (input, init) => gatewayFetch(cred, input, init),
           }
@@ -1137,22 +1166,27 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           if (error?.signIn === 'expired') return { error: error.message, signIn: 'expired', windows: [] }
           return { error: error?.message ?? '墨滴余额读取失败', windows: [] }
         }
-        // 已消耗：读墨滴流水（flowQueryType 1 获得 / 2 消耗）。
-        // 获得 - 消耗 = 余额，所以这条流水天然就是用量进度条：分子消耗、分母获得。
+        // 只读「获得」流水（flowQueryType 1）拿发放总额与到期时间；剩余直接看余额接口。
+        // 不再读几千条消耗流水倒推每个批次剩多少——读不全就会把剩余算高。
         let ledger = null
         try {
-          ledger = await fetchLedgerTotals(cred, { accountId: balance.accountId })
+          ledger = await fetchLedgerTotals(cred, { accountId: balance.accountId, balance: balance.amount })
         } catch {
           ledger = null
         }
         const windows = []
+        const balanceAmount = Number(balance.amount || 0)
+        // 余额由哪些批次组成必须先说得清：获得流水里有未过期、却归属不上批次的行
+        // （没有 batchId），或未过期发放总额对不上余额时，墨滴用量与充值/礼包都不出——
+        // 不拿 0、也不拿少算了发放的数字冒充。
+        const known = !!ledger && !ledger.unattributed && ledger.income >= balanceAmount
         // 墨滴用量只看「还有效的额度」：分母是所有未过期批次的发放总和，
         // 分子 = 分母 − 账户当前余额（余额由 /point/getUserPointAccount 给出，过期批次的额度不进余额）。
         // 这样进度条与卡片上的余额天然对账，不做时间窗口推断。
         // 重置时间用未过期批次里最近的一个到期时间。
-        if (ledger && ledger.income > 0) {
+        if (known && ledger.income > 0) {
           const total = ledger.income ?? 0
-          const spent = Math.max(0, total - Number(balance.amount || 0))
+          const spent = Math.max(0, total - balanceAmount)
           const span = ledger.nearestExpiry > ledger.earliestCreated && ledger.earliestCreated > 0
             ? Math.round((ledger.nearestExpiry - ledger.earliestCreated) / 1000)
             : undefined
@@ -1162,39 +1196,43 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             amount: spent,
             limit: total,
             unit: '墨滴',
-            // 到期用 runsOutAt/runsOut（「N 墨滴 将于 <时间> 过期」），不用 resetsAt（那是「重置于」，额度是逐笔过期而非整体重置）。
-            ...(ledger.nearestExpiry
-              ? {
-                  runsOutAt: new Date(ledger.nearestExpiry).toISOString(),
-                  runsOut: Math.min(total, ledger.expiringAtNearest || 0),
-                }
-              : {}),
             ...(span ? { span } : {}),
             display:
               '已用 ' + spent + ' / ' + total + ' 墨滴 · 余额 ' + balance.amount +
-              (ledger.nearestExpiry && ledger.expiringAtNearest > 0
-                ? ' · ' + ledger.expiringAtNearest + ' 墨滴将于 ' + beijingTimeLabel(ledger.nearestExpiry) + ' 过期'
+              (ledger.nearestExpiry
+                ? ' · 最近到期 ' + beijingTimeLabel(ledger.nearestExpiry)
                 : '') +
               (ledger.expiredCount > 0 ? ' · 已过期 ' + ledger.expiredCount + ' 笔' : '') +
               (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
           })
         }
-        if (ledger) {
-          // 多个到期批次合并成一行：余额相加，用 runsOutAt/runsOut 标出“最早作废的一笔”，
-          // 卡片上就只剩一个到期标记，不再每个池子一行。
+        if (known) {
+          // 充值/礼包报「笔数 + 本池剩余 + 最近到期」：本池剩余是各池估算剩余之和
+          // （账户总余额减去加油站今日积分那部分，每日签到赠送计入本池），不拿总余额
+          // 冒充本池剩余——总额已在顶层 balance 与「墨滴用量」行各出现一次。
           const pools = ledger.pools ?? []
           if (pools.length) {
-            const poolBalance = pools.reduce((n, pool) => n + pool.remaining, 0)
             const first = pools[0]
+            const poolLeft = pools.reduce((n, p) => n + (Number(p.estimatedRemaining) || 0), 0)
             windows.push({
               name: '充值/礼包（' + pools.length + ' 笔）',
-              display: '剩余 ' + poolBalance + ' 墨滴',
-              balance: poolBalance,
+              display: '剩余 ' + poolLeft + ' 墨滴' +
+                (first?.expiresAt ? ' · 最近到期 ' + beijingTimeLabel(first.expiresAt) : '') +
+                (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
+              balance: poolLeft,
               unit: '墨滴',
               aside: true,
-              ...(first?.expiresAt
-                ? { runsOutAt: new Date(first.expiresAt).toISOString(), runsOut: first.remaining }
-                : {}),
+            })
+          } else if (!ledger.truncated && ledger.income > 0 && (ledger.poolIncome === 0 || ledger.poolIncome >= balanceAmount)) {
+            // 池子为空时只有这些情形才说「暂无」：流水没被截断；并且池子从未有过发放
+            // （无论先扣哪一笔都是空），或池子那部分的发放总额 ≥ 余额。比较用池子那部分
+            // 的发放总额、不含加油站今日积分；盖不住余额时余额构成说不清，这一行不出。
+            windows.push({
+              name: '充值/礼包',
+              display: '暂无可用充值/礼包',
+              balance: 0,
+              unit: '墨滴',
+              aside: true,
             })
           }
         }
@@ -1228,7 +1266,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         } catch {}
 
         const user = cred.name || cred.mobile || ''
-        return { ...(user ? { user } : {}), windows }
+        return { ...(user ? { user } : {}), balance: String(balance.amount) + ' 墨滴', windows }
       },
       // 每日签到：签到活动从账号实时读。
       async checkin(getAuth) {

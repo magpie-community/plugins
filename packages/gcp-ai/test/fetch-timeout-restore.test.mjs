@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import http from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import test from "node:test"
+import test from "./serial.mjs"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { guardedFetch } from "./network.mjs"

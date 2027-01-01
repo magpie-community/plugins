@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
@@ -158,7 +158,21 @@ function refTarget(root,ref) {
   return cur;
 }
 
-const hasRefInside=s=>JSON.stringify(s).includes('"$ref"');
+// what the tools of one request may together have read and copied while they
+// are rewritten, over four times the length of each. A $def whose fields each
+// name the one before it is three of it written out, the next nine, and 2 KB
+// of schema filled the memory; past this a $ref beside a type loses the type,
+// as one that can't be written out does, and a target with no type may be of any
+const schemaRoom=()=>({left:16<<20});
+
+// whether s has a $ref in it; what its copy would take is counted too. Past
+// work it can't be written out, and counts as having one
+const hasRefInside=(s,work)=>{
+  if(work.left<0)return true;
+  const text=JSON.stringify(s);
+  work.left-=text.length;
+  return work.left<0||text.includes('"$ref"');
+};
 
 function valueType(v) {
   if(v===null)return 'null';
@@ -188,18 +202,31 @@ function enumType(vals) {
 }
 
 // the types s can have, as its type, keywords, values or branches say;
-// undefined when they don't say
-function schemaTypes(root,s,depth=0) {
+// undefined when they don't say. What each says is kept in work.types: read
+// again at every $ref to it, branches of branches took 6^n
+function schemaTypes(root,s,work,depth=0) {
   if(depth>16||!isObj(s))return undefined;
+  if(!work.types.has(s))work.types.set(s,[]);
+  const known=work.types.get(s);
+  if(!(depth in known)) {
+    work.left-=16;
+    for(const k of ['type','enum','oneOf','anyOf','allOf'])if(Array.isArray(s[k]))work.left-=s[k].length;
+    known[depth]=work.left<0?undefined:readTypes(root,s,work,depth);
+  }
+  return known[depth];
+}
+
+function readTypes(root,s,work,depth) {
   if('type' in s)return new Set([].concat(s.type).map(String));
-  if('$ref' in s){const t=refTarget(root,s.$ref);return t===undefined?undefined:schemaTypes(root,t,depth+1);}
+  if('$ref' in s){const t=refTarget(root,s.$ref);return t===undefined?undefined:schemaTypes(root,t,work,depth+1);}
   if(Array.isArray(s.enum)||'const' in s)return new Set(('const' in s?[s.const]:s.enum).map(valueType));
   for(const k of ['oneOf','anyOf','allOf']) {
     if(!Array.isArray(s[k]))continue;
     const ts=new Set();
     for(const b of s[k]) {
-      const bt=schemaTypes(root,b,depth+1);
+      const bt=schemaTypes(root,b,work,depth+1);
       if(!bt){if(k!=='allOf')return undefined;continue;}
+      work.left-=bt.size;
       for(const t of bt)ts.add(t);
     }
     if(ts.size)return ts;
@@ -212,11 +239,12 @@ function schemaTypes(root,s,depth=0) {
   return undefined;
 }
 
-function typeFor(root,s) {
+function typeFor(root,s,work) {
   if(Array.isArray(s.enum))return enumType(s.enum);
   if('const' in s)return enumType([s.const]);
-  const ts=schemaTypes(root,s);
-  if(!ts||!ts.size)return [...ALL_TYPES];
+  work.types=new Map(); // a target typed since then says more
+  const ts=new Set(schemaTypes(root,s,work));
+  if(work.left<0||!ts.size)return [...ALL_TYPES];
   if(ts.has('integer')&&ts.has('number'))ts.delete('integer');
   const names=ALL_TYPES.filter(t=>ts.has(t));
   return names.length===1?names[0]:names;
@@ -225,13 +253,17 @@ function typeFor(root,s) {
 // the same object with type written first, as an agent would have
 const withType=(s,type)=>{const rest={...s};delete rest.type;for(const k of Object.keys(s))delete s[k];Object.assign(s,{type},rest);};
 
-function moonshotSchema(root) {
+function moonshotSchema(root,room=schemaRoom()) {
   let changed=false;
+  const n=JSON.stringify(root).length;
+  const spare=Math.min(64*1024+60*n,room.left);
+  const work={left:4*n+spare,types:new Map()};
+  const mixed=new Set(); // targets no one type fits
   // a $ref beside a type, and a type beside an anyOf
   eachSchema(root,s=>{
     if('$ref' in s&&'type' in s) {
       const t=refTarget(root,s.$ref);
-      if(isObj(t)&&!hasRefInside(t)) {
+      if(isObj(t)&&!hasRefInside(t,work)) {
         const own={...s};delete own.$ref;
         for(const k of Object.keys(s))delete s[k];
         Object.assign(s,structuredClone(t),own);
@@ -250,10 +282,11 @@ function moonshotSchema(root) {
   eachSchema(root,s=>{
     if(typeof s.$ref!=='string')return;
     const t=refTarget(root,s.$ref);
-    if(!isObj(t)||'type' in t||'anyOf' in t||'$ref' in t||!Object.keys(t).length)return;
-    const typ=typeFor(root,t);
-    if(typ!==undefined){withType(t,typ);changed=true;}
+    if(!isObj(t)||'type' in t||'anyOf' in t||'$ref' in t||mixed.has(t)||!Object.keys(t).length)return;
+    const typ=typeFor(root,t,work);
+    if(typ!==undefined){withType(t,typ);changed=true;} else mixed.add(t);
   });
+  room.left-=Math.min(spare,Math.max(0,spare-work.left));
   return changed;
 }
 
@@ -265,9 +298,10 @@ function moonshotTools(body) {
   try{doc=JSON.parse(body);}catch{return body;}
   if(!isObj(doc)||!Array.isArray(doc.tools))return body;
   let changed=false;
+  const room=schemaRoom();
   for(const tool of doc.tools) {
     const p=tool?.function?.parameters;
-    if(isObj(p)&&moonshotSchema(p))changed=true;
+    if(isObj(p)&&moonshotSchema(p,room))changed=true;
   }
   return changed?JSON.stringify(doc):body;
 }
@@ -498,10 +532,70 @@ function kimiExecutable({platform=process.platform,env=process.env,home=os.homed
   if(!executable)throw Error('找不到 Kimi 桌面版可执行文件；请安装 Kimi，或设置 KIMI_DESKTOP_EXECUTABLE。');
   return executable;
 }
+// The cmd.exe escaping algorithm is adapted from node-cross-spawn:
+// https://github.com/moxystudio/node-cross-spawn/blob/master/lib/util/escape.js
+// Copyright (c) 2018 Made With MOXY Lda
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+const cmdMeta=/([()\][%!^"`<>&|;, *?])/g;
+function cmdArgument(value,doubleEscape) {
+  let argument=String(value);
+  if(/[\0\r\n]/.test(argument))throw new Error('a Windows command argument contains a line break or NUL');
+  argument=argument.replace(/(?=(\\+?)?)\1"/g,'$1$1\\"');
+  argument=argument.replace(/(?=(\\+?)?)\1$/,'$1$1');
+  argument=`"${argument}"`.replace(cmdMeta,'^$1');
+  // npm's cmd-shim adds a second cmd expansion pass when forwarding %*.
+  return doubleEscape?argument.replace(cmdMeta,'^$1'):argument;
+}
+// How Kimi is started. A .cmd or .bat on Windows goes through cmd.exe: Node
+// and Bun refuse to spawn one without a shell (EINVAL, since the
+// CVE-2024-27980 fix), and the executable may be one the user named in
+// KIMI_DESKTOP_EXECUTABLE (#2607).
+function kimiSpawnSpec(file,args,platform=process.platform,env=process.env) {
+  if(platform!=='win32'||!/\.(?:cmd|bat)$/i.test(file))return {file,args,options:{}};
+  if(/[\0\r\n]/.test(file))throw new Error('a Windows command path contains a line break or NUL');
+  const doubleEscape=/node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(file);
+  const command=[path.win32.normalize(file).replace(cmdMeta,'^$1'),...args.map(arg=>cmdArgument(arg,doubleEscape))].join(' ');
+  return {file:env.ComSpec||env.COMSPEC||env.comspec||'cmd.exe',
+    args:['/d','/v:off','/s','/c',`"${command}"`],
+    options:{windowsVerbatimArguments:true,windowsHide:true}};
+}
+// The children started through cmd.exe: the Kimi they started is their
+// child, so killing cmd.exe alone leaves it running and holding the profile
+// folder, and the profile cannot be removed.
+const viaCmd=new WeakSet();
 function spawnKimi(args) {
-  const child=spawn(kimiExecutable(),args,{shell:false,stdio:'ignore',detached:process.platform!=='win32'});
+  const executable=kimiExecutable();
+  const spec=kimiSpawnSpec(executable,args);
+  const child=spawn(spec.file,spec.args,{...spec.options,shell:false,stdio:'ignore',detached:process.platform!=='win32'});
+  if(spec.file!==executable)viaCmd.add(child);
   child.unref();
   return child;
+}
+// One taskkill /T ends the whole tree, as agy-cli does; a Kimi started
+// directly is killed as it is.
+function killKimi(child) {
+  if(process.platform==='win32'&&child?.pid&&viaCmd.has(child)) {
+    try{spawnSync('taskkill',['/T','/F','/PID',String(child.pid)],{stdio:'ignore',windowsHide:true});}catch{}
+    return;
+  }
+  try{child?.kill('SIGTERM');}catch{}
 }
 function waitFor(ms,signal) {
   return new Promise((resolve,reject)=>{
@@ -872,7 +966,7 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
           if(state!=='pending')return;
           state='failed';
           clearTimeout(abandoned);
-          try{child.kill('SIGTERM');}catch{}
+          killKimi(child);
           fs.rmSync(profileDir,{recursive:true,force:true});
         };
         const abandoned=setTimeout(()=>{if(!callbackStarted)cleanup();},profileLoginTimeoutMs);
@@ -1031,4 +1125,4 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
 }
 
 export default async function KimiWorkProvider(){return createPlugin();}
-export const _internal={createPlugin,fastSpeed,fastIds,xlContext,xlIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};
+export const _internal={createPlugin,fastSpeed,fastIds,xlContext,xlIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,kimiSpawnSpec,spawnKimi,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};

@@ -200,7 +200,7 @@ describe("agnes-cn usage", () => {
       [USED]: jsonRes(200, { object: "list", total_usage: 1234 }),
     })
     const usage = await createChinaPlugin({ fetchImpl }).auth.usage(apiAuth)
-    expect(usage).toEqual({ plan: "API key", balance: "37.66", windows: [], signIn: "kept" })
+    expect(usage).toEqual({ plan: "API key", balance: "37.66", windows: [], signIn: "renewed" })
     expect(calls.map((c) => c.url).sort()).toEqual([USED, SUB].sort())
     for (const c of calls) expect(c.init.headers.authorization).toBe(`Bearer ${key}`)
   })
@@ -213,7 +213,7 @@ describe("agnes-cn usage", () => {
     expect(await createChinaPlugin({ fetchImpl }).auth.usage(apiAuth)).toEqual({
       plan: "API key",
       windows: [],
-      signIn: "kept",
+      signIn: "renewed",
     })
   })
 
@@ -230,7 +230,13 @@ describe("agnes-cn usage", () => {
       [USED]: jsonRes(200, { total_usage: -1 }),
     },
     "network down": { [SUB]: new Error("ECONNRESET"), [USED]: new Error("ECONNRESET") },
+    "one route refused": { [SUB]: jsonRes(401, { error: {} }), [USED]: jsonRes(200, { total_usage: 0 }) },
   }
+  // A read of both billing routes is the key requests send working now, so
+  // it says "renewed" (the two tests above) and takes off a lapse magpie
+  // marked before, as agy-cli (plugins#2309) and agy-tui (0.1.96) do; it
+  // said "kept" whatever the routes did. Every case here is not a read, a
+  // 401 above all, and still says "kept".
   for (const [name, routes] of Object.entries(quiet)) {
     test(`degrades quietly, with no error, when ${name}`, async () => {
       const { fetchImpl } = fakeFetch(routes)
@@ -242,6 +248,16 @@ describe("agnes-cn usage", () => {
     })
   }
 
+  // New API can answer a billing route 200 with an error body: that is not a
+  // read of the key, so the sign-in says nothing new
+  test("a 200 carrying an error is not a read: the sign-in stays kept", async () => {
+    const { fetchImpl } = fakeFetch({
+      [SUB]: jsonRes(200, { error: { message: "无效的令牌" }, hard_limit_usd: 10 }),
+      [USED]: jsonRes(200, { total_usage: 0 }),
+    })
+    expect((await createChinaPlugin({ fetchImpl }).auth.usage(apiAuth)).signIn).toBe("kept")
+  })
+
   test("signed out: no usage and no request", async () => {
     const { calls, fetchImpl } = fakeFetch({})
     expect(await createChinaPlugin({ fetchImpl }).auth.usage(async () => undefined)).toEqual({})
@@ -251,11 +267,13 @@ describe("agnes-cn usage", () => {
 
 describe("the international provider", () => {
   // testdata/international-0.1.2.json is what 0.1.2 (origin/main e5618ebb)
-  // gave for the same calls.
-  test("config, sign-in methods, models, usage and loader are 0.1.2's", async () => {
+  // gave for the same calls, plus the browser-select prompt this branch adds
+  // to the three browser methods. browserList keeps the options deterministic.
+  test("config, sign-in methods, models, usage and loader are 0.1.2's plus the browser select", async () => {
     const want = JSON.parse(readFileSync(join(import.meta.dir, "testdata/international-0.1.2.json"), "utf8"))
     const plugin = createPlugin({
       fetchImpl: async () => jsonRes(200, { data: [{ id: "agnes-3.0-flash" }, { id: "agnes-new" }] }),
+      browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
     })
     const cfg = {}
     await plugin.config(cfg)

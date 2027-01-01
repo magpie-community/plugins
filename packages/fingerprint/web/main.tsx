@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowClockwise,
@@ -11,7 +11,6 @@ import {
   ClockCounterClockwise,
   DownloadSimple,
   GithubLogo,
-  Lightning,
   List,
   MagnifyingGlass,
   Moon,
@@ -22,9 +21,13 @@ import {
   Trash,
   WarningCircle,
 } from '@phosphor-icons/react';
-import type { Bootstrap, Job, Model, RunConfig, Target, TargetResult } from '../src/types';
+import type { BankCheckResponse, Bootstrap, Job, RunRequest, TargetResult } from '../src/types';
+import { parseRequestHeaders } from '../src/request-headers';
+import { exportJob, HISTORY_LIMIT } from '../src/history';
+import { headerPresets, presetHeaderText } from '../src/header-presets';
 import { embedded, subscribeTheme } from './magpie';
 import { AppMenu } from './AppMenu';
+import { errorText, shortfallText } from './errors';
 import { localeFor, type Locale } from './locale';
 import './vendor/magpie-ui.css';
 import './style.css';
@@ -34,37 +37,39 @@ declare global {
     __FINGERPRINT__?: { token?: string; initialProvider?: string; theme?: string; lang?: string };
   }
 }
-const apiUrl = (path: string) => new URL(path.replace(/^\//, ''), document.baseURI).toString();
-const token = () => window.__FINGERPRINT__?.token;
-// After a host swap (an update, a restart) the service that answers has a
-// token of its own: the page loads itself again once to take it
-// (plugins#1813). The mark goes in the address, since storage throws in
-// Magpie's sandboxed frame. A document that such a reload brought and whose
-// token was never let in shows the error instead of reloading again; one
-// whose token worked recovers from the next swap.
-let tokenTaken = false;
+const apiUrl = (path: string) => new URL(path, document.baseURI).toString();
+// Storage is unavailable in a sandboxed frame. A new page must accept its token
+// at least once before a second service restart can trigger another reload.
+let tokenAccepted = false;
 let reloading = false;
-function reloadForToken(): boolean {
-  if (reloading) return true;
-  const url = new URL(location.href);
-  if (url.searchParams.has('reauth') && !tokenTaken) return false;
-  url.searchParams.set('reauth', String(Date.now()));
-  reloading = true;
-  location.replace(url.href);
-  return true;
-}
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+class HistoryConflict extends Error {}
+async function request(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
-  if (token()) headers.set('Authorization', `Bearer ${token()}`);
+  const token = window.__FINGERPRINT__?.token;
+  if (token) headers.set('Authorization', `Bearer ${token}`);
   if (init?.body) headers.set('content-type', 'application/json');
-  const r = await fetch(apiUrl(path), { ...init, headers });
-  if (r.status === 401 && reloadForToken()) return new Promise<T>(() => {});
-  if (r.ok) tokenTaken = true;
-  if (!r.ok) {
-    const data = await r.json().catch(() => null);
-    throw new Error(data?.error || `${r.status} ${r.statusText}`);
+  const response = await fetch(apiUrl(path), { ...init, headers });
+  if (response.status === 401) {
+    const url = new URL(location.href);
+    if (!reloading && (tokenAccepted || !url.searchParams.has('reauth'))) {
+      url.searchParams.set('reauth', String(Date.now()));
+      reloading = true;
+      location.replace(url.href);
+    }
+    if (reloading) return new Promise<Response>(() => {});
   }
-  return r.json();
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    if (data?.code === 'history_full' || data?.code === 'history_changed')
+      throw new HistoryConflict(data.error);
+    throw new Error(data?.error || `${response.status} ${response.statusText}`);
+  }
+  tokenAccepted = true;
+  return response;
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await request(path, init)).json();
 }
 type Text = {
   locale: Locale;
@@ -80,7 +85,6 @@ type Text = {
   selected: string;
   noModels: string;
   provider: string;
-  model: string;
   account: string;
   protocol: string;
   effort: string;
@@ -117,7 +121,6 @@ const zh: Text = {
   selected: '已选择',
   noModels: '暂无可用模型',
   provider: '提供商',
-  model: '模型',
   account: '账号',
   protocol: '协议',
   effort: '推理强度',
@@ -125,7 +128,7 @@ const zh: Text = {
   strict: '完整样本',
   targetParallel: '模型并行',
   sampleParallel: '样本并行',
-  deadline: '超时（秒）',
+  deadline: '每模型超时（秒）',
   estimated: '预计请求',
   live: '实时进度',
   results: '检测结果',
@@ -154,7 +157,6 @@ const zhHant: Text = {
   selected: '已選擇',
   noModels: '暫無可用模型',
   provider: '提供者',
-  model: '模型',
   account: '帳號',
   protocol: '協定',
   effort: '推理強度',
@@ -162,7 +164,7 @@ const zhHant: Text = {
   strict: '完整樣本',
   targetParallel: '模型並行',
   sampleParallel: '樣本並行',
-  deadline: '逾時（秒）',
+  deadline: '每模型逾時（秒）',
   estimated: '預計請求',
   live: '即時進度',
   results: '檢測結果',
@@ -191,7 +193,6 @@ const en: Text = {
   selected: 'selected',
   noModels: 'No models available',
   provider: 'Provider',
-  model: 'Model',
   account: 'Account',
   protocol: 'Protocol',
   effort: 'Reasoning effort',
@@ -199,7 +200,7 @@ const en: Text = {
   strict: 'Complete samples',
   targetParallel: 'Model parallelism',
   sampleParallel: 'Sample parallelism',
-  deadline: 'Deadline (sec)',
+  deadline: 'Deadline per model (sec)',
   estimated: 'Estimated requests',
   live: 'Live progress',
   results: 'Results',
@@ -237,6 +238,8 @@ const stateLabel = (t: Text, state: string) =>
           : '序列不符合检测假设',
     complete: t.locale === 'en' ? 'Complete' : t.locale === 'zh-Hant' ? '完成' : '完成',
     truncated: t.locale === 'en' ? 'Truncated' : t.locale === 'zh-Hant' ? '已截斷' : '已截断',
+    over_limit: t.locale === 'en' ? 'Over limit' : '超出上限',
+    deadline: t.locale === 'en' ? 'Out of time' : t.locale === 'zh-Hant' ? '已逾時' : '已超时',
     waiting: t.locale === 'en' ? 'Waiting' : t.locale === 'zh-Hant' ? '等待回應' : '等待响应',
     streaming: t.locale === 'en' ? 'Streaming' : t.locale === 'zh-Hant' ? '接收中' : '接收中',
   })[state] || state;
@@ -253,38 +256,64 @@ function App() {
   });
   const t = lang === 'en' ? en : lang === 'zh-Hant' ? zhHant : zh;
   const [theme, setTheme] = useState<'light' | 'dark' | 'system'>(() => {
+    let value = window.__FINGERPRINT__?.theme;
     try {
-      return (
-        (!embedded && (localStorage.getItem('fp-theme') as any)) ||
-        window.__FINGERPRINT__?.theme ||
-        'system'
-      );
-    } catch {
-      return (window.__FINGERPRINT__?.theme as 'light' | 'dark') || 'system';
-    }
+      if (!embedded) value = localStorage.getItem('fp-theme') || value;
+    } catch {}
+    return value === 'light' || value === 'dark' ? value : 'system';
   });
-  const [boot, setBoot] = useState<Bootstrap | null>(null);
+  const [boot, setBoot] = useState<Omit<Bootstrap, 'jobs'> | null>(null);
   const [error, setError] = useState('');
   const [section, setSection] = useState<'detect' | 'history' | 'about'>('detect');
   const [job, setJob] = useState<Job | null>(null);
   const [history, setHistory] = useState<Job[]>([]);
+  const [clearing, setClearing] = useState(false);
+  const historyFull = history.length >= HISTORY_LIMIT;
+  const running = history.some((j) => !terminal(j.state));
   const [query, setQuery] = useState('');
-  const [provider, setProvider] = useState('all');
+  const [provider, setProvider] = useState(() => window.__FINGERPRINT__?.initialProvider || 'all');
   const [selected, setSelected] = useState<string[]>([]);
   const [account, setAccount] = useState('');
-  const [config, setConfig] = useState({
+  const [headerText, setHeaderText] = useState('');
+  const [headerPresetId, setHeaderPresetId] = useState('');
+  const headerPreset = headerPresets.find((preset) => preset.id === headerPresetId);
+  const headerConfig = useMemo(() => {
+    try {
+      return { headers: parseRequestHeaders(headerText), error: '' };
+    } catch (error) {
+      return { headers: {}, error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [headerText]);
+  const [config, setConfig] = useState<{
+    api: RunRequest['api'];
+    serviceTier: RunRequest['serviceTier'];
+    effort: string;
+    strict: boolean;
+    targetParallel: string;
+    sampleParallel: string;
+    deadlineSeconds: string;
+  }>({
     api: 'auto',
     effort: '',
     serviceTier: 'default',
     strict: false,
-    targetParallel: 2,
-    sampleParallel: 3,
-    deadlineSeconds: 300,
-  } as any);
+    targetParallel: '2',
+    sampleParallel: '3',
+    deadlineSeconds: '300',
+  });
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [downloadingBank, setDownloadingBank] = useState(false);
+  const [checkingBank, setCheckingBank] = useState(false);
+  const [checkedBank, setCheckedBank] = useState(false);
+  useEffect(() => {
+    if (!checkedBank) return;
+    const timer = window.setTimeout(() => setCheckedBank(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [checkedBank]);
+  const bankCheckInFlight = useRef(false);
+  const bankCheckTimer = useRef<number>(undefined);
+  const pageMounted = useRef(false);
   const configValid =
     integerInRange(config.targetParallel, 1, 3) &&
     integerInRange(config.sampleParallel, 1, 3) &&
@@ -330,48 +359,79 @@ function App() {
       }),
     [],
   );
+  const downloadLabel = localize(
+    t,
+    '重新下载参考库',
+    '重新下載參考庫',
+    'Download reference data again',
+  );
+  const checkBank = async (
+    mode: 'auto' | 'check' | 'download' = 'auto',
+    schedule = boot?.autoCheckBank,
+  ) => {
+    if (!pageMounted.current || bankCheckInFlight.current) return;
+    window.clearTimeout(bankCheckTimer.current);
+    bankCheckInFlight.current = true;
+    setCheckedBank(false);
+    setCheckingBank(true);
+    let checkAgainInMs: number | null = 15 * 60 * 1000;
+    try {
+      const endpoint =
+        mode === 'download' ? 'download' : mode === 'check' ? 'check?force=1' : 'check';
+      const result = await api<BankCheckResponse>(`api/bank/${endpoint}`, { method: 'POST' });
+      const { checkAgainInMs: delay, ...bank } = result;
+      checkAgainInMs = delay;
+      if (mode !== 'auto' && bank.bankUpdate.state !== 'failed') setCheckedBank(true);
+      setBoot((current) => current && { ...current, ...bank });
+    } catch (e) {
+      setBoot(
+        (current) =>
+          current && {
+            ...current,
+            bankUpdate: { state: 'failed', error: String(e) },
+          },
+      );
+    } finally {
+      bankCheckInFlight.current = false;
+      setCheckingBank(false);
+      if (pageMounted.current && schedule && checkAgainInMs !== null)
+        bankCheckTimer.current = window.setTimeout(
+          () => void checkBank('auto', true),
+          checkAgainInMs + 100,
+        );
+    }
+  };
+  const replaceHistory = (jobs: Job[]) => {
+    setHistory(jobs);
+    setJob(
+      (current) =>
+        jobs.find((j) => !terminal(j.state)) || jobs.find((j) => j.id === current?.id) || null,
+    );
+  };
   const load = async () => {
     setError('');
     try {
-      const b = await api<Bootstrap>('api/bootstrap');
+      const { jobs, ...b } = await api<Bootstrap>('api/bootstrap');
       setBoot(b);
-      setHistory(b.jobs || []);
-      setJob((current) => current || b.jobs.find((j) => !terminal(j.state)) || null);
-      if (window.__FINGERPRINT__?.initialProvider)
-        setProvider(window.__FINGERPRINT__.initialProvider);
+      replaceHistory(jobs);
+      if (b.gateway.reachable) {
+        const ids = new Set(b.models.map((m) => m.id));
+        setSelected((selection) => selection.filter((id) => ids.has(id)));
+        setProvider((current) => (b.models.some((m) => m.provider === current) ? current : 'all'));
+      }
       setError(b.gateway.error || '');
+      if (!b.demo && (b.autoCheckBank || b.localBank)) void checkBank('auto', b.autoCheckBank);
     } catch (e) {
       setError(String(e));
-    }
-  };
-  const downloadBank = async () => {
-    if (downloadingBank) return;
-    setDownloadingBank(true);
-    setError('');
-    try {
-      const result = await api<Pick<Bootstrap, 'bank' | 'bankStatus'> & { error?: string }>(
-        'api/bank/download',
-        { method: 'POST' },
-      );
-      setBoot((current) =>
-        current
-          ? {
-              ...current,
-              bank: result.bank,
-              bankStatus: result.bankStatus,
-              bankError: result.error,
-            }
-          : current,
-      );
-      if (result.error) setError(result.error);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setDownloadingBank(false);
     }
   };
   useEffect(() => {
-    load();
+    pageMounted.current = true;
+    void load();
+    return () => {
+      pageMounted.current = false;
+      window.clearTimeout(bankCheckTimer.current);
+    };
   }, []);
   useEffect(() => {
     if (!job || terminal(job.state)) return;
@@ -381,14 +441,8 @@ function App() {
       let done = false;
       while (!controller.signal.aborted && !done) {
         try {
-          const response = await fetch(apiUrl(`api/jobs/${id}/events`), {
-            headers: { Authorization: `Bearer ${token()}` },
-            signal: controller.signal,
-          });
-          if (response.status === 401 && reloadForToken()) return;
-          if (response.ok) tokenTaken = true;
-          if (!response.ok || !response.body)
-            throw new Error(`Progress connection: HTTP ${response.status}`);
+          const response = await request(`api/jobs/${id}/events`, { signal: controller.signal });
+          if (!response.body) throw new Error('Empty progress stream');
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -427,12 +481,21 @@ function App() {
     () => ['all', ...Array.from(new Set(models.map((m) => m.provider)))],
     [models],
   );
-  const filtered = models.filter(
-    (m) =>
-      (provider === 'all' || m.provider === provider) &&
-      `${m.name} ${m.id}`.toLowerCase().includes(query.toLowerCase()),
+  const search = query.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          (provider === 'all' || m.provider === provider) &&
+          `${m.name} ${m.id}`.toLowerCase().includes(search),
+      ),
+    [models, search, provider],
   );
-  const selectedModels = models.filter((m) => selected.includes(m.id));
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const selectedModels = useMemo(
+    () => models.filter((m) => selectedIds.has(m.id)),
+    [models, selectedIds],
+  );
   const effortChoices =
     selectedModels[0]?.efforts.filter((effort) =>
       selectedModels.every((model) => model.efforts.includes(effort)),
@@ -443,9 +506,18 @@ function App() {
     setSelected((s) =>
       s.includes(id) ? s.filter((x) => x !== id) : s.length < 24 ? [...s, id] : s,
     );
-  const setField = (k: string, v: any) => setConfig((c: any) => ({ ...c, [k]: v }));
+  const setField = <K extends keyof typeof config>(key: K, value: (typeof config)[K]) =>
+    setConfig((current) => ({ ...current, [key]: value }));
   const start = async () => {
-    if (!selected.length || starting) return;
+    if (
+      !selected.length ||
+      !configValid ||
+      starting ||
+      headerConfig.error ||
+      historyFull ||
+      clearing
+    )
+      return;
     if (account && new Set(selectedModels.map((m) => m.provider)).size > 1) {
       setError(
         localize(
@@ -459,7 +531,7 @@ function App() {
     }
     setStarting(true);
     setError('');
-    const cfg: RunConfig = {
+    const cfg: RunRequest = {
       targets: selected.map((model) => ({ model, ...(account ? { account } : {}) })),
       api: config.api,
       effort,
@@ -468,14 +540,20 @@ function App() {
       targetParallel: Number(config.targetParallel),
       sampleParallel: Number(config.sampleParallel),
       deadlineSeconds: Number(config.deadlineSeconds),
+      ...(Object.keys(headerConfig.headers).length ? { headers: headerConfig.headers } : {}),
     };
     try {
       const j = await api<Job>('api/jobs', { method: 'POST', body: JSON.stringify(cfg) });
+      setHeaderText('');
+      setHeaderPresetId('');
       setJob(j);
+      if (!j.demo && j.bank.builtAt !== boot?.bank?.builtAt) void checkBank();
       setHistory((h) => [j, ...h.filter((x) => x.id !== j.id)]);
       setExpanded(j.results[0]?.id || null);
     } catch (e) {
-      setError(String(e));
+      // Another window may have filled the last slot since bootstrap.
+      if (e instanceof HistoryConflict) await load();
+      else setError(String(e));
     } finally {
       setStarting(false);
     }
@@ -489,20 +567,38 @@ function App() {
       setError(String(e));
     }
   };
-  const download = async (id: string) => {
+  const clearHistory = async () => {
+    setClearing(true);
+    setError('');
     try {
-      const r = await fetch(apiUrl(`api/jobs/${id}/export`), {
-        headers: token() ? { Authorization: `Bearer ${token()}` } : {},
+      const { jobs, failed } = await api<{ jobs: Job[]; failed: number }>('api/jobs/clear', {
+        method: 'POST',
+        body: JSON.stringify({ ids: history.map((j) => j.id) }),
       });
-      if (!r.ok) throw new Error('Export failed');
-      const blob = await r.blob();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `fingerprint-${id}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      replaceHistory(jobs);
+      if (failed)
+        setError(
+          localize(
+            t,
+            `有 ${failed} 条记录未能删除，请重试。`,
+            `有 ${failed} 筆紀錄無法刪除，請重試。`,
+            `Could not delete ${failed} ${failed === 1 ? 'batch' : 'batches'}. Please retry.`,
+          ),
+        );
     } catch (e) {
-      setError(String(e));
+      if (e instanceof HistoryConflict) {
+        await load();
+        setError(
+          localize(
+            t,
+            '历史已变更，请核对最新记录后再清空。',
+            '歷史已變更，請核對最新紀錄後再清空。',
+            'History changed. Review the updated list before clearing it.',
+          ),
+        );
+      } else setError(String(e));
+    } finally {
+      setClearing(false);
     }
   };
   const deleteJob = async (id: string) => {
@@ -591,6 +687,7 @@ function App() {
           <button
             className="icon icon-button"
             onClick={load}
+            disabled={clearing}
             aria-label={localize(
               t,
               '刷新模型与检测历史',
@@ -639,9 +736,25 @@ function App() {
         {error && (
           <div className="notice error" role="alert">
             <WarningCircle size={18} />
-            <span>{error}</span>
+            <span>{errorText(t.locale, error)}</span>
             <button onClick={load} aria-label={localize(t, '重新连接', '重新連線', 'Reconnect')}>
               <ArrowClockwise size={16} />
+            </button>
+          </div>
+        )}
+        {section === 'detect' && historyFull && (
+          <div className="notice history-full" role="status">
+            <WarningCircle size={18} />
+            <span>
+              {localize(
+                t,
+                `检测历史已满（${HISTORY_LIMIT} 批）。请先导出需要保留的记录，再删除部分或清空历史。`,
+                `檢測歷史已滿（${HISTORY_LIMIT} 批）。請先匯出需要保留的紀錄，再刪除部分或清空歷史。`,
+                `History is full (${HISTORY_LIMIT} batches). Export what you need, then delete a batch or clear history.`,
+              )}
+            </span>
+            <button onClick={() => setSection('history')}>
+              {localize(t, '管理历史', '管理歷史', 'Manage history')}
             </button>
           </div>
         )}
@@ -650,82 +763,89 @@ function App() {
             history={history}
             t={t}
             onCancel={cancel}
-            onDownload={download}
+            busy={starting || clearing}
+            onClear={clearHistory}
             onDelete={deleteJob}
           />
         ) : section === 'about' ? (
-          <About t={t} />
+          <About t={t} boot={boot} />
         ) : (
           <>
-            <div className="intro">
-              <p>
-                {localize(
-                  t,
-                  '选择模型，用同一组挑战比较响应指纹。',
-                  '選擇模型，用同一組挑戰比較回應指紋。',
-                  'Select models to compare their fingerprints with shared challenges.',
-                )}
-              </p>
+            {boot && !boot.demo && (
               <div className="bank-tools">
-                {boot?.bank ? (
+                {boot.bank ? (
                   <span title={boot.bank.builtAt}>
-                    {localize(t, '参考库', '參考庫', 'Reference bank')} ·{' '}
-                    {boot.bank.modelCount ?? '—'} {localize(t, '个模型', '個模型', 'models')}
+                    {localize(t, '参考库', '參考庫', 'Reference bank')}
+                    {boot.bank.modelCount != null &&
+                      ` · ${boot.bank.modelCount} ${localize(t, '个模型', '個模型', 'models')}`}
+                    {/^\d{4}-\d\d-\d\d/.test(boot.bank.builtAt) &&
+                      ` · ${boot.bank.builtAt.slice(0, 10)}`}
                   </span>
                 ) : (
                   <span>
-                    {boot?.bankStatus?.state === 'cached'
-                      ? localize(
-                          t,
-                          '参考数据已缓存，将在运行时读取',
-                          '參考資料已快取，執行時讀取',
-                          'Reference data cached; it will be read when a run starts',
-                        )
-                      : localize(
-                          t,
-                          '参考数据未下载',
-                          '參考資料尚未下載',
-                          'Reference data not downloaded',
-                        )}
+                    {boot.bankStatus.state === 'cached'
+                      ? localize(t, '参考库已缓存', '參考庫已快取', 'Reference data cached')
+                      : localize(t, '参考库未加载', '參考庫尚未載入', 'Reference data not loaded')}
                   </span>
                 )}
                 <button
                   className="ghost-button bank-download"
                   type="button"
-                  onClick={downloadBank}
-                  disabled={!boot || downloadingBank || starting}
+                  onClick={() => void checkBank('check')}
+                  disabled={checkingBank || starting}
                 >
-                  <DownloadSimple size={14} />
-                  {downloadingBank
-                    ? localize(t, '下载中…', '下載中…', 'Downloading…')
-                    : localize(t, '下载参考数据', '下載參考資料', 'Download reference data')}
+                  {checkingBank ? (
+                    <CircleNotch size={14} className="spin" />
+                  ) : (
+                    <ArrowClockwise size={14} />
+                  )}
+                  {boot.localBank
+                    ? checkingBank
+                      ? localize(t, '正在读取…', '正在讀取…', 'Loading…')
+                      : localize(t, '重新读取参考库', '重新讀取參考庫', 'Reload reference data')
+                    : checkingBank
+                      ? localize(t, '正在检查…', '正在檢查…', 'Checking…')
+                      : localize(t, '检查更新', '檢查更新', 'Check for updates')}
                 </button>
-                {boot?.bankError && (
-                  <span className="bank-error" role="alert">
-                    {boot.bankError}
+                {!boot.localBank && boot.bankStatus.state !== 'missing' && (
+                  <button
+                    className="icon icon-button"
+                    type="button"
+                    title={downloadLabel}
+                    aria-label={downloadLabel}
+                    onClick={() => void checkBank('download')}
+                    disabled={checkingBank || starting}
+                  >
+                    <DownloadSimple size={16} />
+                  </button>
+                )}
+                {checkedBank && (
+                  <span role="status">
+                    {boot.bankUpdate.state === 'current'
+                      ? localize(t, '已是最新', '已是最新', 'Up to date')
+                      : localize(t, '已更新', '已更新', 'Updated')}
                   </span>
                 )}
-              </div>
-            </div>
-            <p className="source-note">
-              {localize(
-                t,
-                '默认参考源：lm.ikale.io，备用 cdn.jsdmirror.com。仅主动下载或无缓存时启动检测才会连接；来源站点会看到 IP，不接收凭证、提示词或模型回答。',
-                '預設參考來源：lm.ikale.io，備用 cdn.jsdmirror.com。僅主動下載或無快取時開始檢測才會連線；來源網站會看到 IP，不接收憑證、提示詞或模型回答。',
-                'Default reference sources: lm.ikale.io, with cdn.jsdmirror.com as fallback. Contacted only on download or an uncached run; these hosts see your IP, but receive no credentials, prompts or replies.',
-              )}
-            </p>
-            {boot?.demo && (
-              <div className="notice demo">
-                <Lightning size={15} />
-                <span>
-                  {localize(
-                    t,
-                    '示例数据，可直接试用检测流程。',
-                    '示例資料，可直接試用檢測流程。',
-                    'Demo data. Try the detection workflow.',
-                  )}
-                </span>
+                {!checkingBank && boot.bankUpdate?.state === 'failed' && (
+                  <span
+                    className="bank-error"
+                    role="status"
+                    title={errorText(t.locale, boot.bankUpdate.error || '')}
+                  >
+                    {localize(
+                      t,
+                      boot.bank
+                        ? '检查失败，继续使用当前参考库。'
+                        : '参考库检查或下载失败，请重试。',
+                      boot.bank
+                        ? '檢查失敗，繼續使用目前參考庫。'
+                        : '參考庫檢查或下載失敗，請重試。',
+                      boot.bank
+                        ? 'Update check failed. The current reference data remains active.'
+                        : 'Reference data check or download failed. Please retry.',
+                    )}
+                  </span>
+                )}
               </div>
             )}
             <div className="workspace-grid">
@@ -737,8 +857,10 @@ function App() {
                       <span className="section-count">{models.length}</span>
                     </h2>
                   </div>
-                  <span className="selection-count">
-                    {selected.length} {t.selected}
+                  <span className="selection-count" aria-live="polite">
+                    {t.locale === 'en'
+                      ? `${selected.length} ${t.selected}`
+                      : `${t.selected} ${selected.length}`}
                   </span>
                   <button
                     className="text ghost-button"
@@ -772,18 +894,19 @@ function App() {
                   {filtered.length ? (
                     filtered.map((m) => (
                       <label
-                        className={`row model model-row ${selected.includes(m.id) ? 'selected' : ''}`}
+                        className={`row model model-row ${selectedIds.has(m.id) ? 'selected' : ''}`}
                         key={m.id}
                       >
                         <input
                           type="checkbox"
                           aria-label={`${m.name} · ${m.id}`}
-                          checked={selected.includes(m.id)}
+                          checked={selectedIds.has(m.id)}
+                          disabled={selected.length >= 24 && !selectedIds.has(m.id)}
                           onChange={() => toggle(m.id)}
                         />
                         <span className="who model-name">
                           <strong className="name">{m.name}</strong>
-                          <small className="sub">{m.id}</small>
+                          {m.id !== m.name && <small className="sub">{m.id}</small>}
                         </span>
                         <span className="model-endpoint">
                           {m.nativeEndpoints?.[0]?.replace('/v1/', '') || 'chat'}
@@ -795,7 +918,9 @@ function App() {
                       <List size={26} />
                       <p>
                         {boot
-                          ? t.noModels
+                          ? models.length
+                            ? localize(t, '没有匹配的模型', '沒有符合的模型', 'No matching models')
+                            : t.noModels
                           : localize(
                               t,
                               '正在加载模型与参考库…',
@@ -847,12 +972,12 @@ function App() {
                       label={t.protocol}
                       value={config.api}
                       options={[
-                        { value: 'auto', label: 'Auto' },
+                        { value: 'auto', label: localize(t, '自动', '自動', 'Auto') },
                         { value: 'chat_completions', label: 'chat_completions' },
                         { value: 'responses', label: 'responses' },
                         { value: 'messages', label: 'messages' },
                       ]}
-                      onChange={(value) => setField('api', value)}
+                      onChange={(value) => setField('api', value as RunRequest['api'])}
                     />
                   </label>
                   <label>
@@ -861,7 +986,7 @@ function App() {
                       label={t.effort}
                       value={effort}
                       options={[
-                        { value: '', label: 'Default' },
+                        { value: '', label: localize(t, '默认', '預設', 'Default') },
                         ...effortChoices.map((value) => ({ value, label: value })),
                       ]}
                       onChange={(value) => setField('effort', value)}
@@ -870,15 +995,14 @@ function App() {
                 </div>
                 <div className="switch-row">
                   <div>
-                    <strong>{localize(t, '完整样本', '完整樣本', 'Complete samples')}</strong>
-                    <small>
+                    <strong>
                       {localize(
                         t,
-                        '仅接受完整的 3 条采样',
-                        '僅接受完整的 3 條取樣',
+                        '要求 3 条样本均完整',
+                        '要求 3 條樣本均完整',
                         'Require all three samples',
                       )}
-                    </small>
+                    </strong>
                   </div>
                   <button
                     className={`lib-switch switch ${config.strict ? 'on' : ''}`}
@@ -897,22 +1021,89 @@ function App() {
                   onClick={() => setShowAdvanced(!showAdvanced)}
                 >
                   {showAdvanced ? '−' : '+'}{' '}
-                  {localize(t, '高级并行与超时', '進階並行與逾時', 'Concurrency & deadline')}
+                  {localize(t, '高级设置', '進階設定', 'Advanced settings')}
                 </button>
                 {showAdvanced && (
                   <div className="advanced" id="run-advanced">
+                    <label>
+                      {localize(t, '客户端标识预设', '用戶端識別預設', 'Client identity preset')}
+                      <AppMenu
+                        label={localize(t, '请求头预设', '請求標頭預設', 'Request header preset')}
+                        value={headerPresetId}
+                        disabled={starting}
+                        options={[
+                          { value: '', label: localize(t, '自定义', '自訂', 'Custom') },
+                          ...headerPresets.map((preset) => ({
+                            value: preset.id,
+                            label: preset.name,
+                          })),
+                        ]}
+                        onChange={(id) => {
+                          setHeaderPresetId(id);
+                          const preset = headerPresets.find((candidate) => candidate.id === id);
+                          if (preset) setHeaderText(presetHeaderText(preset));
+                        }}
+                      />
+                    </label>
+                    {headerPreset && (
+                      <p className="muted-line">
+                        v{headerPreset.version}
+                        {headerPreset.scope === 'openai' && ' · OpenAI'}
+                        {headerPreset.scope === 'openrouter' && ' · OpenRouter'}
+                        {headerPreset.scope === 'cline' && ' · Cline API'}
+                      </p>
+                    )}
+                    <label htmlFor="request-headers">
+                      {localize(t, '自定义请求头', '自訂請求標頭', 'Custom request headers')}
+                      <textarea
+                        id="request-headers"
+                        rows={3}
+                        disabled={starting}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder={'User-Agent: my-client/1.0\nX-Client-Name: fingerprint'}
+                        value={headerText}
+                        aria-invalid={!!headerConfig.error}
+                        aria-describedby="request-headers-help request-headers-error"
+                        onChange={(event) => {
+                          setHeaderText(event.target.value);
+                          setHeaderPresetId('');
+                        }}
+                      />
+                    </label>
+                    <p className="muted-line" id="request-headers-help">
+                      {localize(
+                        t,
+                        '仅本批使用，历史和导出只保留头名。',
+                        '僅本批使用，歷史和匯出只保留標頭名稱。',
+                        'This batch only. History and exports keep names only.',
+                      )}
+                      {!headerConfig.error && Object.keys(headerConfig.headers).length > 0 && (
+                        <code className="header-forwarding-names">
+                          {localize(t, '供应商', '提供者', 'Provider')} passHeaders:{' '}
+                          {Object.keys(headerConfig.headers).join(', ')}
+                        </code>
+                      )}
+                    </p>
+                    {headerConfig.error && (
+                      <p className="muted-line" id="request-headers-error" role="alert">
+                        {errorText(t.locale, headerConfig.error)}
+                      </p>
+                    )}
                     <label>
                       {t.tier}
                       <AppMenu
                         label={t.tier}
                         value={config.serviceTier}
                         options={[
-                          { value: 'default', label: 'Default' },
+                          { value: 'default', label: localize(t, '默认', '預設', 'Default') },
                           { value: 'flex', label: 'Flex' },
                           { value: 'fast', label: 'Fast' },
                           { value: 'ultrafast', label: 'Ultra-fast' },
                         ]}
-                        onChange={(value) => setField('serviceTier', value)}
+                        onChange={(value) =>
+                          setField('serviceTier', value as RunRequest['serviceTier'])
+                        }
                       />
                     </label>
                     <div className="three-col">
@@ -966,15 +1157,17 @@ function App() {
                   <div>
                     <span>{t.estimated}</span>
                     <strong>{estimate}</strong>
-                    <small>3 × {selected.length || 0}</small>
                   </div>
                   <button
-                    className="text primary primary-button"
+                    className="primary-button"
                     disabled={
                       !selected.length ||
                       !configValid ||
+                      !!headerConfig.error ||
                       starting ||
-                      history.some((j) => !terminal(j.state))
+                      clearing ||
+                      historyFull ||
+                      running
                     }
                     onClick={start}
                   >
@@ -991,7 +1184,6 @@ function App() {
                 expanded={expanded}
                 setExpanded={setExpanded}
                 onCancel={() => cancel(job.id)}
-                onDownload={() => download(job.id)}
               />
             )}
           </>
@@ -1007,35 +1199,19 @@ function JobView({
   expanded,
   setExpanded,
   onCancel,
-  onDownload,
 }: {
   job: Job;
   t: Text;
   expanded: string | null;
   setExpanded: (x: string | null) => void;
   onCancel: () => void;
-  onDownload: () => void;
 }) {
   const [showExport, setShowExport] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const exportArea = useRef<HTMLTextAreaElement>(null);
   const total = job.results.length || job.config.targets.length;
   const done = job.results.filter((r) => r.state === 'completed').length;
   const finishedSamples = job.results
     .flatMap((r) => r.samples)
     .filter((s) => !['queued', 'waiting', 'streaming'].includes(s.state)).length;
-  const json = JSON.stringify({ schema: 'magpie-fingerprint/v1', ...job }, null, 2);
-  const copy = async () => {
-    try {
-      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(json);
-      setCopied(true);
-    } catch {
-      exportArea.current?.focus();
-      exportArea.current?.select();
-      setCopied(document.execCommand('copy'));
-    }
-  };
   return (
     <section className="results">
       <div className="results-head">
@@ -1075,21 +1251,30 @@ function JobView({
         </span>
         <span>
           {job.demo && <b className="demo-chip">{t.demo}</b>}
-          {new Date(job.createdAt).toLocaleString()}
+          {new Date(job.createdAt).toLocaleString(t.locale)}
         </span>
       </div>
-      <div className="run-context">
-        <span title={job.bank.builtAt}>
-          {localize(t, '参考库', '參考庫', 'Reference')}: {job.bank.builtAt.slice(0, 19)}
-        </span>
-        <span>SDK {job.bank.sdk}</span>
-        <span>
-          {job.config.effort || 'default'} · {job.config.serviceTier}
-        </span>
-      </div>
+      {!job.demo && (
+        <div className="run-context">
+          <span title={job.bank.builtAt}>
+            {localize(t, '参考库', '參考庫', 'Reference')} {job.bank.builtAt.slice(0, 19)}
+          </span>
+          <span>SDK {job.bank.sdk}</span>
+          {job.config.effort && (
+            <span>
+              {t.effort} · {job.config.effort}
+            </span>
+          )}
+          {job.config.serviceTier !== 'default' && (
+            <span>
+              {t.tier} · {job.config.serviceTier}
+            </span>
+          )}
+        </div>
+      )}
       {job.error && (
         <div className="notice error" role="alert">
-          {job.error}
+          {errorText(t.locale, job.error)}
         </div>
       )}
       <details className="challenge-details">
@@ -1115,75 +1300,141 @@ function JobView({
           key={r.id}
           r={r}
           demo={job.demo}
+          strict={job.config.strict}
           t={t}
           expanded={expanded === r.id}
           toggle={() => setExpanded(expanded === r.id ? null : r.id)}
         />
       ))}
-      {showExport && (
-        <div
-          className="export-sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.export}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setShowExport(false);
-          }}
-        >
-          <div className="export-head">
-            <strong>{t.export}</strong>
-            <button
-              className="icon icon-button"
-              aria-label={localize(t, '关闭导出', '關閉匯出', 'Close export')}
-              onClick={() => setShowExport(false)}
-            >
-              ×
-            </button>
-          </div>
-          <textarea ref={exportArea} aria-label="JSON" autoFocus readOnly value={json} />
-          <div>
-            <button className="text primary primary-button" onClick={copy}>
-              <Clipboard size={16} />{' '}
-              {copied
-                ? localize(t, '已复制', '已複製', 'Copied')
-                : localize(t, '复制 JSON', '複製 JSON', 'Copy JSON')}
-            </button>
-            {window.self === window.top && (
-              <button className="ghost-button" onClick={onDownload}>
-                <DownloadSimple size={16} />
-                {localize(t, '下载文件', '下載檔案', 'Download file')}
-              </button>
-            )}
-            <small>
-              {localize(
-                t,
-                '也可选中文本后手动复制保存。',
-                '也可選取文字後手動複製儲存。',
-                'You can also select and copy the text manually.',
-              )}
-            </small>
-          </div>
-        </div>
-      )}
+      {showExport && <ExportSheet data={job} t={t} onClose={() => setShowExport(false)} />}
     </section>
+  );
+}
+
+function ExportSheet({ data, t, onClose }: { data: Job | Job[]; t: Text; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState(false);
+  const exportArea = useRef<HTMLTextAreaElement>(null);
+  const title = Array.isArray(data)
+    ? localize(
+        t,
+        `导出全部（${data.length} 批）`,
+        `匯出全部（${data.length} 批）`,
+        `Export all (${data.length} batches)`,
+      )
+    : t.export;
+  const json = useMemo(
+    () =>
+      Array.isArray(data)
+        ? '[\n' + data.map((job) => JSON.stringify(exportJob(job))).join(',\n') + '\n]'
+        : JSON.stringify(exportJob(data), null, 2),
+    [data],
+  );
+  const download = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.download = Array.isArray(data) ? 'fingerprint-history.json' : `fingerprint-${data.id}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const copy = async () => {
+    setManualCopy(false);
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(json);
+      setCopied(true);
+    } catch {
+      exportArea.current?.focus();
+      exportArea.current?.select();
+      let success = false;
+      try {
+        success = document.execCommand('copy');
+      } catch {}
+      setCopied(success);
+      setManualCopy(!success);
+    }
+  };
+  return (
+    <dialog ref={dialog} className="export-sheet" aria-label={title} onClose={onClose}>
+      <div className="export-head">
+        <strong>{title}</strong>
+        <button
+          className="icon icon-button"
+          aria-label={localize(t, '关闭导出', '關閉匯出', 'Close export')}
+          onClick={() => dialog.current?.close()}
+        >
+          ×
+        </button>
+      </div>
+      {Array.isArray(data) && (
+        <small>
+          {localize(
+            t,
+            '包含原始回答，可能含账号信息，请妥善保管。',
+            '包含原始回答，可能含帳號資訊，請妥善保管。',
+            'Contains raw replies and may include account details. Keep this file private.',
+          )}
+        </small>
+      )}
+      <textarea
+        wrap={Array.isArray(data) ? 'off' : 'soft'}
+        ref={exportArea}
+        aria-label="JSON"
+        autoFocus
+        readOnly
+        value={json}
+      />
+      <div>
+        <button className="primary-button" onClick={copy}>
+          <Clipboard size={16} />{' '}
+          {copied
+            ? localize(t, '已复制', '已複製', 'Copied')
+            : localize(t, '复制 JSON', '複製 JSON', 'Copy JSON')}
+        </button>
+        {window.self === window.top && (
+          <button className="ghost-button" onClick={download}>
+            <DownloadSimple size={16} />
+            {localize(t, '下载文件', '下載檔案', 'Download file')}
+          </button>
+        )}
+        {manualCopy && (
+          <small role="status">
+            {localize(
+              t,
+              '已选中，请手动复制。',
+              '已選取，請手動複製。',
+              'Text selected. Copy it manually.',
+            )}
+          </small>
+        )}
+      </div>
+    </dialog>
   );
 }
 function ResultRow({
   r,
   demo,
+  strict,
   t,
   expanded,
   toggle,
 }: {
   r: TargetResult;
   demo?: boolean;
+  strict: boolean;
   t: Text;
   expanded: boolean;
   toggle: () => void;
 }) {
+  const [showSamples, setShowSamples] = useState(false);
   const analysis = r.analysis;
   const candidates = analysis?.results || [];
   const decision = analysis?.decision;
+  const shortfall = terminal(r.state) ? shortfallText(t.locale, r.samples) : '';
   return (
     <div className={`result-card ${r.state}`}>
       <button
@@ -1206,14 +1457,14 @@ function ResultRow({
           <small>
             {r.target.account ? `${r.target.accountName || r.target.account} · ` : ''}
             {r.api} · {stateLabel(t, r.state)}
+            {shortfall && ` · ${shortfall}`}
           </small>
         </span>
         <span className="result-label">
           {analysis?.prediction_name || (decision ? stateLabel(t, decision) : '—')}
-          <small>{demo ? t.demo : decision ? stateLabel(t, decision) : ''}</small>
-        </span>
-        <span className="evidence-caveat">
-          {localize(t, '证据，不是证明', '證據，不是證明', 'Evidence, not proof')}
+          {analysis?.prediction_name && decision && !demo && (
+            <small>{stateLabel(t, decision)}</small>
+          )}
         </span>
         <CaretDown size={17} className={expanded ? 'rotate' : ''} />
       </button>
@@ -1232,46 +1483,36 @@ function ResultRow({
                   )}
             </span>
           </div>
-          {candidates.length ? (
-            candidates.slice(0, 5).map((c, i) => (
-              <div className="candidate" key={i}>
-                <span>{i + 1}</span>
-                <div>
-                  <div className="candidate-label">
-                    <strong>{c.display_name || c.model || 'Unknown'}</strong>
-                    <em>
-                      {c.probability == null
-                        ? c.score.toFixed(3)
-                        : `${(c.probability * 100).toFixed(1)}%`}
-                    </em>
-                  </div>
-                  <div className="bar">
-                    <i
-                      style={{
-                        width: `${c.probability == null ? Math.max(6, 100 - i * 18) : Math.max(1, Math.min(100, c.probability * 100))}%`,
-                      }}
-                    />
+          {candidates.length
+            ? candidates.slice(0, 5).map((c, i) => (
+                <div className="candidate" key={i}>
+                  <span>{i + 1}</span>
+                  <div>
+                    <div className="candidate-label">
+                      <strong>{c.display_name || c.model || 'Unknown'}</strong>
+                      <em>
+                        {c.probability == null
+                          ? c.score.toFixed(3)
+                          : `${(c.probability * 100).toFixed(1)}%`}
+                      </em>
+                    </div>
+                    <div className="bar">
+                      <i
+                        style={{
+                          width: `${c.probability == null ? Math.max(6, 100 - i * 18) : Math.max(1, Math.min(100, c.probability * 100))}%`,
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))
-          ) : (
-            <div className="muted-line">
-              {r.error ||
-                (decision === 'partial'
-                  ? 'Partial result'
-                  : decision === 'unscorable'
-                    ? 'Unscorable'
-                    : decision === 'not_model'
-                      ? 'Not a model reply'
-                      : localize(
-                          t,
-                          '暂未产生可评分候选。',
-                          '暫未產生可評分候選。',
-                          'No scored candidates yet.',
-                        ))}
-            </div>
-          )}
+              ))
+            : !r.error && (
+                <div className="muted-line">
+                  {decision
+                    ? stateLabel(t, decision)
+                    : localize(t, '暂无可评分候选', '暫無可評分候選', 'No scored candidates yet')}
+                </div>
+              )}
           {analysis && (
             <p className="evidence-note">
               {localize(
@@ -1282,7 +1523,21 @@ function ResultRow({
               )}
             </p>
           )}
-          {r.error && <p className="notice error">{r.error}</p>}
+          {r.error && <p className="notice error">{errorText(t.locale, r.error)}</p>}
+          {strict &&
+            !analysis &&
+            r.state === 'failed' &&
+            !r.provenance.some((item) => item.mismatch) &&
+            r.samples.some((sample) => ['complete', 'truncated'].includes(sample.state)) && (
+              <p className="evidence-note">
+                {localize(
+                  t,
+                  '关闭「要求 3 条样本均完整」后重新检测，未全部完成时也会用可用样本评分。',
+                  '關閉「要求 3 條樣本均完整」後重新檢測，未全部完成時也會用可用樣本評分。',
+                  'Turn off “Require all three samples” and run again to score the samples that can be used.',
+                )}
+              </p>
+            )}
           <div className="sample-grid">
             {r.samples.map((sample, i) => (
               <div className="sample-tile" key={i}>
@@ -1290,7 +1545,9 @@ function ResultRow({
                   <b>
                     {localize(t, '采样', '取樣', 'Sample')} {i + 1}
                   </b>
-                  <span className={`status ${sample.state}`}>{stateLabel(t, sample.state)}</span>
+                  <span className={`status ${sample.state}`}>
+                    {stateLabel(t, sample.failure || sample.state)}
+                  </span>
                 </header>
                 <strong>
                   {sample.count}
@@ -1303,13 +1560,18 @@ function ResultRow({
                 {r.provenance[i]?.mismatch && (
                   <em>{localize(t, '实际路由已变化', '實際路由已變更', 'Route changed')}</em>
                 )}
-                {sample.error && <small>{sample.error}</small>}
+                {sample.error && <small>{errorText(t.locale, sample.error)}</small>}
               </div>
             ))}
           </div>
-          <details>
+          <details
+            open={showSamples}
+            onToggle={(event) => setShowSamples(event.currentTarget.open)}
+          >
             <summary>{t.details}</summary>
-            <pre>{JSON.stringify({ samples: r.samples, provenance: r.provenance }, null, 2)}</pre>
+            {showSamples && (
+              <pre>{JSON.stringify({ samples: r.samples, provenance: r.provenance }, null, 2)}</pre>
+            )}
           </details>
         </div>
       )}
@@ -1320,29 +1582,88 @@ function History({
   history,
   t,
   onCancel,
-  onDownload,
+  busy,
+  onClear,
   onDelete,
 }: {
   history: Job[];
   t: Text;
   onCancel: (id: string) => void;
-  onDownload: (id: string) => void;
+  busy: boolean;
+  onClear: () => void;
   onDelete: (id: string) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [showExport, setShowExport] = useState(false);
+  const [confirm, setConfirm] = useState<Job[] | null>(null);
+  const running = history.some((j) => !terminal(j.state));
   return (
     <div className="history-page">
-      <div className="history-tools">
-        <p>
-          {localize(
-            t,
-            `本地保存了 ${history.length} 次检测`,
-            `本機儲存了 ${history.length} 次檢測`,
-            `${history.length} runs saved locally`,
+      {history.length > 0 && (
+        <div
+          className="history-tools"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setConfirm(null);
+          }}
+        >
+          {confirm === history ? (
+            <>
+              <span role="alert">
+                {localize(
+                  t,
+                  `永久删除全部 ${history.length} 批记录？此操作无法撤销。`,
+                  `永久刪除全部 ${history.length} 批紀錄？此操作無法復原。`,
+                  `Permanently delete all ${history.length} batches? This cannot be undone.`,
+                )}
+              </span>
+              <button
+                className="danger-button"
+                disabled={busy || running}
+                onClick={() => {
+                  setConfirm(null);
+                  onClear();
+                }}
+              >
+                {localize(t, '确认清空', '確認清空', 'Confirm clear')}
+              </button>
+              <button className="ghost-button" autoFocus onClick={() => setConfirm(null)}>
+                {localize(t, '取消', '取消', 'Cancel')}
+              </button>
+            </>
+          ) : (
+            <>
+              <span>
+                {history.length} / {HISTORY_LIMIT} {localize(t, '批', '批', 'batches')}
+                {running &&
+                  localize(
+                    t,
+                    ' · 请等待检测结束',
+                    ' · 請等待檢測結束',
+                    ' · Wait for detection to finish',
+                  )}
+              </span>
+              <button
+                className="ghost-button"
+                disabled={busy || running}
+                onClick={() => setShowExport(true)}
+              >
+                <DownloadSimple size={16} />
+                {localize(t, '导出全部', '匯出全部', 'Export all')}
+              </button>
+              <button
+                className="danger-button"
+                disabled={busy || running}
+                onClick={() => setConfirm(history)}
+              >
+                <Trash size={16} />
+                {localize(t, '清空历史', '清空歷史', 'Clear history')}
+              </button>
+            </>
           )}
-        </p>
-      </div>
+        </div>
+      )}
+      {showExport && <ExportSheet data={history} t={t} onClose={() => setShowExport(false)} />}
       <div className="list history-list">
         {history.length ? (
           history.map((j) => (
@@ -1363,7 +1684,7 @@ function History({
                       {j.config.targets.length > 1 ? ` +${j.config.targets.length - 1}` : ''}
                     </strong>
                     <small>
-                      {new Date(j.createdAt).toLocaleString()} · {j.config.targets.length}{' '}
+                      {new Date(j.createdAt).toLocaleString(t.locale)} · {j.config.targets.length}{' '}
                       {localize(t, '个模型', '個模型', 'models')} · {j.id.slice(0, 8)}
                     </small>
                   </span>
@@ -1377,6 +1698,7 @@ function History({
                 </span>
                 <button
                   className="icon icon-button danger-icon"
+                  disabled={busy || !terminal(j.state)}
                   title={localize(t, '删除', '刪除', 'Delete')}
                   aria-label={`${localize(t, '删除检测记录', '刪除檢測紀錄', 'Delete run')} ${j.id.slice(0, 8)}`}
                   onClick={() => {
@@ -1395,7 +1717,6 @@ function History({
                     expanded={expanded}
                     setExpanded={setExpanded}
                     onCancel={() => onCancel(j.id)}
-                    onDownload={() => onDownload(j.id)}
                   />
                 </div>
               )}
@@ -1412,7 +1733,7 @@ function History({
   );
 }
 
-function About({ t }: { t: Text }) {
+function About({ t, boot }: { t: Text; boot: Omit<Bootstrap, 'jobs'> | null }) {
   const [copied, setCopied] = useState('');
   const [copyFailed, setCopyFailed] = useState('');
   const links = [
@@ -1462,10 +1783,30 @@ function About({ t }: { t: Text }) {
   return (
     <div className="about-page">
       <header className="about-heading">
-        <h2>Fingerprint</h2>
-        <p>
-          {localize(t, '模型响应指纹检测', '模型回應指紋檢測', 'Model response fingerprinting')}
-        </p>
+        <h2>Fingerprint {boot?.version}</h2>
+        {boot && !boot.demo && !boot.localBank && (
+          <p>
+            {boot.autoCheckBank
+              ? localize(
+                  t,
+                  '打开页面时自动检查参考库，之后每 24 小时检查一次。',
+                  '開啟頁面時自動檢查參考庫，之後每 24 小時檢查一次。',
+                  'The page checks for reference updates on open and every 24 hours.',
+                )
+              : localize(
+                  t,
+                  '仅在手动更新或检测前需要刷新时联网。',
+                  '僅在手動更新或檢測前需要重新整理時連線。',
+                  'Reference updates run on request or before a detection when needed.',
+                )}{' '}
+            {localize(
+              t,
+              '默认来源 lm.ikale.io 和 cdn.jsdmirror.com 可见 IP，不接收凭证、提示词或回答。',
+              '預設來源 lm.ikale.io 和 cdn.jsdmirror.com 可見 IP，不接收憑證、提示詞或回答。',
+              'The default sources, lm.ikale.io and cdn.jsdmirror.com, see your IP address and receive no credentials, prompts or replies.',
+            )}
+          </p>
+        )}
       </header>
       <ul className="about-links">
         {links.map((link, index) => (

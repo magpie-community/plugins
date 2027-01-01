@@ -2,6 +2,7 @@
 // line, as the Agent Client Protocol has it. Shaped after agy-cli's
 // OneshotAcpClient (oneshot-acp.mjs, MIT).
 import { spawn, spawnSync } from "node:child_process"
+import { vibeSpawnSpec } from "./platform.mjs"
 
 export class AcpError extends Error {
   constructor(code, message, data) {
@@ -155,15 +156,34 @@ function lastLine(text) {
   return (lines[lines.length - 1] || "").slice(0, 400)
 }
 
+// spawnFailure is what a vibe-acp that won't start is answered with: what
+// failed and what the user can do about it, not the raw error spawn threw
+// (EINVAL on Windows for a .cmd, #2603).
+function spawnFailure(file, error) {
+  const e = new Error(`couldn't start vibe-acp (${file}): ${error?.message || error}. Set VIBE_ACP_PATH to the vibe-acp program, or run \`uv tool install mistral-vibe\``)
+  e.status = 503
+  return e
+}
+
 // spawnAcp starts vibe-acp in its own process group (Unix), so kill()
-// reaches the MCP servers it starts too.
-export function spawnAcp(file, args, { cwd, env }) {
+// reaches the MCP servers it starts too. A .cmd or .bat on Windows is run
+// by cmd.exe (vibeSpawnSpec): Node and Bun refuse to spawn one directly
+// (spawn EINVAL, since the CVE-2024-27980 fix), so a VIBE_ACP_PATH naming
+// one needs the shell to run it. A spawn that fails at once is answered
+// with a message the user can act on, not a raw error (#2603).
+export function spawnAcp(file, args, { cwd, env, spawn: spawnFn = spawn } = {}) {
   const windows = process.platform === "win32"
-  return spawn(file, args, {
-    cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: !windows,
-    windowsHide: true,
-  })
+  const spec = vibeSpawnSpec(file, args)
+  try {
+    return spawnFn(spec.file, spec.args, {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: !windows,
+      windowsHide: true,
+      ...spec.options,
+    })
+  } catch (error) {
+    throw spawnFailure(file, error)
+  }
 }

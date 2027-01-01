@@ -27,14 +27,20 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **零提示**：点一下就直接开窗。窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询 profile 的 cookie 存储，看到控制台会话就关窗——Chrome 约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave、Thorium，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（每个平台都轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行；Windows 还读窗口标题，窗口先到过登录/认证页、又回到控制台才算登录完成）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
 | **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
 
-> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome 或 Chromium（可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
+> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium、Brave 或 Thorium（标准安装位置：Windows 上是 Edge、Chrome、Brave、Thorium；macOS / Linux 上是 Edge、Chrome、Chromium、Brave、Thorium；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
+
+### 外部 Chromium（CDP）
+
+在宿主进程设置 `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` 后，两种浏览器登录方式都会在专用 Chromium 中为每个账号打开隔离标签页。插件不使用默认上下文。调试端口请绑定回环地址，跨主机连接请使用 SSH 隧道。支持 HTTP(S) 和 WS(S) 地址，地址中不得包含用户名或密码。
+
+启用 `keep_sign_in` 后，控制台令牌临近过期时，插件在该账号的上下文中续期。Chromium 重启后，插件在新上下文中恢复已保存的 `uaa-token`，再打开控制台。只有令牌更新且 `users/validate` 确认账号身份匹配时，才保存令牌和新上下文 ID。失败时插件清理新上下文；旧令牌过期后请重新登录。取消设置该变量不会为 CDP 账号启动本机浏览器。
 
 账号的 Key 上限是 10 把，所以本插件建的 Key 名字是
 `ink-<host>-<account>-<random>`（18 字符），清理只碰这个前缀，**手动建的 Key
@@ -77,11 +83,15 @@ cookie）。
 **免费标记与倍率（magpie 专有展示字段，OpenCode 忽略）：**
 
 - `free: true`：接口价（输入与输出）都是 0 的模型——与控制台自己的免费判定
-  一致。目前是 `Agents-A1 / Atria-Dawn / Sage-A1.5 / intern-s2` 四个。
+  一致。2026-12 起书生与 Atria 系列都已标价，目前没有免费模型。
 - `rate`：**推导值**，不是平台的官方倍率（平台没有倍率概念，只有"墨点/百万
-  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**——qwen3.8-27b x0.8、deepseek-v4.1-flash-1017 x1、minimax-m3 x2.1、kimi-k2.6 x6.5、glm-5.3 x8。
+  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**，保留三位有效数字——书生-A1.5 x0.004、书生-S2.1-Flash x0.008、书生-A1.5-Taiyi x0.032、Atria-Dawn x0.08、qwen3.8-27b x0.8、deepseek-v4.1-flash x1、glm-5.3 x8、kimi-k3.1-pro x13。
   免费模型不设 rate（magpie 的 `rate: 0` 表示"未提供"，不是免费）。rate 不参与
   计费，平台实际按 token 扣墨点。
+- 价格从哪来：两者都只按控制台的公共模型接口
+  （`GET /api/tokenplan/v1/public/models`，无需登录）现算，插件里不写死任何
+  价格。每次 magpie 列模型时用它，10 分钟内读过就用读过的那份；读失败沿用上次
+  读到的价格。还没读到过时（冷启动、登录前），价格算未知，不标免费也不标倍率。
 
 ## 图片与限制
 
@@ -128,6 +138,17 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 | `media_fetch_failed` (502) | URL 引用的图片平台拉取失败 | 翻译成形状错误（换一个能拉到的图床，或改用 base64） |
 | `quota_exceeded` (429) | 5h/7d 窗口用尽（Anthropic 式响应，看 `Retry-After: 1` 头） | 原样透传，magpie 本来就认 429 |
 
+### 工具 schema 的 `pattern`
+
+端砚上游用 vLLM 的结构化输出编译工具 JSON Schema；vLLM 的 xgrammar 后端
+只接受正则语言子集，`(?=…)`/`(?!…)` 等环视、反向引用、`\b`、`\p{…}`、
+`(?i)` 这类写法会让整条带工具的请求 400（vllm-project/vllm#72663 /
+#55153）。发请求前插件会删掉 xgrammar 编译不了的 `pattern`（只删这个
+字段，工具和 schema 的其余部分不动；`^[a-z]+$`、`^(?:a|b)$` 这类普通
+pattern 保留）。2026-12-28 在 `deepseek-v4.1-flash` 上实测：MiniMax Code 的
+`miniapp` 工具 path pattern 带 `(?!/)`，整条请求 400；删掉这个 pattern 后
+同样的 20 个工具请求 200。
+
 ## 额度卡片
 
 有控制台登录态时，magpie 的账户卡显示：
@@ -145,7 +166,8 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 控制台首页加载时会 `POST /users/free-grant` 领当月免费墨点（幂等，没有按钮）。
 本插件**不再自动调用这个接口**；改由 magpie 的 `auth.checkin` 钩子承接：
 只有你在 magpie 里为该供应商的「签到」开启时，magpie 才会每天执行一次（幂等，
-已领取返回 `done`）。未绑定手机号返回 `ineligible`，卡片不会因此报错。
+已领取返回 `done`）。未绑定手机号，或平台没有给这个账号发放（`has_received` 为
+`false`，原因取自 `grant_check.reason`）时返回 `ineligible`，第二天再问，卡片不会因此报错。
 
 ## 安装
 
@@ -168,6 +190,8 @@ magpie plugin add @magpie-community/opencode-inkstone-auth
 
 插件不把 token 写到任何其他地方；这个 profile 只用于登录/续期，删掉它只是
 退出登录态，不影响 auth.json 里的 Key。
+
+CDP 登录不创建本机浏览器配置。账号仍保存 API Key 和 `uaaToken`，`metadata.browserContextId` 只记录隔离上下文 ID。
 
 ## OpenCode 2.x
 
@@ -200,11 +224,13 @@ MIT
 Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 7-day windows, credit packs) and the plan's models over OpenAI Chat Completions.
 
-Four sign-in methods produce the same `intern-inkstone` account: a **zero-prompt
-browser sign-in** (one click opens the plugin's own browser profile; the plugin
-watches for the console session — the window title on Windows, the profile's
-cookie store elsewhere, where Chrome flushes cookies on a timer, so the window
-closes within about half a minute — and closes it itself, then creates an `ink-*``
+Four sign-in methods produce the same `intern-inkstone` account: a **browser
+sign-in that asks which installed browser to open when two or more of Edge,
+Chrome, Chromium, Brave and Thorium are present** (one click opens the plugin's own browser profile; the plugin
+watches for the console session — the profile's cookie store, where the browser
+flushes cookies on a timer, so the window closes within about half a minute, and on
+Windows also the window title, back on the console after the sign-in page — and
+closes it itself, then creates an `ink-*``
 API key), the same browser sign-in with an
 optional pasted key to reuse, API key only (models, no credit card), and API key
 + console token (pasted `uaa-token=…`, models and card). The sign-in window
@@ -219,6 +245,12 @@ deleted and an expired token needs a manual sign-in. A renewal that fails
 opens no browser for that account for 15 minutes, then twice as long after
 each failure in a row, up to 4 hours; one that finds the SSO session gone
 stops until the account signs in again or a new token is pasted.
+
+### External Chromium (CDP)
+
+Set `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` to use a dedicated external Chromium for both browser sign-in methods. Keep the debugging port on loopback or use an SSH tunnel. The endpoint may use HTTP(S) or WS(S) without embedded credentials. Each account uses an isolated tab and context. The plugin leaves the default context alone.
+
+With `keep_sign_in` enabled, renewal runs when the console token nears expiry. After Chromium restarts, the plugin restores the saved `uaa-token` in a new context before opening the console. It saves the new context ID and token only after the token changes and `users/validate` confirms the original account. On failure it discards the new context. Sign in again if the old token expires. Unsetting the endpoint never launches a local browser for these accounts.
 
 The platform caps the pictures of one request. The sizes and formats are the
 earlier (2026-11) observations, which agreed across six models — the free
@@ -254,6 +286,16 @@ stripped from the body (one live check on the free models: each of
 `reasoning_effort`, `reasoning.effort` and `thinking.type` was answered 200 and
 left the output unchanged — an observation, not a promise for every model).
 
+Tool schemas are cleaned the same way: upstream vLLM compiles a tool's JSON
+Schema with xgrammar, which accepts only a regular subset — lookarounds
+(`(?=…)`/`(?!…)`), backreferences, `\b`, `\p{…}` or `(?i)` make the whole
+tool-carrying request a 400 (vllm-project/vllm#72663 / #55153). Before sending,
+the plugin deletes any `pattern` xgrammar cannot compile, leaving the rest of
+the tool and schema untouched (plain patterns like `^[a-z]+$` or `^(?:a|b)$`
+stay). MiniMax Code's `miniapp` tool carries `(?!/)` in its path pattern; on
+`deepseek-v4.1-flash` the same 20-tool request went from 400 to 200 once it was
+removed (2026-12-28).
+
 `intern-decision-4b` is a SystemOne decision model, not a chat candidate. It is
 listed as a decision model (`decides`); magpie uses it as a routing group's
 classifier or to pick its model and effort. The plugin forwards
@@ -263,11 +305,17 @@ a choice's `choices` array into the criteria object. The plan takes no
 reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
-tokens, not the platform's own (the platform has none).
+tokens, to three significant digits (书生-A1.5's 4 is x0.004), not the
+platform's own (the platform has none). Both are worked out from the
+console's public models page on every listing (read again after 10
+minutes; a failed read keeps the last prices); nothing in the plugin
+holds a price, so before the page is first read a model has neither.
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a
-bound phone number reports `ineligible`.
+bound phone number, or one the platform grants nothing (`has_received: false`,
+with `grant_check.reason` as why), reports `ineligible` and is asked again the
+next day.
 
 ## License
 

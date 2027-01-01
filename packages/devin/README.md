@@ -68,6 +68,22 @@ The plugin's `fetch` handles this:
     refused again on any account.
   - A tool call the conversation never answered is answered with "Tool use
     was interrupted and did not produce a result."
+  - Devin's call ids (`Bash:0#…`, `call_…#…`) go to the client of
+    `[A-Za-z0-9_-]` only and at most 64 characters, so a session can move
+    to OpenAI or Anthropic (0.1.54): a short one as `dv_` and its
+    base64url, a longer one as `dx_` with its hex runs packed as bytes
+    (`call_…#…`, 54 characters, goes out as 49), both carrying the whole
+    id, so it goes back to Devin as Devin gave it with nothing kept. A
+    shape that still doesn't fit goes out as `dh_` and its sha256's head,
+    the id kept 30 days in `$XDG_DATA_HOME/opencode-devin-auth/call-ids/`
+    on this machine. A session from before 0.1.54 keeps the long `dv_` ids
+    it already has, which OpenAI still turns away.
+  - A call's name goes back as one the model's vendor takes (0.1.59,
+    #3002): without the white space round it, and any other name the
+    vendor would refuse (a space or brackets in it, too long, none) as its
+    letters and a hash of the whole, the same on every turn and never an
+    offered tool's. Devin answers a request that holds a refused name with
+    a 400, and a conversation keeps its calls, so one such call ended it.
   - Images must be inline (`data:` URLs). The images a tool returned go
     with its result, as magpie's built-in sends them: a tool message's own
     `image_url` parts, and the ones magpie's gateway puts in the user
@@ -96,6 +112,17 @@ The plugin's `fetch` handles this:
   #275): Devin turns a body past 10 MiB away with 413.
 - It turns the streamed reply back into a chat completion, streamed or
   not: text, reasoning, tool calls and usage.
+- A reply Devin breaks off is an error. One streamed to an agent that
+  speaks Chat Completions itself, and that has said something with no tool
+  call begun, ends cut short instead, with a note saying so, a `stop` and
+  `[DONE]` (#91). Claude Code, Codex and any other agent whose request
+  magpie made over into a chat one get the error and ask again, since
+  0.1.58 (#2685). That needs a magpie that names the API the agent speaks
+  (`x-magpie-caller-api`).
+- A call's name comes in without the white space round it: Gemini 4 names
+  one " mcp__example__get_item" now and then (0.1.59, #3002). A name of
+  white space alone is no call, and its arguments go nowhere. A turn whose
+  only call has none is an error, told as a reply broken off is.
 - A Gemini model's reply goes back with its thought signature, as the CLI
   sends it: on the prompt with the reply's calls (or its words), with
   `signature_type` "gemini" and the model that wrote it (since 0.1.41).
@@ -219,7 +246,11 @@ The `config` hook declares Devin's list as of 2026-11-05 (94 models).
 Once signed in, the `provider.models` hook replaces it with the account's
 own: what Devin tells the CLI's model picker for the account's token
 (`GetCliModelConfigs`, the list `devin models list` prints), with or
-without the CLI and on every system. When Devin can't be asked, the list
+without the CLI and on every system. Devin names every model to every
+account and says which the account's plan doesn't serve (`disabled`), so
+the list has the variants it serves: without Pro, SWE-2 Flash is at
+medium alone, and a family with no variant it serves isn't listed, nor is
+one picked before (since 0.1.57). When Devin can't be asked, the list
 is the CLI's `devin models list`, if the CLI names the account Devin names
 the token's (on Windows it reads its own sign-in whatever folder it is
 given, so it answers only for that account); else the declared list. The

@@ -17,7 +17,8 @@ over Anthropic's Messages API. Provider id: `zcode`.
   - A key it makes is made for the coding plan (`usageScene: 1`), as
     ZCode 4.0 makes it.
   - Since 0.1.77, when the site refuses to copy the key's secret (BigModel
-    answers 403 「请求地址不允许访问」), the plugin does what ZCode 4.0 does
+    answers 403 「请求地址不允许访问」, and since 0.1.83 also when the copy
+    route is gone: 404 「接口不存在」), the plugin does what ZCode 4.0 does
     for every key: it keeps where the key is and asks a short-lived project
     access token for it (`POST …/api_keys/<id>/access_tokens`, with
     `clientType: "zcode"`), and asks a new one two minutes before it ends.
@@ -27,6 +28,10 @@ over Anthropic's Messages API. Provider id: `zcode`.
     plan and uses that team project's `zcode-team-api-key`.
   - Failing both, it uses ZCode's free **Start Plan**, served by zcode.z.ai
     with ZCode's session token.
+  - An account with none of the three is kept as well (since 0.1.94): its
+    card says "No plan", it lists no model and sends no request, and the
+    daily gift claim runs for it. Once its balance holds a gift, or its key
+    a coding plan, the card and the model list show it.
   - zcode.z.ai serves the Start Plan only to requests that look like the
     ZCode client's own, and refuses others with HTTP 405 "request has been
     blocked due to unusual activity". So a Start Plan request goes as
@@ -57,7 +62,18 @@ over Anthropic's Messages API. Provider id: `zcode`.
     same 405 and words, so magpie still uses the group's other providers,
     and free first keeps a dual account on its coding plan. The first
     request after the three minutes asks again. A GLM Coding Plan key, on
-    api.z.ai, is never held.
+    api.z.ai, is never held. Since 0.1.85 a 3012 that says the account's
+    Start Plan was suspended for misuse ("Your account has been suspended
+    for misusing the Start Plan…", "你的start plan 因违规使用…") holds that
+    account off zcode.z.ai for 24 hours, kept in
+    `$XDG_STATE_HOME/opencode-zcode-auth/suspended.json` (or
+    `~/.local/state/…`) across restarts: its requests are answered with
+    the same 405, what it means and the restricted words above, and its
+    daily check-in asks nothing. The plugin's other ZCode accounts send no
+    Start Plan or gift requests until then either, so they are not
+    flagged the same way: they answer a 429 with Retry-After, and free
+    first keeps dual accounts on their coding plan. Signing the suspended
+    account in again lifts both holds.
   - The Start Plan's token can't be refreshed. When it runs out, sign in
     again.
   - Every request, on any plan, names its conversation in `x-session-id`,
@@ -97,7 +113,9 @@ over Anthropic's Messages API. Provider id: `zcode`.
   - Uses the account the ZCode app on this computer is signed in to, its
     China sign-in too: then the plan's key is read with the BigModel
     account ZCode linked to it, only while that link is the signed-in
-    account's. For
+    account's (its user id read as ZCode reads it: ZCode 4.0 and later keep
+    Z.ai's user as given, id under `user_id`; before 0.1.84 that link was
+    missed and the sign-in fell back to Z.ai). For
     every request it reads ZCode's own credentials (`~/.zcode/v2`), so it
     follows ZCode as it signs in again, renews its session or switches to a
     team's plan, but only while ZCode is signed in to that same account.
@@ -205,7 +223,11 @@ whose bucket is spent or blocked answers 429 without touching the
 coding plan; when the gift answers a trial entry with a quota error
 (code 1113 "Insufficient balance or no resource package", code 1005
 "exceed quota limit", which it can answer inside an HTTP 200) that too
-becomes a 429 and keeps the entry off for a minute. Any other gift
+becomes a 429 and keeps the entry off for a minute. A gift read that
+failed is asked again (503) with its reason, never told as a trial entry
+that has no quota: that 400 rested an account for 15 minutes with 66% of
+its pack left (#3028). An expired sign-in answers 401 with its own
+words, so the account is signed in again rather than rested. Any other gift
 answer (its 405, its 401, its 5xx) goes on as it came: the user picked
 the gift, so the coding plan is not spent behind their back. Every other
 429 counts as spent — Z.ai's 1302/1303 rate limits among them — while the
@@ -535,8 +557,12 @@ otherwise is asked again a minute later, not ten.
 
 The models are the ones ZCode offers for the account's plan. They come
 from ZCode's provider config: the release zcode.z.ai names, or an
-installed ZCode's copy if that one is newer. The list is kept for 10
-minutes. When the config can't be read, the plugin falls back to this list
+installed ZCode's copy if that one is newer (since **0.1.86**, each
+model's `inputFormat` flags — `supportsImage`, `supportsVideo`,
+`supportsAudio`, `supportsPdf` — are carried into `capabilities.input` and
+`modalities.input`, so multimodal models such as `GLM-5.4` and
+`GLM-5.3-Flash` accept video and PDF input in magpie). The list is kept for
+10 minutes. When the config can't be read, the plugin falls back to this list
 (and magpie keeps the list it was told last, unless the account's gift
 plans add `-Trial` entries, which are told as read):
 

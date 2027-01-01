@@ -23,7 +23,7 @@ user asks for into those commands, run them, and show what changed.
    magpie providers     # vendors and keys
    magpie accounts      # signed-in subscriptions
    magpie groups        # routing groups
-   magpie models        # every model an agent can pick, as provider/model
+   magpie models        # magpie's catalog before per-agent filters, as provider/model
    ```
 
 3. Check the exact form of a command with `magpie <command> --help` (or
@@ -187,6 +187,13 @@ magpie model tier <provider/model> fast              # the vendor's fast tier fo
 magpie visible zed deepseek,daily                    # an agent shown only these providers, families or groups
 magpie visible zed all
 ```
+
+After changing model visibility, run `magpie models <agent>` (for example,
+`magpie models codex`). Check the model's full id in the list of models
+shown to that agent. The explanation below can name models it leaves out.
+If the user wants the model in an open Codex chat, check that chat's
+picker before saying it's selectable. If you can't see the picker, report
+what magpie lists and leave the desktop result unconfirmed.
 
 ## Plugins
 

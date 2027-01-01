@@ -29,20 +29,26 @@ const CONSOLE = "https://console.subq.ai/billing"
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 const urlOf = (input) => (typeof input === "string" ? input : input instanceof URL ? input.href : (input?.url ?? String(input)))
 
-// Documented limits, prices and names, from docs.subq.ai/using-the-api/models.
-// 1.4 reads 4M tokens in one request, counts its answer and its reasoning
-// against a 128,000-token output cap, and bills $0.10 an input million, $0.50
-// an output million and $0.01 a cached-input million. `-latest` points at the
-// newest version and takes its rates with it.
+// Documented limits and names, from docs.subq.ai/using-the-api/models. 1.4
+// reads 4M tokens in one request and counts its answer and its reasoning
+// against a 128,000-token output cap. `-latest` points at the newest version.
 //
-// A Savant version the docs don't list yet keeps unknown limits (0) and no
-// price: understating a window makes an agent compact early, while overstating
-// one turns a request into a 400 context_length_exceeded.
+// A Savant version the docs don't list here yet keeps unknown limits (0):
+// understating a window makes an agent compact early, while overstating one
+// turns a request into a 400 context_length_exceeded.
 const SAVANT = { context: 4000000, output: 128000 }
 const MODELS = {
-  "subq-savant-1.4": { name: "SubQ Savant 1.4", cost: { input: 0.1, output: 0.5, cache_read: 0.01 } },
-  "subq-savant-latest": { name: "SubQ Savant Latest", cost: { input: 0.1, output: 0.5, cache_read: 0.01 } },
+  "subq-savant-1.4": { name: "SubQ Savant 1.4" },
+  "subq-savant-latest": { name: "SubQ Savant Latest" },
 }
+
+// SubQ prices the Savant family, not a version (subq.ai/pricing, read
+// 2026-12-23: "SubQ Savant, per 1M tokens", "at the same price for any prompt
+// length"): $0.10 an input million, $0.50 an output million and $0.01 a
+// cached-input million, so every Savant model, a new version too, bills at it.
+// These are the list prices; the page's "50% off through December 27th" is a
+// promotion.
+const SAVANT_COST = { input: 0.1, output: 0.5, cache_read: 0.01 }
 
 // The chat models SubQ serves are its Savant line (docs.subq.ai/using-the-api/
 // models: Savant's endpoints are Chat Completions and Responses; Snap is the
@@ -220,7 +226,7 @@ function row(id, name) {
       output: { text: true },
     },
     variants: VARIANTS,
-    ...(MODELS[id]?.cost ? { cost: { ...MODELS[id].cost } } : {}),
+    cost: { ...SAVANT_COST },
   }
 }
 
@@ -344,4 +350,4 @@ function normalizedBody(init) {
 // The plugin is the only exported function; magpie calls every exported
 // function as a plugin, so tests reach the internals through this object.
 export const SubQPlugin = async (input) => createPlugin({ magpie: input?.magpie })
-export const _internal = { createPlugin, normalize, normalizedBody, tagReasoning, taggedEvents, tagAnswer, row, pretty, MODELS, SAVANT, CHAT, EFFORTS, VARIANTS, BASE, CONSOLE }
+export const _internal = { createPlugin, normalize, normalizedBody, tagReasoning, taggedEvents, tagAnswer, row, pretty, MODELS, SAVANT, SAVANT_COST, CHAT, EFFORTS, VARIANTS, BASE, CONSOLE }

@@ -1,0 +1,57 @@
+[
+  { "name": "stream: restores missing toolSummary on required tool split across chunks",
+    "ctx": {"protocol": "chat", "stream": true},
+    "request": {"tools": [{"type": "function", "function": {"name": "run_command", "parameters": {"type": "object", "properties": {"CommandLine": {"type": "string"}, "toolSummary": {"type": "string"}}, "required": ["CommandLine", "toolSummary"]}}}]},
+    "events": [
+      {"data": {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"CommandLine\":\"awk '{print $1}'\""}}]}}]}},
+      {"data": {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]}}]}},
+      {"data": {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}}
+    ],
+    "expect_events": [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"CommandLine\":\"awk '{print $1}'\""}}]}}]},
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": ",\"toolSummary\":\"Run command\"}"}}]}}]},
+      {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+    ] },
+  { "name": "stream: preserves explicit toolSummary and leaves non-requiring tools untouched",
+    "ctx": {"protocol": "chat", "stream": true},
+    "request": {"tools": [
+      {"type": "function", "function": {"name": "run_command", "parameters": {"type": "object", "properties": {"CommandLine": {"type": "string"}, "toolSummary": {"type": "string"}}, "required": ["CommandLine", "toolSummary"]}}},
+      {"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {"Path": {"type": "string"}}, "required": ["Path"]}}}
+    ]},
+    "events": [
+      {"data": {"choices": [{"index": 0, "delta": {"tool_calls": [
+        {"index": 0, "id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"CommandLine\":\"pwd\",\"toolSummary\":\"Check dir\"}"}},
+        {"index": 1, "id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{\"Path\":\"/etc/hosts\"}"}}
+      ]}, "finish_reason": "tool_calls"}]}}
+    ] },
+  { "name": "stream: zero-arg tool with empty stream gets fallback at finish_reason",
+    "ctx": {"protocol": "chat", "stream": true},
+    "request": {"tools": [{"type": "function", "function": {"name": "mcp_v_list", "parameters": {"type": "object", "properties": {"toolSummary": {"type": "string"}}, "required": ["toolSummary"]}}}]},
+    "events": [
+      {"data": {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c0", "type": "function", "function": {"name": "mcp_v_list", "arguments": ""}}]}}]}},
+      {"data": {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}}
+    ],
+    "expect_events": [
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c0", "type": "function", "function": {"name": "mcp_v_list", "arguments": ""}}]}}]},
+      {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"toolSummary\":\"mcp_v_list\"}"}}]}, "finish_reason": "tool_calls"}]}
+    ] },
+  { "name": "response: restores missing toolSummary on non-streamed reply only for requiring tools",
+    "ctx": {"protocol": "chat"},
+    "request": {"tools": [
+      {"type": "function", "function": {"name": "run_command", "parameters": {"type": "object", "properties": {"CommandLine": {"type": "string"}, "toolSummary": {"type": "string"}}, "required": ["CommandLine", "toolSummary"]}}},
+      {"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {"Path": {"type": "string"}}, "required": ["Path"]}}}
+    ]},
+    "response": {"choices": [{"index": 0, "message": {"role": "assistant", "tool_calls": [
+      {"id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"CommandLine\":\"pwd\"}"}},
+      {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{\"Path\":\"/etc/hosts\"}"}}
+    ]}}]},
+    "expect_response": {"choices": [{"index": 0, "message": {"role": "assistant", "tool_calls": [
+      {"id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"CommandLine\":\"pwd\",\"toolSummary\":\"Run command\"}"}},
+      {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{\"Path\":\"/etc/hosts\"}"}}
+    ]}}]} },
+  { "name": "options: mode off passes through untouched",
+    "options": {"mode": "off"},
+    "ctx": {"protocol": "chat"},
+    "request": {"tools": [{"type": "function", "function": {"name": "run_command", "parameters": {"type": "object", "properties": {"CommandLine": {"type": "string"}, "toolSummary": {"type": "string"}}, "required": ["CommandLine", "toolSummary"]}}}]},
+    "response": {"choices": [{"index": 0, "message": {"tool_calls": [{"id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{\"CommandLine\":\"pwd\"}"}}]}}]} }
+]

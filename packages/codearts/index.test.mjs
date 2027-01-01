@@ -489,6 +489,32 @@ test("usage names an account by the phone its credential carries", async () => {
   assert.equal(usage.windows.length > 0, true, "the phone must not replace the windows")
 })
 
+// A clean read is the credential requests use working now, so it says
+// "renewed" and takes off a lapse magpie marked before (a request's 401, a
+// renewal that failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do.
+// It said "kept", which leaves magpie's mark as it is: the account stayed
+// signed out while its credits read fine. A failed read still says nothing
+// of the sign-in.
+test("a clean usage read says renewed, so magpie's signed-out mark goes; a failed one doesn't", async () => {
+  const cred = await makeCred()
+  let answer = () => new Response(JSON.stringify({ metrics: [
+    { name: "usageTotalPackageCredit", package_credit_amount: 500, package_credit_remain: 400 },
+  ] }), { status: 200 })
+  const fetcher = async (url) => {
+    if (String(url).endsWith("/snap-manager/v1/statistics/plugin")) return answer()
+    return new Response("", { status: 404 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "usage-renewed.json") })
+  const read = await plugin.auth.usage(async () => makeAuth(cred))
+  assert.equal(read.error, undefined)
+  assert.equal(read.windows.length > 0, true)
+  assert.equal(read.signIn, "renewed")
+  answer = () => new Response("Service Unavailable", { status: 503 })
+  const failed = await plugin.auth.usage(async () => makeAuth(cred))
+  assert.match(failed.error, /503/)
+  assert.notEqual(failed.signIn, "renewed")
+})
+
 test("a renewal keeps the account's name and its uid, with the phone in the credential", async () => {
   const saved = []
   const client = { auth: { set: async ({ body }) => { saved.push(body) } } }
@@ -607,14 +633,29 @@ test("usageFromStatistics maps credit metrics to windows with real numbers", () 
     ],
   })
   assert.equal(usage.plan, "企业版")
-  assert.equal(usage.signIn, "kept")
-  // The package total is listed first, then the buckets, all with display
+  assert.equal(usage.signIn, "renewed")
+  // The buckets are listed first, then the package total, all with display
   // numbers; only the total may pause the account, the buckets are aside.
   assert.deepEqual(usage.windows, [
-    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
     { name: "基础积分包", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits", aside: true },
     { name: "按需积分包", used: 0, display: "0 / 2.0万", amount: 0, limit: 20000, unit: "credits", aside: true },
+    { name: "总积分", used: 75, display: "750 / 1000", amount: 750, limit: 1000, unit: "credits" },
   ])
+})
+
+test("usageFromStatistics puts the total after the buckets and before the free pool, whatever order the vendor lists", () => {
+  const usage = x.usageFromStatistics(
+    {
+      metrics: [
+        { name: "usageTotalPackageCredit", package_credit_amount: 5000, package_credit_remain: 4100 },
+        { name: "usageBasicPackageCredit", package_credit_amount: 4000, package_credit_remain: 3100 },
+        { name: "usageBonusPackageCredit", package_credit_amount: 1000, package_credit_remain: 1000 },
+      ],
+    },
+    { result: { daily_token_limit: 10_000_000, daily_tokens_used: 0 } },
+  )
+  // two buckets on the card's first row, the total on the next
+  assert.deepEqual(usage.windows.map((w) => w.name), ["基础积分包", "赠送积分包", "总积分", "免费额度"])
 })
 
 test("usageFromStatistics adds the free daily pool as an aside window for the free models", () => {
@@ -640,7 +681,7 @@ test("usageFromStatistics: the monthly buckets reset at end_date, expiring credi
       { name: "usageBonusPackageCredit", package_credit_amount: 6000, package_credit_remain: 6000, package_credit_expiring_amount: 1000 },
     ],
   })
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   const reset = new Date(Date.parse("2026-10-31T16:00:00Z")).toISOString()
   assert.equal(total.resetsAt, reset)
   assert.equal(basic.resetsAt, reset)
@@ -833,7 +874,7 @@ test("usage with the vendor's batches: the plan's end is the reset, the grants' 
   }
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "unused.json") })
   const usage = await plugin.auth.usage(async () => makeAuth(cred))
-  const [total, basic, bonus] = usage.windows
+  const [basic, bonus, total] = usage.windows
   // To the second, from the plan's batch, not end_date's day.
   assert.equal(total.resetsAt, iso(planEnd))
   assert.equal(basic.resetsAt, iso(planEnd))
@@ -1365,6 +1406,133 @@ test("CodeArts' content refusal (81011) is a content_filter 400 for magpie's nex
       assert.match(body.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, what)
     }
   }
+})
+
+// Karono (Discord, 2026-12-18): DeepSeek Harness on deepseek-v4.1-flash-1017,
+// "写一个冒泡排序" refused, then answered when DSH sent the same history again
+// under the refused turn's ids. A refusal is never sent again by the plugin,
+// and the same history sent again is a new turn, judged again.
+test("a content refusal is never resent, and the same history again is a new turn", async () => {
+  const cred = await makeCred()
+  const sends = []
+  const fetch = async (url, init) => {
+    const headers = new Headers(init.headers)
+    sends.push({ msg: headers.get("user-msg-id"), trace: headers.get("x-ot-trace-id") })
+    return new Response(JSON.stringify(contentRefused), { status: 400, headers: { "content-type": "application/json" } })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const system = { role: "system", content: "You are DeepSeek Harness." }
+  const first = { role: "user", content: "写一个冒泡排序" }
+  const second = { role: "user", content: "写一个二叉树前序遍历" }
+  const turns = [
+    ["the first prompt", [system, first]],
+    ["the next prompt", [system, first, { role: "assistant", content: "ok" }, second]],
+  ]
+  for (const [what, messages] of turns) {
+    for (const stream of [true, false]) {
+      sends.length = 0
+      const how = `${what}, stream ${stream}`
+      const once = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", reasoning_effort: "high", messages, stream }))
+      assert.equal(once.status, 400, how)
+      assert.equal(sends.length, 1, `${how}: refused, not sent again`)
+      const again = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", reasoning_effort: "high", messages, stream }))
+      assert.equal(again.status, 400, how)
+      assert.equal(sends.length, 2, how)
+      const [a, b] = sends
+      assert.notEqual(b.msg, a.msg, `${how}: a new user-msg-id`)
+      assert.notEqual(b.trace, a.trace, `${how}: a new x-ot-trace-id`)
+    }
+  }
+})
+
+// plugins#1868's remaining case (a probe against magpie's gateway): CodeArts
+// reasons first and refuses after, so the head peek hands the stream over on
+// the reasoning chunk. These are the bytes as they come: reasoning, then the
+// raw 81011 event, then the stream's end.
+const refusedMidStream =
+  'data: {"id":"c1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"用户想要"},"finish_reason":null}]}\n\n' +
+  'data: {"id":"c1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"delta":{"reasoning_content":"一张 banner 的设计"},"finish_reason":null}]}\n\n' +
+  'data: {"error_code":"InferHub.ModelArts.81011.403","error_msg":"抱歉，我无法提供关于您提问内容的建议。作为 AI 编程助手，我更擅长协助您处理代码编写、代码调试、架构设计或技术实现。请告诉我您的项目中遇到了什么具体难题，我们继续讨论技术方案吧。"}\n\n'
+
+// the bytes cut every `size` bytes, as a server's writes may fall
+const cutResponse = (text, size) => {
+  const b = new TextEncoder().encode(text)
+  return new Response(new ReadableStream({
+    start(c) {
+      for (let i = 0; i < b.length; i += size) c.enqueue(b.slice(i, i + size))
+      c.close()
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } })
+}
+
+test("a content refusal after reasoning began ends the stream with the content_filter error, sent once, the turn forgotten", async () => {
+  const cred = await makeCred()
+  const sends = []
+  let size = 0
+  const fetch = async (url, init) => {
+    const headers = new Headers(init.headers)
+    sends.push({ msg: headers.get("user-msg-id"), trace: headers.get("x-ot-trace-id") })
+    return size ? cutResponse(refusedMidStream, size) : sseResponse(refusedMidStream)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const messages = [{ role: "user", content: "做一张 banner" }]
+  for (const cut of [0, 7, 1]) {
+    size = cut
+    for (const stream of [true, false]) {
+      const how = `stream ${stream}, cut ${cut || "none"}`
+      sends.length = 0
+      const ask = () => loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", messages, stream }))
+      const res = await ask()
+      if (stream) {
+        // the reasoning already went out, so the refusal is the stream's last event
+        assert.equal(res.status, 200, how)
+        const text = await res.text()
+        assert.ok(text.startsWith(refusedMidStream.split("\n\n")[0] + "\n\n"), `${how}: the reasoning as it came`)
+        assert.ok(!text.includes("error_code"), `${how}: not CodeArts' raw event`)
+        const events = x.parseSseEvents(text)
+        assert.equal(events.length, 3, how)
+        const last = events.at(-1)
+        // what magpie's policyRefusal reads as the safety filter refusing
+        assert.equal(last.error.type, "content_filter", how)
+        assert.equal(last.error.code, "content_filter", how)
+        assert.match(last.error.message, /^抱歉，我无法提供关于您提问内容的建议/, how)
+        assert.match(last.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, how)
+        assert.ok(text.endsWith("\n\n"), how)
+      } else {
+        assert.equal(res.status, 400, how)
+        assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept", how)
+        const body = await res.json()
+        assert.equal(body.error.type, "content_filter", how)
+        assert.equal(body.error.code, "content_filter", how)
+        assert.match(body.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, how)
+      }
+      assert.equal(sends.length, 1, `${how}: refused, not sent again`)
+      // the same history again is a new turn, judged again
+      await (await ask()).text()
+      assert.equal(sends.length, 2, how)
+      assert.notEqual(sends[1].msg, sends[0].msg, `${how}: a new user-msg-id`)
+      assert.notEqual(sends[1].trace, sends[0].trace, `${how}: a new x-ot-trace-id`)
+    }
+  }
+})
+
+test("an answer quoting the 81011 code is an answer, byte for byte", async () => {
+  const cred = await makeCred()
+  const quoting = sse(
+    { id: "c1", model: "GLM-5.2", choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "查一下" } }] },
+    { id: "c1", choices: [{ index: 0, delta: { content: '{"error_code":"InferHub.ModelArts.81011.403"} 是内容审核的拒绝' } }] },
+    { id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    "[DONE]",
+  )
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => cutResponse(quoting, 5) })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), quoting)
+  const folded = await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).json()
+  assert.match(folded.choices[0].message.content, /81011/)
 })
 
 test("the five models CodeArts' kernel calls multimodal take images; the rest say text alone", async () => {
@@ -2003,26 +2171,180 @@ test("InferHub's 001001005 on a chat over 10 MB is the size: a 413 that names it
   }
 })
 
-test("a 403 is a sign-in the account no longer has, on chats and other requests alike", async () => {
+// EKvan (plugins#2334): accounts signed in from the web kept turning 已退出登录
+// while their refresh tokens still worked (a usage read's renewal brought them
+// back). CodeArts Agent logs out only on DEV.00000001 to 3 and APIG.0613; any
+// other 403 it calls NOT_IN_WHITELIST and keeps the sign-in.
+const MODELS_URL = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models"
+
+test("a 403 keeps the sign-in unless its code is one CodeArts Agent logs out on (#2334)", async () => {
   const cred = await makeCred()
-  const denied = '{"error_code":"APIG.0305","error_msg":"access denied"}'
+  let denied
   let calls = 0
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {
-    fetch: async () => {
+    fetch: async (url) => {
+      assert.notEqual(String(url), x.STS_TOKEN_ENDPOINT, "a 403 is not a renewal")
       calls += 1
       return new Response(denied, { status: 403 })
     },
   })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
-  const chat = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))
-  assert.equal(chat.status, 403)
-  assert.equal(chat.headers.get("x-magpie-sign-in"), "expired")
-  assert.equal(await chat.text(), denied)
-  const other = await loaded.fetch("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models", { method: "GET" })
-  assert.equal(other.status, 403)
-  assert.equal(other.headers.get("x-magpie-sign-in"), "expired")
-  assert.equal(await other.text(), denied)
-  assert.equal(calls, 2, "a 403 is not retried")
+  const cases = [
+    ['{"error_code":"APIG.0305","error_msg":"access denied"}', "kept"],
+    ['{"error_code":"APIG.0302","error_msg":"The IAM user is not authorized to access the API."}', "kept"],
+    ['{"error_code":"TM.00001005","error_msg":"not authorized"}', "kept"],
+    ['{"error_code":"TM.00001021","error_msg":"free time expired"}', "kept"],
+    ['{"error_code":"TM.00020025","error_msg":"no project"}', "kept"],
+    ['{"error_code":"TM.00020007","error_msg":"no project user"}', "kept"],
+    ['{"error_code":"InferHub.ModelArts.81002.403","error_msg":"forbidden"}', "kept"],
+    ["<html>403 Forbidden</html>", "kept"],
+    ['{"error_code":"APIG.0613","error_msg":"token expired"}', "expired"],
+    ['{"error_code":"DEV.00000001","error_msg":"token missing"}', "expired"],
+    ['{"error_code":"DEV.00000002","error_msg":"token missing"}', "expired"],
+    ['{"error_code":"DEV.00000003","error_msg":"token missing"}', "expired"],
+  ]
+  for (const [body, said] of cases) {
+    denied = body
+    calls = 0
+    const chat = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))
+    assert.equal(chat.status, 403, body)
+    assert.equal(chat.headers.get("x-magpie-sign-in"), said, body)
+    assert.equal(await chat.text(), body)
+    const other = await loaded.fetch(MODELS_URL, { method: "GET" })
+    assert.equal(other.status, 403, body)
+    assert.equal(other.headers.get("x-magpie-sign-in"), said, body)
+    assert.equal(await other.text(), body)
+    assert.equal(calls, 2, `${body}: a 403 is not retried`)
+  }
+})
+
+test("a request refused again right after a renewal keeps the sign-in: STS just honoured it (#2334)", async () => {
+  const signatureFail = '{"error_code":"APIG.0301","error_msg":"Incorrect IAM authentication information: verify aksk signature fail"}'
+  const tokenExpired = '{"error_code":"APIG.0602","error_msg":"the security token has expired"}'
+  const chat = (loaded) => loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  const models = (loaded) => loaded.fetch(MODELS_URL, { method: "GET" })
+  for (const [what, status, body, send] of [
+    ["a chat's 401", 401, signatureFail, chat],
+    ["a chat's stale 400", 400, tokenExpired, chat],
+    ["another request's 401", 401, signatureFail, models],
+  ]) {
+    const cred = await makeCred()
+    let renewals = 0
+    let calls = 0
+    let refuse = 2
+    const fetcher = async (url) => {
+      if (String(url) === x.STS_TOKEN_ENDPOINT) {
+        renewals += 1
+        return new Response(stsBody(`AK${renewals + 1}`, `R${renewals + 1}`), { status: 200 })
+      }
+      calls += 1
+      return refuse-- > 0 ? new Response(body, { status }) : sseResponse(okStream)
+    }
+    const plugin = await CodeArtsAuthPlugin({ client: { auth: { set: async () => true } } }, { fetch: fetcher })
+    const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+    const res = await send(loaded)
+    assert.equal(res.status, 503, what)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept", what)
+    assert.match(await res.text(), /续期后仍拒绝/, what)
+    assert.equal(renewals, 1, `${what}: renewed once`)
+    assert.equal(calls, 2, `${what}: sent once more after the renewal, not again`)
+    // the sign-in still works: the next request goes out and is answered
+    const next = await send(loaded)
+    assert.equal(next.status, 200, what)
+    assert.equal(next.headers.get("x-magpie-sign-in"), null, what)
+  }
+})
+
+test("a 401 with no renewal to try, or a refresh token STS refuses, still marks the sign-in", async () => {
+  const cred = await makeCred()
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      return new Response(JSON.stringify({ error: "invalid_grant", error_description: "refresh token has been used" }), { status: 400 })
+    }
+    return new Response('{"error_code":"APIG.0301","error_msg":"verify aksk signature fail"}', { status: 401 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  for (const send of [
+    () => loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] })),
+    () => loaded.fetch(MODELS_URL, { method: "GET" }),
+  ]) {
+    const res = await send()
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
+  }
+})
+
+// A stale-token 403 is a chat-path exception to the ordinary 403 rule: the
+// body reaches the same STS renewal as a stale 401/400, with the three outcomes
+// the chat path documents.
+const STALE_403 = '{"error_code":"APIG.0301","error_msg":"verify ak sk signature fail"}'
+
+test("a stale-token 403 renews through STS, resends once and keeps the sign-in", async () => {
+  const cred = await makeCred()
+  let renewals = 0
+  let chats = 0
+  const authz = []
+  const fetcher = async (url, init) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      renewals += 1
+      return new Response(stsBody(`AK${renewals + 1}`, `R${renewals + 1}`), { status: 200 })
+    }
+    authz.push(new Headers(init.headers).get("authorization"))
+    chats += 1
+    return chats === 1 ? new Response(STALE_403, { status: 403 }) : sseResponse(okStream)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: { auth: { set: async () => true } } }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get("x-magpie-sign-in"), null)
+  assert.match(authz[0], /Access=AK,/)
+  assert.match(authz[1], /Access=AK2,/)
+  assert.equal(renewals, 1, "renewed once, not again")
+  assert.equal(chats, 2, "resent once, not in a loop")
+})
+
+test("a stale-token 403 whose refresh token STS refuses marks the sign-in expired", async () => {
+  const cred = await makeCred()
+  let renewals = 0
+  let chats = 0
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      renewals += 1
+      return new Response(JSON.stringify({ error: "invalid_grant", error_description: "refresh token has been used" }), { status: 400 })
+    }
+    chats += 1
+    return new Response(STALE_403, { status: 403 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 401)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
+  assert.equal(renewals, 1, "STS was tried once")
+  assert.equal(chats, 1, "the refused request was not retried")
+})
+
+test("a temporary STS failure on a stale-token 403 keeps the sign-in", async () => {
+  const cred = await makeCred()
+  let renewals = 0
+  let chats = 0
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      renewals += 1
+      return new Response("", { status: 503 })
+    }
+    chats += 1
+    return new Response(STALE_403, { status: 403 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 503)
+  assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(renewals, 1, "STS was tried once")
+  assert.equal(chats, 1, "the request was not retried")
 })
 
 // yanyjb1 (plugins#1900): Huawei's WAF answers these bytes, as a 403, to a
@@ -2086,6 +2408,40 @@ test("a 403 TM.00000001 is the gateway's WAF turning the request away: the sign-
     assert.equal(body.error.message, "网络繁忙，请稍后重试 (TM.00000001)", what)
   }
   assert.equal(calls, 3, "asked once each, not again")
+})
+
+// EKvan (plugins#2334): ten chats in four seconds, each answered these
+// bytes as a 403 (auto/deepseek-v4.1-flash, reasoning high, from OpenClaw and
+// Codex), then 「CodeArts · kungogo 登录已失效」. None of them is the sign-in.
+test("a burst of 403 网络繁忙 never marks the sign-in, by its code or by its words (#2334)", async () => {
+  const cred = await makeCred()
+  const bodies = [
+    wafRefused,
+    '{"error_code":"TM.00000002","error_msg":"网络繁忙，请稍后重试"}',
+    '{"error_msg":"网络繁忙，请稍后重试"}',
+  ]
+  let calls = 0
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, {
+    fetch: async () => {
+      calls += 1
+      return new Response(bodies[calls % bodies.length], { status: 403, headers: { "content-type": "application/json" } })
+    },
+  })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const asks = []
+  for (let i = 0; i < 9; i += 1) {
+    const body = { model: "deepseek-v4.1-flash-1017", messages: [{ role: "user", content: "hi" }], stream: i % 2 === 0, reasoning_effort: "high" }
+    asks.push(loaded.fetch(CHAT_URL, { ...chatInit(body), headers: { "content-type": "application/json", "user-agent": "OpenClaw/2026.12.1" } }))
+  }
+  asks.push(loaded.fetch(MODELS_URL, { method: "GET" }))
+  for (const res of await Promise.all(asks)) {
+    assert.equal(res.status, 503)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+    const body = await res.json()
+    assert.match(body.error.message, /网络繁忙/)
+  }
+  // every request the plugin made, STS included: each asked once, no renewal
+  assert.equal(calls, 10)
 })
 
 test("isSignedHostUrl takes only https URLs on the two hosts the plugin calls, by name", () => {
@@ -2890,6 +3246,19 @@ test("checkin claims and confirms the daily benefit the way the IDE does", async
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 1)
 })
 
+test("a check-in found in already says what the day's campaigns give", async () => {
+  const cred = await makeCred()
+  // claimed in the CodeArts IDE before magpie asked: nothing to claim, and
+  // the card still says what the day gave
+  const { fetcher, calls } = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: 100 }) })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  assert.deepEqual(await plugin.auth.checkin(async () => makeAuth(cred)), { outcome: "done", credit: 100, message: "今天已领取" })
+  assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 0)
+  // a list that names no amount says none
+  const bare = opsFetcher({ item: daily({ claimable: false, status: "CONFIRMED", benefitAmount: undefined }) })
+  assert.deepEqual(await x.dailyCheckin(cred, bare.fetcher), { outcome: "done", message: "今天已领取" })
+})
+
 test("checkin claims both daily check-ins, and leaves a contest's one-time sign-up gift alone", async () => {
   const cred = await makeCred()
   const items = [
@@ -2930,7 +3299,7 @@ test("checkin claims both daily check-ins, and leaves a contest's one-time sign-
   )
 
   // Later the same day: both are in, and neither is claimed again.
-  assert.equal((await x.dailyCheckin(cred, fetcher)).outcome, "done")
+  assert.deepEqual(await x.dailyCheckin(cred, fetcher), { outcome: "done", credit: 1100, message: "今天已领取" })
   assert.equal(calls.filter((c) => c.url === x.OPS_CLAIM_URL).length, 2)
 })
 
@@ -3028,6 +3397,33 @@ test("a claimed check-in is kept, and the usage card says when those credits run
   const bonus = usage.windows.find((w) => w.name === "赠送积分包")
   assert.equal(bonus.runsOutAt, grant.expiresAt)
   assert.equal(bonus.runsOut, 1000)
+})
+
+// 煮酒 (Discord, 2026-12-18): two 体验版 accounts, the second's card said only
+// "暂时无法获取额度：CodeArts answered an error" while its check-in worked.
+// The card now carries what CodeArts said.
+test("a failed usage read says CodeArts' status, code and words, or why it wasn't reached", async () => {
+  const cred = await makeCred()
+  const cases = [
+    ["a 403 with the gateway's code", () => new Response(JSON.stringify({ error_code: "APIG.0302", error_msg: "The IAM user is forbidden" }), { status: 403 }),
+      "CodeArts answered HTTP 403: APIG.0302 The IAM user is forbidden"],
+    ["a 500 with snap-manager's code", () => new Response(JSON.stringify({ code: 10010, message: "用户套餐不存在" }), { status: 500 }),
+      "CodeArts answered HTTP 500: 10010 用户套餐不存在"],
+    ["a 429 with plain text", () => new Response("Too Many Requests", { status: 429 }),
+      "CodeArts answered HTTP 429: Too Many Requests"],
+    ["no answer", () => { throw new TypeError("fetch failed: ECONNRESET") },
+      "CodeArts couldn't be reached: fetch failed: ECONNRESET"],
+  ]
+  for (const [what, answer, said] of cases) {
+    const fetcher = async (url) => {
+      if (String(url).endsWith("/snap-manager/v1/statistics/plugin")) return answer()
+      return new Response("", { status: 404 })
+    }
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "usage-failure.json") })
+    const usage = await plugin.auth.usage(async () => makeAuth(cred))
+    assert.equal(usage.error, said, what)
+    assert.deepEqual(usage.windows, [], what)
+  }
 })
 
 test("grantExpiry takes the vendor's date when the claim gives one", () => {
@@ -3675,6 +4071,90 @@ test("a spent OfficeAce daily bonus does not pause credits left in other buckets
   assert.equal(windows.filter((w) => !w.aside).length, 1)
 })
 
+// ---- a spent account is a quota failure, not a dead sign-in (#1329) -------
+
+/** A credential for chats: a Basic pair, an STS triple, the official MaaS base. */
+const oaChatCredential = () => ({
+  access_key_id: "AK-CHAT",
+  secret_access_key: "SK-CHAT",
+  security_token: "ST-CHAT",
+  model_app_key: "app-key",
+  model_app_secret: "app-secret",
+  maas_base_url: "",
+})
+
+/** A subscription body with `used` of `total` spent in one unexpired plan. */
+const oaSpentSubscriptionBody = (used, total) => ({
+  skus: [{
+    sku_code: "officeace_personal_monthly",
+    sku_name: "个人版",
+    quotas: [{ sku_attr_code: "officeace_points", sku_value: total, current_value: used, expired_time: "2031-01-01T00:00:00Z" }],
+  }],
+})
+
+/**
+ * One chat request whose upstream answers 401 APIG.1009, with a renewal that
+ * keeps the pair and a subscription endpoint the test answers as it likes.
+ */
+async function oaRejectedChat(subscription) {
+  const seen = []
+  const fetcher = async (url) => {
+    seen.push(String(url))
+    if (String(url).includes("/v2/chat/completions")) {
+      return Response.json(
+        { error_msg: "AppKey or AppSecret is invalid", error_code: "APIG.1009" },
+        { status: 401 },
+      )
+    }
+    if (String(url).includes("/v1/subscription")) return subscription()
+    throw new Error(`unexpected request: ${url}`)
+  }
+  const credential = oaChatCredential()
+  const res = await oa.officeAceChatFetch({
+    input: "https://api.modelarts-maas.com/v2/chat/completions",
+    init: { body: JSON.stringify({ model: "glm-5.3", messages: [] }) },
+    credential,
+    renew: async () => ({ ...credential }),
+    fetcher,
+  })
+  return { res, seen }
+}
+
+test("a 401 APIG.1009 with a zero balance becomes a 429 quota_exhausted", async () => {
+  const { res, seen } = await oaRejectedChat(() =>
+    Response.json(oaSpentSubscriptionBody(550, 550), { status: 200 }),
+  )
+  assert.equal(res.status, 429)
+  const body = await res.json()
+  assert.equal(body.error.type, "quota_exhausted")
+  assert.match(body.error.message, /0 \/ 550/)
+  assert.match(body.error.message, /积分已用尽/)
+  // One usage read, and only on this path; the pair did not change on renewal,
+  // so the chat itself was sent once.
+  assert.equal(seen.filter((u) => u.includes("/v1/subscription")).length, 1)
+  assert.equal(seen.filter((u) => u.includes("/v2/chat/completions")).length, 1)
+})
+
+test("a 401 APIG.1009 with credit left stays the 401 it was", async () => {
+  const { res, seen } = await oaRejectedChat(() =>
+    Response.json(oaSpentSubscriptionBody(0, 550), { status: 200 }),
+  )
+  assert.equal(res.status, 401)
+  const body = await res.json()
+  assert.equal(body.error.type, "provider_error")
+  assert.equal(body.error.credential_rejected, true)
+  assert.equal(seen.filter((u) => u.includes("/v1/subscription")).length, 1)
+})
+
+test("a 401 APIG.1009 whose usage cannot be read stays the 401 it was", async () => {
+  const { res, seen } = await oaRejectedChat(() => new Response("boom", { status: 500 }))
+  assert.equal(res.status, 401)
+  const body = await res.json()
+  assert.equal(body.error.type, "provider_error")
+  assert.equal(body.error.credential_rejected, true)
+  assert.equal(seen.filter((u) => u.includes("/v1/subscription")).length, 1)
+})
+
 test("the aggregate expires with the soonest funded OfficeAce bonus", async () => {
   const { record } = await officeAceAuthRecord()
   const body = {
@@ -3908,6 +4388,20 @@ test("checkin tells a claim, a repeat and a real failure apart", async () => {
   assert.match(failed.message, /HTTP 500：boom/)
 })
 
+test("check-in says when the reply body could not be read (#2342)", async () => {
+  const { record } = await officeAceAuthRecord()
+  const { fetcher } = oaFetcher(() => ({
+    ok: false,
+    status: 500,
+    text: async () => { throw new Error("socket hang up") },
+  }))
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const failed = await plugin.auth.checkin(async () => record)
+  assert.equal(failed.outcome, "failed")
+  assert.match(failed.message, /响应读不出来：socket hang up/)
+  assert.doesNotMatch(failed.message, /HTTP 500$/)
+})
+
 // plugins #1682 (WJMA-GIT): a new account that never opened 「个人体验版」.
 // The body is the reporter's, byte for byte.
 const OA_NO_PACKAGE_BODY =
@@ -3959,7 +4453,7 @@ test("models are the billable list: the multiplier is trimmed, and an id that al
   await plugin.config(cfg)
   const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
 
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   // the name the vendor sent carries a trailing newline; the rate is trimmed too
   assert.equal(models["kimi-k3"].name, "Kimi-K3")
   assert.equal(models["glm-5.3"].name, "GLM-5.3 · x0.18")
@@ -3968,6 +4462,8 @@ test("models are the billable list: the multiplier is trimmed, and an id that al
   assert.equal(models["glm-5.3"].rate, 0.18)
   assert.equal(models["kimi-k3"].rate, 1)
   assert.equal(models["deepseek-v4.1-flash-0930"].rate, 1.5)
+  assert.equal(models["deepseek-v4.1-flash-1017"].name, "DeepSeek-V4.1-Flash-1017 · x0.1")
+  assert.equal(models["deepseek-v4.1-flash-1017"].rate, 0.1)
   assert.equal(models["glm-5.3"].api.url, "https://api.modelarts-maas.com/v2")
   assert.equal(models["glm-5.3"].limit.context, 1_000_000)
   // the registry's un-callable placeholders are gone even though the rates list has one
@@ -3995,7 +4491,7 @@ test("a failed rates read keeps the last good table; one that never read it fall
   await plugin.config(cfg)
 
   const before = await plugin.provider.models(cfg.provider.officeace, { auth: first.record })
-  assert.deepEqual(Object.keys(before).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(before).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   // the rates endpoint goes down: the last table stands. An empty one would put
   // the registry's un-callable ids back in front of the user.
   ratesDown = true
@@ -4039,7 +4535,7 @@ test("a rates read that fails once at start-up is tried again, and the account g
   const cfg = { provider: {} }
   await plugin.config(cfg)
   const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   assert.equal(ratesCalls, 2)
 })
 
@@ -5124,7 +5620,7 @@ const intlStatistics = {
 test("usageFromStatistics: a token package is a token window, used of package_token_amount, to end_date", () => {
   const u = x.usageFromStatistics(intlStatistics, undefined, { station: x.STATIONS.international, batches: [] })
   assert.equal(u.plan, "Free")
-  assert.equal(u.signIn, "kept")
+  assert.equal(u.signIn, "renewed")
   assert.equal(u.error, undefined)
   assert.equal(u.windows.length, 1)
   const [w] = u.windows
@@ -5265,40 +5761,59 @@ test("readIdeCredential reads while the IDE holds its database locked: it reads 
   }
 })
 
-test("readIdeCredential: missing, unreadable, half-written or empty is unknown, and says no secret", async () => {
-  const cases = []
-  cases.push(["missing", await x.readIdeCredential(path.join(os.tmpdir(), `no-such-${process.pid}`, "state.vscdb"))])
-  cases.push(["no path", await x.readIdeCredential("")])
-  cases.push(["not sqlite", await x.readIdeCredential((await ideFixture({ raw: "IDEAK1 IDESECRET1 garbage" })).file)])
-  cases.push(["empty file", await x.readIdeCredential((await ideFixture({ raw: "" })).file)])
-  const whole = fs.readFileSync((await ideFixture({ value: ideValue(ideOrigin()) })).file)
-  cases.push(["half-written", await x.readIdeCredential((await ideFixture({ raw: whole.subarray(0, Math.floor(whole.length / 2)) })).file)])
-  cases.push(["a folder", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin()) })).dir)])
-  cases.push(["no row", await x.readIdeCredential((await ideFixture({})).file)])
-  cases.push(["not json", await x.readIdeCredential((await ideFixture({ value: '{"userInfoKey": IDEAK1' })).file)])
-  cases.push(["no token", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ securityToken: "" })) })).file)])
-  cases.push(["no secret", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ secretKey: undefined })) })).file)])
-  cases.push(["no domain", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ domainId: "" })) })).file)])
-  cases.push(["signed out", await x.readIdeCredential((await ideFixture({ value: JSON.stringify({ userInfoKey: {} }) })).file)])
-  cases.push(["unknown station", await x.readIdeCredential((await ideFixture({ value: ideValue(ideOrigin({ stationType: "mars" })) })).file)])
-  for (const [name, r] of cases) {
-    assert.equal(r.cred, undefined, name)
-    assert.equal(typeof r.reason, "string", name)
-    assert.ok(r.reason.length > 0, name)
-    assert.doesNotMatch(r.reason, SECRETS, name)
-  }
-  assert.equal(cases[0][1].missing, true)
-  assert.match(cases.at(-1)[1].reason, /mars/)
-  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+function assertNoIdeCredential(result) {
+  assert.equal(result.cred, undefined)
+  assert.equal(typeof result.reason, "string")
+  assert.ok(result.reason.length > 0)
+  assert.doesNotMatch(result.reason, SECRETS)
+}
+
+test("readIdeCredential: missing file is marked as missing", async () => {
+  const result = await x.readIdeCredential(path.join(ledgerDir, "missing.vscdb"))
+  assertNoIdeCredential(result)
+  assert.equal(result.missing, true)
+})
+
+for (const [name, makePath] of [
+  ["no path", () => ""],
+  ["not sqlite", async () => (await ideFixture({ raw: "IDEAK1 IDESECRET1 garbage" })).file],
+  ["empty file", async () => (await ideFixture({ raw: "" })).file],
+  ["half-written file", async () => {
     const { file } = await ideFixture({ value: ideValue(ideOrigin()) })
-    fs.chmodSync(file, 0o000)
-    try {
-      const r = await x.readIdeCredential(file)
-      assert.equal(r.cred, undefined)
-      assert.match(r.reason, /could not be read/)
-    } finally {
-      fs.chmodSync(file, 0o600)
-    }
+    const whole = fs.readFileSync(file)
+    return (await ideFixture({ raw: whole.subarray(0, Math.floor(whole.length / 2)) })).file
+  }],
+  ["a folder", async () => (await ideFixture({ value: ideValue(ideOrigin()) })).dir],
+  ["no row", async () => (await ideFixture()).file],
+  ["not json", async () => (await ideFixture({ value: '{"userInfoKey": IDEAK1' })).file],
+  ["no token", async () => (await ideFixture({ value: ideValue(ideOrigin({ securityToken: "" })) })).file],
+  ["no secret", async () => (await ideFixture({ value: ideValue(ideOrigin({ secretKey: undefined })) })).file],
+  ["no domain", async () => (await ideFixture({ value: ideValue(ideOrigin({ domainId: "" })) })).file],
+  ["signed out", async () => (await ideFixture({ value: JSON.stringify({ userInfoKey: {} }) })).file],
+]) {
+  test(`readIdeCredential: ${name} returns a reason without secrets`, async () => {
+    assertNoIdeCredential(await x.readIdeCredential(await makePath()))
+  })
+}
+
+test("readIdeCredential: unknown station is named in the reason", async () => {
+  const { file } = await ideFixture({ value: ideValue(ideOrigin({ stationType: "mars" })) })
+  const result = await x.readIdeCredential(file)
+  assertNoIdeCredential(result)
+  assert.match(result.reason, /mars/)
+})
+
+test("readIdeCredential: unreadable file returns a read error", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const { file } = await ideFixture({ value: ideValue(ideOrigin()) })
+  fs.chmodSync(file, 0o000)
+  try {
+    const result = await x.readIdeCredential(file)
+    assertNoIdeCredential(result)
+    assert.match(result.reason, /could not be read/)
+  } finally {
+    fs.chmodSync(file, 0o600)
   }
 })
 
@@ -5892,4 +6407,185 @@ test("the Desktop's store is read again only when it changed", async () => {
   // a store that can't be read is unknown, never the last read
   fs.rmSync(path.join(dir, "secretStorage", "s.enc"))
   assert.equal((await read()).cred, undefined)
+})
+
+test("the Node branch's import is spelled at run time, so a Bun that loads this file as an entry point resolves it", async () => {
+  // Bun resolves every import() in a file it loads as an entry point — which
+  // is how magpie's plugin host runs plugins — and a Bun without node:sqlite
+  // (1.3.9 answers `No such built-in module`) then fails the whole load with
+  // `Could not resolve: "node:sqlite"`, before any of it runs: the IDE file
+  // is opened with bun:sqlite above and the branch is never reached. A name
+  // that is only a name at run time keeps Bun from resolving it, and Node,
+  // the only engine that reaches the branch, resolves it all the same.
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8")
+  assert.doesNotMatch(
+    source,
+    /import\s*\(\s*["'`]node:sqlite["'`]\s*\)/,
+    "a literal node:sqlite import fails the load on a Bun without it; build the name at run time",
+  )
+})
+
+// ---- official per-request credits (usage.credit) ------------------------------
+
+const creditTail = sse(
+  { id: "c1", model: "GLM-5.2", choices: [{ index: 0, delta: { content: "你好" } }] },
+  { id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1709, completion_tokens: 7715, total_tokens: 9424, prompt_tokens_details: { cached_tokens: 0 } } },
+  "[DONE]",
+)
+
+function creditBody(overrides = {}) {
+  return JSON.stringify({
+    code: 0,
+    message: "ok",
+    data: { id: "msg_x", type: "msg", creditCost: 0.52, promptTokenUsed: 1709, completionTokenUsed: 7715, cachedTokenUsed: 0, totalTokenUsed: 9424, requestCount: 1, ...overrides },
+  })
+}
+
+const isCreditUrl = (u) => String(u).includes(x.SNAP_CREDIT_USAGE_PATH)
+
+test("streamed chat carries the official creditCost in usage.credit, queried by the turn's own user-msg-id", async () => {
+  const cred = await makeCred()
+  const creditCalls = []
+  let userMsgId = ""
+  const fetcher = async (url, init = {}) => {
+    if (isCreditUrl(url)) {
+      creditCalls.push({ url: String(url), init })
+      const q = new URL(String(url)).searchParams
+      return new Response(q.get("id") === userMsgId ? creditBody() : JSON.stringify({ code: 0, data: null }), { status: 200 })
+    }
+    userMsgId = new Headers(init.headers).get("user-msg-id")
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  const events = x.parseSseEvents(text)
+  const usage = events.filter((ev) => ev.usage).at(-1).usage
+  assert.equal(usage.credit, 0.52)
+  assert.equal(usage.prompt_tokens, 1709)
+  assert.ok(text.includes("[DONE]"))
+  assert.match(text, /你好/)
+  assert.match(userMsgId, /^msg_/)
+  assert.ok(creditCalls.length >= 1)
+  const ch = new Headers(creditCalls[0].init.headers)
+  assert.equal(ch.get("Agent-Type"), "PromptCenter")
+  assert.equal(ch.get("X-Language"), "zh-cn")
+  assert.match(ch.get("authorization"), /^SDK-HMAC-SHA256 Access=AK,/)
+  // Agent-Type is not part of SignedHeaders (APIG refuses it when signed)
+  assert.equal(ch.get("authorization").includes("agent-type"), false)
+  assert.equal(new URL(creditCalls[0].url).searchParams.get("type"), "msg")
+})
+
+test("content chunks stream out before the official credit read settles", async () => {
+  const cred = await makeCred()
+  let releaseCredit
+  const gate = new Promise((resolve) => { releaseCredit = resolve })
+  let sawContentBeforeRelease = false
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) {
+      await gate
+      return new Response(creditBody(), { status: 200 })
+    }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let got = ""
+  // Pull until the content chunk is in hand, without releasing the credit answer.
+  for (let i = 0; i < 5 && !got.includes("你好"); i += 1) {
+    const { done, value } = await reader.read()
+    if (done) break
+    got += dec.decode(value, { stream: true })
+  }
+  sawContentBeforeRelease = got.includes("你好")
+  releaseCredit()
+  const rest = await new Response(new ReadableStream({
+    async pull(c) { const r = await reader.read(); if (r.done) c.close(); else c.enqueue(r.value) },
+  })).text()
+  assert.equal(sawContentBeforeRelease, true)
+  assert.ok(x.parseSseEvents(got + rest).filter((ev) => ev.usage).at(-1).usage.credit === 0.52)
+})
+
+test("folded (non-stream) chat also gets usage.credit from the official read", async () => {
+  const cred = await makeCred()
+  let creditReads = 0
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) {
+      creditReads += 1
+      return new Response(creditBody(), { status: 200 })
+    }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: false }))
+  assert.equal(res.status, 200)
+  const j = await res.json()
+  assert.equal(j.usage.credit, 0.52)
+  assert.equal(creditReads, 1)
+})
+
+test("official credit retries while the record is not billed yet, then stops", async () => {
+  const cred = await makeCred()
+  const stamps = []
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) {
+      stamps.push(Date.now())
+      return new Response(stamps.length < 3 ? JSON.stringify({ code: 0, data: { id: "msg_x", requestCount: 0 } }) : creditBody({ creditCost: 1.25 }), { status: 200 })
+    }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true, creditIntervalsMs: [25, 25] })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
+  assert.equal(usage.credit, 1.25)
+  assert.equal(stamps.length, 3)
+  assert.ok(stamps[2] - stamps[0] >= 20)
+})
+
+test("an unreadable or slow official credit lookup never fails or drops a chat's reply", async () => {
+  const cred = await makeCred()
+  for (const mode of ["http500", "budget"]) {
+    const slowFetcher = async (url, init = {}) => {
+      if (isCreditUrl(url)) {
+        if (mode === "http500") return new Response("no", { status: 500 })
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 2_000)
+          init.signal?.addEventListener("abort", () => { clearTimeout(t); resolve() }, { once: true })
+        })
+        if (init.signal?.aborted) throw new Error("aborted")
+        return new Response(creditBody({ creditCost: 9.99 }), { status: 200 })
+      }
+      return sseResponse(creditTail)
+    }
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: slowFetcher, officialCredit: true, creditBudgetMs: 120, creditIntervalsMs: [30] })
+    const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+    const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    const usage = x.parseSseEvents(text).filter((ev) => ev.usage).at(-1).usage
+    assert.equal("credit" in usage, false)
+    assert.ok(text.includes("[DONE]") && text.includes("你好"))
+  }
+})
+
+test("unless officialCredit is switched on, usage is left as it came and the credit endpoint is never asked", async () => {
+  const cred = await makeCred()
+  let creditCalls = 0
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) { creditCalls += 1; return new Response(creditBody(), { status: 200 }) }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
+  assert.equal("credit" in usage, false)
+  assert.equal(creditCalls, 0)
 })

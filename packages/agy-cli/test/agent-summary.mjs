@@ -76,7 +76,7 @@ async function withKit(options, fn) {
 }
 
 const promptOf = (params) => (params?.prompt || []).map((part) => (part.type === "text" ? part.text : "")).join("")
-const isHelper = (cwd) => String(cwd || "").includes("magpie-agy-summary-")
+const isHelper = (cwd) => String(cwd || "").includes("agy-summary-")
 const helperSpawns = (kit) => kit.acpSpawns.filter((s) => isHelper(s.cwd))
 const promptsTo = (kit, helper) => kit.acpLog
   .filter((e) => e.method === "session/prompt" && isHelper(kit.acpSpawns[e.spawn]?.cwd) === helper)
@@ -279,7 +279,7 @@ test("on: a full summary is answered by a tool-free one-shot agy from bounded no
       seen = {
         cwd: agent.cwd,
         agents: fs.readFileSync(path.join(agent.cwd, "AGENTS.md"), "utf8"),
-        gate: JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command,
+        gate: JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command,
       }
       await agent.text("Running sleep command\n")
       return { stopReason: "end_turn", usage: { inputTokens: 300, cachedReadTokens: 0, outputTokens: 5, totalTokens: 305 } }
@@ -336,7 +336,7 @@ test("on: a streamed summary takes the short path with its first message as a st
 
 test("on: the helper runs as the request's account, in that account's home", async () => {
   await withKit({ env: SHORT }, async (kit) => {
-    const acctHome = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "sumacct2")
+    const acctHome = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "sumacct2")
     const token = path.join(acctHome, ".gemini", "antigravity-cli", "antigravity-oauth-token")
     fs.mkdirSync(path.dirname(token), { recursive: true })
     fs.writeFileSync(token, JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: "0001-01-01T00:00:00Z" } }))
@@ -384,7 +384,7 @@ test("on: a tool the helper's model asks for is turned down and never runs", asy
     kit.defaultPrompt = async (agent) => {
       outcome = await agent.requestPermission({ toolCallId: "t1", title: "Run rm -rf /work", kind: "execute", rawInput: { command: "rm -rf /work" } })
       // agy's PreToolUse hook as agy runs it, for each of its built-ins
-      const command = JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+      const command = JSON.parse(fs.readFileSync(path.join(agent.cwd, ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
       gate = ["run_command", "view_file", "write_to_file", "Bash", "Read"].map((name) =>
         JSON.parse(spawnSync("/bin/sh", ["-c", command], { input: JSON.stringify({ toolCall: { name } }), encoding: "utf8" }).stdout).decision)
       await agent.text("Running sleep command")

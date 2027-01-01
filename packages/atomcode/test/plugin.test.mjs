@@ -163,7 +163,7 @@ test("browser OAuth：授权失败返回可读错误，不泄露上游正文", a
     authLoginResponses: [{ status: 502, body: "sensitive upstream body" }],
   });
   try {
-    const plugin = await AtomCodePlugin({}, { autoVersion: false });
+    const plugin = await AtomCodePlugin({}, { autoVersion: false, locale: "en" });
     await assert.rejects(
       () => plugin.auth.methods[0].authorize(),
       (error) =>
@@ -993,7 +993,7 @@ test("loader：续期只遇到网络故障时保留旧 token 并继续请求", a
   try {
     const plugin = await AtomCodePlugin(
       { client: { app: { log: ({ body }) => logs.push(body.message) } } },
-      { autoVersion: false },
+      { autoVersion: false, locale: "en" },
     );
     const { fetch: patched } = await plugin.auth.loader(async () => ({
       ...AUTH,
@@ -1113,7 +1113,7 @@ test("CLI sign-in：auth.toml 账号切换时拒绝混用 uid", async () => {
   );
   const stub = stubFetch({ statusBody: VALID_STATUS });
   try {
-    const plugin = await AtomCodePlugin({}, { autoVersion: false });
+    const plugin = await AtomCodePlugin({}, { autoVersion: false, locale: "en" });
     const { fetch: patched } = await plugin.auth.loader(async () => ({
       type: "oauth",
       source: "atomcode-cli",
@@ -1138,7 +1138,7 @@ test("CLI sign-in：auth.toml 暂时不可读时保留已保存凭证并告警",
   try {
     const plugin = await AtomCodePlugin(
       { client: { app: { log: ({ body }) => logs.push(body.message) } } },
-      { autoVersion: false },
+      { autoVersion: false, locale: "en" },
     );
     const { fetch: patched } = await plugin.auth.loader(async () => ({
       type: "oauth",
@@ -1539,7 +1539,7 @@ test("CLI sign-in：自定义绝对路径会进入结果并用于读取", async 
     { mode: 0o600 },
   );
   try {
-    const plugin = await AtomCodePlugin({}, { autoVersion: false });
+    const plugin = await AtomCodePlugin({}, { autoVersion: false, locale: "en" });
     const method = plugin.auth.methods[1];
     assert.equal(method.prompts[0].key, "authFile");
     assert.equal(method.prompts[0].validate("relative.toml"), method.prompts[0].validate("../bad"));

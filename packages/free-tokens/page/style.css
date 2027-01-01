@@ -27,6 +27,8 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
+html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
+html[data-magpie-wall] :is(.tile:not(.on), .find, .cta:not(.primary)) { background: var(--magpie-pane, var(--card)); }
 body { padding: 16px 18px 22px; font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 button, input { font: inherit; }
 

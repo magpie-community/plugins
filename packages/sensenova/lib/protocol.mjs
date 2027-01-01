@@ -116,8 +116,11 @@ export function quotaHeaders(accessToken) {
   };
 }
 
-/** The browser sign-in URL (PKCE, prompt=login so a stale console session can't answer). */
-export function buildAuthorizeUrl({ challenge, state }) {
+/**
+ * The browser sign-in URL (PKCE, prompt=login so a stale console session can't
+ * answer). Recovery leaves the prompt out: the saved session is what answers.
+ */
+export function buildAuthorizeUrl({ challenge, state, prompt = "login" }) {
   const q = new URLSearchParams();
   q.set("client_id", CLIENT_ID);
   q.set("response_type", "code");
@@ -126,7 +129,7 @@ export function buildAuthorizeUrl({ challenge, state }) {
   q.set("redirect_uri", REDIRECT_URI);
   q.set("state", state);
   q.set("scope", SCOPE);
-  q.set("prompt", "login");
+  if (prompt) q.set("prompt", prompt);
   return `${authorizeUrl()}?${q.toString()}`;
 }
 
@@ -151,7 +154,28 @@ export function refreshForm(refreshToken) {
   return form;
 }
 
-async function postToken(url, form, { timeoutMs = 20_000 } = {}) {
+/**
+ * A token exchange aborted part-way loses the pair the vendor already
+ * rotated, and the spent refresh token left in the store gets the whole
+ * sign-in revoked at the next renewal, so it is given room to answer: a slow
+ * route (a proxy, a VPN) can need more than the 20s it had.
+ */
+export const TOKEN_TIMEOUT_MS = 60_000;
+
+// Failures below mean the request never reached the vendor: nothing was
+// spent, and the refresh token there is still good. ERR_PROXY_TUNNEL is a
+// proxy that answered but opened no tunnel, as magpie's bridge to a SOCKS
+// proxy that is down does. A reset isn't one of them: it can come after the
+// request was read.
+const CONNECT_FAILURES =
+  /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_CONNECT_TIMEOUT|ERR_NETWORK_CHANGED|ERR_PROXY_TUNNEL|CERT_|ERR_TLS_|UNABLE_TO_|SELF_SIGNED_|DEPTH_ZERO_|ERR_SSL_)/;
+
+function failureCode(e) {
+  for (let c = e; c; c = c.cause) if (typeof c?.code === "string") return c.code;
+  return "";
+}
+
+async function postToken(url, form, { timeoutMs = TOKEN_TIMEOUT_MS } = {}) {
   let res;
   try {
     res = await fetch(url, {
@@ -162,7 +186,11 @@ async function postToken(url, form, { timeoutMs = 20_000 } = {}) {
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
-    throw new ProtocolError(`token endpoint: ${cleanDetail(e?.message ?? e)}`);
+    // unspent: a renewal that could not connect is worth retrying as it
+    // stands; one that timed out may have spent the token already.
+    throw Object.assign(new ProtocolError(`token endpoint: ${cleanDetail(e?.message ?? e)}`), {
+      unspent: CONNECT_FAILURES.test(failureCode(e)),
+    });
   }
   const text = await res.text().catch(() => "");
   let json = null;

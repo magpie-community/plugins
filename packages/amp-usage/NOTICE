@@ -11,6 +11,11 @@ adapts the ledger/message reconciliation approach. It intentionally omits
 Tokscale's fallback timestamps and does not convert Amp credits to USD.
 The MIT permission notice is included in LICENSE.
 
+The cmd.exe quoting in lib/sources.mjs is adapted from node-cross-spawn
+(MIT), Copyright (c) 2018 Made With MOXY Lda, the same way packages/agy-cli
+and packages/gemini-acp-opencode do it. Its MIT permission notice is included
+in the source file and in LICENSE.
+
 The Amp app icon in page/icon.svg is an unmodified official brand asset:
 https://ampcode.com/app-icon.svg
 https://ampcode.com/press-kit

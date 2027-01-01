@@ -1,13 +1,12 @@
 import assert from "node:assert/strict"
-import childProcess from "node:child_process"
 import { EventEmitter } from "node:events"
-import { syncBuiltinESMExports } from "node:module"
 import { PassThrough } from "node:stream"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { after, test } from "node:test"
+import { childSpawn } from "../platform.mjs"
 
 // Expose private seams from an isolated copy, without adding production exports.
 // The smoke suite covers the fetch/ACP/MCP path; these cases cover batched
@@ -139,7 +138,7 @@ test("state lock recovers a stale lock only after its owning process has exited"
 })
 
 async function captureExec(callback, mode = "close") {
-  const originalSpawn = childProcess.spawn
+  const originalSpawn = childSpawn.spawn
   const originalEnv = process.env
   const originalSetTimeout = globalThis.setTimeout
   const calls = []
@@ -151,7 +150,7 @@ async function captureExec(callback, mode = "close") {
       delays.push(delay)
       return originalSetTimeout(callback, mode === "timeout" ? 0 : delay, ...args)
     }
-    childProcess.spawn = (file, args, options) => {
+    childSpawn.spawn = (file, args, options) => {
       calls.push({ file, args, options })
       if (mode === "throw") throw new Error("fixture spawn failure")
       const child = new EventEmitter()
@@ -169,12 +168,10 @@ async function captureExec(callback, mode = "close") {
       })
       return child
     }
-    syncBuiltinESMExports()
     await callback(calls, delays, inherited)
     assert.equal(inherited.AGY_CLI_DISABLE_AUTO_UPDATE, "false")
   } finally {
-    childProcess.spawn = originalSpawn
-    syncBuiltinESMExports()
+    childSpawn.spawn = originalSpawn
     process.env = originalEnv
     globalThis.setTimeout = originalSetTimeout
   }
@@ -271,6 +268,42 @@ test("text that names a notice tag it never closes is routed by its writer, not 
   }
   // a notice that opens and is cut short is still turned away
   assert.throws(() => inspectToolTurn([call], bodyFor([call.block, { type: "text", text: "<system-update>cut short" }])), /text beside a live tool_result/)
+})
+
+test("a notice tag name is read whole: a longer hyphenated tag is not that notice", () => {
+  const call = result("call_read", "Read", "done")
+  const inspect = (text, before = false) => inspectToolTurn([call], bodyFor(before ? [{ type: "text", text }, call.block] : [call.block, { type: "text", text }]))
+  const nonUser = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n"
+  // <channel-notification> is not <channel>, closed or not, on either side of the result
+  for (const text of [
+    '<channel-notification source="slack" channel_id="C123">follow-up message</channel-notification>',
+    "<channel-notification>follow-up",
+    "<system-reminder-extra>hi</system-reminder-extra>",
+    '<teammate-message-v2 from="a">hi</teammate-message-v2>',
+  ]) {
+    for (const before of [false, true]) assert.equal(inspect(text, before).userSteered, true, text)
+  }
+  for (const tag of ["channel-notification", "task-notification-summary"]) {
+    const inspected = inspect(`${nonUser}<${tag} source="x">event</${tag}>`)
+    assert.equal(inspected.userSteered, false, tag)
+    assert.ok(inspected.results[0].result.content.some(part => (part.text || "").includes("event")), `${tag} reaches the model as a notice`)
+  }
+  // a real notice that opens and is cut short is still turned away, with
+  // attributes, a newline, self-closing, a longer listed name, or no end
+  for (const text of [
+    "<channel>cut short",
+    '<channel source="mcp-webhook" chat_id="1">cut short',
+    '<channel\nsource="x">cut short',
+    "<channel/>",
+    '<mcp-resource-update uri="x">cut short',
+    "<ide_opened_file>cut short",
+    "<system-reminder>cut short",
+    "<task-notification>cut short",
+    "<channel",
+    `${nonUser}<channel>cut short`,
+  ]) {
+    assert.throws(() => inspect(text), /text beside a live tool_result/, text)
+  }
 })
 
 test("clipMiddle stays close to limit instead of dropping 25% on marker overflow", () => {

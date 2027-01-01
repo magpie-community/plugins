@@ -11,6 +11,12 @@ import { searchCodex } from "./tier1-codex.ts";
 import { buildPerplexityPayload, formatPerplexityResults, searchPerplexity } from "./tier3-perplexity.ts";
 import { callMagpieWebSearch } from "./tier4-magpie.ts";
 
+function perplexityEnvKey(env: { configDir?: string }): string {
+  // When bound to a Magpie config directory, environment key overrides are ignored.
+  return env.configDir ? "" : (process.env.PERPLEXITY_API_KEY || "");
+}
+
+
 function text(content: string): McpContent[] {
   return [{ type: "text", text: content }];
 }
@@ -74,7 +80,7 @@ export async function runTier(
   }
 
   if (tier === "perplexity") {
-    const key = cfg.search.perplexity.apiKey || process.env.PERPLEXITY_API_KEY || "";
+    const key = cfg.search.perplexity.apiKey || perplexityEnvKey(env) || "";
     if (!key) throw new Error("perplexity tier not configured (no API key)");
     const domainFilter = [
       ...(opts.allowed_domains || []),
@@ -145,7 +151,7 @@ export async function unifiedWebSearch(
     }
     if (tier === "perplexity") {
       if (!s.perplexity.enabled) return { ok: false, reason: "disabled" };
-      if (!s.perplexity.apiKey && !process.env.PERPLEXITY_API_KEY) return { ok: false, reason: "not configured" };
+      if (!s.perplexity.apiKey && !perplexityEnvKey(env)) return { ok: false, reason: "not configured" };
       return { ok: true };
     }
     if (!s.magpie.enabled) return { ok: false, reason: "disabled" };
@@ -293,7 +299,7 @@ export function createSearchServerDef(getEnv: () => RuntimeEnv): McpServerDef {
       async perplexity_search(args) {
         const env = getEnv();
         const cfg = loadSettings(env.dataDir);
-        const key = cfg.search.perplexity.apiKey || process.env.PERPLEXITY_API_KEY || "";
+        const key = cfg.search.perplexity.apiKey || perplexityEnvKey(env) || "";
         if (!key) throw new Error("Perplexity API key not configured");
         const input = {
           query: typeof args.query === "string" ? args.query : undefined,
@@ -368,7 +374,7 @@ export function createSearchServerDef(getEnv: () => RuntimeEnv): McpServerDef {
             },
             perplexity: {
               enabled: cfg.search.perplexity.enabled,
-              configured: Boolean(cfg.search.perplexity.apiKey || process.env.PERPLEXITY_API_KEY),
+              configured: Boolean(cfg.search.perplexity.apiKey || perplexityEnvKey(env)),
             },
             magpie: {
               enabled: cfg.search.magpie.enabled,

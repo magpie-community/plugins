@@ -12,6 +12,7 @@
 
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { compactToolsOn, createConnectorTools } from "./connector-tools.mjs"
 import { createWebTools } from "./web-tools.mjs"
@@ -169,6 +170,16 @@ function limits(id, context, output) {
   }
 }
 
+// mostOf is the longest window a model's config offers above the one it
+// gives (m.most, from context_window_options), as magpie's maxContext:
+// DeepSeek-Flash is 400,000 and offers 1,000,000 at higher usage, so magpie
+// tells agents 400K until the user raises the window, and lets them raise
+// it to 1M (CryptoSarom on X). A verified window at or above it (M4's
+// 1,048,536) leaves none.
+function mostOf(m, limit) {
+  return Number.isInteger(m.most) && m.most > limit.context ? { maxContext: m.most } : {}
+}
+
 // MiniMax Code's own list, for when the live one can't be had.
 // thinking: "switchable" (on or off), "forced_on" (always on, at an effort)
 // inputs: what its modalities.input says the model takes (#985)
@@ -232,6 +243,7 @@ function configModels(magpie) {
 
 function modelOf(site, provider, m, magpie) {
   const inputs = inputsOf(m, magpie)
+  const limit = limits(m.id, m.context, m.output)
   return {
     id: m.id,
     providerID: provider.id,
@@ -241,7 +253,8 @@ function modelOf(site, provider, m, magpie) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: limits(m.id, m.context, m.output),
+    limit,
+    ...mostOf(m, limit),
     capabilities: {
       temperature: true,
       reasoning: reasons(m),
@@ -275,10 +288,16 @@ function parseModels(body) {
     const mode = str(d.thinking_config, "mode")
     const efforts = (d.thinking?.effortOptions ?? d.thinking?.effort_options ?? d.effort_options ?? [])
       .filter((e) => typeof e === "string" && e && e !== "default" && e !== "none")
+    // the windows MiniMax Code's picker offers (400K and 1M, the longer at
+    // higher usage), under the names mcode reads them by
+    const options = d.context_window_options ?? d.contextWindowOptions ?? d.context_options
+    const most = Math.max(0, ...(Array.isArray(options) ? options : []).map(num).filter((n) => Number.isInteger(n) && n > 0))
+    const context = num(d.limit?.context) ?? 0
     out.push({
       id,
       name: str(d, "name") ?? id,
-      context: num(d.limit?.context) ?? 0,
+      context,
+      ...(most > context ? { most } : {}),
       output: num(d.limit?.output) ?? 0,
       inputs: ["text", ...input.filter((k) => k !== "text")],
       ...(typeof d.attachment === "boolean" ? { attachment: d.attachment } : {}),
@@ -475,14 +494,18 @@ class SignInExpired extends Error {
 
 // signed is a request of MiniMax Code's account API, signed as mcode signs
 // one: yy over the path and query, the body ("{}" for a GET) and the time;
-// x-signature over the time (and the body of a POST).
-function signed(site, path, { access, userID, body, origin = site.agent, query, now = Date.now(), tz = new Date().getTimezoneOffset() * -60, platform = process.platform } = {}) {
+// x-signature over the time (and the body of a POST). as replaces what the
+// request says it is asked from (WEB_CLIENT), headers replaces the headers
+// it names itself by (the web page's, webHeaders), and token sends the
+// sign-in in the header of that name too, as the web client does.
+function signed(site, path, { access, userID, body, origin = site.agent, query, as, headers: also, token, now = Date.now(), tz = new Date().getTimezoneOffset() * -60, platform = process.platform } = {}) {
   const url = new URL(path, origin)
   url.search = new URLSearchParams({
     device_platform: "mcode", biz_id: "3", app_id: "3001", version_code: "22201",
     ...query,
     unix: String(now), timezone_offset: String(tz), sys_language: site.lang, lang: site.lang,
     device_id: "0", os_name: platform, browser_name: "mcode", user_id: String(userID ?? "").trim() || "0", client: "mcode",
+    ...as,
   }).toString()
   const at = url.pathname + url.search
   const ts = Math.floor(now / 1000)
@@ -491,7 +514,9 @@ function signed(site, path, { access, userID, body, origin = site.agent, query, 
     Accept: "application/json",
     "Content-Type": "application/json",
     "User-Agent": "MiniMaxCode",
+    ...also,
     Authorization: "Bearer " + access,
+    ...(token ? { token: access } : {}),
     yy: json === undefined ? md5(`${encodeURIComponent(at)}_{}${md5(String(now))}ooui`) : md5(`${encodeURIComponent(at)}_${json}${md5(String(now))}ooui`),
     "x-timestamp": String(ts),
     "x-signature": json === undefined ? md5(`${ts}${SIGN_SECRET}`) : md5(`${ts}${SIGN_SECRET}${json}`),
@@ -511,10 +536,18 @@ function checked(env, what) {
   const si = obj(env.statusInfo)
   if (typeof si?.code === "number" && si.code !== 0) {
     if (si.code === 1000048) throw new AccountRefused(`${what}: the sign-in was refused`)
-    throw new Error(`${what}: ${str(si, "message") ?? str(si, "msg") ?? "status " + si.code}`)
+    throw Object.assign(new Error(`${what}: ${str(si, "message") ?? str(si, "msg") ?? "status " + si.code}`), {
+      status: 200,
+      codes: new Set([String(si.code)]),
+    })
   }
   const br = obj(env.base_resp)
-  if (typeof br?.status_code === "number" && br.status_code !== 0) throw new Error(`${what}: ${str(br, "status_msg") ?? "status " + br.status_code}`)
+  if (typeof br?.status_code === "number" && br.status_code !== 0) {
+    throw Object.assign(new Error(`${what}: ${str(br, "status_msg") ?? "status " + br.status_code}`), {
+      status: 200,
+      codes: new Set([String(br.status_code)]),
+    })
+  }
   return env
 }
 
@@ -566,13 +599,97 @@ async function accountCall(site, path, opts, what) {
     }
   }
   if (res.status === 401 || res.status === 403) throw new AccountRefused(`${what}: the sign-in was refused (HTTP ${res.status})`, res.status)
-  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}`), { status: res.status })
+  const read = await replyText(res)
+  if (!res.ok) throw Object.assign(new Error(`${what}: HTTP ${res.status}: ${saidIn(read, opts?.access)}`), { status: res.status, codes: replyCodes(read) })
+  if (read.text === undefined) throw new Error(`${what}: ${saidIn(read, opts?.access)}`)
   let env
   try {
-    env = obj(JSON.parse(await res.text()))
+    env = obj(JSON.parse(read.text))
   } catch {}
-  if (!env) throw new Error(`${what}: not JSON`)
+  if (!env) throw new Error(`${what}: not JSON: ${saidIn(read, opts?.access)}`)
   return checked(env, what)
+}
+
+// replyText reads a reply's body: { text } when it could be read, else
+// { why } (a reset connection, the call's timeout); a body that couldn't
+// be read is unknown, never taken for an empty one.
+async function replyText(res) {
+  try {
+    return { text: await res.text() }
+  } catch (e) {
+    return { why: whyUnreached(e) }
+  }
+}
+
+// saidIn is what a reply's body says, short and safe to show and log: the
+// JSON error and message fields when the body is JSON with any (error,
+// message, msg, error_description, code, base_resp's and statusInfo's),
+// else its first ~200 characters, whitespace collapsed and an HTML page's
+// tags dropped. MiniMax's 500 to a check-in (plugins#2326) had only the
+// status to show, so neither the Usage card nor magpie's log said what
+// MiniMax answered. It is the reply alone: no header, cookie or token of
+// the request goes in, and a token-like run in the reply (the access token
+// itself, a JWT, a Bearer value) is masked.
+const SAID_MAX = 200
+function saidIn(read, access) {
+  if (read.text === undefined) return `the reply couldn't be read (${read.why})`
+  const raw = read.text.trim()
+  if (!raw) return "an empty reply"
+  let j
+  try {
+    j = obj(JSON.parse(raw))
+  } catch {}
+  const words = []
+  const add = (label, v) => {
+    if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+    if (typeof v !== "string" || (label === "code" && v.trim() === "0")) return
+    v = v.replace(/\s+/g, " ").trim()
+    if (v && !words.some((w) => w.endsWith(v))) words.push(label ? `${label} ${v}` : v)
+  }
+  if (j) {
+    const err = j.error
+    add("error", typeof err === "string" ? err : obj(err)?.message ?? obj(err)?.msg)
+    if (obj(err)) add("code", err.code ?? err.type)
+    add("", j.message ?? j.msg ?? j.error_description ?? j.error_msg)
+    add("code", j.code ?? j.error_code ?? j.status_code)
+    const br = obj(j.base_resp)
+    if (br) add("", br.status_msg), add("code", br.status_code)
+    const si = obj(j.statusInfo)
+    if (si) add("", si.message ?? si.msg), add("code", si.code)
+  }
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  let out = words.length ? words.join("; ") : (/^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head).replace(/\s+/g, " ").trim()
+  if (access && String(access).length >= 8) out = out.split(String(access)).join("…")
+  out = out
+    .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
+    .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
+  if (!out) return "an empty reply"
+  return out.length > SAID_MAX ? out.slice(0, SAID_MAX).trimEnd() + "…" : out
+}
+
+// replyCodes collects any non-zero JSON error codes in a reply body as
+// strings, matching the same fields saidIn reads.
+function replyCodes(read) {
+  const out = new Set()
+  if (typeof read?.text !== "string") return out
+  let j
+  try {
+    j = obj(JSON.parse(read.text.trim()))
+  } catch {}
+  if (!j) return out
+  const add = (v) => {
+    if (typeof v === "number" && Number.isFinite(v)) v = String(v)
+    if (typeof v !== "string") return
+    v = v.trim()
+    if (v && v !== "0") out.add(v)
+  }
+  add(j.code)
+  add(j.error_code)
+  add(j.status_code)
+  add(obj(j.error)?.code)
+  add(obj(j.base_resp)?.status_code)
+  add(obj(j.statusInfo)?.code)
+  return out
 }
 
 // identity is who the account is: its MiniMax user id, email and name.
@@ -907,9 +1024,12 @@ async function ledgerBatches(site, access, userID) {
 
 // creditsWindow is the batches not yet expired as one window: what they
 // granted, what of it is used, and when the soonest of them runs out. None
-// when no batch is live or a batch can't be read.
+// when no batch is live or a batch can't be read. free when a live check-in
+// batch (credit_type 2) has credits left: they were given for nothing, so a
+// group spending free quota first spends this account first, whatever its
+// plan (Jiabubu on Discord).
 function creditsWindow(batches, now = Date.now()) {
-  let total = 0, left = 0, soonest
+  let total = 0, left = 0, soonest, free = false
   for (const b of batches) {
     const granted = amountOf(b?.granted_amount), rest = amountOf(b?.remaining_amount, true), exp = Number(b?.expire_at_ms)
     if (b?.credit_type !== 1 && b?.credit_type !== 2) continue
@@ -917,6 +1037,7 @@ function creditsWindow(batches, now = Date.now()) {
     if (exp <= now) continue
     total += granted
     left += Math.min(rest, granted)
+    if (b.credit_type === 2 && Math.min(rest, granted) > 0) free = true
     if (rest > 0 && (!soonest || exp < soonest.at)) soonest = { at: exp, n: rest }
   }
   if (!(total > 0)) return undefined
@@ -930,6 +1051,7 @@ function creditsWindow(batches, now = Date.now()) {
     limit: round(total),
     unit: "credits",
     ...(soonest ? { runsOutAt: new Date(soonest.at).toISOString(), runsOut: round(soonest.n) } : {}),
+    ...(free ? { free: true } : {}),
   }
 }
 
@@ -996,28 +1118,128 @@ function usageOf(m, windows = []) {
 // token minimax-cloud turned away still chatted (Magic_zero on Discord).
 const CHECKIN_QUERY = { device_platform: "web", is_desktop: "1", desktop_version: "0.6.12" }
 
-async function checkinCall(site, access, userID, path, body) {
-  const opts = { access, userID, origin: site.agent, query: CHECKIN_QUERY }
+// webClient and webHeaders are what MiniMax Code's web page says it is
+// asked from: its query (webClient) and its request headers (webHeaders).
+// On the China site, since 2027-01-01, a claim asked as the desktop client
+// (CHECKIN_QUERY) is answered claim_result 1 with a claim_id and changes
+// nothing: the panel still has the day claimable and no credits come. The
+// same claim asked with the web query and token was still paid nothing
+// while its User-Agent stayed MiniMaxCode's and it named no Origin or
+// Referer (yetone's 0.2.30, plugins#3195); with the page's own headers it
+// was paid at once (wowbbs, plugins#3195): the site tells the page from
+// the desktop client by the headers too. These are the values measured
+// there, on Windows, sent from every system. device_id is one number for
+// this computer, as a browser keeps one for every account signed in on it.
+const webClient = () => ({
+  device_platform: "web", sys_language: "zh", lang: "zh-CN",
+  device_id: String(10_000_000 + (parseInt(md5("magpie minimax web " + hostname()).slice(0, 12), 16) % 90_000_000)),
+  os_name: "Windows", browser_name: "Chrome", client: "web",
+})
+const webHeaders = (site) => ({
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+  Origin: site.llm,
+  Referer: site.llm + "/",
+  "Accept-Language": "zh-CN,zh;q=0.9",
+})
+
+// Each call names itself in its errors (check-in status, check-in claim),
+// so a failed check-in says which of the two MiniMax answered so.
+async function checkinCall(site, access, userID, path, body, what) {
+  const opts = { access, userID, origin: site.agent, ...(site.id === "minimax-code" ? { as: webClient(), headers: webHeaders(site), token: true } : { query: CHECKIN_QUERY }) }
   if (body !== undefined) opts.body = body
-  return accountCall(site, path, opts, "check-in")
+  return accountCall(site, path, opts, what)
+}
+
+// MiniMax Code (Global) made daily check-in subscribers-only and answers
+// GET /minimax-cloud/api/v1/signin/status with HTTP 500 + code 1406011050
+// for accounts without an active paid plan (plugins#2450, #2326).
+const GLOBAL_CHECKIN_PAID_CODE = "1406011050"
+const GLOBAL_CHECKIN_PAID_MSG = "MiniMax Code (Global) daily check-in requires an active paid plan (code 1406011050)"
+// MiniMax Code (Global) also answers HTTP 200 + base_resp 1406010471
+// ("Daily check-in Credits are currently unavailable for this account.",
+// plugins#2800): explicit per-account ineligibility, not a transient failure.
+const GLOBAL_CHECKIN_UNAVAILABLE_CODE = "1406010471"
+const GLOBAL_CHECKIN_UNAVAILABLE_MSG = "Daily check-in Credits are currently unavailable for this account (code 1406010471)"
+
+// hasPaidPlan asks coding_plan/remains whether the account holds an active
+// Token Plan: true when active model_remains come back, false on 2062 (no
+// active token plan subscription), undefined when the endpoint can't say.
+async function hasPaidPlan(site, access) {
+  try {
+    const res = await siteFetch(site, site.platform + "/v1/api/openplatform/coding_plan/remains", {
+      headers: { Accept: "application/json", Authorization: "Bearer " + access },
+      signal: AbortSignal.timeout(CONSOLE_MS),
+    }, "M Plan")
+    if (!res.ok) return undefined
+    const body = obj(await res.json())
+    const code = num(body?.base_resp?.status_code)
+    if (code === 2062) return false
+    if ((!code || code === 0) && Array.isArray(body?.model_remains) && body.model_remains.length > 0) return true
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+// panelOf is the week's seven days in a check-in status reply, in order; a
+// panel that isn't one throws.
+function panelOf(panel, what) {
+  const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
+  if (!days?.length) throw new Error(`${what}: no panel in the reply`)
+  const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
+  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error(`${what}: malformed panel`)
+  const todays = sorted.filter((d) => d?.is_today)
+  const claimable = sorted.filter((d) => d?.status === 2)
+  if (todays.length > 1 || claimable.length > 1) throw new Error(`${what}: malformed panel`)
+  return { sorted, today: todays[0] }
+}
+
+// PANEL_MS are the waits before the panel is read again after a claim, for
+// one MiniMax shows a moment later.
+const PANEL_MS = [0, 1000, 3000]
+
+// UNPAID is a claim MiniMax answered as made while its panel keeps the day
+// claimable: no credits came (plugins#3195).
+const UNPAID = "MiniMax answered the check-in as made, but its own panel still shows today as not checked in, so no credits came: check in yourself in MiniMax Code"
+
+// applied says whether the claim of day changed the panel. A panel that
+// can't be read, or has turned to another day, throws: whether the credits
+// came isn't known, and the next check-in reads it afresh.
+async function applied(site, access, userID, day) {
+  const what = "check-in status after the claim"
+  for (const ms of PANEL_MS) {
+    if (ms) await sleep(ms)
+    const { today } = panelOf(await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, what), what)
+    if (today?.day_no !== day) throw new Error(`${what}: the day turned`)
+    if (today.status === 3) return true
+  }
+  return false
 }
 
 // checkinOf reads the panel and claims today: claimed (checked in now,
 // credit = the points it paid), done (already today), inactive (the day
 // hasn't started, or the panel has none), ineligible (the day isn't
 // available); a throw is failed. streak counts the claimed days up to and
-// including today.
-async function checkinOf(site, access, userID) {
+// including today. On the China site a claim counts once the panel shows
+// it. One it doesn't show waits for the user (action_required, where the
+// host knows it), so MiniMax isn't asked for it every half hour.
+async function checkinOf(site, access, userID, acts = false) {
   if (!String(userID ?? "").trim()) userID = (await identity(site, access)).realUserID
-  const panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status")
-  const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
-  if (!days?.length) throw new Error("check-in: no panel in the reply")
-  const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
-  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error("check-in: malformed panel")
-  const todays = sorted.filter((d) => d?.is_today)
-  const claimable = sorted.filter((d) => d?.status === 2)
-  if (todays.length > 1 || claimable.length > 1) throw new Error("check-in: malformed panel")
-  const today = todays[0]
+  let panel
+  try {
+    panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
+  } catch (e) {
+    if (site.id === "minimax-code-global" && e?.codes?.has(GLOBAL_CHECKIN_UNAVAILABLE_CODE)) {
+      return { outcome: "ineligible", message: GLOBAL_CHECKIN_UNAVAILABLE_MSG }
+    }
+    if (site.id === "minimax-code-global" && e?.status === 500 && e?.codes?.has(GLOBAL_CHECKIN_PAID_CODE)) {
+      if ((await hasPaidPlan(site, access)) !== true) {
+        return { outcome: "ineligible", message: GLOBAL_CHECKIN_PAID_MSG }
+      }
+    }
+    throw e
+  }
+  const { sorted, today } = panelOf(panel, "check-in status")
   if (!today) return { outcome: "inactive" }
   const streakFrom = (i) => {
     let n = 0
@@ -1029,13 +1251,15 @@ async function checkinOf(site, access, userID) {
     return { outcome: "done", ...(points ? { credit: points } : {}), streak: streakFrom(sorted.indexOf(today)) }
   }
   if (today.status === 2) {
-    const claim = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/claim", {})
+    const claim = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/claim", {}, "check-in claim")
     const r = pos(claim?.data, "claim_result")
     const credit = pos(claim?.data, "points")
     const got = { ...(credit ? { credit } : {}), streak: streakFrom(sorted.indexOf(today) - 1) + 1 }
-    if (r === 1) return { outcome: "claimed", ...got }
-    if (r === 2) return { outcome: "done", ...got }
-    throw new Error(`check-in: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
+    if (r !== 1 && r !== 2) throw new Error(`check-in claim: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
+    if (site.id === "minimax-code" && !(await applied(site, access, userID, today.day_no))) {
+      return { outcome: acts ? "action_required" : "failed", message: UNPAID }
+    }
+    return { outcome: r === 1 ? "claimed" : "done", ...got }
   }
   if (today.status === 4) return { outcome: "ineligible" }
   return { outcome: "inactive" } // 1: the day hasn't started
@@ -1088,17 +1312,42 @@ function namingModel(text, model) {
   }
 }
 
+// MODEL_UNPAID is MiniMax's 1008 ("insufficient balance (1008)") on a
+// chat: refused for one model while the same account's others answer.
+// MiniMax Code serves DeepSeek-Flash (DeepSeek V4.1 Flash) with an M Plan
+// (Go, Explore, Build or Scale), and an account without one gets 1008 for
+// it while MiniMax-M3.1-Flash still answers (plugins#2534). Its code is in
+// the message, or in the body's own code fields.
+const MODEL_UNPAID = /\(1008\)|"(?:status_)?code"\s*:\s*1008\b/
+
+// modelUnpaid is a 1008 refusal of the request's model, worded as the
+// model not available to the account: 403, its words magpie's for a
+// model the account isn't served (none of a balance, credit or quota,
+// which would rest the whole account), so magpie rests that model alone
+// and the account's other models are asked as before. Before, it went
+// out as a 429 "usage limit reached: insufficient balance (1008)", which
+// read as a rate limit and rested the account with every model on it.
+function modelUnpaid(site, model) {
+  const message = `model ${model} is not available to this ${site.name} account (MiniMax 1008): MiniMax Code serves it with an M Plan (Go, Explore, Build or Scale). The account's other models are not affected.`
+  return { type: "error", error: { type: "permission_error", message } }
+}
+
 // answer is the upstream's answer as magpie reads it: a refusal for running
 // out of credits a 429 (so another account can take over), the sign-in
 // noted as kept, or renewed when this request refreshed it. A plan-limit
-// refusal names the request's model (namingModel).
-async function answer(res, renewed, model) {
+// refusal names the request's model (namingModel); a 1008 is that model's
+// alone (modelUnpaid).
+async function answer(site, res, renewed, model) {
   const headers = new Headers(res.headers)
   headers.set("X-Magpie-Sign-In", renewed && res.ok ? "renewed" : "kept")
   if (res.status !== 402 && res.status !== 403 && res.status !== 429) return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
   const text = namingModel(await res.text(), model)
   headers.delete("content-length")
   headers.delete("content-encoding")
+  if (model && MODEL_UNPAID.test(text)) {
+    headers.set("content-type", "application/json")
+    return new Response(JSON.stringify(modelUnpaid(site, model)), { status: 403, statusText: "Forbidden", headers })
+  }
   if (res.status === 429 || !QUOTA.test(text)) return new Response(text, { status: res.status, statusText: res.statusText, headers })
   let msg = text.trim()
   try {
@@ -1196,21 +1445,21 @@ function spend(site, a, save, key) {
 // inLock runs fn(stored) holding magpie's renewal lock of the account
 // (client.auth.lock), stored being its sign-in as saved now. Without one
 // (OpenCode, a magpie before it, whose client answers a method it lacks
-// with a stub that never calls fn, or a lock that failed before fn ran)
+// with a stub that never calls fn)
 // fn runs as before, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+// the sign-in as saved now) is thrown on, and nothing is renewed: run without
+// it, fn could spend a refresh token another host spent and saved a moment
+// before (plugins#2156).
 async function inLock(client, id, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 
@@ -1432,7 +1681,7 @@ function makePlugin(site) {
                   headers: init?.headers ?? req?.headers,
                   signal: init?.signal ?? req?.signal,
                 }, { request: mediaRequest, siteId: site.id, account: voiceAccount(a) })
-                if (res) return answer(res, did, requestModel(body))
+                if (res) return answer(site, res, did, requestModel(body))
                 res = await send(a)
                 if (res.status === 401) {
                   // the token was turned away before its end: a newer one
@@ -1451,7 +1700,7 @@ function makePlugin(site) {
                   headers: { "content-type": "application/json", "X-Magpie-Sign-In": did ? "renewed" : "kept" },
                 })
               }
-              return answer(res, did, requestModel(body))
+              return answer(site, res, did, requestModel(body))
             },
           }
         },
@@ -1501,7 +1750,16 @@ function makePlugin(site) {
               ...(resets && magpie?.cardActions ? { actions: [RESET_ACTION] } : {}),
               ...(error ? { error } : {}),
               user: who.email || who.name || who.realUserID,
-              signIn: did ? "renewed" : "kept",
+              // MiniMax's account API took this sign-in just now (membership
+              // read the workspace with it; a 401/403 or 1000048 throws), so
+              // a read with no error says "renewed": it takes off a lapse
+              // magpie marked before (a request's 401, a refresh that
+              // failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do.
+              // "kept" left the account signed out in magpie while its
+              // credits read fine. A read with an error, or a plan neither
+              // endpoint knows (the international site's 404s, #666), proves
+              // nothing more and still says "kept" unless it renewed.
+              signIn: did || (!error && !m.unknown) ? "renewed" : "kept",
             }
           } catch (e) {
             return { error: e?.message ?? String(e), signIn: "kept" }
@@ -1533,7 +1791,7 @@ function makePlugin(site) {
           }
           const failed = (e) => ({ outcome: "failed", message: e?.message ?? String(e), ...(e?.signIn ? { signIn: e.signIn } : {}) })
           try {
-            return await checkinOf(site, a.access, a.realUserID)
+            return await checkinOf(site, a.access, a.realUserID, magpie?.checkinActionRequired === true)
           } catch (e) {
             if (!(e instanceof AccountRefused && e.status === 401)) return failed(e)
             // MiniMax Code's /checkin on a 401: renewed, and asked once more
@@ -1543,7 +1801,7 @@ function makePlugin(site) {
               return e2 instanceof SignInExpired ? failed(e2) : failed(e)
             }
             try {
-              return await checkinOf(site, a.access, undefined)
+              return await checkinOf(site, a.access, undefined, magpie?.checkinActionRequired === true)
             } catch (e2) {
               return failed(e2)
             }
@@ -1791,4 +2049,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { settleMs: SETTLE_MS, panelMs: PANEL_MS, saidIn, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }

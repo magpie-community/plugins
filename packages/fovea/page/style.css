@@ -15,7 +15,7 @@
    colours of the window's theme, light or dark, which win */
 :root[data-theme=dark]{ --raw:#5d738a; --bad-bg:#3d2426; --shadow:0 10px 34px rgba(0,0,0,.22); }
 :root[data-theme]{
-  --bg:var(--magpie-bg,#f4f6f9); --surface:var(--magpie-card,#ffffff); --text:var(--magpie-fg,#13202e);
+  --bg:var(--magpie-bg,#f4f6f9); --surface:var(--magpie-pane,var(--magpie-card,#ffffff)); --text:var(--magpie-fg,#13202e);
   --sub:var(--magpie-muted,#64748b); --line:var(--magpie-line,#e3e9f0); --ink:var(--magpie-accent,#2f63a2);
   --soft:var(--magpie-accent-soft,#ecf3fb); --on-ink:var(--magpie-accent-fg,var(--bg)); --bad:var(--magpie-red,#a04040);
 }
@@ -95,6 +95,8 @@ button.quiet{background:var(--soft);color:var(--ink)}
 /* ── live cards ───────────────────────────────────── */
 .live-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 .live-card{background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:12px 14px}
+html[data-magpie-wall],html[data-magpie-wall]>body{background:transparent}
+html[data-magpie-wall] :is(.live-card,select,input,textarea){background:var(--surface)}
 .live-card h3{font-size:13px;margin:0 0 10px;font-weight:650}
 .live-card>div{display:flex;justify-content:space-between;gap:12px;margin:4px 0;font-size:12px}
 .live-card span{color:var(--sub)}

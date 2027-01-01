@@ -24,6 +24,7 @@ test("the page's service routes", { concurrency: false }, async (t) => {
     const res = await fetch(`http://127.0.0.1:${info.port}/`);
     const csp = res.headers.get("content-security-policy");
     const own = `http://127.0.0.1:${info.port}`;
+    assert.ok(csp.endsWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`), csp);
     // In Magpie's sandboxed frame 'self' resolves to an opaque origin, so
     // every directive that loads a sub-resource must name the loopback origin.
     for (const directive of ["default-src", "script-src", "style-src", "img-src", "connect-src"]) {

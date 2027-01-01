@@ -11,7 +11,7 @@ import { createServer, STATUS_CODES } from "node:http"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
@@ -458,7 +458,10 @@ function parsePrices(b) {
 // all but two of its 319 configs (2026-11-27: swe-2-1's is 262144). A config that
 // names no family is a family of its own under its label, as the CLI makes
 // MODEL_PRIVATE_11 "Claude Haiku 4.5". The aliases are the CLI's own, so
-// they are taken from SNAPSHOT's family of the same id.
+// they are taken from SNAPSHOT's family of the same id. A config the
+// account's plan doesn't serve says disabled (4), with why in
+// disabled_reason (33: "Upgrade to Pro to access this model"); its model
+// is kept with off: true, and usable leaves it out.
 function parseConfigFamilies(b) {
   const fams = new Map()
   for (const f of fields(b)) {
@@ -470,9 +473,11 @@ function parseConfigFamilies(b) {
     let output = 0
     let fam = ""
     let famLabel = ""
+    let off = false
     for (const g of fields(f.data)) {
       if (g.num === 22 && g.wire === 2) uid = dec.decode(g.data)
       else if (g.num === 1 && g.wire === 2) name = dec.decode(g.data)
+      else if (g.num === 4 && g.wire === 0) off = g.n !== 0
       else if (g.num === 18 && g.wire === 0) context = g.n
       else if (g.num === 23 && g.wire === 2) {
         for (const h of fields(g.data)) {
@@ -493,9 +498,28 @@ function parseConfigFamilies(b) {
       const known = SNAPSHOT.find(([u]) => u === id)
       fams.set(id, (e = { uid: id, label: famLabel || name || id, aliases: known ? known[2] : [], models: [] }))
     }
-    e.models.push(limitsFrom({ id: uid, name: name || uid, context: context || window, output }))
+    e.models.push({ ...limitsFrom({ id: uid, name: name || uid, context: context || window, output }), ...(off ? { off } : {}) })
   }
   return [...fams.values()]
+}
+
+// usable is families as the account may use them: the variants its plan
+// serves, and only the families with one. Devin's reply lists every model
+// for every account and says which the plan doesn't serve (disabled): on
+// 2026-12-19 an account without Pro was served two of 350
+// (swe-2-flash-medium and swe-1-6-slow, as #2741's 333 of 335, every other
+// "Upgrade to Pro to access this model"). The CLI's list says nothing of
+// disabled, and Devin answers a disabled one "This model is no longer
+// available for your account", so a family's efforts are those of its
+// served variants (SWE-2 Flash: medium) and a family with none isn't
+// offered.
+function usable(families) {
+  const out = []
+  for (const f of families) {
+    const models = f.models.filter((m) => !m.off)
+    if (models.length) out.push(models.length === f.models.length ? f : { ...f, models })
+  }
+  return out
 }
 
 // Each account's word on images and its list, kept and asked again as the
@@ -510,7 +534,7 @@ const said = new Map()
 // say why (usage shows it too).
 async function configsFor(key, server, wait = true) {
   let c = said.get(key)
-  if (!c) said.set(key, (c = { images: null, families: null, free: new Set(), prices: new Map(), at: 0, failed: 0, error: "", asking: null }))
+  if (!c) said.set(key, (c = { images: null, families: null, off: new Set(), free: new Set(), prices: new Map(), at: 0, failed: 0, error: "", asking: null }))
   const ask = () =>
     (c.asking ??= (async () => {
       try {
@@ -524,8 +548,12 @@ async function configsFor(key, server, wait = true) {
         const b = new Uint8Array(await res.arrayBuffer())
         const images = parseModelConfigs(b)
         if (!images) throw new Error("GetCliModelConfigs: no models")
-        const families = parseConfigFamilies(b)
-        Object.assign(c, { images, families: families.length ? families : null, free: parseFree(b), prices: parsePrices(b), at: Date.now(), failed: 0, error: "" })
+        // a reply whose every model is disabled is a list the account can
+        // use none of ([]), not one unread (null), which would fall back to
+        // the CLI's or SNAPSHOT's
+        const all = parseConfigFamilies(b)
+        const off = new Set(all.flatMap((f) => f.models.filter((m) => m.off).map((m) => m.id)))
+        Object.assign(c, { images, families: all.length ? usable(all) : null, off, free: parseFree(b), prices: parsePrices(b), at: Date.now(), failed: 0, error: "" })
       } catch (e) {
         const why = e?.message || String(e)
         if (!c.error) console.error(`devin: GetCliModelConfigs failed (${why}); ${c.images ? "the last list is kept" : "the free models and the account's own list are unknown"}, asked again every ${RETRY / 1000}s`)
@@ -1351,17 +1379,39 @@ const joinNonEmpty = (...s) => s.filter(Boolean).join("\n\n")
 // branches go; a branch that is a union itself is folded first, so its
 // fields are kept (magpie#1271). Branches may be local $refs. A schema already a plain object
 // is returned as it came; the caller's own is never changed.
-function objectRoot(ps) {
-  return foldRoot(ps, ps, 0)
+function objectRoot(ps, room = foldRoom()) {
+  if (!isObj(ps) || plainRoot(ps)) return ps
+  return folding(room, JSON.stringify(ps).length, (work) => foldRoot(ps, ps, 0, work))
 }
 
-function foldRoot(root, ps, depth) {
-  if (!isObj(ps)) return ps
-  const has = (k) => Object.hasOwn(ps, k)
-  if (ps.type === "object" && !has("anyOf") && !has("oneOf") && !has("allOf")) return ps
+const plainRoot = (ps) => ps.type === "object" && !["anyOf", "oneOf", "allOf"].some((k) => Object.hasOwn(ps, k))
+
+// foldRoom is what the tools of one request may together have read, compared
+// and written while they are folded, over four times the length of each. How
+// deep a union is followed has a bound, but not how much that comes to:
+// branches that each name the same few $defs, which name more, are five, 25,
+// 125, … of them, and 3 KB of schema held the plugin host for minutes. What a
+// branch folds to is kept, and past this room a field the branches give says
+// nothing of itself.
+const foldRoom = () => ({ left: 16 << 20 })
+
+// folding gives f the work a schema of n characters may take, and counts what
+// went over its own part out of room.
+function folding(room, n, f) {
+  const spare = Math.min(64 * 1024 + 60 * n, room.left)
+  const work = { left: 4 * n + spare, folded: new Map(), texts: new Map() }
+  const out = f(work)
+  room.left -= Math.min(spare, Math.max(0, spare - work.left))
+  return out
+}
+
+function foldRoot(root, ps, depth, work) {
+  if (!isObj(ps) || plainRoot(ps)) return ps
+  const known = work.folded.get(ps)?.[depth]
+  if (known) return known
   const out = { ...ps }
   const props = { ...(isObj(ps.properties) ? ps.properties : {}) }
-  let required = Array.isArray(ps.required) ? [...ps.required] : []
+  const required = new Set(Array.isArray(ps.required) ? ps.required : [])
   const ref = (b) => {
     if (!isObj(b)) return null
     if (typeof b.$ref !== "string" || !b.$ref) return b
@@ -1374,48 +1424,68 @@ function foldRoot(root, ps, depth) {
     }
     return null
   }
-  for (const b of Array.isArray(ps.allOf) ? ps.allOf : []) {
-    const bm = ref(b)
-    if (!bm) continue
-    if (isObj(bm.properties)) for (const [k, v] of Object.entries(bm.properties)) if (!Object.hasOwn(props, k)) props[k] = v
-    if (Array.isArray(bm.required)) required.push(...bm.required)
+  // the branches of a union as they are named, each once: a second naming
+  // of the same one adds nothing
+  const named = (seen, ...keys) =>
+    keys.flatMap((k) => (Array.isArray(ps[k]) ? ps[k] : [])).flatMap((b) => {
+      const bm = ref(b)
+      if (!bm || seen.has(bm)) return []
+      seen.add(bm)
+      return [bm]
+    })
+  // whether there is room left once a branch's names are read too
+  const room = (b) => {
+    work.left -= 16 * (1 + (isObj(b.properties) ? Object.keys(b.properties).length : 0) + (Array.isArray(b.required) ? b.required.length : 0))
+    return work.left >= 0
   }
-  delete out.allOf
-  const branches = []
-  for (const k of ["anyOf", "oneOf"]) {
-    for (const b of Array.isArray(ps[k]) ? ps[k] : []) {
-      let bm = ref(b)
-      if (!bm) continue
-      // a branch that is itself a union (zod's discriminated create and
-      // update in automation_update) is folded first, not dropped
-      if (depth < 8 && ["anyOf", "oneOf", "allOf"].some((u) => Object.hasOwn(bm, u))) bm = foldRoot(root, bm, depth + 1)
-      if (bm.type !== "object" && !Object.hasOwn(bm, "properties")) continue
-      branches.push(bm)
+  const text = (v) => {
+    let s = work.texts.get(v)
+    if (s === undefined) {
+      s = JSON.stringify(v)
+      work.left -= s.length
+      if (isObj(v)) work.texts.set(v, s)
     }
-    delete out[k]
+    return s
+  }
+  for (const bm of named(new Set(), "allOf")) {
+    if (!room(bm)) break
+    if (isObj(bm.properties)) for (const [k, v] of Object.entries(bm.properties)) if (!Object.hasOwn(props, k)) props[k] = v
+    if (Array.isArray(bm.required)) for (const r of bm.required) required.add(r)
   }
   // a field every branch requires stays required, beside the root's and
   // allOf's own, which no branch can drop; a field the root doesn't define
   // takes each schema the branches give it, as anyOf when they differ
   let common = null
   const from = new Map()
-  for (const b of branches) {
+  for (let b of named(new Set(), "anyOf", "oneOf")) {
+    if (work.left < 0) break
+    // a branch that is itself a union (zod's discriminated create and
+    // update in automation_update) is folded first, not dropped
+    if (depth < 8 && ["anyOf", "oneOf", "allOf"].some((u) => Object.hasOwn(b, u))) b = foldRoot(root, b, depth + 1, work)
+    if (b.type !== "object" && !Object.hasOwn(b, "properties")) continue
+    if (!room(b)) break
     for (const [k, v] of Object.entries(isObj(b.properties) ? b.properties : {})) {
       if (Object.hasOwn(props, k)) continue
-      const vs = from.get(k) ?? []
-      if (!vs.some((w) => JSON.stringify(w) === JSON.stringify(v))) vs.push(v)
-      from.set(k, vs)
+      if (!from.has(k)) from.set(k, new Map())
+      const said = from.get(k)
+      if (work.left >= 0 && !said.has(text(v))) said.set(text(v), v)
     }
-    const br = Array.isArray(b.required) ? b.required : []
-    common = common === null ? [...br] : common.filter((r) => br.includes(r))
+    const br = new Set(Array.isArray(b.required) ? b.required : [])
+    common = common === null ? br : new Set([...common].filter((r) => br.has(r)))
   }
-  for (const [k, vs] of from) props[k] = vs.length === 1 ? vs[0] : { anyOf: vs }
-  for (const r of common ?? []) if (!required.includes(r)) required.push(r)
-  required = [...new Set(required)]
+  for (const k of ["allOf", "anyOf", "oneOf"]) delete out[k]
+  if (work.left < 0) common = null
+  for (const [k, said] of from) {
+    const vs = [...said.values()]
+    props[k] = work.left < 0 ? {} : vs.length === 1 ? vs[0] : { anyOf: vs }
+  }
+  for (const r of common ?? []) required.add(r)
   out.type = "object"
   out.properties = props
-  if (required.length) out.required = required
+  if (required.size) out.required = [...required]
   else delete out.required
+  if (!work.folded.has(ps)) work.folded.set(ps, [])
+  work.folded.get(ps)[depth] = out
   return out
 }
 
@@ -1553,15 +1623,156 @@ const metadata = (key) =>
 // Devin names a call after its tool and turn (Bash:0#a65b6a5e…), and
 // Claude Code takes a tool_use id only of [A-Za-z0-9_-]: it drops a call
 // whose id has the ':' or '#', and the turn fails "could not be parsed"
-// (yetone/magpie#1304). Such an id goes out as "dv_" and its base64url, and
-// comes back to Devin as it was, so its result still answers its call. An
-// id that is already safe goes out as it came, unless it begins "dv_".
+// (yetone/magpie#1304). Such an id goes out encoded and comes back to
+// Devin as it was, so its result still answers its call. Providers besides
+// Devin cap a call id's length (OpenAI's Responses API at 64), so nothing
+// goes out longer than that:
+// - a safe id of at most 64 characters, as it came;
+// - an unsafe one of at most 45 bytes, as "dv_" and its base64url (63
+//   characters at most);
+// - a longer one whose hex runs pack it into 64, as "dx_" and the
+//   base64url of its packed form (call_<16 hex>#<32 hex>, 54 characters,
+//   goes out as 49), carrying the whole id, so no state is kept;
+// - anything else, as "dh_" and the head of its sha256 (27 characters),
+//   the id itself kept in a file of the hash's name, since a hash alone
+//   can't carry it back.
+// An id that is already safe goes out as it came, unless it begins "dv_",
+// "dx_" or "dh_", which a decode would read as an encoded one.
 const SAFE_ID = /^[A-Za-z0-9_-]+$/
-const outID = (id) => (SAFE_ID.test(id) && !id.startsWith("dv_") ? id : "dv_" + Buffer.from(id).toString("base64url"))
+const ID_MAX = 64
+const HASH_LEN = 24
+const dvLegacy = (id) => "dv_" + Buffer.from(id).toString("base64url")
+
+// dxOf packs an id as segments, each a header byte (the top bit set for
+// hex, the rest its payload's length, 1 to 127) and its payload: the UTF-8
+// bytes of text, or the bytes a run of lowercase hex of even length 8 or
+// more stands for. A run of uppercase hex stays text, so the id comes back
+// letter for letter.
+const HEX_RUN = /(?:[0-9a-f]{2}){4,}/g
+const dxOf = (id) => {
+  const out = []
+  const put = (bytes, hex) => {
+    for (let i = 0; i < bytes.length; i += 127) {
+      const part = bytes.subarray(i, i + 127)
+      out.push(Buffer.from([(hex ? 0x80 : 0) | part.length]), part)
+    }
+  }
+  let at = 0
+  for (const m of id.matchAll(HEX_RUN)) {
+    if (m.index > at) put(Buffer.from(id.slice(at, m.index)), false)
+    put(Buffer.from(m[0], "hex"), true)
+    at = m.index + m[0].length
+  }
+  if (at < id.length) put(Buffer.from(id.slice(at)), false)
+  return "dx_" + Buffer.concat(out).toString("base64url")
+}
+// dxRaw is the id a dx_ id packs, or null for one dxOf never makes
+const dxRaw = (id) => {
+  const b = Buffer.from(id.slice(3), "base64url")
+  const out = []
+  for (let i = 0; i < b.length; ) {
+    const n = b[i] & 0x7f
+    if (!n || i + 1 + n > b.length) return null
+    const part = b.subarray(i + 1, i + 1 + n)
+    out.push(b[i] & 0x80 ? Buffer.from(part.toString("hex")) : part)
+    i += 1 + n
+  }
+  const raw = Buffer.concat(out).toString()
+  // only the packing dxOf would give this id: a caller's own dx_ id, or
+  // one with stray bits, is never taken for an encoded one
+  return raw && dxOf(raw) === id ? raw : null
+}
+
+// The dh_ fallback's files are the only copy of what a dh_ id was, so they
+// go in the data home, not the cache a cleaner may empty. Devin's own
+// shapes all fit dv_ or dx_, so a file is written only for an id of a shape
+// not seen yet. A file is kept 30 days, then pruned; a dh_ id whose file
+// is gone (pruned, another machine, another data home) goes back to Devin
+// as it is and answers no call. Ids read or written are kept in memory, so
+// a long session reads each file once.
+const idDir = () => join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode-devin-auth", "call-ids")
+const ID_KEEP = 30 * 24 * 60 * 60 * 1000
+const idCache = new Map()
+const remember = (enc, raw) => {
+  if (idCache.size >= 1000) idCache.clear()
+  idCache.set(enc, raw)
+}
+let idsPruned = false
+const pruneIDs = async () => {
+  const dir = idDir()
+  for (const name of await readdir(dir).catch(() => [])) {
+    const file = join(dir, name)
+    const s = await stat(file).catch(() => null)
+    if (s && Date.now() - s.mtimeMs > ID_KEEP) await unlink(file).catch(() => {})
+  }
+}
+let idWriteWarned = false
+const idWrites = new Set()
+// writeID keeps an id in its file in the background, off the request's
+// path: the id is in memory already, so this run decodes it meanwhile
+const writeID = (enc, raw) => {
+  const p = (async () => {
+    const dir = idDir()
+    if (!idsPruned) {
+      idsPruned = true
+      await pruneIDs().catch(() => {})
+    }
+    // temp then rename: a write killed halfway must never leave a partial
+    // id behind, or the dh_ in the history stops decoding for good
+    // each write its own temp name: two writes of one id may overlap
+    const tmpName = join(dir, `.${enc}.${process.pid}.${randomBytes(4).toString("hex")}`)
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await writeFile(tmpName, raw, { mode: 0o600 })
+      await rename(tmpName, join(dir, enc))
+    } catch (e) {
+      await rm(tmpName, { force: true }).catch(() => {})
+      // the dh_ id still goes out: one no provider turns away is better
+      // than failing the call, though after a restart its result won't
+      // answer it on Devin
+      if (!idWriteWarned) console.error(`devin: couldn't keep a long tool call id in ${dir} (${e?.message ?? e}); after a restart its result won't reach Devin under that call`)
+      idWriteWarned = true
+    }
+  })().catch(() => {})
+  idWrites.add(p)
+  p.finally(() => idWrites.delete(p))
+}
+const outID = (id) => {
+  if (typeof id !== "string") return id
+  if (id.length <= ID_MAX && SAFE_ID.test(id) && !/^d[vxh]_/.test(id)) return id
+  const b64 = Buffer.from(id).toString("base64url")
+  if (b64.length + 3 <= ID_MAX) return "dv_" + b64
+  const dx = dxOf(id)
+  if (dx.length <= ID_MAX) return dx
+  // 144 bits of sha256: two ids sharing a name is not a case to handle
+  const enc = "dh_" + createHash("sha256").update(id).digest("base64url").slice(0, HASH_LEN)
+  // written once a run: the same id again is the same file, renamed over
+  if (idCache.get(enc) !== id) {
+    remember(enc, id)
+    writeID(enc, id)
+  }
+  return enc
+}
 const inID = (id) => {
-  if (typeof id !== "string" || !id.startsWith("dv_") || !SAFE_ID.test(id)) return id
+  if (typeof id !== "string" || !SAFE_ID.test(id)) return id
+  if (id.startsWith("dx_")) return dxRaw(id) ?? id
+  if (id.startsWith("dh_")) {
+    const kept = idCache.get(id)
+    if (kept !== undefined) return kept
+    try {
+      const raw = readFileSync(join(idDir(), id), "utf8")
+      if (!raw || !createHash("sha256").update(raw).digest("base64url").startsWith(id.slice(3))) return id
+      remember(id, raw)
+      return raw
+    } catch {
+      return id
+    }
+  }
+  if (!id.startsWith("dv_")) return id
   const raw = Buffer.from(id.slice(3), "base64url").toString()
-  return raw && outID(raw) === id ? raw : id
+  // the legacy check re-encodes as dv_, never dh_: long dv_ ids of old
+  // sessions (written before the length cap) still decode
+  return raw && dvLegacy(raw) === id ? raw : id
 }
 
 // formatText is the structured output a chat's response_format asks for,
@@ -1733,9 +1944,13 @@ function build(chat, uid, key, opts = {}) {
   // there too, each tool sent with only a pointer to its own: Devin
   // answers "an internal error occurred" to some agents' tools as they
   // describe themselves, and the same words in a message go through
+  const room = foldRoom()
+  // under a tool_choice naming one tool only that one is offered: Devin
+  // takes no tool_choice, and would call any other it was given
+  const one = typeof chat.tool_choice === "object" ? chat.tool_choice?.function?.name : ""
   let tools = (chat.tools ?? [])
-    .filter((t) => (!t?.type || t.type === "function") && t.function?.name)
-    .map((t) => describedTool({ name: t.function.name, description: t.function.description ?? "", schema: objectRoot(t.function.parameters) }))
+    .filter((t) => (!t?.type || t.type === "function") && t.function?.name && (!one || t.function.name === one))
+    .map((t) => describedTool({ name: t.function.name, description: t.function.description ?? "", schema: objectRoot(t.function.parameters, room) }))
   if (chat.tool_choice === "none") tools = []
   if (/gemini/i.test(uid)) tools = tools.map((t) => ({ ...t, schema: geminiSchema(t.schema) }))
   const instructions = joinNonEmpty(system.join("\n\n"), toolDescriptions(tools))
@@ -1750,6 +1965,31 @@ function build(chat, uid, key, opts = {}) {
   return encodeRequest(msgs, tools, { max: chat.max_completion_tokens || chat.max_tokens, temperature: chat.temperature, top_p: chat.top_p }, uid, key)
 }
 
+// nameTaken says whether a function may have the name: Google's rule for
+// its Gemini models, Anthropic's for its Claude ones, and OpenAI's, the
+// narrowest, for every other model.
+const nameTaken = (uid, name) => (isGemini(uid) ? /^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$/ : isClaude(uid) ? /^[A-Za-z0-9_-]{1,128}$/ : /^[A-Za-z0-9_-]{1,64}$/).test(name)
+
+// callName is the name a call of the conversation goes to Devin under.
+// Devin answers a name the model's vendor doesn't take with a 400, and the
+// call stays in the conversation, so every turn after it failed (#3002).
+// An offered tool's name goes as it is, and so does any the vendor takes.
+// One with white space around it is the tool it names. Anything else (a
+// space or brackets in it, too long, none at all) becomes a name every
+// vendor takes, with a hash of the one given: the same on every turn, for
+// the prompt cache, and no offered tool's.
+function callName(raw, offered, uid) {
+  if (offered.has(raw)) return raw
+  const given = typeof raw === "string" ? raw.trim() : ""
+  if (offered.has(given) || nameTaken(uid, given)) return given
+  const plain = given.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "")
+  const word = (/^[A-Za-z]/.test(plain) ? plain : "tool_" + plain).slice(0, 55).replace(/[_-]+$/, "")
+  for (let n = 0; ; n++) {
+    const name = `${word}_${createHash("sha256").update(`${raw ?? ""}${n || ""}`).digest("hex").slice(0, 8)}`
+    if (!offered.has(name)) return name
+  }
+}
+
 // encodeRequest is the GetChatMessage request of msgs, with tools offered
 // and the sampling asked, to the model uid. Its cache keepalive ping
 // (keepalivePing) is the same request, byte for byte, with one more user
@@ -1757,6 +1997,8 @@ function build(chat, uid, key, opts = {}) {
 // (plugins#592): each prompt is encoded once, so both carry the same bytes.
 function encodeRequest(msgs, tools, chat, uid, key) {
   const head = metadata(key).done()
+  const declared = new Set(tools.map((t) => t.name))
+  msgs = msgs.map((m) => (m.calls?.length ? { ...m, calls: m.calls.map((c) => ({ ...c, name: callName(c.name, declared, uid) })) } : m))
   const prompts = msgs.map(encodeMsg)
   // Devin answers "an internal error occurred" to a temperature or top_p of
   // exactly 0 (on every model: its Claude ones and swe-2), where 1e-6 goes
@@ -1947,9 +2189,10 @@ const QUOTA_WORDS = /quota|limit|usage|credit|exceed|exhaust|balance/
 function failure(status, text) {
   let msg = String(text ?? "").trim()
   let code = ""
+  let named = false // the body is an error object, whatever its code says
   try {
     const e = JSON.parse(text)
-    if (e?.error && typeof e.error === "object") [code, msg] = [e.error.code ?? "", e.error.message ?? ""]
+    if (e?.error && typeof e.error === "object") [code, msg, named] = [e.error.code ?? "", e.error.message ?? "", true]
     else if (e?.code) [code, msg] = [e.code, e.message ?? ""]
     msg ||= code
   } catch {}
@@ -1973,6 +2216,9 @@ function failure(status, text) {
   if (code === "invalid_argument") return { status: 400, message: msg, code }
   if (code === "unavailable") return { status: 503, message: msg }
   if (code) return { status: 502, message: msg }
+  // an end frame's {"error": {...}} with no code is still a failure, never
+  // the reply's clean end (#2685)
+  if (named && status < 300) return { status: 502, message: msg }
   return { status, message: msg }
 }
 
@@ -1981,11 +2227,14 @@ function failure(status, text) {
 // pieces after, then the finish with the usage.
 async function* events(it, uid = "") {
   let tools = -1
+  let nameless = false // a call came with no name, and was left out
+  let dropping = false // what comes now is that call's arguments
   let stop = 0
   let said = 0
   // a Gemini reply's thought signature, to go back with it (thoughts)
   const own = { calls: [], text: "", signature: "", type: "" }
   const usage = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }
+  let counted = false // a usage frame with a count came
   for (;;) {
     let r
     try {
@@ -1994,12 +2243,14 @@ async function* events(it, uid = "") {
       yield { error: { status: e instanceof Quiet ? 504 : 502, message: "the reply broke off: " + e.message } }
       return
     }
+    // A Chat stream can keep its partial text if no tool needs the
+    // missing end to confirm its arguments (#2086).
+    const brokeOff = (message) => {
+      const error = { status: 502, message: "the reply broke off: " + message }
+      return said && tools < 0 && stop !== 10 ? { error, cutShort: true, wrote: !!own.text } : { error }
+    }
     if (r.done) {
-      const error = { status: 502, message: "the reply broke off: EOF" }
-      // A Chat stream can keep its partial text if no tool needs the
-      // missing end frame to confirm its arguments (#2086).
-      if (said && tools < 0 && stop !== 10) yield { error, cutShort: true, wrote: !!own.text }
-      else yield { error }
+      yield brokeOff("EOF")
       return
     }
     const f = r.value
@@ -2007,6 +2258,14 @@ async function* events(it, uid = "") {
       const e = failure(200, dec.decode(f.data))
       if (e.status >= 300) {
         yield { error: e }
+        return
+      }
+      // A whole reply's last frame counts its tokens (field 7 with the
+      // input, testdata/*.bin). Devin also closes a Gemini reply it cut
+      // off mid-sentence with a clean Connect end and no count (#2685):
+      // that is a reply broken off, not one that stopped.
+      if (!counted && (said || tools >= 0)) {
+        yield brokeOff("Devin ended the stream without the reply's token count")
         return
       }
       break
@@ -2040,13 +2299,22 @@ async function* events(it, uid = "") {
           else if (g.num === 2) name = dec.decode(g.data ?? new Uint8Array())
           else if (g.num === 3) args += dec.decode(g.data ?? new Uint8Array())
         }
+        // Gemini 4 names a call " mcp__example__get_item" now and then: an
+        // agent knows no such tool, and Devin turns away every later
+        // request that holds the name (#3002). A call named with white
+        // space alone is none, and its arguments are not the call's before
+        // it; an empty name goes on with the open one.
+        const spaces = name
+        name = name.trim()
+        if (name) dropping = false
+        else if (spaces || (tools < 0 && (id || args))) nameless = dropping = true
         if (name) {
           tools++
           const tool = { index: tools, id: id ? outID(id) : "call_" + randomBytes(12).toString("hex"), name }
           own.calls.push(inID(tool.id))
           yield { tool }
         }
-        if (args && tools >= 0) yield { args: { index: tools, text: args } }
+        if (args && tools >= 0 && !dropping) yield { args: { index: tools, text: args } }
       } else if (x.num === 5 && x.wire === 0) stop = x.n
       else if (x.num === 7 && x.wire === 2) {
         for (const g of fields(x.data)) {
@@ -2056,8 +2324,16 @@ async function* events(it, uid = "") {
           else if (g.num === 4) usage.cacheWrite = g.n
           else if (g.num === 5) usage.cacheRead = g.n
         }
+        counted ||= usage.input + usage.output + usage.cacheWrite + usage.cacheRead > 0
       }
     }
+  }
+  // The turn's only call had no name: nothing for the agent to run, and no
+  // reply that finished. It is told as one broken off is (brokeOff).
+  if (nameless && tools < 0) {
+    const error = { status: 502, message: "the model called a tool without naming it, so no tool ran" }
+    yield said ? { error, cutShort: true, wrote: !!own.text, note: "(The model called a tool without naming it, so no tool ran. Ask again to continue.)" } : { error }
+    return
   }
   if (!said && tools < 0) {
     yield { error: { status: 502, message: "an empty reply (Devin returned no text, reasoning or tool call)" } }
@@ -2207,8 +2483,19 @@ function windowOf(families, uid) {
   return 0
 }
 
-// complete answers a chat completion through GetChatMessage.
-async function complete({ key, server, families, keep }, chat, signal) {
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
+
+// complete answers a chat completion through GetChatMessage. A streamed
+// reply Devin broke off after some text ends as whole, with a note, for a
+// client that speaks Chat (#91): many of those drop what they were given on
+// an error. noted false is a client that speaks another API: it is given
+// the error, which its agent asks again on, where the note and a stop made
+// Claude Code and Codex end the turn at half a sentence (#2685).
+async function complete({ key, server, families, keep, noted = true }, chat, signal) {
   const rt = await roundtrip({ key, server, families, keep }, chat, signal)
   if (!rt.it) return errorResponse(rt)
   const it = rt.it
@@ -2252,8 +2539,8 @@ async function complete({ key, server, families, keep }, chat, signal) {
     else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" }, ...(extra ? { extra_content: extra } : {}) }] }))
     else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
     else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
-    else if (e.cutShort) {
-      const note = "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
+    else if (e.cutShort && noted) {
+      const note = e.note ?? "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
       ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + note }))
       ctl.enqueue(chunk({}, "stop"))
     } else if (e.error) {
@@ -2506,9 +2793,11 @@ function buildMessages(req, uid, key, opts = {}) {
   const f = req.output_config?.format
   const format = f?.type === "json_schema" ? formatText({ type: "json_schema", schema: f.schema }) : ""
   if (format) system.push({ role: USER, text: format })
+  const room = foldRoom()
+  const one = req.tool_choice?.type === "tool" ? req.tool_choice.name : ""
   let tools = (req.tools ?? [])
-    .filter((t) => (!t?.type || t.type === "custom") && t.name)
-    .map((t) => describedTool({ name: t.name, description: t.description ?? "", schema: objectRoot(t.input_schema) }))
+    .filter((t) => (!t?.type || t.type === "custom") && t.name && (!one || t.name === one))
+    .map((t) => describedTool({ name: t.name, description: t.description ?? "", schema: objectRoot(t.input_schema, room) }))
   if (req.tool_choice?.type === "none") tools = []
   const described = toolDescriptions(tools)
   if (described) system.unshift({ role: USER, text: described, cache: false })
@@ -3033,6 +3322,7 @@ function v2Chat(options, modelID) {
       .filter((t) => t?.type === "function" && t.name)
       .map((t) => ({ type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema } })),
     ...(options.toolChoice?.type === "none" ? { tool_choice: "none" } : {}),
+    ...(options.toolChoice?.type === "tool" ? { tool_choice: { type: "function", function: { name: options.toolChoice.toolName } } } : {}),
   }
 }
 
@@ -3574,7 +3864,8 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
             }
             const { key, server } = await live(now)
             const families = await familiesFor(key, server)
-            return (messages ? completeMessages : complete)({ key, server, families, keep }, chat, init.signal)
+            const noted = speaksChat(init.headers ?? (input instanceof Request ? input.headers : undefined))
+            return (messages ? completeMessages : complete)({ key, server, families, keep, noted }, chat, init.signal)
           },
         }
       },
@@ -3660,17 +3951,20 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
         if (auth?.type !== "api" || !auth.key) return provider.models
         const { key, server } = await live(auth)
         const images = await imagesFor(key, server)
-        const { free, prices } = await configsFor(key, server)
+        const { free, prices, off } = await configsFor(key, server)
         const families = await ownFamilies(key, server)
         // neither Devin nor the CLI named the account's models: the list
         // is the snapshot's, so magpie keeps the account's last good list
         // (and the models the user picked from it) over this one
         if (!families) return fellBack(withImages(provider.models, listed(familiesOf(SNAPSHOT), Object.keys(provider?.models ?? {}), images)))
-        return Object.fromEntries(listed(families, Object.keys(provider?.models ?? {}), images, free, prices).map((m) => [m.id, runtimeModel(m)]))
+        // a variant the user picked stays, unless Devin says the account's
+        // plan doesn't serve it
+        const keep = Object.keys(provider?.models ?? {}).filter((id) => !off?.has(id))
+        return Object.fromEntries(listed(families, keep, images, free, prices).map((m) => [m.id, runtimeModel(m)]))
       },
     },
   }
 }
 
 // for tests
-export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }
+export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, dxOf, pruneIDs, idsWritten: () => Promise.all([...idWrites]), forgetIDs: () => (idCache.clear(), (idWriteWarned = false)), objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, usable, configsFor, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }

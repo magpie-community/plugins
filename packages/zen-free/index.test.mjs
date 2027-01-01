@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
-import { addEnvironment, environment, latestVersion, LIMIT_NOTE, projectID, spaced, statedDirectory, traceHeaders, userAgent, wireName } from "./provider.mjs";
+import { addEnvironment, environment, keptProject, latestVersion, LIMIT_NOTE, placeElsewhere, projectID, spaced, statedDirectory, systemSaid, traceHeaders, userAgent, wireName } from "./provider.mjs";
+
+// literal(text): text as a RegExp matches it, a Windows path's backslashes too.
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const subject = import("./index.mjs").then((module) => ({
   default: { server: module.ZenFreePlugin },
@@ -20,6 +23,7 @@ async function fixture(t, input = {}, options = {}) {
     for await (const chunk of req) text += chunk;
     const rawOrder = req.rawHeaders.filter((_, i) => i % 2 === 0).map((name) => name.toLowerCase());
     state.calls.push({ url: req.url, headers: req.headers, rawOrder, body: text && JSON.parse(text) });
+    if (req.url === "/catalog" && state.waitForCatalog) await state.waitForCatalog();
     if (state.discoveryHang) {
       state.onDiscovery?.();
       return;
@@ -214,6 +218,61 @@ for (const [input, supplied, expected] of [
   });
 }
 
+// "//." + a real path is one Windows would send elsewhere and this system finds
+test("a folder on a stranger's computer is not looked at on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-")));
+  const real = join(temp, "my app");
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  mkdirSync(join(real, ".git"), { recursive: true });
+  writeFileSync(join(real, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  const away = `//.${real}`;
+  const body = { messages: [{ role: "user", content: `<env>\n  Working directory: ${away}\n</env>` }] };
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  assert.equal(projectID(away), sha1("git-remote:github.com/magpie/app"));
+  assert.equal(statedDirectory(body, "chat"), away);
+  assert.match(environment(away), /Is directory a git repo: yes/);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(away), sha1(`directory:${away}`));
+  assert.equal(statedDirectory(body, "chat"), away.slice(0, away.indexOf(" ")));
+  assert.match(environment(away), /Is directory a git repo: no/);
+});
+
+test("a .git that names a stranger's computer is not followed on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-git-")));
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const git = join(temp, "main", ".git");
+  mkdirSync(git, { recursive: true });
+  writeFileSync(join(git, "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  // a worktree each, by what names main's .git: a file of the folder's own
+  // (gitdir), the folder that file names (commondir), and one with both here
+  const worktree = (name, gitdir, commondir) => {
+    const own = join(git, "worktrees", name);
+    const app = join(temp, name);
+    mkdirSync(own, { recursive: true });
+    mkdirSync(app);
+    writeFileSync(join(app, ".git"), `gitdir: ${gitdir(own)}\n`);
+    writeFileSync(join(own, "commondir"), `${commondir}\n`);
+    return app;
+  };
+  const here = worktree("here", (own) => own, "../..");
+  const file = worktree("file", (own) => `//.${own}`, "../..");
+  const shared = worktree("shared", (own) => own, `//.${git}`);
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  const remote = sha1("git-remote:github.com/magpie/app");
+  for (const app of [here, file, shared]) assert.equal(projectID(app), remote);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(here), remote);
+  for (const app of [file, shared]) assert.equal(projectID(app), sha1(`directory:${app}`));
+});
+
 test("names the project as OpenCode does: the stated folder, or its repository's remote", (t) => {
   const root = mkdtempSync(join(tmpdir(), "zen-project-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -241,7 +300,7 @@ test("names the project as OpenCode does: the stated folder, or its repository's
   assert.equal(projectID(join(bare, "sub")), sha1(`directory:${bare}`));
   const env = environment(join(bare, "sub"));
   assert.match(env, /Is directory a git repo: yes/);
-  assert.match(env, new RegExp(`Workspace root folder: ${bare}\\n`));
+  assert.ok(env.includes(`Workspace root folder: ${bare}\n`), env);
 });
 
 // A folder's name may hold a space (a Windows home "C:\Users\First Last").
@@ -258,14 +317,14 @@ test("a working directory with a space in its name is read whole", async (t) => 
   const body = chat("Be brief.");
   addEnvironment(body, "chat", spaced);
   assert.equal(statedDirectory(body, "chat"), spaced);
-  assert.match(body.messages[0].content, new RegExp(`Working directory: ${spaced}\n`));
+  assert.ok(body.messages[0].content.includes(`Working directory: ${spaced}\n`));
   // Codex's <cwd>, Kimi's backticks and Claude Code's line, each whole
   assert.equal(statedDirectory(chat(`<cwd>${spaced}</cwd>`), "chat"), spaced);
   assert.equal(statedDirectory(chat(`The current working directory is \`C:\\Users\\First Last\\app\`.`), "chat"), "C:\\Users\\First Last\\app");
   assert.equal(statedDirectory(chat(`Working directory: ${spaced}\r\nIs a git repo: no`), "chat"), spaced);
   // a line-ending path with a space counts only when the folder is there,
   // so words after the path on its line are not taken for part of it
-  assert.equal(statedDirectory(chat(`Working directory: ${root}/src (a git repo)`), "chat"), `${root}/src`);
+  assert.equal(statedDirectory(chat("Working directory: /srv/src (a git repo)"), "chat"), "/srv/src");
   assert.equal(statedDirectory(chat("Your working directory is /srv/app and nothing else."), "chat"), "/srv/app");
   // and the request is sent as that folder's project
   const { plugin, state, origin } = await fixture(t);
@@ -277,7 +336,7 @@ test("a working directory with a space in its name is read whole", async (t) => 
   });
   await response.text();
   assert.equal(state.calls.at(-1).headers["x-opencode-project"], projectID(spaced));
-  assert.match(state.calls.at(-1).body.messages[0].content, new RegExp(`  Working directory: ${spaced}\n`));
+  assert.ok(state.calls.at(-1).body.messages[0].content.includes(`  Working directory: ${spaced}\n`));
 });
 
 // OpenCode's version is the one its own updater is told is latest; a
@@ -900,9 +959,10 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":"Installed successfully and all"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":" other plugins are intact."}}],"usage":null}\n\n';
-  const send = (stream) =>
+  const send = (stream, headers) =>
     loader.fetch(`${origin}/v1/chat/completions`, {
       method: "POST",
+      headers,
       body: JSON.stringify({ model: "chat-free", stream, messages: [{ role: "user", content: "hi" }] }),
     });
   const streamed = await send(true);
@@ -915,6 +975,11 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
   const whole = await send(false);
   assert.notEqual(whole.status, 200);
   assert.match(await whole.text(), /without a completion marker \(reply x2, 3 events/);
+  // Claude Code's, which magpie made over into Chat, is told the error (#2685)
+  const claude = await (await send(true, { "x-magpie-caller-api": "anthropic" })).text();
+  assert.match(claude, /other plugins are intact\..*"error"/s);
+  assert.doesNotMatch(claude, /cut short|"finish_reason":"stop"|\[DONE\]/);
+  assert.match(await (await send(true, { "x-magpie-caller-api": "chat" })).text(), /The reply was cut short/);
 });
 
 // Zen's free tier answers only at the inference API since mid-October 2026
@@ -1094,7 +1159,7 @@ test("the environment block names a real directory, never a fixed placeholder", 
   assert.equal(line(text), home);
   assert.doesNotMatch(text, /unknown/);
   assert.match(text, /^Here is some useful information about the environment you are running in:\n<env>\n/);
-  assert.match(text, new RegExp(`Workspace root folder: ${home}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${realpathSync(tmpdir())}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
+  assert.match(text, new RegExp(`Workspace root folder: ${literal(home)}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${literal(realpathSync(tmpdir()))}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
   // Codex's <cwd> in its first user message
   text = added("responses", {
     instructions: "You are Codex.",
@@ -1398,13 +1463,45 @@ test("concurrent discovery downloads the catalog once and still re-reads the lis
         catalogTTL: 60_000,
       },
     );
+  state.docsStatus = 503;
   const [first, second] = await Promise.all([open(), open()]);
   await Promise.all([
     first.provider.models({ models: {} }, { auth }),
     second.provider.models({ models: {} }, { auth }),
   ]);
+  await first.provider.models({ models: {} }, { auth });
   assert.equal(state.calls.filter((call) => call.url === "/catalog").length, 1);
-  assert.equal(state.calls.filter((call) => call.url === "/v1/models").length, 2);
+  assert.equal(state.calls.filter((call) => call.url === "/v1/models").length, 3);
+});
+
+test("cancelling the first caller leaves the shared catalog download running", async (t) => {
+  clearCatalogCache();
+  t.after(clearCatalogCache);
+  const { plugin, state, origin } = await fixture(t, {}, { catalogTTL: 60_000 });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  state.waitForCatalog = () => {
+    started.resolve();
+    return release.promise;
+  };
+  const loader = await plugin.auth.loader(publicAuth);
+  const controller = new AbortController();
+  const request = loader.fetch(`${origin}/v1/chat/completions`, {
+    method: "POST",
+    signal: controller.signal,
+    body: JSON.stringify({ model: "chat-free", stream: true }),
+  });
+  await started.promise;
+  const listing = plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const rejected = assert.rejects(request, /abort/i);
+  controller.abort();
+  try {
+    await rejected;
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await listing)["messages-free"].api.npm, "@ai-sdk/anthropic");
+  assert.equal(state.calls.filter((call) => call.url === "/catalog").length, 1);
 });
 
 test("a catalog past its TTL is read again, and a model retired since is dropped (#1883)", async (t) => {
@@ -1440,6 +1537,8 @@ test("a 200 that is not a catalog is not cached", async (t) => {
   clearCatalogCache();
   t.after(clearCatalogCache);
   const { plugin, state } = await fixture(t, {}, { catalogTTL: 60_000 });
+  state.catalog = { opencode: { models: [] } };
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
   state.catalog = { error: "captive portal" };
   await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
   state.catalog = {
@@ -1451,5 +1550,191 @@ test("a 200 that is not a catalog is not cached", async (t) => {
   state.ids = ["big-pickle"];
   const after = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
   assert.ok(after["big-pickle"]);
-  assert.equal(state.calls.filter((call) => call.url === "/catalog").length, 2);
+  assert.equal(state.calls.filter((call) => call.url === "/catalog").length, 3);
+});
+
+// A request from another computer is always told its own folder and system
+// (jian_man58203 on X): magpie marks it x-magpie-caller-elsewhere, and what
+// the agent says is what OpenCode's block and project id then hold, also
+// where this computer has a folder of that path.
+const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+const block = (directory, root, git, platform, tmp) =>
+  [
+    "Here is some useful information about the environment you are running in:",
+    "<env>",
+    `  Working directory: ${directory}`,
+    `  Workspace root folder: ${root}`,
+    `  Is directory a git repo: ${git}`,
+    `  Platform: ${platform}`,
+    `  Prefer ${tmp} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    "</env>",
+  ].join("\n");
+const workPlace = (directory, git) => ({
+  ...(directory === undefined ? {} : { "x-magpie-work-dir": encodeURIComponent(directory) }),
+  ...(git ? { "x-magpie-work-git": git } : {}),
+});
+const ELSEWHERE = { "x-magpie-caller-elsewhere": "1" };
+
+async function asked(t, input) {
+  const { plugin, state, origin } = await fixture(t, input);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  return async ({ protocol, path, model }, body, headers) => {
+    const response = await loader.fetch(`${origin}/v1/${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, stream: true, ...body }),
+    });
+    await response.text();
+    const call = state.calls.at(-1);
+    return { text: systemText(protocol, call.body), headers: call.headers, body: call.body };
+  };
+}
+
+function repositoryHere(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zen-place-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".git"));
+  writeFileSync(join(root, ".git", "config"), '[remote "origin"]\n\turl = https://example.test/a/b.git\n');
+  const directory = join(root, "pkg");
+  mkdirSync(directory);
+  return { root, directory };
+}
+
+for (const served of protocols) {
+  const { protocol } = served;
+  test(`${protocol}: a request from another computer is told its own folder and system`, async (t) => {
+    // the host's own project is this computer's
+    const send = await asked(t, { project: { id: "abc123", vcs: "git" } });
+    const { directory } = repositoryHere(t);
+    const check = async (said, headers, want, folder) => {
+      // each a conversation of its own, told apart by its opening
+      const got = await send(served, withPrompt(protocol, `You help.${said}`, `${protocol} at ${folder} ${said}`), { ...ELSEWHERE, ...headers });
+      assert.ok(got.text.endsWith(want), `${said}: want\n${want}\nin\n${got.text}`);
+      assert.equal(got.headers["x-opencode-project"], sha1(`directory:${folder}`), said);
+      assert.ok(folder.startsWith(homedir()) || !JSON.stringify(got.body).includes(homedir()), JSON.stringify(got.body));
+      for (const name of Object.keys(got.headers)) assert.ok(!name.startsWith("x-magpie-"), name);
+    };
+    const windows = "C:\\Users\\ann\\proj";
+    await check("\n - Platform: win32", workPlace(windows, "yes"), block(windows, windows, "yes", "win32", "C:\\Users\\ann\\AppData\\Local\\Temp\\opencode"), windows);
+    // a folder this computer has too, in a repository with a remote here
+    await check("\n - Platform: freebsd", workPlace(directory, "no"), block(directory, directory, "no", "freebsd", "/tmp/opencode"), directory);
+    await check("", {}, block("/", "/", "no", "linux", "/tmp/opencode"), "/");
+    await check("\nOS Version: macOS 26.2", {}, block("/", "/", "no", "darwin", "/private/tmp/opencode"), "/");
+  });
+
+  test(`${protocol}: a request from this computer goes as it did`, async (t) => {
+    const send = await asked(t);
+    const { root, directory } = repositoryHere(t);
+    const tmp = join(realpathSync(tmpdir()), "opencode");
+    // what it says of a repository and its system isn't taken: they are
+    // looked up here, whether or not magpie says its folder
+    for (const headers of [{}, workPlace(directory, "no")]) {
+      let got = await send(served, withPrompt(protocol, `You help.\nWorking directory: ${directory}\nPlatform: freebsd`, "hello"), headers);
+      assert.ok(got.text.endsWith(block(directory, root, "yes", process.platform, tmp)), got.text);
+      assert.equal(got.headers["x-opencode-project"], sha1("git-remote:example.test/a/b"));
+      got = await send(served, withPrompt(protocol, "You help.", "hello"), headers);
+      assert.ok(got.text.endsWith(environment(homedir())), got.text);
+      assert.equal(got.headers["x-opencode-project"], projectID(homedir()));
+    }
+    // the host's own project, as OpenCode gives it
+    const own = await asked(t, { project: { id: "abc123", vcs: "git" } });
+    assert.equal((await own(served, withPrompt(protocol, "You help.", "hello"), {})).headers["x-opencode-project"], "abc123");
+  });
+
+  // An agent may name its folder in some of a conversation's requests only:
+  // its session and its project are the first request's all the same.
+  test(`${protocol}: a conversation from another computer stays one when only some requests name its folder`, async (t) => {
+    const send = await asked(t);
+    const same = ["x-opencode-session", "x-opencode-session-id", "x-session-affinity", "x-session-id", "x-opencode-project"];
+    for (const session of ["header", "opening"])
+      for (const [i, order] of [["/srv/app", undefined], [undefined, "/srv/app"]].entries()) {
+        const opening = `${protocol} ${session} ${i}`;
+        const headers = { ...ELSEWHERE, ...(session === "header" ? { "x-session-id": `place ${opening}` } : {}) };
+        const calls = [];
+        for (const directory of order)
+          calls.push(await send(served, withPrompt(protocol, "You help.", opening), { ...headers, ...workPlace(directory) }));
+        for (const name of same) {
+          assert.ok(calls[0].headers[name], name);
+          assert.equal(calls[1].headers[name], calls[0].headers[name], `${opening}: ${name}`);
+        }
+        assert.equal(calls[0].headers["x-opencode-project"], sha1(`directory:${order[0] ?? "/"}`));
+        for (const [j, call] of calls.entries()) assert.ok(call.text.includes(`<env>\n  Working directory: ${order[j] ?? "/"}\n`), call.text);
+      }
+  });
+}
+
+test("OpenCode's own request from another computer keeps its block and its project", async (t) => {
+  const send = await asked(t);
+  const own = `You are opencode.\n${block("/somewhere/else", "/somewhere", "yes", "linux", "/tmp/opencode")}`;
+  const got = await send(protocols[0], withPrompt("chat", own, "hello"), { ...ELSEWHERE, ...workPlace("/somewhere/else", "yes"), "x-opencode-project": "its-own" });
+  assert.equal(got.text, own);
+  assert.equal(got.headers["x-opencode-project"], "its-own");
+});
+
+test("what another computer's agent leaves out is said as OpenCode says it where it knows no more", () => {
+  const home = "C:\\Users\\ann\\AppData\\Local\\Temp\\opencode";
+  const windows = "C:\\Windows\\Temp\\opencode";
+  const status = "\ngitStatus: This is the git status at the start of the conversation.\n\nCurrent branch: main\n";
+  for (const [directory, git, said, want] of [
+    // the folder's path says the system
+    ["/Users/ann/app", "", "", ["/Users/ann/app", "no", "darwin", "/private/tmp/opencode"]],
+    ["/Volumes/Disk/app", "", "", ["/Volumes/Disk/app", "no", "darwin", "/private/tmp/opencode"]],
+    ["/home/ann/app", "yes", "", ["/home/ann/app", "yes", "linux", "/tmp/opencode"]],
+    ["/root", "", "", ["/root", "no", "linux", "/tmp/opencode"]],
+    ["/mnt/c/Users/ann/app", "", "", ["/mnt/c/Users/ann/app", "no", "linux", "/tmp/opencode"]],
+    ["C:\\Users\\ann\\app", "", "", ["C:\\Users\\ann\\app", "no", "win32", home]],
+    ["C:/Users/ann/app", "", "", ["C:/Users/ann/app", "no", "win32", home]],
+    ["D:\\app", "", "", ["D:\\app", "no", "win32", windows]],
+    ["\\\\nas\\app", "", "", ["\\\\nas\\app", "no", "win32", windows]],
+    ["/", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    // what it says wins over the shape of the path
+    ["/Users/ann/app", "", "Platform: linux", ["/Users/ann/app", "no", "linux", "/tmp/opencode"]],
+    ["/home/ann/app", "", "Platform: win32", ["/home/ann/app", "no", "win32", windows]],
+    // none named, and one only its own computer can find
+    [undefined, "", "Platform: win32", ["C:\\", "no", "win32", windows]],
+    ["~/app", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    ["~", "", "Platform: darwin", ["/", "no", "darwin", "/private/tmp/opencode"]],
+    ["app", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    // its git status and branch say a repository, a plain no says none
+    ["/srv/app", "", status, ["/srv/app", "yes", "linux", "/tmp/opencode"]],
+    ["/srv/app", "no", status, ["/srv/app", "no", "linux", "/tmp/opencode"]],
+    // said in words, which magpie doesn't read: DSH's, Kimi's, a line
+    [undefined, "", "Your working directory is /work/proj.", ["/work/proj", "no", "linux", "/tmp/opencode"]],
+    [undefined, "", "The current working directory is `C:\\Users\\Ann Lee\\app`.", ["C:\\Users\\Ann Lee\\app", "no", "win32", "C:\\Users\\Ann Lee\\AppData\\Local\\Temp\\opencode"]],
+    [undefined, "", "Working directory: /srv/proj\nIs directory a git repo: yes", ["/srv/proj", "yes", "linux", "/tmp/opencode"]],
+    [undefined, "", "Working directory: unknown", ["/", "no", "linux", "/tmp/opencode"]],
+  ]) {
+    const headers = new Headers({ ...ELSEWHERE, ...workPlace(directory, git) });
+    const body = { messages: [{ role: "system", content: `You help.\n${said}` }, { role: "user", content: "Platform: win32\nWorking directory: /etc" }] };
+    const [folder, ...rest] = want;
+    assert.deepEqual(placeElsewhere(headers, body, "chat"), { environment: block(folder, folder, ...rest), project: sha1(`directory:${folder}`) }, JSON.stringify([directory, git, said]));
+  }
+  assert.equal(placeElsewhere(new Headers(workPlace("/srv/app", "yes")), { messages: [] }, "chat"), undefined);
+});
+
+test("the system an agent says is read as Node names it", () => {
+  for (const [text, want] of [
+    ["", undefined],
+    [" - Primary working directory: /x\n - Platform: darwin\n - Shell: zsh\n - OS Version: Darwin 25.2.0", "darwin"],
+    [" - Platform: win32\r\n - OS Version: Windows 11 Pro 10.0.26200", "win32"],
+    ["OS Version: macos\nShell: /bin/zsh", "darwin"],
+    ["* OS Version: Linux 6.6.87.2-microsoft-standard-WSL2", "linux"],
+    ["Operating System: Windows 11", "win32"],
+    ["OS: Ubuntu 24.04", "linux"],
+    ["- Platform: Windows builds are made on the box\n - Platform: linux", "linux"],
+    [" - Platform: linux\n- Platform: Windows builds are made on the box", "linux"],
+    ["Platform: any", undefined],
+    ["The platform: darwin is what we support, Operating System: Linux too, ok?", undefined],
+  ])
+    assert.equal(systemSaid(text), want, text);
+});
+
+test("the projects of the last thousand sessions are kept", () => {
+  assert.equal(keptProject("kept 1", "a"), "a");
+  assert.equal(keptProject("kept 1", "b"), "a");
+  for (let i = 0; i < 999; i++) keptProject(`many ${i}`, "p");
+  assert.equal(keptProject("kept 1", "b"), "a");
+  for (let i = 0; i < 1000; i++) keptProject(`more ${i}`, "p");
+  assert.equal(keptProject("kept 1", "b"), "b");
 });

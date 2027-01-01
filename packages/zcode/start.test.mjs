@@ -7,22 +7,25 @@
 // Plan or team request goes as the agent sent it, but for that device id,
 // which ZCode puts on every request (#387). The requests go to a
 // local Bun.serve that records them; nothing reaches z.ai or bigmodel.
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { arch, homedir, release, tmpdir } from "node:os"
-import { basename } from "node:path"
-import { realpathSync } from "node:fs"
+import { basename, join } from "node:path"
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs"
 
 let ZCodeAuthPlugin, PROMPT, _internal
 let server
 const got = []
 let answer = null // what the fake answers instead, when set
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  // the suspension file goes under the sandbox HOME, whatever the shell set
+  process.env.XDG_STATE_HOME = join(homedir(), ".local", "state")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
   PROMPT = (await import("./prompt.mjs")).default
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       got.push({ method: req.method, path: new URL(req.url).pathname, query: new URL(req.url).search, headers: Object.fromEntries(req.headers), body: await req.text() })
       if (answer) return answer(req)
@@ -61,7 +64,16 @@ afterEach(() => {
   _internal.startGate.narrow.clear()
   _internal.startGate.now = () => Date.now()
   _internal.startGate.address = ADDRESS_SLOTS
+  clearSuspensions()
 })
+// a suspension a test armed is not the next one's, nor another file's
+// (the suspension tests below)
+function clearSuspensions() {
+  _internal.suspension.map.clear()
+  _internal.suspension.loaded = true
+  rmSync(_internal.suspendFile(), { force: true })
+}
+beforeEach(clearSuspensions)
 
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 16)
 const jwt = ["{}", JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
@@ -248,6 +260,46 @@ test("an agent's system goes out as the shape zcode.z.ai lets through (plugins#3
   }
 })
 
+// The opening identity sentence of omp, pi and codex names the client to
+// zcode.z.ai's risk control; a Start Plan request sends a generic opener in
+// that sentence's place and leaves the rest of the client's text as sent.
+test("a client's opening identity sentence goes out as the generic opener", async () => {
+  const cases = [
+    ["You are omp's trusted coding assistant.", "You are omp's trusted coding assistant.\n\n# Engineering\n\nOther omp instances use omp://x", false],
+    ["You are a coding assistant running inside pi, a coding agent harness.", "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\npi tools", false],
+    [
+      "You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
+      "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.",
+      true,
+    ],
+  ]
+  for (const [opener, text, asString] of cases) {
+    got.length = 0
+    const system = asString ? text : [{ type: "text", text }]
+    const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system, messages: [{ role: "user", content: "hi" }] }))
+    const b = JSON.parse(r.body)
+    const expected = "You are a coding assistant." + text.slice(opener.length)
+    expect(b.system.length).toBe(3)
+    expect(b.system).toEqual(zcodeSystem([expected]))
+    expect(b.system[2].text.endsWith(PROMPT.memoryNotes + "\n\n" + expected)).toBe(true)
+  }
+})
+
+test("a client system text without a known opener goes out unchanged", async () => {
+  const cases = [
+    "You are opencode, an agent.",
+    "You are an interactive agent that helps users with software engineering tasks.",
+    "Mention: You are omp's trusted coding assistant.",
+    "You are omp's trusted coding assistant",
+  ]
+  for (const text of cases) {
+    got.length = 0
+    const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system: text, messages: [{ role: "user", content: "hi" }] }))
+    const b = JSON.parse(r.body)
+    expect(b.system).toEqual(zcodeSystem([text]))
+  }
+})
+
 test("the prompt texts are the plugin's, byte for byte", () => {
   expect(sha(PROMPT.cliPrefix)).toBe("7779642ea44a4696")
   expect(PROMPT.cliPrefix).toBe("You are ZCode, an interactive agent")
@@ -281,8 +333,8 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
     "anthropic-version": "2023-06-01",
     "content-type": "application/json",
     "http-referer": "https://zcode.z.ai",
-    "user-agent": "ZCode/4.0.0 ai-sdk/anthropic/3.0.81",
-    "x-zcode-app-version": "4.0.0",
+    "user-agent": "ZCode/4.2.0 ai-sdk/anthropic/3.0.81",
+    "x-zcode-app-version": "4.2.0",
     "x-title": "Z Code@electron",
     "x-release-channel": "production",
     "x-client-language": o.locale,
@@ -614,6 +666,131 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
   expect(r.text).toBe("request has been blocked")
 })
 
+// ZCode's suspension of an account's Start Plan (suspendedReply). Fallen
+// Snow (Discord, 12-19): three ZCode accounts signed in on one computer,
+// and one was refused with these words, as the agent showed them — "405
+// code 3012 你的start plan 因违规使用（例如将其代理到非zcode客户端）". Only
+// that much of the body is known, so the fixture is that much. #7774's
+// English reply, from its routing log, says the same.
+const SUSPENDED_ZH = "你的start plan 因违规使用（例如将其代理到非zcode客户端）"
+const SUSPENDED_EN = "Your account has been suspended for misusing the Start Plan, such as proxying it to non-ZCode clients. Please contact support if you believe this is a mistake."
+const startAs = (uid, token) => {
+  const s = { site: "zai", device: DEVICE, jwt: token, plan: "Start Plan" }
+  return { type: "oauth", access: token, refresh: JSON.stringify(s), expires: 0, uid, accountId: uid + "@example.com" }
+}
+const tokenOf = (n) => ["{}", JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, n })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
+async function askAs(auth, url = "https://api.z.ai/api/anthropic/v1/messages") {
+  routeToFake()
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const opts = await hooks.auth.loader(async () => auth, { id: "zcode" })
+  const res = await opts.fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-api-key": "zcode" }, body: agentText })
+  return { status: res.status, text: await res.text(), headers: res.headers }
+}
+
+for (const [name, said] of [["Fallen Snow's", SUSPENDED_ZH], ["#7774's", SUSPENDED_EN]]) {
+  test(`${name} suspension holds the account and this computer's other Start Plan accounts off zcode.z.ai, across a restart`, async () => {
+    const messages = () => got.filter((r) => r.path.endsWith("/messages")).length
+    const [one, two, three] = [startAs("u1", tokenOf(1)), startAs("u2", tokenOf(2)), startAs("u3", tokenOf(3))]
+    answer = () => Response.json({ code: 3012, msg: said }, { status: 405 })
+    const before = Date.now()
+    let r = await askAs(one)
+    expect(r.status).toBe(405)
+    let e = JSON.parse(r.text).error
+    expect(e.type).toBe("permission_error")
+    // ZCode's words first, then why, and magpie's ZCodeRestrictedHint last
+    // (magpie rests the account as restricted)
+    expect(e.message).toStartWith(`${said} (405, code 3012) — ZCode suspended this account's Start Plan for misuse; magpie can't lift that, only ZCode support can`)
+    expect(e.message).toEndWith(". " + START_RESTRICTED)
+    expect(messages()).toBe(1)
+    const hold = _internal.suspension.map.get("u1")
+    expect(hold.until).toBeGreaterThanOrEqual(before + _internal.SUSPEND_HOLD)
+    expect(hold.until).toBeLessThanOrEqual(Date.now() + _internal.SUSPEND_HOLD)
+    // held: ZCode would serve it now, and nothing is sent; the same answer
+    answer = () => Response.json({ type: "message", content: [] })
+    r = await askAs(one)
+    expect(r.status).toBe(405)
+    expect(JSON.parse(r.text).error.message).toBe(e.message)
+    // the other two accounts are not sent either: a 429 magpie rests them
+    // for, marked as the hold's own
+    for (const other of [two, three]) {
+      r = await askAs(other)
+      expect(r.status).toBe(429)
+      expect(Number(r.headers.get("retry-after"))).toBeGreaterThan(23 * 3600)
+      expect(r.headers.get("x-magpie-busy-hold")).toBe("1")
+      e = JSON.parse(r.text).error
+      expect(e.type).toBe("rate_limit_error")
+      expect(e.message).toStartWith(`ZCode suspended another ZCode account signed in on this computer for misusing the Start Plan (${said} (405, code 3012))`)
+      expect(e.message).not.toContain(START_RESTRICTED)
+    }
+    expect(messages()).toBe(1)
+    // a GLM Coding Plan key, on api.z.ai, is served
+    r = await askAs({ type: "api", key: "one.secret", metadata: { site: "zai" } })
+    expect(r.status).toBe(200)
+    expect(messages()).toBe(2)
+    // kept in the state file, the session as a hash: a restart holds on
+    const file = readFileSync(_internal.suspendFile(), "utf8")
+    expect(JSON.parse(file).u1.until).toBe(hold.until)
+    expect(file).not.toContain(tokenOf(1))
+    _internal.suspension.map.clear()
+    _internal.suspension.loaded = false
+    r = await askAs(two)
+    expect(r.status).toBe(429)
+    r = await askAs(one)
+    expect(r.status).toBe(405)
+    expect(messages()).toBe(2)
+    // a held account's check-in asks nothing
+    got.length = 0
+    routeToFake()
+    const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const c = await hooks.auth.checkin(async () => one, { id: "zcode" })
+    expect(c.outcome).toBe("failed")
+    expect(c.message).toStartWith(`${said} (405, code 3012) — ZCode suspended`)
+    expect(Date.parse(c.until)).toBe(hold.until)
+    expect(got).toHaveLength(0)
+    // signed in again (another session): its hold is lifted, and with it
+    // the others'
+    r = await askAs(startAs("u1", tokenOf(11)))
+    expect(r.status).toBe(200)
+    expect(_internal.suspension.map.size).toBe(0)
+    expect(existsSync(_internal.suspendFile()) && JSON.parse(readFileSync(_internal.suspendFile(), "utf8"))).toEqual({})
+    r = await askAs(two)
+    expect(r.status).toBe(200)
+  })
+}
+
+test("a suspension ends after SUSPEND_HOLD, and a file that doesn't read holds nothing", async () => {
+  answer = () => Response.json({ code: 3012, msg: SUSPENDED_ZH }, { status: 405 })
+  expect((await askAs(startAs("u1", tokenOf(1)))).status).toBe(405)
+  answer = () => Response.json({ type: "message", content: [] })
+  expect((await askAs(startAs("u2", tokenOf(2)))).status).toBe(429)
+  _internal.suspension.map.get("u1").until = Date.now() - 1
+  expect((await askAs(startAs("u2", tokenOf(2)))).status).toBe(200)
+  expect((await askAs(startAs("u1", tokenOf(1)))).status).toBe(200)
+  await Bun.write(_internal.suspendFile(), '{"u1": {"jwt": "')
+  _internal.suspension.loaded = false
+  expect((await askAs(startAs("u2", tokenOf(2)))).status).toBe(200)
+})
+
+// what is no suspension: plugins#348's 3012 (ZCode's app was served again
+// a moment later), suspension-like words under another code, and a block
+// page — each answered as before, and holding no account
+test("only code 3012 in suspension words is a suspension", async () => {
+  for (const [res, status] of [
+    [() => Response.json({ code: 3012, msg: "request has been blocked due to unusual activity." }, { status: 405 }), 405],
+    [() => Response.json({ code: 1211, msg: "该模型已停用" }, { status: 400 }), 400],
+    [() => new Response("", { status: 405 }), 405],
+  ]) {
+    answer = res
+    const r = await askAs(startAs("u1", tokenOf(1)))
+    expect(r.status).toBe(status)
+    expect(r.text).not.toContain("ZCode suspended")
+    expect(_internal.suspension.map.size).toBe(0)
+  }
+  expect(_internal.suspendedReply(405, '<html>suspended 3012 errors.aliyun.com</html>')).toBe(false)
+  expect(_internal.suspendedReply(405, JSON.stringify({ error: { code: "3012", message: SUSPENDED_EN } }))).toBe(true)
+  expect(_internal.suspendedReply(200, JSON.stringify({ code: 3012, msg: SUSPENDED_ZH }))).toBe(false)
+})
+
 // 11-06: two days' logs show a burst of 3008 concurrency caps is the edge
 // firewall's countdown — 3–7 minutes of ~18 requests/min later the whole IP
 // is refused 405 for 1–2 hours. askBusy's per-request waits absorb ~90% of
@@ -624,9 +801,9 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
 // coding plan, on another host, is never held.
 // plugins#1635, #1639: zcode.z.ai answers a client version it no longer
 // serves with this 200, byte for byte as #1639 has it, on a stream too. The
-// request goes as 4.0.0, and the empty answer reaches magpie as a 400 that
+// request goes as 4.2.0, and the empty answer reaches magpie as a 400 that
 // says why, never a 200 that did not stream (magpie's 502, asked again).
-test("a Start Plan request asks as ZCode 4.0.0, and the empty envelope is a 400 that names the version (plugins#1639)", async () => {
+test("a Start Plan request asks as ZCode 4.2.0, and the empty envelope is a 400 that names the version (plugins#1639)", async () => {
   const EMPTY = '{"code":0,"msg":"","logid":"20261127172322c360cb19f4fd74daf8fd"}'
   for (const stream of [true, false]) {
     answer = () => new Response(EMPTY, { status: 200, headers: { "content-type": "application/json" } })
@@ -637,12 +814,12 @@ test("a Start Plan request asks as ZCode 4.0.0, and the empty envelope is a 400 
     const m = got.filter((r) => r.path.endsWith("/messages"))
     expect(m.length).toBe(1)
     expect(m[0].path).toBe("/zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages")
-    expect(m[0].headers["x-zcode-app-version"]).toBe("4.0.0")
-    expect(m[0].headers["user-agent"]).toBe("ZCode/4.0.0 ai-sdk/anthropic/3.0.81")
+    expect(m[0].headers["x-zcode-app-version"]).toBe("4.2.0")
+    expect(m[0].headers["user-agent"]).toBe("ZCode/4.2.0 ai-sdk/anthropic/3.0.81")
     expect(res.status).toBe(400)
     const body = await res.json()
     expect(body.error.type).toBe("invalid_request_error")
-    expect(body.error.message).toContain("(4.0.0)")
+    expect(body.error.message).toContain("(4.2.0)")
     got.length = 0
     _internal.startGate.lanes.clear()
   }

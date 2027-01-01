@@ -81,20 +81,28 @@ input modalities come from that same catalog; the quota multiplier (`rate`)
 comes from `rates.mjs`, the plan's own table (below). What the catalog leaves
 out of a model `models.mjs` knows is the seed's: its limits, and every input
 kind the seed declares (#829: the catalog left image out of DeepSeek V4.1
-Flash Eco, which takes images). A kind the catalog adds is added; a kind is
+Flash Eco, which takes images; its `-1214` id is listed text only as well and
+is given image like the other three V4.1 Flash ids, not measured). A kind the catalog adds is added; a kind is
 removed only by changing `models.mjs`.
 
-Reasoning levels are not in the catalog, so `models.mjs` records the ones
-measured against `amr-link` (#137): every model took `reasoning_effort`
-`low` and `high`, and all but GPT-6 Luna thought at them, the ones the
-catalog calls `standard` too. Those models reason at `low` and `high`;
-GPT-6 Luna has no levels. A model the seed doesn't know reasons when its
-vendor tier is `advanced`, with no levels until it is measured.
+The catalog leaves out reasoning levels. `models.mjs` records the levels
+measured against `amr-link` (#137, #141). Even models the catalog calls
+`standard` can reason. GPT-6 Luna has no levels. A model the seed doesn't
+know reasons when its vendor tier is `advanced`, with no levels until it is
+measured.
+
+For DeepSeek V4.1 Flash and Flash Eco, including both `-1214` ids, send
+`"reasoning_effort": "none"` on Chat Completions to turn thinking off.
+The other levels are `low`, `high` and `max`. Without `none` in the model's
+variants, magpie can raise the request to `low`, which still thinks.
 
 `deepseek-v4.1-flash-eco` is the same model on the low-priority, high-quota
 schedule (the vendor's announcement: 模型效果完全无损), so `models.mjs` gives
-it DeepSeek V4.1 Flash's limits, input kinds and levels; only the quota
-multiplier differs (0.27× against 0.5×).
+it DeepSeek V4.1 Flash's limits, input kinds and levels; its quota multiplier
+is 0.27× (against 0.42× for the current DeepSeek V4.1 Flash 1214). The live
+catalog also carries the 1214 eco id `deepseek-v4.1-flash-eco-1214`; the
+vendor's official X gives the current Eco rate as 0.27×, so it is 0.27× too
+(named here, because its catalog `low` word would say 0.5×).
 
 ### Quota multipliers
 
@@ -102,21 +110,27 @@ multiplier differs (0.27× against 0.5×).
 takes out of the Design Plan allowance — not the catalog's cost word. The
 table in `rates.mjs` is the vendor's published one,
 [模型额度与使用说明](https://open-design.ai/zh/model-credits/) (read
-2026-11-06; Go, Plus, Pro and Max carry the same table):
+2026-12-24; one table under Go, Plus, Pro and Max). It applies only to Coding Plan
+allowance; the vendor says the current multipliers are limited-time ones and
+may change:
 
 | Model | Rate |
 | --- | --- |
-| DeepSeek V4.1 Flash | 0.5× |
-| DeepSeek V4.1 Flash Eco | 0.27× |
-| DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Kimi K2.7 Code, MiMo V2.6 Flash, MiMo V2.6 Pro, MiniMax M3.1 Flash | 1× |
-| Claude Haiku 5.5, GLM-5.3 Flash-X | 2× |
-| GPT-6 Luna | 4× |
+| DeepSeek V4.1 Flash 1214 (`deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`) | 0.42× |
+| DeepSeek V4.1 Flash Eco (`deepseek-v4.1-flash-eco`, `deepseek-v4.1-flash-eco-1214`) | 0.27× |
+| Kimi K3.2 Flash (`kimi-k3.2-flash`) | 0.6× |
+| DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Hunyuan 4 Flash, `hy4.1-flash`, Kimi K2.7 Code, MiniMax M3.1 Flash, MiniMax M4 | 1× |
+| Claude Haiku 5.5, GPT-6 Luna, MiMo V2.6 Flash, MiMo V2.6 Pro | 4× |
 
 The catalog's own cost words stay as the fallback for a model the table
-doesn't name yet; they disagree with the plan for most models (Claude Haiku
-5.5 and GPT-6 Luna are "low" there but 2× and 4× here). DeepSeek V4.1
-Flash's 0.25× "限时谷价" row is a time-limited promotional price, not a
-second model id, so the model keeps 0.5×.
+doesn't name; they disagree with the plan for most models (Claude Haiku 5.5,
+GPT-6 Luna and MiMo V2.6 Flash are "low" there but 4× here). DeepSeek V4.1
+Flash was upgraded to the 1214 version, and the vendor's pricing page lists
+the unsuffixed id under that name, so `deepseek-v4.1-flash` is 0.42× too; its
+"限时谷价" row is a time-limited promotional price, not a model id.
+`glm-5.3-flashx` is no longer named, so it falls back to its catalog word.
+Kimi K3.2 Flash is 0.6× in the vendor's table; its catalog word "low" would
+fall back to 0.5×, so the table names it.
 
 ### Video generation
 
@@ -181,6 +195,16 @@ later without maintaining local state.
 
 The account's key goes to `amr-link.open-design.ai` only: the presigned
 upload URL and a download redirected to storage never receive it.
+
+### Seedance 2.6 reference videos
+
+`doubao-seedance-2-6-261215` accepts a JSON `videos` array with one to ten data URLs, direct-plugin byte/file values, or already committed asset IDs. Data and direct bytes are uploaded in order through `POST /uploads`, the presigned PUT, and `/commit`, then the task uses `videos: [{"asset_id":"…"}]`. Existing `input_reference`, `last_frame`, and `reference_images` fields remain valid alongside videos.
+
+Caller-supplied URL values are never fetched. A URL string or URL envelope is rejected before any upstream call with `reference video URLs are unsupported; send a data URL or asset_id`. Magpie does not deliver multipart video files. Toonflow's canvas path sends base64 workspace bytes instead.
+
+A missing `@Video 1` marker is appended for one video. Requests with multiple videos need a valid `@Video N` marker, where `N` is 1 through 10. `omni_reference_task_type` accepts `auto`, `reference`, `edit`, or `extend` and defaults to `reference` when videos are present. Declared video MIME types are passed through without a local allowlist.
+
+Decoded video bytes are capped at 8,000,000 per item and 16,000,000 in total. Inline video values require Magpie redaction to be disabled because they are carried in `Extra`.
 
 ### Image generation and edits
 
@@ -407,6 +431,26 @@ asked once and this account doesn't rest, as for a relay's own "Upstream
 request failed". The request's own 400 stays the request's, and the header
 never reaches the vendor or the client.
 
+## Request shapes amr-link refuses
+
+`amr-link`'s chat completions turn away some ordinary shapes with a `400
+"[code=upstream_error]"` that names no field (#2330). The plugin sends each
+in a shape it answers that means the same:
+
+| Sent | Goes as |
+| --- | --- |
+| a tool with no `parameters`, `null` or `{}` | `{"type":"object","properties":{}}` |
+| a root with `properties` and no `type` | the same with `"type":"object"` |
+| `"OBJECT"`, `"STRING"` … anywhere in a tool's schema | lower case |
+| a root `oneOf` / `anyOf` of objects | one object: every branch's properties, required where all require them |
+| two tools of one name | the first |
+| `response_format` `json_object` | `json_schema` of any object |
+| an empty text part; a message with nothing in it | left out (an assistant's or tool's says `""`) |
+
+A tool whose root is another type (`string`, `array`) has nothing it could
+be sent as, so it goes as given and its 400 fails over (above). Responses
+and Anthropic's messages go as they came.
+
 ## Where the sign-in is kept
 
 magpie's `plugin-auth.json` (mode 600), as an oauth account:
@@ -445,10 +489,14 @@ own routing reads them like any subscription's:
   window alone, which is how to leave headroom instead of spending the plan
   to the last credit.
 
-Since Open Design falls back to the wallet balance once the Design Plan
-allowance is out, an exhausted window holds the account rather than spending
-the wallet. Set the account to spend its credits, or cap the windows, to
-choose which of the two magpie does.
+Open Design bills a request to the wallet balance once a Design Plan window
+is used up. magpie (from v0.1.7063) never spends that wallet on its own: an
+account with a window used up is held till the window renews, even when it
+is the only Open Design account or every account is used up, and the
+request gets the usual all-used-up 429. To let one account go on past the
+plan on its wallet, turn on *Use wallet balance* on its Usage card or menu
+bar card (off by default). A cap on the windows still holds the account
+before 100%, wallet or not.
 
 Each window also tells its exact count, `amount` of `limit` in `credits`
 (16251 of 50000, where the card rounds to 16.3k / 50k), whenever both of the
@@ -478,6 +526,13 @@ it as "0 resets", and an account that holds no card is better told that than
 shown nothing, which reads as a plugin that has no such feature. A card read
 that fails reports no count at all, so a failed read never looks like an empty
 account.
+
+The count on the card is the spendable cards only. A front end that draws its
+own card gets the same facts structurally under `usage.resets`: `count` is the
+spendable cards, `until` the expiry of the soonest, and `each` one entry per
+spendable card, soonest expiry first, as `{ id, until? }` — `id` is the card a
+use action is bound to. When the card read itself failed, `resets` is absent
+altogether, as before: a failed read must not look like an empty account.
 
 On a magpie that shows card actions (v0.1.5169 and later) the card always carries
 **Get reset cards**, which opens open-design.ai/cloud/reset — what a card is, and
@@ -620,6 +675,10 @@ state 照常显示，不隐藏——否则厂商哪天给可用状态换个名�
 会被排除。一张都没有时也会显示 `0 resets`，并保留 **Get reset cards · 获取重置卡**
 这个按钮，点了打开 open-design.ai/cloud/reset，说明重置卡是什么、怎么获得，不会
 花掉任何卡；读到卡列表失败时则完全不显示张数，免得和“确实没有”混成一件事。
+
+每张能花的卡在 `resets.each` 里各占一条，最早到期在前，形如 `{ id, until? }`：
+`id` 就是花卡操作要绑定的那张，`until` 是它的到期时间。读卡失败时 `resets` 仍然
+整个不出现，和原来一样：读失败不能看起来像「确实没有卡」。
 
 有卡时同一张卡上会多一个 **Use a reset card · 用一张重置卡** 按钮，点了先弹确认。
 `--yes` 会跳过这个确认，所以命令行是唯一能不问就用掉卡的地方。

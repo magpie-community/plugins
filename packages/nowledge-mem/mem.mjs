@@ -9,7 +9,7 @@ const validateExplicitOptions = globalThis.__nowledgeMemValidateOptions;
 export const defaultSkipPhrases = globalThis.__nowledgeMemDefaultSkipPhrases;
 
 // Bumped with package.json: Mem's own clients record it on imported Threads.
-export const version = "0.1.8";
+export const version = "0.1.10";
 
 // The only report codes magpie's Plugins page shows; tools turn these into
 // messages, never the service's own text.

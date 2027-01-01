@@ -14,7 +14,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { READ_TOOL, baseBody, createBridgeKit, readSse } from "./testkit.mjs"
 
-const PREFIX = "magpie-agy-bridge-bin-"
+const PREFIX = "agy-bridge-bin-"
 
 async function withKit(noexec, fn) {
   let kit
@@ -93,7 +93,7 @@ test("with no folder that runs the shim, a request with tools is refused at once
     assert.match(error.message, /noexec\? Start magpie with TMPDIR set to a folder that allows executables/)
     // one folder kept, not one per folder tried
     assert.equal(shimDirsIn(kit.tmp).length + shimDirsIn(dataDir(kit)).length +
-      shimDirsIn(path.join(kit.tmp, "state", "magpie-agy-bridge")).length, 1)
+      shimDirsIn(path.join(kit.tmp, "state", "agy-bridge")).length, 1)
 
     await ok(kit, noTools("two"))
     await ok(kit, noTools("two", [{ role: "assistant", content: "ok" }, { role: "user", content: "again" }]))

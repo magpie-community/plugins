@@ -74,6 +74,7 @@ function failClose(dir, mode, error) {
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
       if (url.pathname.startsWith("/manifests/")) {
@@ -156,6 +157,17 @@ test.if(unix)("installs the manifest's agy, checked and runnable, leaving nothin
   expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.19")
   expect(installedVersion(bin)).toBe("1.5.19")
   expect(fs.readdirSync(path.dirname(bin)).sort()).toEqual(["agy", "agy.version"])
+})
+
+test.if(unix)("an install says how far its download is (tmr11235 on X)", async () => {
+  release("1.5.19")
+  const seen = []
+  const bin = path.join(root, "agy")
+  await installAgy({ bin, platform: "linux_amd64", progress: (done, total) => seen.push([done, total]) })
+  const size = files.get("/r/1.5.19.tar.gz").length
+  expect(seen[0]).toEqual([0, size])
+  expect(seen.at(-1)).toEqual([size, size])
+  expect(seen.every(([d], i) => i === 0 || d >= seen[i - 1][0])).toBe(true)
 })
 
 test.if(unix)("a download that isn't the manifest's is never installed", async () => {
@@ -271,3 +283,68 @@ for (const [kind, mode] of [["archive", 0o755], ["raw", 0o600]]) {
     }
   })
 }
+
+// BobBob on Discord: on Windows, Defender/OS handles right after `--version`
+// can raise EBUSY/EPERM on staged→bin after bin was moved to .old-*.exe.
+// Transient locks must succeed on retry; persistent failure must restore the
+// old agy.exe rather than sweeping both away and leaving agy.exe missing.
+test.if(unix)("windows replace retries transient EBUSY on staged rename", async () => {
+  const bin = path.join(root, "agy.exe")
+  release("1.5.19")
+  await installAgy({ bin, platform: "windows_amd64", renameDelayMs: 0 })
+  release("1.5.20")
+  let blocked = 2
+  const rename = (from, to) => {
+    if (to === bin && blocked > 0) {
+      blocked--
+      const e = new Error("EBUSY: resource busy or locked")
+      e.code = "EBUSY"
+      throw e
+    }
+    return fs.renameSync(from, to)
+  }
+  expect(await installAgy({ bin, platform: "windows_amd64", rename, renameDelayMs: 0 })).toBe("1.5.20")
+  expect(blocked).toBe(0)
+  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.20")
+  expect(installedVersion(bin)).toBe("1.5.20")
+  expect(fs.readdirSync(root).sort()).toEqual(["agy.exe", "agy.exe.version"])
+})
+
+test.if(unix)("windows replace restores previous agy.exe if staged rename keeps failing", async () => {
+  const bin = path.join(root, "agy.exe")
+  release("1.5.19")
+  await installAgy({ bin, platform: "windows_amd64", renameDelayMs: 0 })
+  release("1.5.20")
+  const rename = (from, to) => {
+    if (to === bin && path.basename(from).startsWith(".agy-")) {
+      const e = new Error("EPERM: operation not permitted")
+      e.code = "EPERM"
+      throw e
+    }
+    return fs.renameSync(from, to)
+  }
+  await expect(installAgy({ bin, platform: "windows_amd64", rename, renameRetries: 2, renameDelayMs: 0 })).rejects.toThrow(/EPERM/)
+  expect(fs.existsSync(bin)).toBe(true)
+  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.19")
+  expect(installedVersion(bin)).toBe("1.5.19")
+  expect(fs.readdirSync(root).sort()).toEqual(["agy.exe", "agy.exe.version"])
+})
+
+test.if(unix)("windows replace keeps .old backup when rollback also fails", async () => {
+  const bin = path.join(root, "agy.exe")
+  release("1.5.19")
+  await installAgy({ bin, platform: "windows_amd64", renameDelayMs: 0 })
+  release("1.5.20")
+  const rename = (from, to) => {
+    if (to === bin) {
+      const e = new Error("EPERM: operation not permitted")
+      e.code = "EPERM"
+      throw e
+    }
+    return fs.renameSync(from, to)
+  }
+  await expect(installAgy({ bin, platform: "windows_amd64", rename, renameRetries: 1, renameDelayMs: 0 })).rejects.toThrow(/EPERM/)
+  const left = fs.readdirSync(root)
+  expect(left.some((name) => /^\.old-[0-9a-f]+\.exe$/.test(name))).toBe(true)
+  expect(left.some((name) => name.startsWith(".agy-"))).toBe(false)
+})

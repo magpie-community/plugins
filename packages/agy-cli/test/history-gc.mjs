@@ -229,7 +229,7 @@ test("the bridge writes down the session a turn opens and removes it once it is 
     const reply = await readSse(await kit.request(baseBody({ metadata: { user_id: "a" }, messages: [{ role: "user", content: "hello" }] })))
     assert.equal(reply.stopReason, "end_turn")
     await kit.module.madeSessionsSettled()
-    const stateDir = path.join(kit.tmp, "state", "magpie-agy-bridge")
+    const stateDir = path.join(kit.tmp, "state", "agy-bridge")
     const agyDir = path.join(stateDir, "agy-home", "antigravity-cli")
     const file = path.join(stateDir, MADE_SESSIONS_FILE)
     const made = await readMade(file)

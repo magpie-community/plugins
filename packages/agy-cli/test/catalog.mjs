@@ -209,6 +209,9 @@ test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TU
   const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
   const net = noFetch()
   try {
+    // agy's TUI is read in a terminal of Bun's (usage.mjs terminalSpawn):
+    // under node --test, and on Windows, no read goes on to it (plugins#2868)
+    const canFallBack = process.platform !== "win32" && typeof globalThis.Bun?.Terminal === "function"
     for (const printOnly of [true, false]) {
       const runs = []
       const options = { platform: "darwin", storedSignIn: keyring, modelsBehavior: DYNAMIC_OK }
@@ -224,7 +227,8 @@ test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TU
         assert.deepEqual(runs.filter(r => r !== "--help"), ["--version", "-p"])
         const acp = kit.acpSpawns.filter(s => !s.args.includes("--help")).length
         if (printOnly) assert.equal(acp, 0, "a printOnly read started agy acp")
-        else assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        else if (canFallBack) assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        else assert.equal(acp, 0, "agy acp started where agy's TUI can't be read")
         await settle(kit)
       })
     }
@@ -259,10 +263,10 @@ test("an account of agy's own that agy held once reads its own usage, and sends 
       // agy holds a: a's card reads the keyring, and a is kept
       const first = await kit.plugin.auth.usage(async () => a, {})
       assert.equal(first.error, undefined, JSON.stringify(first))
-      const ids = fs.readdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts"))
+      const ids = fs.readdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts"))
       assert.equal(ids.length, 1)
       assert.match(ids[0], /^own[0-9a-f]{24}$/)
-      const keptFile = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", ids[0], ".gemini", "antigravity-cli", "antigravity-oauth-token")
+      const keptFile = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", ids[0], ".gemini", "antigravity-cli", "antigravity-oauth-token")
       assert.deepEqual(JSON.parse(fs.readFileSync(keptFile, "utf8")), signIn("a@example.com"))
       assert.equal(fs.statSync(keptFile).mode & 0o777, 0o600)
 
@@ -424,7 +428,7 @@ test("out of the login keychain's reach (a LaunchDaemon), an account of agy's ow
       // the window, in the login session: a is read from the keyring, and kept
       const first = await kit.plugin.auth.usage(async () => a, {})
       assert.equal(first.error, undefined, JSON.stringify(first))
-      const accounts = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts")
+      const accounts = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts")
       const keptHome = path.join(accounts, fs.readdirSync(accounts)[0])
 
       // the gateway, as a LaunchDaemon: the login keychain is there, but not searched
@@ -492,7 +496,7 @@ test("an account of agy's own: the first request after a start waits for the key
 // couldn't be told, so it was taken for each account's own: both cards
 // showed one quota to the minute, and every request went out as the banned
 // account (403 ToS) whichever account magpie switched to.
-const KEPT = (env, email) => path.join(env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts",
+const KEPT = (env, email) => path.join(env.XDG_STATE_HOME, "agy-bridge", "accounts",
   "own" + createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 24))
 const signInOf = (email, extra = {}) => ({
   token: { access_token: "ya29." + email, refresh_token: "1//" + email, expiry: "2099-01-01T00:00:00Z", token_type: "Bearer" },
@@ -535,7 +539,7 @@ for (const [shape, unnamed] of UNNAMED) {
       await withKit(options, async (kit) => {
         writeSignIn(KEPT(kit.env, "a@example.com"), signInOf("a@example.com"))
         writeSignIn(KEPT(kit.env, "b@example.com"), signInOf("b@example.com"))
-        const bannedHome = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "915399657c1c4d17")
+        const bannedHome = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "915399657c1c4d17")
         writeSignIn(bannedHome, signInOf("banned@example.com"))
         const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
         const b = { type: "oauth", key: "agy", metadata: { email: "b@example.com" } }
@@ -654,7 +658,7 @@ test("#1599 signed in beside another account of agy's own, an account gets a hom
       assert.match(done.key, /^agy:[0-9a-f]{16}$/)
       const id = done.key.slice(4)
       assert.deepEqual(done.metadata, { email: "b@example.com", agyHome: id })
-      const home = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", id)
+      const home = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", id)
       assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile(home), "utf8")), held)
       if (process.platform !== "win32") assert.equal(fs.statSync(tokenFile(home)).mode & 0o777, 0o600)
       // b's requests run there
@@ -896,6 +900,7 @@ test("服务端换了开放的型号，下一个请求的会话一说目录就�
     assert.equal(parsed.error, null, JSON.stringify(parsed.error))
     const after = await kit.models()
     for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5", "claude-sonnet-5-5"]) assert.ok(after[id], `会话说了以后应列出 ${id}`)
+    assert.deepEqual(JSON.parse(JSON.stringify(after["gemini-4-neon"]?.limit ?? null)), { context: 1048576, output: 65536 })
     assert.equal(after["claude-sonnet-4-6"], undefined, "不应再列出已不开放的型号")
     assert.equal(after["claude-opus-4-6-thinking"], undefined, "不应再列出已不开放的型号")
     assert.equal(after["gemini-3.1-flash-image"]?.capabilities?.output?.text, false, "图片模型仍不应是聊天型号")
@@ -953,8 +958,9 @@ test("#1064 慢 agy：第一次 models() 给静态目录，后台列完只列 Ge
 // after a restart too (the saved catalog). plugins#2210 (TODD257): Ultra 5x
 // is g1-ultra-lite-tier, named "Google AI Ultra" (the reporter's literal
 // _meta), which had no plan. A tier TIER_PLANS doesn't list has the name
-// agy acp gives it; a listed one keeps the table's, whatever its name; a
-// tier with no name has none.
+// agy acp gives it; a listed one keeps the table's, unless agy's name is that
+// plan followed by a suffix ("Google AI Pro · Trial", Jio's free Pro, same
+// g1-pro-tier as a paid one), which it keeps; a tier with no name has none.
 test("the usage reading names the plan of the tier agy acp named for the account, after a restart too", { timeout: 60_000 }, async () => {
   const keyring = email => "go-keyring-base64:" + Buffer.from(JSON.stringify({
     token: { access_token: "ya29." + email, refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
@@ -966,6 +972,10 @@ test("the usage reading names the plan of the tier agy acp named for the account
       ["g1-ultra-tier", "Google AI Ultra", "Google AI Ultra"],
       ["g1-ultra-lite-tier", "Google AI Ultra", "Google AI Ultra"],
       ["g1-pro-tier", "Gemini Code Assist in Google One AI Pro", "Google AI Pro"],
+      ["g1-pro-tier", "Google AI Pro", "Google AI Pro"],
+      ["g1-pro-tier", "Google AI Pro · Trial", "Google AI Pro · Trial"],
+      ["g1-pro-tier", "Google AI Professional", "Google AI Pro"],
+      ["g1-ultra-tier", "Google AI Ultra · Trial", "Google AI Ultra · Trial"],
       ["g1-someday-tier", "  Google AI\nSomeday ", "Google AI Someday"],
       ["g1-nameless-tier", "", undefined],
     ]) {
@@ -1006,6 +1016,114 @@ test("the usage reading names the plan of the tier agy acp named for the account
       }
     }
   } finally {
+    net.restore()
+  }
+})
+
+// plugins#2664 (andrew05060414): Refresh on the Usage card rewrites the
+// quota (Claude & GPT windows appear after an upgrade to Pro) but the plan
+// badge stays on the tier models.json kept ("Antigravity Starter Quota").
+// agy usage names no plan, and a quota refresh does not start agy acp
+// (plugins#1824). A refresh the user asked for asks once when that tier is
+// still free or starter and the reading has a paid pool. magpie's
+// ten-minute poll does not, a tier already paid is not asked, and a free
+// quota is not a disagreement.
+test("a manual refresh reads the plan again when a free tier and a paid quota disagree (#2664)", { timeout: 60_000 }, async () => {
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: "a@example.com",
+  })).toString("base64") + "\n"
+  const auth = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+  const list = [
+    { id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (Low)", effort: "low" },
+    { id: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)", effort: "high" },
+  ]
+  const gemini = {
+    name: "Gemini Models",
+    description: "Models within this group: Gemini 3.8 Flash",
+    buckets: [{ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", reset_time: "2026-11-22T00:00:00Z", remaining_fraction: 0.8 }],
+  }
+  const claude = {
+    name: "Claude and GPT models",
+    description: "Models within this group: Claude Sonnet 5.5",
+    buckets: [{ id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", reset_time: "2026-11-22T00:00:00Z", remaining_fraction: 0.4 }],
+  }
+  const usageOf = (groups) => (_file, args) => {
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.27\n" }
+    if (args[0] === "usage" || (args[0] === "-p" && args.includes("/usage"))) {
+      return { code: 0, stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } }) }
+    }
+    return 1
+  }
+  const seed = (shared, agy, tier, tierName) => {
+    const file = path.join(shared, "state", "agy-bridge", "models.json")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      byAgy: {
+        [agy]: { at: Date.UTC(2026, 10, 4, 12, 0, 0), fetchedAt: Date.UTC(2026, 10, 4, 12, 0, 0), list, tier, tierName },
+      },
+    }) + "\n")
+    return file
+  }
+  const kitOptions = (shared, agy, groups) => {
+    const options = {
+      platform: "darwin",
+      agyPath: agy,
+      env: { XDG_STATE_HOME: path.join(shared, "state") },
+      storedSignIn: keyring,
+      sessionTier: { id: "g1-pro-tier", name: "Google AI Pro" },
+      offeredModels: [["gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"], ["claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"]],
+      modelsBehavior: { code: 1, stderr: "not called" },
+    }
+    options.onSpawn = usageOf(groups)
+    return options
+  }
+  const probes = (kit) => kit.acpSpawns.length
+  const net = noFetch()
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-refresh-"))
+  try {
+    const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
+    fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
+    const file = seed(shared, agy, "free-tier", "Antigravity Starter Quota")
+    await withKit(kitOptions(shared, agy, [gemini, claude]), async (kit) => {
+      const poll = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, usageCmdOnly: true })
+      assert.equal(poll.error, undefined, JSON.stringify(poll))
+      assert.equal(poll.notRead, undefined, JSON.stringify(poll))
+      assert.ok(poll.windows.some(w => w.pool === "Claude & GPT"), "the poll didn't see the paid pool")
+      assert.equal(poll.plan, "Antigravity Starter Quota", "a background poll rewrote the badge")
+      assert.equal(probes(kit), 0, "a background poll asked agy acp")
+      const manual = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(manual.error, undefined, JSON.stringify(manual))
+      assert.ok(manual.windows.some(w => w.pool === "Claude & GPT"))
+      assert.equal(manual.plan, "Google AI Pro", "the stale badge survived a manual refresh: " + JSON.stringify({ plan: manual.plan }))
+      assert.equal(probes(kit), 1, "a manual refresh didn't ask agy acp once")
+      const again = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(again.plan, "Google AI Pro")
+      assert.equal(probes(kit), 1, "a tier that now matches a paid plan was asked again")
+      await warmed(kit)
+    })
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).byAgy[agy].tier, "g1-pro-tier")
+
+    seed(shared, agy, "g1-pro-tier", "Google AI Pro")
+    await withKit(kitOptions(shared, agy, [gemini, claude]), async (kit) => {
+      const manual = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(manual.error, undefined, JSON.stringify(manual))
+      assert.equal(manual.plan, "Google AI Pro")
+      assert.equal(probes(kit), 0, "an already-paid tier was asked")
+      await warmed(kit)
+    })
+
+    seed(shared, agy, "free-tier", "Antigravity Starter Quota")
+    await withKit(kitOptions(shared, agy, [gemini]), async (kit) => {
+      const manual = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(manual.error, undefined, JSON.stringify(manual))
+      assert.equal(manual.plan, "Antigravity Starter Quota")
+      assert.equal(probes(kit), 0, "a free quota asked agy acp")
+      await warmed(kit)
+    })
+  } finally {
+    fs.rmSync(shared, { recursive: true, force: true })
     net.restore()
   }
 })
@@ -1092,7 +1210,7 @@ test("#1086 重启后第一次 models() 就给上次 agy 列出并开放的目�
       assertClaudeListed(await kit.refresh(), "第一次运行的刷新")
       await warmed(kit)
     })
-    const file = path.join(shared, "state", "magpie-agy-bridge", "models.json")
+    const file = path.join(shared, "state", "agy-bridge", "models.json")
     const saved = fs.readFileSync(file, "utf8")
     assert.match(saved, /claude-sonnet-5-5-high/)
     const entry = Object.values(JSON.parse(saved).byAgy)[0]
@@ -1137,7 +1255,7 @@ test("models.json 之后被写坏：内存里的目录照旧，下次保存不�
     const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
     fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
     const env = { XDG_STATE_HOME: path.join(shared, "state") }
-    const file = path.join(shared, "state", "magpie-agy-bridge", "models.json")
+    const file = path.join(shared, "state", "agy-bridge", "models.json")
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const other = { at: Date.UTC(2026, 10, 4, 11, 0, 0), list: [{ id: "gemini-4-argon-high", name: "Gemini 4 Argon (High)", effort: "high" }] }
     fs.writeFileSync(file, JSON.stringify({ version: 1, byAgy: { [`${agy}#someone-else`]: other } }))
@@ -1346,6 +1464,49 @@ test("Gemini 4 Carbon（Ultra）：会话开放就列出，limit 是 Antigravity
   })
 })
 
+// Native agy 1.6.1 reports a 1M Neon window; the bridge's catalog and
+// spawned ACP child must agree on the default 100% compaction override.
+test("Neon and Helium list their native 1M window and pass the compaction policy to agy", async () => {
+  const rows = [
+    ["gemini-4-neon-high", "Gemini 4 Neon (High)"],
+    ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
+    ["gemini-helium-high", "Gemini Helium (High)"],
+    ["gemini-helium-medium", "Gemini Helium (Medium)"],
+    ["gemini-helium-low", "Gemini Helium (Low)"],
+    ["gemini-helium-xhigh", "Gemini Helium (Extra)"],
+    ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"],
+    ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"],
+  ]
+  for (const [env, expected, context] of [
+    [{}, "100%", 1048576],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "100%" }, "100%", 1048576],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "80%" }, "80%", 1048576],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "" }, "", 524288],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "  " }, "  ", 524288],
+  ]) {
+    await withKit({ env, agentVersion: "1.6.1", modelsBehavior: { stdout: modelsOutput(rows) }, offeredModels: rows }, async kit => {
+      await kit.refresh()
+      await settle(kit)
+      const models = await kit.models()
+      assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-4-neon"].limit)), { context, output: 65536 })
+      assert.deepEqual(Object.keys(models["gemini-4-neon"].variants).sort(), ["high", "low"])
+      assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-helium"].limit)), { context, output: 65536 })
+      assert.deepEqual(Object.keys(models["gemini-helium"].variants).sort(), ["high", "low", "medium", "xhigh"])
+      assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-4-carbon"].limit)), { context: 1048576, output: 262144 })
+      kit.defaultPrompt = async agent => {
+        await agent.text("ok")
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-neon", tools: [], messages: [{ role: "user", content: "hello" }] }))
+      assert.equal(response.status, 200)
+      await readSse(response)
+      assert.ok(kit.acpSpawns.length > 0)
+      for (const child of kit.acpSpawns) assert.equal(child.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, expected)
+      assert.equal(kit.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, env.AGY_CLI_AUTO_COMPACT_OVERRIDE)
+    })
+  }
+})
+
 // Orchestrator (Neon, Carbon, Argon) hands off between its planner and
 // Gemini 4 Hydrogen inside agy via exit_plan_mode / enter_plan_mode without
 // touching disk, while file edits and commands run through mcp_ide-tools_*.
@@ -1363,7 +1524,7 @@ const ORCH_ROWS = [
 
 function gateCommandOf(spawn) {
   const hooks = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))
-  const command = hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  const command = hooks["tool-gate"].PreToolUse[0].hooks[0].command
   if (process.platform === "win32") {
     const wrapper = path.join(spawn.cwd, ".agents", "tool-gate.cmd")
     if (fs.existsSync(wrapper)) return fs.readFileSync(wrapper, "utf8")
@@ -1415,6 +1576,7 @@ test("Orchestrator 开放时列出并带 limit，会话放行 exit_plan_mode / e
     assert.match(seen[0].gate, /exit_plan_mode/)
     assert.match(seen[0].gate, /enter_plan_mode/)
     assert.match(seen[0].agents, /exit_plan_mode and enter_plan_mode/)
+    assert.match(seen[0].agents, /due to a server restart is about Antigravity's own process only/)
     assert.equal(seen[0].exitPerm, "allow")
     assert.equal(seen[0].enterPerm, "allow")
     assert.equal(seen[0].shellPerm, "deny")
@@ -1543,7 +1705,7 @@ test("a family alias doesn't stand in for a model another signed-in account list
       const response = await kit.request(baseBody({ model: "agy-cli/claude-sonnet-5-5", messages: [{ role: "user", content: label }] }))
       return { status: response.status, text: await response.text() }
     }
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
     const data = JSON.parse(fs.readFileSync(file, "utf8"))
     const [own] = Object.keys(data.byAgy)
     const other = {
@@ -1556,7 +1718,7 @@ test("a family alias doesn't stand in for a model another signed-in account list
     const gone = await ask("removed account")
     assert.equal(gone.status, 200, gone.text)
 
-    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
     const spawned = kit.children.size
     const listed = await ask("another account")
     assert.equal(listed.status, 400, listed.text)
@@ -1581,10 +1743,10 @@ test("unaliased models missing from this account fail fast without spawning agy 
     await kit.models()
     await warmed(kit)
     await kit.models()
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
     const data = JSON.parse(fs.readFileSync(file, "utf8"))
     const [own] = Object.keys(data.byAgy)
-    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
     // Peer offered list mirrors real agy (bare + suffixed without effort fields)
     // and also covers suffixed-only offered rows (gemini-4-carbon-high).
     data.byAgy[`${own}#abcdef0123456789`] = {
@@ -1641,10 +1803,10 @@ const PRO_1804 = [
 const PRO_1804_SHORT = PRO_1804.filter(([id]) => !/^gemini-4-(?:neon|carbon)/.test(id))
 
 function seedProPeer(kit) {
-  const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+  const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
   const data = JSON.parse(fs.readFileSync(file, "utf8"))
   const own = Object.keys(data.byAgy).find(key => !key.includes("#"))
-  fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+  fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
   data.byAgy[`${own}#abcdef0123456789`] = {
     at: kit.clock.now(),
     list: PRO_1804.map(([id, name]) => ({ id, name, ...(/-(high|low)$/.exec(id) ? { effort: /-(high|low)$/.exec(id)[1] } : {}) })),
@@ -1774,9 +1936,9 @@ test("unaliased fail-fast uses fresh agy models before ACP probe and does not re
     ],
   }
   const seedPeer = (kit, agyKey) => {
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "models.json")
     const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, byAgy: {} }
-    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+    fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
     data.byAgy[`${agyKey}#abcdef0123456789`] = { ...peerEntry, at: kit.clock.now() }
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, JSON.stringify(data))
@@ -1970,6 +2132,21 @@ test("刷新时 agy models 答了、agy acp 还没答，只有 Gemini 的目录�
     const listed = await kit.models()
     assertClaudeListed(listed, "问过以后的 models()")
     assert.equal(listed[FELL_BACK], undefined)
+  })
+})
+
+test("the default home's sign-in reports only the tier observed by that authorization", async () => {
+  const value = "go-keyring-base64:" + Buffer.from(JSON.stringify(signInOf("me@example.com"))).toString("base64")
+  await withKit({ platform: "darwin", storedSignIn: value, modelsBehavior: DYNAMIC_OK,
+    sessionTier: { id: "g1-pro-tier", name: "Google AI Pro · Trial" } }, async (kit) => {
+    const method = kit.plugin.auth.methods[0]
+    const first = await method.authorize()
+    // agy models still verifies the login when the next ACP probe fails.
+    kit.sessionNewError = { code: -32000, message: "No session" }
+    const second = await method.authorize()
+    assert.equal((await second.callback()).metadata.plan, undefined)
+    assert.equal((await first.callback()).metadata.plan, "Google AI Pro · Trial")
+    await warmed(kit)
   })
 })
 
@@ -2187,13 +2364,23 @@ test("#1602 agy models 在资格检查拒绝、agy acp 却给出档位时，用 
     assert.ok((await kit.models())["gemini-4-argon"])
     await warmed(kit)
   })
-  // a turn whose model agy won't set is the model's, not a refusal
-  await withKit({ modelsBehavior: REFUSED_REGION, offeredModels: OFFERED_PRO, sessionTier: PRO_TIER, setModelError: { code: -32603, message: "Unknown model ID: gemini-4-argon-high" } }, async (kit) => {
-    const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] }))
-    assert.equal(response.status, 400)
-    assert.match((await response.json()).error.message, /unavailable to this agy account/)
-    await settle(kit)
-  })
+  // a turn whose model agy won't set is the model's, not a refusal: 400
+  // when the session doesn't list it, and a session to open again when it
+  // does (plugins#3137)
+  const setModelError = { code: -32603, message: "Unknown model ID: gemini-4-argon-high" }
+  for (const [offeredModels, status, says] of [
+    [OFFERED_PRO.filter(([id]) => id !== "gemini-4-argon-high"), 400, /unavailable to this agy account/],
+    [OFFERED_PRO, 502, /agy lists gemini-4-argon in this session but did not take gemini-4-argon-high/],
+  ]) {
+    await withKit({ modelsBehavior: REFUSED_REGION, offeredModels, sessionTier: PRO_TIER, setModelError }, async (kit) => {
+      const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] }))
+      const { message } = (await response.json()).error
+      assert.equal(response.status, status, message)
+      assert.match(message, says)
+      assert.doesNotMatch(message, /refuses this account/)
+      await settle(kit)
+    })
+  }
 })
 
 test("#1602 agy acp 不给档位（真不合格）或一个型号都不开放时，仍说账号被拒", async () => {
@@ -2269,7 +2456,7 @@ test("#1229 每个账号列自己开放的型号，互不覆盖", async () => {
     offeredModels: (home) => /otheracct1$/.test(home) ? OFFERED_ALL.filter(([id]) => id.startsWith("gemini-")) : OFFERED_CLAUDE,
   }, async (kit) => {
     // the other account is signed in in its own home, as agy writes it
-    const token = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
+    const token = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
     fs.mkdirSync(path.dirname(token), { recursive: true })
     fs.writeFileSync(token, JSON.stringify({ token: { access_token: "test-access", refresh_token: "test-refresh", expiry: "0001-01-01T00:00:00Z" } }))
     const own = (ctx) => kit.plugin.provider.models(undefined, ctx)
@@ -2315,7 +2502,7 @@ test("shenggxhz 换到 Ultra 账号后重启：保存的旧目录照旧用、不
       assert.ok(pro["claude-sonnet-4-6"])
       assert.equal(pro["gemini-4-carbon"], undefined)
     })
-    const saved = fs.readFileSync(path.join(shared, "state", "magpie-agy-bridge", "models.json"), "utf8")
+    const saved = fs.readFileSync(path.join(shared, "state", "agy-bridge", "models.json"), "utf8")
     const ultraKit = { agyPath: agy, env, modelsBehavior: { stdout: modelsOutput(ULTRA_ROWS) }, offeredModels: ULTRA_OFFERED }
     await withKit(ultraKit, async (kit) => {
       assert.ok((await kit.models())["claude-sonnet-4-6"])
@@ -2326,7 +2513,7 @@ test("shenggxhz 换到 Ultra 账号后重启：保存的旧目录照旧用、不
       assert.equal(kit.acpSpawns.length, 1)
     })
     // 不刷新：保存的 Pro 开放型号不挡住 Carbon 的请求，它的会话说了就列出
-    fs.writeFileSync(path.join(shared, "state", "magpie-agy-bridge", "models.json"), saved)
+    fs.writeFileSync(path.join(shared, "state", "agy-bridge", "models.json"), saved)
     await withKit(ultraKit, async (kit) => {
       kit.defaultPrompt = async (agent) => {
         await agent.text("ok")
@@ -2474,7 +2661,7 @@ test("#1591 app 接到 magpie 时，额度读的是 Google 账号的，不是 ga
       const usage = await kit.plugin.auth.usage(async () => ({ type: "oauth", key: "agy", metadata: { email: "a@example.com" } }), {})
       assert.equal(usage.error, undefined, JSON.stringify(usage))
       assert.equal(usage.windows.find(w => !w.model)?.used, 25)
-      const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+      const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
       assert.deepEqual(reads.at(-1).slice(0, 4), ["--gemini_dir", own, "-p", "/usage"])
       assert.deepEqual(net.fetched, [], "usage asked Google itself")
       await settle(kit)
@@ -2549,7 +2736,7 @@ test("each account keeps its own catalogRows for usage windows, including cold-s
   const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
   fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
   const stateHome = path.join(shared, "state")
-  const otherToken = path.join(stateHome, "magpie-agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
+  const otherToken = path.join(stateHome, "agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
   fs.mkdirSync(path.dirname(otherToken), { recursive: true })
   fs.writeFileSync(otherToken, JSON.stringify({
     token: { access_token: "ya29.pro", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },

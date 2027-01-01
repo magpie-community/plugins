@@ -1,5 +1,93 @@
 # Changelog
 
+## 0.1.42
+
+- Go's requests (`/v1/generate`, System One and web search) say they come
+  from command-code 1.100.3, the CLI npm has now, instead of 1.96.1.
+  Command Code turned away CLIs older than 1.96.0 about a week after that
+  release (`403 upgrade_required`), and eleven versions have shipped since
+  1.96.1. The plain CLI's headers and request body are the same in 1.100.3,
+  so only the number moves.
+
+## 0.1.41
+
+- A Google model's tool schema whose parts name each other several times
+  over no longer fills the memory: three fields that each name the next part
+  are three of it, then nine, and 2 KB of schema came to gigabytes. What is
+  written out of a request's tools has a bound; past it a part goes as its
+  type alone. A schema of many loops is no longer read again for each of
+  them. Every other schema goes as before.
+
+## 0.1.38
+
+- Codex's compaction works on an open model again (DeepSeek and the
+  others): it sends the whole history and no tools, and Command Code
+  answered 400 `invalid_request_error`, param `input`, to the custom tool
+  calls in it (`exec`, `apply_patch`). In a request that offers no tool
+  they now go as function calls, the results with them. OpenAI's models
+  and every request with tools go as before. (#2959)
+
+## 0.1.37
+
+- A request from another computer, through a magpie here, is always told
+  its own folder and system: on Go's `/v1/generate`, `workingDir`,
+  `isGitRepo`, `environment` and `x-project-slug` hold what its agent says
+  of them. What it leaves out is `/` (`C:\` on Windows) for the folder, no
+  git repository, and the system the folder's path is of. A request from
+  this computer goes as before.
+
+## 0.1.36
+
+- The monthly `Credits` window now passes `billing/subscriptions`'s
+  `currentPeriodStart` as `startsAt` (alongside `resetsAt` from
+  `currentPeriodEnd`), so magpie draws the elapsed-time tick on the
+  Credits meter just like the 5-hour and weekly windows. Omitted cleanly
+  when `currentPeriodStart` is absent.
+
+## 0.1.34
+
+- A model Command Code serves on chat completions and Responses (68 of
+  them, DeepSeek, Kimi, GPT, Gemini and Grok among them) is listed on
+  both, chat completions first, as magpie's key-based Command Code
+  provider takes `supported_endpoints`. Before, it was listed on chat
+  completions alone, so magpie translated every Responses request to it
+  (Codex's, DeepSeek Harness's: "Responses → Chat" in the request log).
+  A Responses client's request now goes as it was sent, and a chat
+  client's stays on chat completions. Go's `/v1/generate` models stay on
+  chat completions alone.
+- A Responses request gets what a chat completion did: magpie's off
+  level (`reasoning.effort` "none" or "off") is "off" for a model that
+  turns thinking off and no level for any other, a Google model's tool
+  `$ref`s are written out, and patterns that name a surrogate are left
+  out.
+
+## 0.1.33
+
+- Every request names its conversation, as Command Code requires from
+  2026-12-23 (commandcode.ai/docs/provider#session-id: a GOAT, Pro or Max
+  request without one is refused, 400 `session_id_required`). The
+  Provider API is sent `CommandCode-Session-Id`, which it wasn't sent
+  before, and Go's `/v1/generate` the same id as `x-session-id`, which was
+  one id for as long as the plugin ran. The id is a UUID made from the
+  hash of the session the agent names (in magpie `x-magpie-session`), else
+  the conversation OpenCode or magpie names the request by
+  (`chat.headers`), with the account's key: the same on every request of a
+  conversation, after a restart too, new for the next, and another on
+  another account. A request that names none has its account's id for as
+  long as the plugin runs. The wider list of agents' session headers, the
+  per-account ids and the check of a caller's own id are codehz's, from
+  #2696 (#2694).
+
+## 0.1.31
+
+- Command Code now refuses Go keys sent with a CLI older than 1.96.0
+  (403 `upgrade_required`, "This version of Command Code is no longer
+  supported. Upgrade to the latest version (1.96.0 or later) to keep using
+  the $1 Go plan"). The plugin now speaks as command-code 1.96.1: Go's
+  requests go to `POST /v1/generate`, whoami, billing and web search use
+  their `/v1` routes too, and every request carries
+  `x-command-code-version: 1.96.1` with `x-cli-surface: cli`.
+
 ## 0.1.30
 
 - A Google model's tool schema whose `$defs` refs loop through required

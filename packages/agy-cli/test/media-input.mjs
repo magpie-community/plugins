@@ -31,7 +31,7 @@ const workspaceOf = (kit, entry) => kit.acpSpawns[entry.spawn].cwd
 // the tools the session's tool gate lets through (agy's default agent:
 // default-agent.mjs), as its hook command names them
 const agentTools = (kit, entry) => {
-  const command = JSON.parse(fs.readFileSync(path.join(workspaceOf(kit, entry), ".agents", "hooks.json"), "utf8"))["magpie-tool-gate"].PreToolUse[0].hooks[0].command
+  const command = JSON.parse(fs.readFileSync(path.join(workspaceOf(kit, entry), ".agents", "hooks.json"), "utf8"))["tool-gate"].PreToolUse[0].hooks[0].command
   return command.slice(command.indexOf("tool-gate.mjs'") + "tool-gate.mjs'".length).trim().replace(/'/g, "")
 }
 const NO_MEDIA = "mcp_ide-tools_*"
@@ -91,6 +91,7 @@ test("view_file is agy's tool only in a conversation that carries a video or aud
     assert.equal(kit.acpSpawns.length, 2)
     assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     assert.match(promptText(prompts(kit).at(-1)), /hello[\s\S]*The user attached a video/)
+    assert.match(fs.readFileSync(path.join(workspaceOf(kit, prompts(kit).at(-1)), "AGENTS.md"), "utf8"), /but for read_file[\s\S]*due to a server restart is about Antigravity's own process only/)
 
     // a request with no video never runs in an agy that has view_file
     const stateless = (content) => baseBody({ stream: false, tools: [], messages: [{ role: "user", content }] })
@@ -167,7 +168,7 @@ test("a session parked by a host from before video resumes for a conversation wi
     const first = prompts(kit).at(-1)
     for (const proc of [...kit.module.__agyTestAllProcs]) await proc.stop()
     // the old host parked the conversation's last turn: its entry has no media
-    const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "sessions.json")
+    const file = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "sessions.json")
     const state = JSON.parse(fs.readFileSync(file, "utf8"))
     for (const entry of state.entries) { delete entry.media; entry.at++ }
     fs.writeFileSync(file, JSON.stringify(state))

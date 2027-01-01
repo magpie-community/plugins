@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.3.27 · 2026-12-31
+
+### Fixes
+
+- **A conversation with thousands of blanks in a request no longer holds the page's readers for seconds.** The pattern that takes the request's text out of its tags went over the blanks again and again.
+
+## 0.3.26 · 2026-12-30
+
+### Performance
+
+- **A long Antigravity history no longer costs a CPU core every five minutes.** Each full walk listed every folder of every conversation to find the one transcript inside. Antigravity, Cursor and Claude Code's subagents keep their files under a folder of a known name, so the walk now goes straight to it. With nobody watching the page, the five-minute look keeps the listings it has instead of walking everything again; the first look after the page opens walks in full, so an old conversation that went on still shows at once ([#3131](https://github.com/magpie-community/plugins/issues/3131)).
+
+### Fixes
+
+- **On Windows the reading positions are kept in the user's own `.cache\agent-office`.** With no HOME set they landed in a `.cache` folder wherever the plugin host was started. The first start after the update reads the last two days once more; the old folder can be deleted.
+
+## 0.3.24 · 2026-12-30
+
+### Fixes
+
+- **The page loads live.js from one address, not a new one every second.** A page kept visible for hours stopped refreshing, and WebView2 had a compiled code-cache entry for every script URL it had run: 30,040 of them in 8 h 22 min, about 60 a minute ([#3032](https://github.com/magpie-community/plugins/issues/3032)). The look every second still happens, with the address `live.js`; both hosts answer it with `no-cache` (magpie revalidates by Last-Modified) or `no-store` (the CLI server), so a changed file is still read within the second, and the code cache holds one entry instead of one a second.
+
+## 0.3.22 · 2026-12-21
+
+### Performance
+
+- **A new plugin host reads on from where the last one stopped.** Each time magpie started, updated or recycled its plugin host, the office read every session file of the last two days again from its first byte. On a test Mac with long Claude Code and Codex sessions that was 25.5 GB of JSONL, 38 s of CPU and an 836 MB peak at every start. The host now keeps a checkpoint per session file of 1 MB or more (where it read to, the reader's state, and the file's identity and edge bytes) in `~/.cache/agent-office/checkpoints.bin`, and a new host reads on from there. A file that was replaced, rewritten or cut short, a checkpoint from another plugin version, or one that can't be read is ignored, and that file is read from the start as before.
+- **A long Claude session holds far less.** The usage counted per Claude response was kept for every response of the session (hundreds of thousands in a long one); only the latest 256 are kept now, which is all a response's blocks need.
+
+| Plugin host at magpie's start, a test Mac | Before (0.3.21) | After (0.3.22) |
+| --- | --- | --- |
+| Session bytes read | 25.5 GB | 2.7 MB |
+| CPU | 37.7 s | 0.46 s |
+| Peak memory (RSS) | 836 MB | 118 MB |
+| Memory 90 s after start (footprint) | 155 MB | 46 MB |
+
+The first start after the update has no checkpoint yet: it reads everything once (peak 442 MB, down from 836 MB) and writes it.
+
+## 0.3.17 · 2026-12-15
+
+### Fixed
+
+- **Slow WorkBuddy / CodeBuddy / Qoder desktop tasks no longer flip to Stopped after 10 seconds.** Desktop and IDE runs write transcripts under `projects/` without creating a per-session `<pid>.json` under `sessions/`. Previously, any stale `<pid>.json` left behind by an earlier CLI run made the scanner treat every other quiet mid-turn session (e.g. a slow local model thinking for more than 10 seconds) as aborted. Those sources now only mark a session aborted when a process file for that specific session has a dead PID or disappears, while Claude Code keeps its strict check. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+
+## 0.3.15 · 2026-12-13
+
+### Fixed
+
+- **The list keeps finished tasks.** "Leave the office after" (6 hours unless set) took a finished agent out of the list as well as the office, so a task finished this morning or yesterday was gone from both, although the plugin reads the last two days. The list now shows every session the plugin read, finished ones included; the office still lets them leave after the set time. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+- **WorkBuddy AI's tasks show.** The overseas build keeps its sessions in `~/.workbuddy-ai`, which was not read; its tasks now show beside WorkBuddy's ([#2452](https://github.com/magpie-community/plugins/issues/2452)).
+
+## 0.3.14 · 2026-12-13
+
+### Fixed
+
+- **WorkBuddy and CodeBuddy show what they are doing.** Their session files keep Claude Code's folders and title records but write each message and tool call as an OpenAI Agents item (`message`, `reasoning`, `function_call`, `function_call_result`), which the Claude reader passed over, so every WorkBuddy task read as done while it ran. Now a task that is thinking, running a tool, finished, stopped or failed shows as such, with the prompt from `<user_query>`, the model, the running tool's line and today's tokens. Reported by [@shaliuxin](https://github.com/shaliuxin) ([#2444](https://github.com/magpie-community/plugins/issues/2444)).
+
+## 0.3.13 · 2026-12-12
+
+### Fixed
+
+- **Antigravity CLI (`agy`)**: a completed turn with an empty final reply no longer leaves the desk stuck on thinking. Thinking-only steps, pending tools, and terminal errors still retain their state.
+
+## 0.3.12 · 2026-12-12
+
+### Fixed
+
+- **Copy resume command copies.** In a magpie whose page bridge has `magpie.copy`, the click puts the command on the clipboard through magpie and the button says "Copied" for a moment. In an older magpie, or when the clipboard refuses it, the command is shown selected in the button's place and stays until the panel closes; before, the page's refresh each second took it away at once and nothing was copied. Reported by enocxzlw on X ([@cxzlw](https://github.com/cxzlw)).
+- The code scrolling on a busy worker's desk monitor stays on its screen in the ISO and 2D views; its longest line ran out past the monitor's edge. Reported by enocxzlw on X ([@cxzlw](https://github.com/cxzlw)).
+
+## 0.3.11 · 2026-12-12
+
+### Added
+
+- **Workers go where the work is.** A worker running a shell command walks to the terminal, one reading or searching files to the bookshelf, one fetching or searching the web to the globe; thinking happens at the whiteboard and a reply goes out at the outbox. Editing, writing and tools with no place of their own stay at the worker's own desk, which is kept for it while it is away. Waiting for you, done and error are where they were. Tool names are sorted for every agent the office reads: Claude Code, Codex (`shell`, `exec_command`, `apply_patch`), Gemini CLI and Qwen Code, Copilot CLI, Kimi Code, Pi and omp, agy, Cursor, Grok Build's titles, and `mcp__` tools.
+- Every scene has the five stations: the 3D office and its ten themes (a terminal bank, a globe and an outbox in each theme's materials, the bookshelf moved to the west wall, and a chalkboard, map, parchment, cork or glass board where a theme had no whiteboard), and the ISO and 2D views (a terminal and an outbox with signs in all nine languages, and a globe on the hologram table).
+- A worker between two tool calls doesn't run back and forth: a move from one station to another waits until the new activity has held for 1.5 s. With reduced motion on, workers don't walk: in ISO and 2D they fade out and back in at the new spot, in 3D they leave and reappear there after a short cut.
+
 ## 0.3.10 · 2026-12-08
 
 ### Added

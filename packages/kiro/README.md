@@ -197,8 +197,12 @@ request:
     they are attached, where a result of images alone said `(no output)`
     and read as a failed call (0.1.52, #1976).
   - Only the latest images are sent. A result whose images are no longer
-    sent says so, and that the tool can be called again to see them; one
-    whose image was left out for its size says that.
+    sent says so, and so does a message whose own images aren't. It
+    doesn't ask for the tool again (a model comparing two images opened
+    them in turn without end, #3138): images opened in one step are sent
+    together, and an image opened again brings back those opened since it
+    was first seen, up to ten in all, with the calls they came from
+    (0.1.66). One whose image was left out for its size says that.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One
@@ -318,6 +322,21 @@ object), the hook hands back the list it was given marked
 the picks on it, so Claude Code's dashed ids (`kiro/claude-opus-5-5`) are
 still mapped to the models Kiro serves, instead of reaching Kiro as they
 are and getting 404 `INVALID_MODEL_ID`.
+A read that didn't finish is such a read too: a page that isn't a page of
+models (the list pages in a circle, or a page answers with something else
+than models), and a list longer than 20 pages. The models of the pages
+left out are the ones the account still has, so handing back what came
+before them as the account's list would leave them out of magpie's list,
+and the picks on them with it, for a read that never read them.
+
+The list magpie shows is the account's own: what Kiro's
+`List-Available-Models` answers. A model it doesn't answer is not in
+magpie's list either, and magpie says so in its log (`kiro:
+[claude-opus-5.5] left its plugin's list, and its picks until it lists them
+again`): the picks are set aside, not forgotten, and come back when the
+list has the model again. Kiro can take a model from an account, and it
+answers a request for such a model with "Your access to this model is
+restricted" up to an hour before the list leaves the model out (#2881).
 
 ## Usage in magpie
 

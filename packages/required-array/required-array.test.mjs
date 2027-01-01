@@ -113,6 +113,27 @@ test("is idempotent", () => {
   expect(twice).toEqual(once)
 })
 
+test("recurses into additionalProperties and patternProperties (#2036)", () => {
+  const body = {
+    tools: [{
+      type: "function",
+      function: {
+        name: "bag",
+        parameters: {
+          type: "object",
+          properties: {},
+          additionalProperties: { type: "object", properties: { n: { type: "number" } } },
+          patternProperties: { "^x-": { type: "object", properties: { s: { type: "string" } } } },
+        },
+      },
+    }],
+  }
+  const params = onRequest(clone(body)).tools[0].function.parameters
+  expect(params.required).toEqual([])
+  expect(params.additionalProperties.required).toEqual([])
+  expect(params.patternProperties["^x-"].required).toEqual([])
+})
+
 test("ignores requests without tools or with a null body", () => {
   expect(onRequest({ model: "m" })).toBeUndefined()
   expect(onRequest(null)).toBeUndefined()

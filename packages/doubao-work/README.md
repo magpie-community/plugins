@@ -6,6 +6,10 @@ Doubao's cloud agent: the request is flattened into one message, Doubao
 plans and uses its own tools, and the client's tool calls are read back
 from text. One request at a time, text only (pictures: see Images).
 
+An account can also be signed in through ByteDance's own Doubao CLI, and is
+then served by that: see [With the Doubao CLI](#with-the-doubao-cli).
+Everything else on this page is about the app.
+
 Doubao Work runs its agent loop in ByteDance's cloud and has no API, so
 there is no request to make on its behalf. This plugin uses its desktop
 app, 豆包工作 (DoubaoWork), the way a person does instead, and gives what it
@@ -32,7 +36,13 @@ same, works too:
    `/Volumes/*`.
 2. Each request opens a new 工作任务, switches it from 本地电脑 to 云电脑,
    picks the model, and writes the whole request (system prompt, tools,
-   every turn) into the input as one message.
+   every turn) into the input as one message. Doubao Work 2.40 renamed the
+   mode button to 本地运行 / 云端运行 and moved 推理强度 into a card shown
+   when a model row is hovered; 0.1.30 opens that model menu and its card
+   with trusted pointer input through DevTools, while older builds keep the
+   page-script path. A build with no mode button (Chromium 147) names the
+   device in the input itself; the request is refused before anything is
+   typed unless that is the cloud.
 3. It reads the reply from the message Doubao renders, as it streams: the
    raw markdown, and the thinking as `reasoning_content`.
 4. The client's tools are asked for as text, `<tool_call>{"name": …,
@@ -186,6 +196,11 @@ claims nothing twice, and magpie reports that answer as done rather than claimed
   with Doubao's own words.
 - Like usage, it runs only in a window already open: a check-in never starts
   the app. With the window closed it fails and magpie asks again later.
+- `系统错误` (code 710010702) is Doubao's own refusal. It can go on for days in
+  the plugin's window, pressing 签到 there by hand included, while your own
+  Doubao app checks the same account in (#2935). Check in from that app then:
+  the allowance is the account's, and the plugin shows the day as done. The
+  plugin doesn't try to pass its window off as another device.
 - Doubao has no make-up check-in (补签): its app has no such request, so
   there is nothing to press for a missed day.
 - Every `/alice/` call carries the common query the app puts on its own calls
@@ -231,10 +246,46 @@ claims nothing twice, and magpie reports that answer as done rather than claimed
   the notice until it is either the notice or an answer.
 - **The DevTools port** is on 127.0.0.1 only, but any program on this
   computer can drive the signed-in Doubao window through it while it runs.
-- macOS and Windows. Neither app has a Linux build.
+- macOS and Windows. Neither app has a Linux build; the CLI has.
+
+## With the Doubao CLI
+
+ByteDance has a command-line client of its own, `doubao`
+(`npm i -g @bytedance/doubao-cli`). When it is installed, an account can be
+signed in through it: that account's chat goes through the CLI
+(`doubao acp serve`) and no window is opened.
+
+- **Signing in.** Add the account with 用豆包 CLI 扫码登录: magpie opens a page
+  with the CLI's QR code, and you scan it with the Doubao app on your phone.
+  The page opens only in a browser on the computer magpie runs on; elsewhere,
+  run `doubao login` there first.
+  A CLI that is signed in already (`doubao login` in a terminal) is added at
+  once. The CLI keeps its sign-in itself; the plugin never reads or stores it.
+- **Each account goes only the way it was signed in.** Installing the CLI
+  changes nothing for an account signed in to the app, and the plugin never
+  sends one account's request through the other. With both added, magpie
+  chooses between them as between any two accounts. To move to the CLI, add its
+  account and remove the app's.
+- **Text only, or nothing**, here too. The CLI is an agent that can run
+  commands and edit files, on this computer. The plugin gives it an empty
+  folder that is deleted afterwards, offers it no files and no terminal, puts
+  the session on "always ask", and refuses whatever it asks for. A request in
+  which it acts, or wants to, ends with `doubao_acted` (502). Web search is
+  let through. What it can't do: undo a step the CLI took without asking.
+- **Models** come from `doubao model list --json`, under the same ids as the
+  app's, and are kept in `models.json` in `magpie-doubao-work-cli`, next to
+  the app's folder.
+- **Images, 额度 and 签到** need the app's window: the CLI gives none of them.
+- Each request starts the CLI and ends it with everything in its process
+  group. The CLI also keeps a background service of its own, shared with
+  your terminal, which the plugin leaves alone.
+- Built from what version 2.41.1 of the CLI says about itself, and tested
+  against a stand-in: not tried yet with the real CLI or a real account.
 
 ## Settings
 
+- `DOUBAO_WORK_CLI`: the Doubao CLI's path, if it is not on `PATH` or where
+  npm puts it; `off` leaves it alone, as if it weren't installed.
 - `DOUBAO_WORK_APP`: the app's binary, if it is not in one of the places
   above and the system does not know it. A path naming DoubaoWork is driven as 豆包工作, any other as 豆包.
 - `DOUBAO_WORK_HOME`: where the profile and port live.

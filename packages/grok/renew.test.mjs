@@ -283,7 +283,7 @@ test("a usage read Grok turns away is read again with the renewed token", async 
   const sent = grok(() => Response.json({ config: { creditUsagePercent: 10 } }))
   const { hooks } = await plugin()
   const u = await hooks.auth.usage(async () => auth)
-  expect(u).toEqual({ signIn: "kept", windows: [{ name: "Allowance", used: 10 }] })
+  expect(u).toEqual({ signIn: "renewed", windows: [{ name: "Allowance", used: 10 }] })
   expect(sent).toEqual(["Bearer tok-0", "Bearer tok-1"])
 })
 

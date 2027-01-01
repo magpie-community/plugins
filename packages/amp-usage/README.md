@@ -71,7 +71,7 @@ magpie plugin add /absolute/path/to/plugins/packages/amp-usage
 - `gatewayURL`：Magpie 网关地址，仅支持 `127.0.0.1` 或 `::1`，可带 `/v1`；自定义端口需同步修改。需要额外鉴权的网关目前会报 HTTP 错误，不自动读取其他插件或账号的密钥。
 - `intervalSeconds`：60–3600 秒，默认 300。
 - `settleSeconds`：30–3600 秒，默认 120。
-- `ampPath`：Amp 可执行文件路径，留空时查找 PATH 和 Amp 的常见安装位置；不经过 shell 执行。Windows 需要可执行的 `amp.exe`。
+- `ampPath`：Amp 可执行文件路径，留空时查找 PATH 和 Amp 的常见安装位置；不经过 shell 执行。Windows 支持 `amp.exe`、`amp.cmd` 和 `amp.bat`（npm 安装的 `@sourcegraph/amp` 提供的是 `amp.cmd`）。
 - `threadDirs`：本地线程目录的绝对路径数组；空数组使用默认目录，不递归扫描、不跟随目录项符号链接。
 - `excludedThreadIds` / `excludedModels`：精确排除的线程 ID 或模型名。
 

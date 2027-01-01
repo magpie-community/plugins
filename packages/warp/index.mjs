@@ -766,7 +766,12 @@ async function gql(token, op, query, variables) {
     body: JSON.stringify({ query, variables, operationName: op }),
     signal: AbortSignal.timeout(20_000),
   })
-  if (!res.ok) throw new Error(`Warp's ${op} answered ${res.status}`)
+  if (!res.ok) {
+    const err = new Error(`Warp's ${op} answered ${res.status}`)
+    err.status = res.status
+    if (res.status === 401) err.signIn = "expired"
+    throw err
+  }
   const body = await res.json()
   const user = body?.data?.user
   const err = user?.error?.message
@@ -841,7 +846,7 @@ async function requestWindows(token) {
     granted += Math.max(remaining, Number(g.requestCreditsGranted) || 0)
   }
   if (granted > 0) windows.push({ name: "Bonus credits", used: 100 * (granted - bonus) / granted, display: `${bonus}/${granted} credits left`, aside: true })
-  return { windows }
+  return { windows, user: Boolean(user) }
 }
 
 // ---- chat completions in, Warp's Request out ------------------------------------
@@ -869,8 +874,11 @@ function buildRequest(chat) {
 
   const req = new PB()
 
-  // the agent's tools, as one MCP server's tools
-  const tools = (chat.tools ?? []).filter((t) => t?.type === "function" && t?.function?.name)
+  // the agent's tools, as one MCP server's tools: none under tool_choice
+  // none, the one named when one is. Warp takes no tool_choice, and would
+  // call any other tool it was given.
+  const one = typeof chat.tool_choice === "object" ? chat.tool_choice?.function?.name : ""
+  const tools = chat.tool_choice === "none" ? [] : (chat.tools ?? []).filter((t) => t?.type === "function" && t?.function?.name && (!one || t.function.name === one))
   if (tools.length) {
     const server = new PB().s(1, "magpie").s(5, "magpie")
     for (const t of tools) {
@@ -979,7 +987,7 @@ async function* turnEvents(body) {
               if (h.num === 1) callId = str(h)
               else if (h.num === 12 && h.data) {
                 for (const k of fields(h.data)) {
-                  if (k.num === 1) name = str(k)
+                  if (k.num === 1) name = str(k).trim() // " read" is no agent's tool (plugins#3002)
                   else if (k.num === 2 && k.data) args = structOf(k.data)
                 }
               }
@@ -1376,7 +1384,15 @@ async function createPlugin({ client }, { readUser = warpUser, post = h2post } =
         if (!auth || (!auth.access && !auth.refresh && !auth.key)) return { error: "Warp isn't signed in", windows: [], signIn: "kept" }
         try {
           const token = (await live(auth, { getAuth })).access
-          return { ...(await requestWindows(token)), signIn: "kept" }
+          // GetRequestLimitInfo answered just now with the account, read
+          // with the token requests send (live()), so the sign-in works:
+          // "renewed" takes off a lapse magpie marked before (a request's
+          // 401, a refresh turned away), as agy-cli (plugins#2309) and
+          // agy-tui (0.1.96) do. "kept" left the account signed out in
+          // magpie while its allowance read fine. No user in the answer
+          // proves nothing, so it stays "kept", as does every failure.
+          const { user, ...read } = await requestWindows(token)
+          return { ...read, signIn: user ? "renewed" : "kept" }
         } catch (e) {
           return { error: e.message, windows: [], signIn: e.signIn || "kept" }
         }

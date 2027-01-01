@@ -59,6 +59,28 @@ test("one send's steps carry one session_id; each request still has its own", as
   for (const x of [first, called, answered]) expect(x.sent.headers.get(SESSION)).toBe(null)
 })
 
+test("every request names its conversation, as the IDE's own client does", async () => {
+  serve()
+  const named = await ask(chat(user("hi")), { session: "ses_1" })
+  // the IDE sends both ids, and they are one conversation
+  expect(named.sent.json.conversation_id).toBe(named.sent.json.session_id)
+  // a request that names no conversation still carries one id of its own, and
+  // that id is its conversation's: the chat's first user message names it
+  // (as it names the session_id, above), so the same words are one
+  // conversation and other words another
+  const one = await ask(chat(user("fix the bug")))
+  const two = await ask(chat(user("fix the bug")))
+  const other = await ask(chat(user("something else")))
+  expect(one.sent.json.conversation_id).toBe(one.sent.json.session_id)
+  expect(two.sent.json.conversation_id).toBe(two.sent.json.session_id)
+  expect(one.sent.json.conversation_id).toBe(two.sent.json.conversation_id)
+  expect(one.sent.json.conversation_id).not.toBe(other.sent.json.conversation_id)
+  // two accounts of one conversation are two conversations to Trae, and each
+  // names its own
+  const onOther = await ask(chat(user("fix the bug")), { auth: signedIn({ uid: "u-2", accountId: "Bob" }) })
+  expect(onOther.sent.json.conversation_id).not.toBe(one.sent.json.conversation_id)
+})
+
 test("the next user message and another conversation are other sessions", async () => {
   serve()
   const first = await ask(chat(user("fix the bug")))
@@ -122,7 +144,9 @@ test("the hook leaves other providers' requests alone", async () => {
 // baoguo on magpie's Discord: a conversation's session_id is the same after
 // the plugin's process starts again (magpie restarts its plugins on every
 // update), so Trae goes on counting it as the one conversation. Each run
-// below is a process of its own, as a restarted plugin host is.
+// below is a process of its own, as a restarted plugin host is: three to
+// eight of them, each importing the whole plugin, which on a busy machine
+// outlasts bun's default 5 s a test (plugins#939). Hence the 30 s.
 const { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, statSync } = await import("node:fs")
 const { tmpdir } = await import("node:os")
 const { join } = await import("node:path")
@@ -149,7 +173,7 @@ test("a conversation keeps its session_id when the plugin's process starts again
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 30000)
 
 test("a salt file that isn't one is left alone, and each process has its own salt, as before", () => {
   const dir = mkdtempSync(join(tmpdir(), "trae-salt-"))
@@ -176,7 +200,7 @@ test("a salt file that isn't one is left alone, and each process has its own sal
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 30000)
 
 test("processes starting at once on no salt yet all take the one that was made", async () => {
   const dir = mkdtempSync(join(tmpdir(), "trae-salt-"))
@@ -193,4 +217,4 @@ test("processes starting at once on no salt yet all take the one that was made",
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 30000)

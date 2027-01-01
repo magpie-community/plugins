@@ -1,4 +1,5 @@
 import os from "node:os"
+import { currentHome } from "./account.mjs"
 import { oldAgyError } from "./agy-version.mjs"
 import { spawnAgy } from "./platform.mjs"
 
@@ -10,8 +11,7 @@ import { spawnAgy } from "./platform.mjs"
 // magpie opens the link, on the machine the user is at, and takes the code
 // in its own field, so this works with magpie on a server or in Docker too.
 
-// How long the link waits for its code before agy is stopped. A sign-in
-// magpie gives up on reaches no plugin hook, so this is what ends it.
+// End abandoned logins even when the host has no cancellation hook.
 export const LOGIN_WAIT_MS = 15 * 60 * 1000
 // How long agy has to print the link, and to trade the code.
 export const LOGIN_START_MS = 30_000
@@ -22,7 +22,7 @@ const SIGN_IN_LINK = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/
 // acp and takes "acp" for a prompt, a later one prints acp's usage.
 const NO_LOGIN = /Prompts are read only from|unexpected argument "acp|Usage:/
 
-let pending = null
+let sharedLogin = null
 
 // lastLine is the last thing agy said, for an error.
 function lastLine(text) {
@@ -36,12 +36,11 @@ function stop(child) {
 }
 
 // startLogin starts agy's sign-in and resolves with its link, or with why
-// it couldn't start. A second sign-in ends the first's agy.
-export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_MS } = {}) {
-  if (pending) {
-    stop(pending)
-    pending = null
-  }
+// it couldn't start. Only logins to agy's shared keyring replace each other.
+export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_MS, signal, abandon } = {}) {
+  if (signal?.aborted) return { error: "sign-in canceled" }
+  const shared = !currentHome()
+  if (shared && sharedLogin) stop(sharedLogin)
   return new Promise((resolve) => {
     let child
     try {
@@ -50,7 +49,8 @@ export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_
       resolve({ error: `couldn't run agy: ${err.message}` })
       return
     }
-    pending = child
+    if (shared) sharedLogin = child
+    let submitted = false
     let out = ""
     let settled = false
     let exited = null
@@ -59,18 +59,21 @@ export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_
       if (settled) return
       settled = true
       clearTimeout(startTimer)
+      signal?.removeEventListener("abort", cancel)
       resolve(value)
     }
     const startTimer = setTimeout(() => {
       stop(child)
       settle({ error: `agy didn't print a sign-in link within ${Math.round(startMs / 1000)}s${lastLine(out) ? ` (${lastLine(out)})` : ""}` })
     }, startMs)
-    const waitTimer = setTimeout(() => stop(child), waitMs)
+    const cancel = () => stop(child)
+    signal?.addEventListener("abort", cancel, { once: true })
+    const waitTimer = setTimeout(cancel, waitMs)
     waitTimer.unref?.()
     const read = (data) => {
       out += data
       const link = SIGN_IN_LINK.exec(out)?.[0]
-      if (link) settle({ url: link, finish })
+      if (link) settle({ url: link, finish, cancel })
     }
     child.stdout?.setEncoding("utf8")
     child.stderr?.setEncoding("utf8")
@@ -84,7 +87,8 @@ export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_
     })
     child.on("close", (code) => {
       clearTimeout(waitTimer)
-      if (pending === child) pending = null
+      if (sharedLogin === child) sharedLogin = null
+      if (!submitted) abandon?.()
       exited = exited ?? { code }
       for (const w of waiters.splice(0)) w()
       // an agy too old to sign in says so, with what to run, not its own
@@ -96,8 +100,9 @@ export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_
     // finish hands agy the code (or the page's address) and waits for it
     // to trade it. It says why when the sign-in didn't take.
     async function finish(code, { signal, finishMs = LOGIN_FINISH_MS } = {}) {
+      submitted = true
       const value = String(code ?? "").trim()
-      if (!value || /[\r\n]/.test(value)) {
+      if (signal?.aborted || !value || /[\r\n]/.test(value)) {
         stop(child)
         return { error: "paste the code the sign-in page shows" }
       }

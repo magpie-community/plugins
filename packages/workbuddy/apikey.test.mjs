@@ -42,7 +42,8 @@ for (const [plugin, site, url] of [
   test(`${site}: offers an API key sign-in beside the browser and desktop ones`, async () => {
     const hooks = await plugin({ client: {} })
     const ms = hooks.auth.methods
-    expect(ms.map((m) => m.type)).toEqual(["oauth", "oauth", "api"])
+    // the China build has a cloud-hosted enterprise's sign-in after them
+    expect(ms.map((m) => m.type)).toEqual(["oauth", "oauth", "api", ...(site === "workbuddy" ? ["oauth"] : [])])
     const name = _internal.SITES[site].name
     expect(ms[2].label).toBe(`${name} API key`)
     expect(ms[2].placeholder).toContain(site === "workbuddy" ? "www.workbuddy.cn/profile/keys" : "www.workbuddy.ai/profile/keys")
@@ -124,7 +125,7 @@ test("models: a ck_ key asks /v3/config with the key's headers, another key asks
   expect(sent[0].headers.get("x-api-key")).toBe(KEY)
   expect(sent[0].headers.get("authorization")).toBe("Bearer " + KEY)
   // the CLI asks it with its own User-Agent (CLI/<v> in it picks the cli list)
-  expect(sent[0].headers.get("user-agent")).toBe("WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0")
+  expect(sent[0].headers.get("user-agent")).toBe("WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0")
   expect(Object.keys(got)).toEqual(["glm-9", "workbuddy-tts", "workbuddy-transcribe"])
 
   const other = await hooks.provider.models(provider, { auth: { type: "api", key: "sk-something-else" } })

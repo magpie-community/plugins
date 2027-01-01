@@ -12,6 +12,8 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
+import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { V5Text, v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -192,7 +194,10 @@ const SITES = {
       // an enterprise (SaaS) account bills in yuan on Trae's console, not on
       // the consumer credits page: its allowance is the seat pool the
       // console names, and what it spent is the models' own cost — two of
-      // the console's pages, not one. A personal account is read as before.
+      // the console's pages, not one. A paygo_currency_quota below the
+      // no-limit sentinel is a further window: the core page's
+      // PayAsYouGoTotal does not carry that allowance (#2659). A personal
+      // account is read as before.
       //
       // The consumer page answers such an account too, with a credits
       // allowance that real calls have been measured not to touch (two calls
@@ -221,6 +226,10 @@ const SITES = {
           if (tokens?.unlimited || q.unlimited) out.balance = "unlimited"
           else if (tokens) windows.push(tokens.window)
           else if (q.limit > 0) windows.push(seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), yuan, "CNY"))
+          // beside the seat, not instead of it: a missing paygo_currency_quota
+          // adds nothing, and a sentinel adds only a spend it names (#2659)
+          const over = paygoWindow(quota, core, yuan, "CNY")
+          if (over) windows.push(over)
           const c = page ? credits(page) : null
           if (c && !c.unlimited && c.limit > 0) {
             const w = {
@@ -233,7 +242,7 @@ const SITES = {
               aside: true,
             }
             if (c.until) w.resetsAt = new Date(c.until).toISOString()
-            if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+            if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing), ...(round(c.outlasts) > 0 ? { outlasts: round(c.outlasts) } : {}) })
             windows.push(w)
           }
           if (windows.length) out.windows = windows
@@ -255,7 +264,15 @@ const SITES = {
           // English balance line beside it (yetone/magpie#694)
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
-          if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing), ...(round(c.outlasts) > 0 ? { outlasts: round(c.outlasts) } : {}) })
+          // no pack with credits left: they can come again with the next
+          // day's check-in, so the window turns over then (OUT), and a
+          // reading after a check-in or a pack bought, its reset later,
+          // shows it started again
+          if (drainedOf(c)) w.resetsAt = new Date(nextCheckIn(Date.now())).toISOString()
+          // credits given for nothing are left: magpie spends this account
+          // first in a group that spends free quota first, whatever its plan
+          if (c.free) w.free = true
           out.windows = [w]
         }
         return out
@@ -375,15 +392,23 @@ const SITES = {
         core: { path: "/trae/gtm/tob/api/v1/config/get_personal_core_data" },
         user: { path: "/cloudide/api/v3/trae/GetUserInfo" },
         read: ({ quota, spent, core, user }, a, signIn) => {
+          const over = paygoWindow(quota, core, DOLLARS, "usd")
           const tokens = tokenSeatOf(quota, spent, core, user)
-          if (tokens) return { plan: "Enterprise", user: a.name || a.uid, signIn, ...(tokens.unlimited ? { balance: "unlimited" } : { windows: [tokens.window] }) }
+          if (tokens) {
+            const windows = [...(tokens.unlimited ? [] : [tokens.window]), ...(over ? [over] : [])]
+            return { plan: "Enterprise", user: a.name || a.uid, signIn, ...(tokens.unlimited ? { balance: "unlimited" } : {}), ...(windows.length ? { windows } : {}) }
+          }
           const q = seatPoolOf(quota)
           if (!q) return { error: "Trae Global usage: the console named no seat pool", signIn, user: a.name }
           const out = { plan: "Enterprise", user: a.name || a.uid, signIn }
+          const windows = []
           if (q.unlimited) out.balance = "unlimited"
-          else if (q.limit > 0) out.windows = [seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), DOLLARS, "usd")]
-          // a pool of nothing leaves the card nothing to show (#1143)
-          else return { error: `Trae Global usage: the console gives this seat a pool of $${q.limit}`, signIn, user: a.name || a.uid }
+          else if (q.limit > 0) windows.push(seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), DOLLARS, "usd"))
+          if (over) windows.push(over)
+          // a pool of nothing, and no pay-as-you-go allowance, leaves the
+          // card nothing to show (#1143)
+          if (!out.balance && windows.length === 0) return { error: `Trae Global usage: the console gives this seat a pool of $${q.limit}`, signIn, user: a.name || a.uid }
+          if (windows.length) out.windows = windows
           return out
         },
       },
@@ -523,15 +548,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // device is the machine an account signs in from, made once at sign-in and
 // named to trae.cn's authorization page, then sent with every request: a
 // fresh one each time is what the relays saw requests dropped for. Trae
-// CN's id has the shape its clients' have, 16 digits: the device service
-// gives the IDE a 15- or 16-digit one (iCubeAuthInfo://icube-dc:<id>, see
-// clientDevice), and Trae CN answers a check-in claim on a 19-digit id
-// 9074 where the same account and token on a 16-digit one are taken
-// (magpie-community/plugins#194). The check-in no longer goes on it: since
-// plugins#709 Trae CN refuses 16 digits there too, and ugDevice makes the
-// claim's 15-digit id. Trae's global site keeps the 19 digits it was signed
-// in with: nothing says its ids are shaped otherwise.
-const newDevice = (site) => ({ deviceId: digits(site?.id === "trae-cn" ? 16 : 19), machineId: randomBytes(16).toString("hex"), ...newDeviceKey() })
+// CN's clients register a 15-digit device id and a 64-hex machine id; a
+// self-generated device of that shape is let through, while the 16-digit id
+// and 32-hex machine id this made since 0.2.16 (19/32 before) were turned
+// away by the model host with 4011 (shown as 429) on the same account that
+// the official app could use (2026-12-11: a fresh 15/64 sign-in answered
+// llm_utils_chat 200). The shape isn't all that decides: on another
+// account a fresh 15/64 sign-in was answered 4011 too, as was every other
+// device tried, while the app answered (plugins#2409), and a 16/32 auth
+// on one machine kept working beside one refused (#2358). The check-in's
+// 15-digit ugDevice is this device when it is already 15 digits, else one
+// made from it. Trae's global site keeps
+// the 19 digits and 32 hex it was signed in with: nothing says its ids are
+// shaped otherwise.
+const newDevice = (site) => ({
+  deviceId: digits(site?.id === "trae-cn" ? 15 : 19),
+  machineId: randomBytes(site?.id === "trae-cn" ? 32 : 16).toString("hex"),
+  ...newDeviceKey(),
+})
 
 // ugDevice is the device id a Trae CN account's check-in goes on when this
 // machine's client isn't signed in as it: its own when that is already 15
@@ -549,16 +583,36 @@ const newDevice = (site) => ({ deviceId: digits(site?.id === "trae-cn" ? 16 : 19
 // digit is never 0 (a 0 would make it 14 digits as a number): it is the
 // account's own device in the shape Trae CN takes, not a new device to get
 // past a refusal, and a 9095 (this device is in for today) on it stays the
-// day's answer. The chat's pages and the renewal keep the device the
-// account signed in with (16 digits since 0.2.16, 19 before): nothing
-// measured says they want another, and the device is bound into the
-// renewed JWT.
+// day's answer. The renewal keeps the device the account signed in with:
+// it is bound into the renewed JWT.
 function ugDevice(a) {
   const id = String(a.deviceId ?? "")
   if (/^\d{15}$/.test(id)) return id
   if (!id && !a.uid) return id
   const n = BigInt("0x" + createHash("sha256").update(`trae-cn-device\0${id}\0${a.uid ?? ""}`).digest("hex").slice(0, 30))
   return String(100_000_000_000_000n + (n % 900_000_000_000_000n))
+}
+
+// chatDevice is the 0.2.71 chat shape (15 digits, 64 hex) made from the
+// account's own device. Login and renewal keep the stored device, and a
+// chat does not use this until a stored 16/32 device was answered 4011.
+// A 1001 on this device is not a device to stay on: the token was issued
+// for the stored one, and this combination is not known to be accepted. The
+// ids are the same every time, and the stored sign-in is not changed.
+function chatDevice(a, site) {
+  if (site?.id !== "trae-cn") return a
+  const deviceId = ugDevice(a)
+  if (!/^\d{15}$/.test(deviceId)) return a
+  const mid = String(a.machineId ?? "")
+  const machineId = /^[0-9a-f]{64}$/i.test(mid) ? mid : createHash("sha256").update(`trae-cn-machine\0${mid}\0${a.uid ?? ""}`).digest("hex")
+  if (deviceId === a.deviceId && machineId === a.machineId) return a
+  return { ...a, deviceId, machineId }
+}
+
+// oldShape is a sign-in stored as the 16-digit id and 32-hex machine id
+// 0.2.71 stopped making. Only that shape is ever asked as chatDevice.
+function oldShape(a) {
+  return /^\d{16}$/.test(String(a.deviceId ?? "")) && /^[0-9a-f]{32}$/i.test(String(a.machineId ?? ""))
 }
 
 // newDeviceKey is the device's key pair, an ECDSA P-256 one as the clients
@@ -716,6 +770,21 @@ function errorOf(v) {
   return { code, message: String(message || "") }
 }
 
+// chatError is errorOf for a chat's refusal: one with no words of its own
+// (#1127's {"code":4245,"message":"","extra":null}, #2701's 4227) names
+// what Trae put in its extra, which is all a reader of the error has to
+// tell an unknown code apart by. Nothing in extra leaves the message empty.
+const EXTRA_SHOWN = 300
+function chatError(v) {
+  const e = errorOf(v)
+  if (e.message) return e
+  const d = parseJSON(v)
+  const x = d?.extra ?? d?.error?.extra
+  if (x == null || x === "" || (typeof x === "object" && !Object.keys(x).length)) return e
+  const s = typeof x === "string" ? x : JSON.stringify(x)
+  return { ...e, message: `no message, extra: ${s.length > EXTRA_SHOWN ? s.slice(0, EXTRA_SHOWN) + "…" : s}` }
+}
+
 // lapsed: Trae turned the token away. 1001 is its "not signed in".
 // The realms differ in which codes they send: the international deployment
 // also answers 20101 for a token it no longer takes.
@@ -733,14 +802,121 @@ const lapsedWords = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|inv
 // (a short rest) and not a plan used up.
 const QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"]
 const quotaCode = (code) => QUOTA.includes(code)
+
+// Trae CN's 4011 reads as a rate limit, but it is often not one: accounts
+// were answered 4011 on every request for hours and days, a brand-new
+// account on its very first request, across a fresh sign-in, every device
+// shape, model and function, while Trae's own app answered on the same
+// account in the same minute (plugins#2409, #2358, #2204). What decides it
+// isn't known. So an account's 4011s are counted here, and once they have
+// gone on with nothing answered between for REFUSED_LONG, or the first of
+// them came after REFUSED_LONG with nothing asked, the error says so, and
+// what others found, instead of "try again later", and asks to be left
+// REFUSED_REST: magpie's few quick retries of a rate limit only spend
+// requests on it. Before then it is Trae's words with the code: a short
+// limit is not ruled out. Trae Global's 4011 has no such reports and is
+// left as it was.
+const REFUSED = [4011, "4011"]
+// overlong: the refusal was of the request's length. 4026 is Trae's code for
+// it: measured on a Trae CN account, 1,400,000 characters of dense text came
+// back from the agent task as "your context length has exceeded the maximum
+// limit" in a 200's stream, where a prompt of 844,783 tokens was answered
+// (#3168). The number of characters says nothing: 650,000 were 178,967 tokens
+const OVERLONG = [4026, "4026"]
+const overlongWords = /context_length_exceeded|context length has exceeded|prompt is too long/i
+const overlong = (code, message) => OVERLONG.includes(code) || overlongWords.test(String(message ?? ""))
+// taskOverlong: the same of the agent task, whose 4011 has two forms. [U002]
+// is the account being turned away, whatever it is asked; [U001] is reported
+// by others to be the length (#3168), not measured here
+const taskOverlong = (w) => !!w && (overlong(w.code, w.message) || (REFUSED.includes(w.code) && /\[U001\]/i.test(String(w.message ?? ""))))
+// taskRefusedRequest: the agent task's refusal (askV3's v3Why) was of the
+// request, not the account: Trae named a code, and it is no 4011, quota
+// or sign-in code, nor a 401, 429 or server error, nor a 403 whose words
+// say the sign-in or a quota. A 4001 for a model the task doesn't take is
+// one, and so is a prompt too long for it (taskOverlong). Any other 4011 or a
+// 4008 from the task is taken as the account's, and the chat's 4011 goes out
+// as before
+const taskRefusedRequest = (w, site) =>
+  taskOverlong(w) ||
+  !!w && w.code !== "" && w.code != null && !REFUSED.includes(w.code) && !quotaCode(w.code) && !lapsedCode(w.code, site) &&
+  w.status !== 401 && w.status !== 429 && w.status < 500 && !(w.status === 403 && (lapsedWords.test(w.message) || quotaWords.test(w.message)))
+// V3_HOLD is how long an account whose llm_utils_chat answered 4011 and
+// whose agent task answered instead chats on the task before
+// llm_utils_chat is asked first again
+const V3_HOLD = 60 * 60 * 1000
+// SEAT_VIA_HOLD is how long an enterprise seat's model that its console's v5
+// refused is asked first where it was answered instead (seatVia)
+const SEAT_VIA_HOLD = 60 * 60 * 1000
+// UPLOAD_WAIT is how long the images of a turn have to go up before the
+// agent task is asked (agentv3.mjs)
+const UPLOAD_WAIT = 30_000
+const REFUSED_LONG = 30 * 60_000
+const REFUSED_REST = 30 * 60_000
+// span is a while as the error says it: minutes, then hours, then days
+const span = (ms) => {
+  const m = Math.round(ms / 60_000)
+  if (m < 120) return `${m} minutes`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h} hours` : `${Math.round(h / 24)} days`
+}
+function refusedLong(site, message, run, now) {
+  const since = now - run.since
+  const saw = since >= REFUSED_LONG
+    ? `every request from this account for ${span(since)} was answered`
+    : `this account's first request in ${span(run.idle)}, and every one since, was answered`
+  return errorResponse(
+    429,
+    `${site.realm}: ${saw} 4011 ("${message}"), so this isn't a short rate limit and waiting a few minutes won't clear it. ` +
+      `Others who met it found Trae's own app still worked on the same account, and that signing in again didn't help (plugins#2409): ` +
+      `Trae CN may be refusing this account's requests from outside its app. Use the account in Trae's app, or another account, meanwhile.`,
+    null,
+    { "Retry-After": String(REFUSED_REST / 1000) },
+  )
+}
+// access_rejected is Trae CN's 4011 for a request it doesn't take for its
+// own app's (plugins#2998): from 2026-12-26 on every account met it, on
+// llm_utils_chat and on the agent task, while Trae's app went on working.
+// The words alone read as a rate limit in a 429, and people waited, signed
+// in again or bought another account for it, so the error says what it is.
+// It stays a 429 with REFUSED_REST: the account is good, and a group moves
+// on to its other providers
+const accessRejected = /access_rejected/i
+const refusedApp = (site, message, code) =>
+  errorResponse(
+    429,
+    `${site.realm}: ${message} (code ${code}): Trae CN answers this to requests that don't come from its own app, so it isn't a rate limit and waiting won't clear it. ` +
+      `It has met every account reported since 2026-12-26 (plugins#2998): signing in again or another Trae CN account didn't help, and Trae's own app still worked. Use another provider's model here meanwhile.`,
+    null,
+    { "Retry-After": String(REFUSED_REST / 1000) },
+  )
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
-// errorResponse is an OpenAI-style error, as the agent reads one
-const errorResponse = (status, message, signIn) => {
-  const headers = { "content-type": "application/json" }
+// errorResponse is an OpenAI-style error, as the agent reads one; said
+// goes on the error beside its message (resets_at, as ChatGPT's own)
+const errorResponse = (status, message, signIn, more = {}, said = {}) => {
+  const headers = { "content-type": "application/json", ...more }
   if (signIn) headers["X-Magpie-Sign-In"] = signIn
-  return new Response(JSON.stringify({ error: { message, type: status === 429 ? "rate_limit_error" : "api_error", code: null } }), { status, headers })
+  return new Response(JSON.stringify({ error: { message, type: status === 429 ? "rate_limit_error" : "api_error", code: null, ...said } }), { status, headers })
 }
+
+// Trae CN's 4008, "Your requests have exceeded the quota.", is the
+// account out of credits (plugins#2765: an account that spent its last
+// pack was answered 4008 on all of 106 requests that day). magpie read it
+// as out of quota with no time said and asked the account again every 15
+// minutes, each a refusal before the request went on to another account.
+// Once the account's own credits page, read the same Beijing day, has no
+// pack with credits left (drained), the 4008 says resets_at: the next
+// 00:00 Beijing time, when the day's check-in can give credits again
+// (Trae's daily packs end then too, #718). A reading that finds credits
+// before then (a pack bought, a check-in) has magpie ask the account
+// again at once; a 4008 with credits left on the page, or none read
+// today, is passed on as before.
+const OUT = [4008, "4008"]
+const BEIJING = 8 * 3600_000
+// nextCheckIn is the first 00:00 Beijing time after now
+const nextCheckIn = (now) => Math.floor((now + BEIJING) / DAY + 1) * DAY - BEIJING
+// sameBeijingDay is whether a and b fall on one Beijing date
+const sameBeijingDay = (a, b) => Math.floor((a + BEIJING) / DAY) === Math.floor((b + BEIJING) / DAY)
 
 // ---- tokens -----------------------------------------------------------------------
 
@@ -1013,7 +1189,10 @@ async function browserSignIn(site, { enterprise = false } = {}) {
   })
   const q = new URLSearchParams({
     login_version: "1",
-    auth_from: "solo",
+    // Enterprise seats on migrated DoubaoTeam (420) / DoubaoFlagship (430)
+    // plans are refused when auth_from is "solo" ("TraeWork 已升级为全新的
+    // TRAE", #2823); the IDE channel "trae" completes the console callback.
+    auth_from: enterprise ? "trae" : "solo",
     login_channel: "native_ide",
     plugin_version: site.pluginVersion,
     auth_type: "local",
@@ -1045,7 +1224,511 @@ async function browserSignIn(site, { enterprise = false } = {}) {
   }
 }
 
+// ---- accounts from a file (magpie's auth.import) -----------------------------
+//
+// The browser sign-in is not the only way in: a JSON export of Trae accounts
+// can be brought in too, through the auth.import hook magpie's plugin host
+// calls (host.js: importFiles → auth.import(texts, { signal })), as
+// `magpie accounts import trae-cn <file>` or "Import accounts from a file…".
+
+// IMPORT_FROM is what magpie's "Import accounts from a file…" says to pick
+// for the site: a Trae account export (a JSON of accounts, each with a
+// Cloud-IDE-JWT and a refresh token), a list of accounts, one account
+// object, or magpie's own plugin-auth.json entries for the provider.
+const IMPORT_FROM = {
+  "trae-cn": {
+    en: "Choose a Trae CN account export (a JSON with accounts: each has name, token and refreshToken), a single account or a list of them. A token that has run out is renewed with its refresh token, and a fresh device is bound to it, as a browser sign-in does.",
+    froms: {
+      zh: "选择 Trae CN 账号导出的 JSON（accounts 里每项含 name、token、refreshToken），单个账号或账号列表均可。访问令牌已过期的会用 refreshToken 续期，并像浏览器登录一样绑定一个新设备。",
+      "zh-TW": "選擇 Trae CN 帳號匯出的 JSON（accounts 內每項含 name、token、refreshToken），單一帳號或帳號清單皆可。存取權杖已過期的會用 refreshToken 續期，並像瀏覽器登入一樣綁定一個新裝置。",
+      ja: "Trae CN アカウントのエクスポート（accounts 内の各項目に name・token・refreshToken を持つ JSON）、単一アカウント、またはその一覧を選んでください。期限切れのトークンは refreshToken で更新され、ブラウザーサインインと同様に新しいデバイスが紐付けられます。",
+      de: "Wähle einen Trae-CN-Kontoexport (JSON mit accounts: jeweils name, token und refreshToken), ein einzelnes Konto oder eine Liste. Ein abgelaufenes Token wird mit seinem Refresh-Token erneuert und wie bei der Browser-Anmeldung an ein neues Gerät gebunden.",
+    },
+  },
+  "trae-global": {
+    en: "Choose a Trae Global account export (a JSON with accounts: each has name, token and refreshToken), a single account or a list of them. A token that has run out is renewed with its refresh token, and a fresh device is bound to it, as a browser sign-in does.",
+    froms: {
+      zh: "选择 Trae Global 账号导出的 JSON（accounts 里每项含 name、token、refreshToken），单个账号或账号列表均可。访问令牌已过期的会用 refreshToken 续期，并像浏览器登录一样绑定一个新设备。",
+      "zh-TW": "選擇 Trae Global 帳號匯出的 JSON（accounts 內每項含 name、token、refreshToken），單一帳號或帳號清單皆可。存取權杖已過期的會用 refreshToken 續期，並像瀏覽器登入一樣綁定一個新裝置。",
+      ja: "Trae Global アカウントのエクスポート（accounts 内の各項目に name・token・refreshToken を持つ JSON）、単一アカウント、またはその一覧を選んでください。期限切れのトークンは refreshToken で更新され、ブラウザーサインインと同様に新しいデバイスが紐付けられます。",
+      de: "Wähle einen Trae-Global-Kontoexport (JSON mit accounts: jeweils name, token und refreshToken), ein einzelnes Konto oder eine Liste. Ein abgelaufenes Token wird mit seinem Refresh-Token erneuert und wie bei der Browser-Anmeldung an ein neues Gerät gebunden.",
+    },
+  },
+}
+
+// jwtClaims is a JWT's claims, {} when it isn't one
+function jwtClaims(token) {
+  try {
+    const p = JSON.parse(Buffer.from(String(token).split(".")[1], "base64url").toString("utf8"))
+    return p && typeof p === "object" ? p : {}
+  } catch {
+    return {}
+  }
+}
+
+const importStr = (v) => (typeof v === "string" ? v.trim() : "")
+// pem keeps a key as the export wrote it (its trailing newline with it): the
+// line breaks and end are the PEM's own, only an empty value is none
+const pemStr = (v) => (typeof v === "string" && v.trim() ? v : "")
+
+// importEntryOf reads one account object of a file as the fields an import
+// uses: the Cloud-IDE-JWT and refresh token under their several names (a
+// Trae export's token/refreshToken, OpenCode's access/refresh, magpie's
+// plugin-auth.json entry with its device, keys and account), and the label.
+// null when it names no token at all.
+function importEntryOf(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null
+  const access = importStr(o.token) || importStr(o.access) || importStr(o.accessToken) || importStr(o.access_token) || importStr(o.jwt) || importStr(o.userJwt)
+  const refresh = importStr(o.refreshToken) || importStr(o.refresh) || importStr(o.refresh_token)
+  if (!access && !refresh) return null
+  return {
+    access,
+    refresh,
+    name: importStr(o.name) || importStr(o.accountId) || importStr(o.screenName) || importStr(o.nickname) || importStr(o.label) || importStr(o.email),
+    uid: importStr(o.uid) || importStr(o.userId),
+    deviceId: importStr(o.deviceId) || importStr(o.device_id),
+    machineId: importStr(o.machineId) || importStr(o.machine_id),
+    devicePublicKey: pemStr(o.devicePublicKey),
+    devicePrivateKey: pemStr(o.devicePrivateKey),
+    clientId: importStr(o.clientId),
+    api: importStr(o.api),
+    host: importStr(o.host),
+    authHost: importStr(o.authHost),
+    region: importStr(o.region) || importStr(o.aiRegion) || importStr(o.AIRegion),
+    refreshLead: Number(o.refreshLead) || 0,
+    refreshEndSettled: o.refreshEndSettled === true,
+    ...(o.consoleChat === false ? { consoleChat: false } : {}),
+    ...(o.account && typeof o.account === "object" && !Array.isArray(o.account) ? { account: accountOf(o.account) } : {}),
+    expires: whenOf(o.expires ?? o.expiresAt ?? o.expires_at),
+    refreshExpiresAt: whenOf(o.refreshExpiresAt ?? o.refresh_expires_at),
+    // false when the tool the file came from had the account switched off
+    disabled: o.enabled === false,
+    cookies: Array.isArray(o.cookies) ? o.cookies : [],
+  }
+}
+
+// cookiesRealm is which realm a file's cookies were kept for: "trae-cn" for
+// trae.cn, "trae-global" for trae.ai, "" when it names neither. An account
+// of one realm cannot sign in to the other (trae.cn's are not trae.ai's), so
+// a file brought in under the other provider says so rather than failing
+// later with Trae's words.
+function cookiesRealm(cookies) {
+  for (const c of cookies) {
+    const h = String(c?.host_key ?? c?.domain ?? c?.host ?? "").toLowerCase().replace(/^\.+/, "")
+    if (h === "trae.cn" || h.endsWith(".trae.cn")) return "trae-cn"
+    if (h === "trae.ai" || h.endsWith(".trae.ai")) return "trae-global"
+  }
+  return ""
+}
+
+// importEntriesIn reads the accounts a file's text holds, as found: a list,
+// an object with accounts (or bundle.accounts), one account object, or
+// magpie's own plugin-auth.json map (the entries kept under site's id, or
+// "id#…"). Accounts are in file order.
+function importEntriesIn(text, site) {
+  let doc
+  try {
+    doc = JSON.parse(String(text ?? "").replace(/^\uFEFF/, ""))
+  } catch (e) {
+    return { error: `not JSON: ${e?.message ?? e}` }
+  }
+  const out = []
+  const seen = new Set()
+  const add = (e) => {
+    if (e && !seen.has(e)) {
+      seen.add(e)
+      out.push(e)
+    }
+  }
+  const walk = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 5) return
+    if (Array.isArray(node)) {
+      for (const x of node) walk(x, depth + 1)
+      return
+    }
+    if (Array.isArray(node.accounts)) {
+      for (const x of node.accounts) walk(x, depth + 1)
+      return
+    }
+    if (node.bundle && typeof node.bundle === "object") return walk(node.bundle, depth + 1)
+    const one = importEntryOf(node)
+    if (one) return add(one)
+    // magpie's plugin-auth.json: its other providers' entries aren't ours
+    const keys = Object.keys(node).filter((k) => k === site.id || k.startsWith(site.id + "#"))
+    if (keys.length) {
+      for (const k of keys) add(importEntryOf(node[k]))
+      return
+    }
+    for (const v of Object.values(node)) walk(v, depth + 1)
+  }
+  walk(doc, 0)
+  if (!out.length) return { error: `no ${site.name} account in it (nothing with a token or refreshToken)` }
+  return { entries: out }
+}
+
+// tenantOf is the enterprise tenant a sign-in's token names, "" for a
+// personal account's
+function tenantOf(token) {
+  if (!saasToken(token)) return ""
+  const c = jwtClaims(token)
+  return "saas:" + String(c.tenant_id ?? c.data?.tenant_id ?? "")
+}
+
+const IMPORT_MOST = 100 // what magpie keeps of one import
+const IMPORT_AT_ONCE = 6
+// magpie's window waits three minutes for an import and then keeps nothing
+// of it, while Trae has already spent the refresh tokens that were renewed:
+// no account is begun after this long, and the ones done are kept
+const IMPORT_MS = 100_000
+
+// importOne brings one account of a file in as a browser sign-in saves it
+// (toAuth): { type: "success", ...auth }, or { type: "failed", error,
+// accountId }. It gets a fresh device and its ECDSA P-256 key pair, as a
+// sign-in makes them, unless the entry is a magpie export that carries its
+// own. The sign-in is checked with Trae:
+//   - a token that has run out (or nearly) is renewed with its refresh
+//     token (renewal: bound to its device where the site can, else at
+//     /cloudide/…), so a dead refresh token is a failed result with Trae's
+//     words;
+//   - a token that still lives is bound to the fresh device as signedIn
+//     does (boundExchange); when Trae won't take that, it is kept as it is
+//     and its next renewal tries again.
+async function importOne(e, site) {
+  const label = e.name || e.uid
+  const failed = (error) => ({ type: "failed", error, ...(label ? { accountId: label } : {}) })
+  if (e.disabled) return failed("the file marks this account disabled (enabled: false)")
+  // an account of the other realm (its cookies say so) never signs in here
+  const realm = cookiesRealm(e.cookies)
+  if (realm && realm !== site.id) {
+    return failed(`this is a ${SITES[realm].name} account (its cookies are for ${realm === "trae-cn" ? "trae.cn" : "trae.ai"}); import it under ${SITES[realm].name}`)
+  }
+  // a magpie export carries the device its refresh token is bound to and
+  // the key that signs its renewals: kept as they are, not replaced
+  const ownDevice = !!(e.deviceId && e.machineId && e.devicePublicKey && e.devicePrivateKey)
+  const device = ownDevice
+    ? { deviceId: e.deviceId, machineId: e.machineId, devicePublicKey: e.devicePublicKey, devicePrivateKey: e.devicePrivateKey }
+    : newDevice(site)
+  const refreshEnd = e.refreshExpiresAt > Date.now() ? e.refreshExpiresAt : 0
+  let s = {
+    token: e.access,
+    refresh: e.refresh,
+    // the token's own end, not the file's word for it: a wrong one would keep
+    // a dead token as a live one
+    expires: jwtExp(e.access) || e.expires || 0,
+    refreshExpiresAt: e.refreshExpiresAt || 0,
+    refreshLead: e.refreshLead || (refreshEnd ? leadFromLife(refreshEnd - Date.now()) : 0),
+    refreshEndSettled: e.refreshEndSettled,
+    uid: String(jwtClaims(e.access).data?.id ?? "") || e.uid,
+    name: e.name, // none: Trae's screen name when it says one, else the uid (toAuth)
+    clientId: e.clientId || site.clientId,
+    api: e.api,
+    host: e.host,
+    authHost: authHostOf(e.authHost, site),
+    region: e.region,
+    ...(e.account ? { account: e.account } : {}),
+    ...(e.consoleChat === false ? { consoleChat: false } : {}),
+    ...device,
+  }
+  try {
+    if (!s.token || !(s.expires > Date.now() + EARLY_MS)) {
+      if (!s.refresh) throw new Error(`${site.realm}: the access token has ended and the file has no refresh token; sign in again`)
+      // a refresh token alone is exchanged for a pair, as an older sign-in
+      // page's was; an access token that has run out (or is about to) is
+      // renewed now, which checks its refresh token with Trae too
+      const x = s.token ? await renewal(s, site) : await exchange(s.refresh, s.clientId, site, s.authHost || site.hosts.auth)
+      s = {
+        ...s,
+        token: x.token,
+        refresh: x.refresh,
+        expires: x.expires || jwtExp(x.token) || 0,
+        // a new refresh token with no end named has an unknown one, never the
+        // old token's (as boundExchange has it)
+        refreshExpiresAt: x.refreshExpiresAt || (x.refresh === s.refresh ? s.refreshExpiresAt : 0),
+        refreshLead: x.refreshLead || (x.refresh === s.refresh ? s.refreshLead : 0),
+        refreshEndSettled: x.refresh === s.refresh ? s.refreshEndSettled : false,
+        clientId: x.clientId || s.clientId,
+        uid: x.uid || s.uid,
+        name: s.name || x.name,
+        api: s.api || x.api,
+        region: s.region || x.region,
+        account: { ...(x.account ?? {}), ...(s.account ?? {}) },
+        ...(x.devicePrivateKey ? { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey } : {}),
+      }
+    } else if (site.deviceExchange && s.refresh) {
+      // the token still lives: bound to the fresh device, as signedIn does;
+      // when Trae won't, it is kept as it is
+      try {
+        const x = await boundExchange(s, site, s.authHost || site.hosts.auth)
+        s = {
+          ...s,
+          token: x.token,
+          refresh: x.refresh,
+          expires: x.expires || jwtExp(x.token) || 0,
+          refreshExpiresAt: x.refreshExpiresAt,
+          refreshLead: x.refreshLead,
+          refreshEndSettled: x.refresh === s.refresh ? s.refreshEndSettled : false,
+        }
+      } catch {}
+    }
+  } catch (err) {
+    return failed(String(err?.message ?? err))
+  }
+  if (!s.uid) s.uid = String(jwtClaims(s.token).data?.id ?? "")
+  return { ...toAuth(s, site), type: "success" }
+}
+
+// importTraeAccounts is magpie's auth.import for the site: bring the
+// accounts the files' texts hold in as sign-ins, one result for each, in
+// file order. The same account twice is imported once: asking Trae twice
+// would spend its refresh token. What isn't begun, because there are more
+// than magpie keeps or no time is left, is never asked of Trae, so its
+// tokens in the file stay good for another import.
+async function importTraeAccounts(site, texts, { signal, ms = IMPORT_MS } = {}) {
+  const until = Date.now() + ms
+  const list = []
+  const seen = new Set()
+  for (const text of Array.isArray(texts) ? texts : [texts]) {
+    const got = importEntriesIn(text, site)
+    if (got.error) list.push({ error: got.error })
+    for (const e of got.entries ?? []) {
+      const secret = e.refresh || e.access
+      if (seen.has(secret)) continue
+      seen.add(secret)
+      list.push(e)
+    }
+  }
+  const left = list.length > IMPORT_MOST ? list.splice(IMPORT_MOST - 1).length : 0
+  const results = []
+  let next = 0
+  const work = async () => {
+    while (next < list.length && !signal?.aborted && Date.now() < until) {
+      const i = next++
+      results[i] = list[i].error ? { type: "failed", error: list[i].error } : await importOne(list[i], site)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(IMPORT_AT_ONCE, list.length) }, work))
+  if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError")
+  const late = list.length - next
+  if (late + left) {
+    const n = late + left
+    const why = late ? "Trae took too long to answer" : `at most ${IMPORT_MOST} are taken at a time`
+    results.push({ type: "failed", error: `${n} more account${n === 1 ? " wasn't" : "s weren't"} imported: ${why}; import the rest on their own` })
+  }
+  return results
+}
+
 // ---- requests ---------------------------------------------------------------------
+
+// An ask that never becomes an answer is asked again: the request didn't
+// reach Trae (fetch threw — no route, a reset, a socket closed under it),
+// Trae's edge answered with its own gateway's 502/503/504, or the answer's
+// stream stayed quiet through streamHead before writing one event. None of
+// the three says anything about the account or the model; all three come and
+// go on Trae's side, so the same ask a moment later is the answer.
+//
+// An ask whose stream wrote its first event is never asked again. From there
+// the agent is reading one answer: a second copy is that answer twice (and a
+// turn Trae bills twice), and half a reply followed by a whole one is worse
+// than the break. A break after that point is the turn's own — openai writes
+// the error into the stream and ends it.
+//
+// The retried ask is the same request, session_id and all (see conversation),
+// so Trae reads the attempts as one conversation and not as several. That is
+// why it is asked again rather than started over: a fresh session_id per
+// attempt is what Trae's usage detail shows as extra rows, and what its rate
+// limit counts against the account.
+//
+// The waits grow, and carry a little jitter so two agents that met one edge's
+// failure don't come back on the same millisecond.
+const ASK_TRIES = 3
+const ASK_WAITS = [400, 1200]
+function askTries() {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_ASK_TRIES ?? "", 10)
+  return Number.isFinite(n) && n >= 1 ? n : ASK_TRIES
+}
+function askWait(attempt) {
+  return ASK_WAITS[Math.min(attempt - 1, ASK_WAITS.length - 1)] + Math.floor(Math.random() * 200)
+}
+// a failed ask of this one is Trae's own edge, not a word about the model
+const gatewayFailed = (status) => status === 502 || status === 503 || status === 504
+
+// pause is a wait a cancel cuts short, and one that doesn't hold the process
+// open: an agent that went away must not be answered a moment later
+function pause(signal, ms) {
+  return new Promise((done, no) => {
+    if (signal?.aborted) return no(signal.reason ?? new Error("aborted"))
+    let timer
+    const stop = () => {
+      clearTimeout(timer)
+      no(signal.reason ?? new Error("aborted"))
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", stop)
+      done()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener?.("abort", stop, { once: true })
+  })
+}
+
+// streamHead is how long Trae may take to write an answer's first event, and
+// streamIdle how long it may then stay quiet between events. A body that
+// stays open with nothing in it is a turn that never ends: the host waits on
+// a response whose stream never closes, and nothing here asked again. The
+// first wait is the wide one: a model that reasons for minutes before writing
+// its first event is answered, not cut. The quiet one bounds a stream that
+// started and then stopped, which is what a dead socket looks like.
+//
+// 0 turns a wait off, and an answer is then read to its own end as before.
+const streamHead = () => {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_STREAM_HEAD_MS ?? "", 10)
+  return Number.isFinite(n) && n >= 0 ? n : 300_000
+}
+const streamIdle = () => {
+  const n = Number.parseInt(process.env.MAGPIE_TRAE_STREAM_IDLE_MS ?? "", 10)
+  return Number.isFinite(n) && n >= 0 ? n : 120_000
+}
+
+// quiet is a stream Trae left silent past one of those waits. The read is
+// given up (sse's cancel lets the connection go) and the turn is told which
+// wait ran out, so a stall reads as a stall and not as the model's error.
+class Quiet extends Error {
+  constructor(phase, ms) {
+    super(`${phase === "head" ? "no answer started" : "the answer stopped"}: nothing from Trae for ${Math.round(ms / 1000)}s`)
+    this.name = "Quiet"
+    this.phase = phase
+    this.ms = ms
+  }
+}
+
+// readWithin is one read of a body, given up after ms. The read itself can't
+// be timed — it is a promise on the socket — so the wait races it and the
+// caller's cancel is what settles the read (it comes back done). 0 reads
+// with no wait at all.
+function readWithin(reader, ms, phase) {
+  if (!ms) return reader.read()
+  let timer
+  const over = new Promise((_, no) => {
+    timer = setTimeout(() => no(new Quiet(phase, ms)), ms)
+    timer.unref?.()
+  })
+  return Promise.race([reader.read(), over]).finally(() => clearTimeout(timer))
+}
+
+// until is the ask's own signal, plus one abort after ms. The fetch's own
+// wait needs it: a request Trae's edge accepts but doesn't answer with
+// headers is silent in the same way a stalled body is, and no read of the
+// stream can see it, those reads starting only once the headers are in.
+// Every ask is held to it, a continuation round's (more) included.
+function until(signal, ms, phase) {
+  if (!ms) return { signal, reason: () => null, done() {}, dispose() {} }
+  const ctl = new AbortController()
+  let reason = null
+  const timer = setTimeout(() => {
+    reason = new Quiet(phase, ms)
+    ctl.abort(reason)
+  }, ms)
+  timer.unref?.()
+  const stop = () => ctl.abort(signal.reason)
+  if (signal) {
+    if (signal.aborted) ctl.abort(signal.reason)
+    else signal.addEventListener("abort", stop, { once: true })
+  }
+  return {
+    signal: ctl.signal,
+    reason: () => reason,
+    // done: the wait is over and this attempt's body is kept, so the link
+    // stays — the agent cancelling the turn still aborts this fetch, which is
+    // what lets Trae's connection go. Unbinding it here was exactly how a
+    // cancelled answer kept its socket open.
+    done() {
+      clearTimeout(timer)
+    },
+    // dispose: this attempt is thrown away, so nothing should reach it. The
+    // timer and the listener both go: leaving the listener behind put one
+    // more on the request's signal for every retried attempt.
+    dispose() {
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", stop)
+    },
+  }
+}
+
+// askTrae is one llm_utils_chat ask, asked again as askTries allows (see
+// above). {res} is the answer as Trae gave it; {res, it, held, done} is one
+// whose stream started, its first events already read. open turns a body into
+// the parts this plugin reads, so a stream that never wrote anything can be
+// asked again; without it the answer comes back as it is.
+async function askTrae(url, init, { signal, tries = askTries(), open = null, note = "" } = {}) {
+  const say = (what) => {
+    if (traeDebug()) console.error(`trae debug: request ${note} ${what}`)
+  }
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt >= tries
+    // the answer has to start before streamHead is out: the headers, and the
+    // first event with them. A continuation round (more) is held to it too:
+    // open is off there, and its body is only read once the headers are in,
+    // so a header that never comes would otherwise wait forever
+    const began = until(signal, streamHead(), "head")
+    let res
+    try {
+      res = await fetch(url, { ...init, signal: began.signal })
+    } catch (e) {
+      // the agent's own cancel is the agent's, not a failure to ask again
+      const why = began.reason() ?? e
+      began.dispose()
+      if (signal?.aborted || last) throw why
+      say(`didn't become an answer (${why?.message ?? why}); asking again in ${askWait(attempt)}ms`)
+      await pause(signal, askWait(attempt))
+      continue
+    }
+    if (gatewayFailed(res.status) && !last) {
+      say(`answered ${res.status}; asking again in ${askWait(attempt)}ms`)
+      began.dispose()
+      res.body?.cancel?.().catch(() => {})
+      await pause(signal, askWait(attempt))
+      continue
+    }
+    if (!open || !res.ok) {
+      began.done()
+      return { res }
+    }
+    const ct = res.headers.get("content-type") ?? ""
+    // an answer that isn't a stream is an error in a 200: the caller reads it
+    if (!ct.includes("event-stream") && ct.includes("json")) {
+      began.done()
+      return { res }
+    }
+    // the headers are in, so the wait for them is over. Leaving began's timer
+    // running through first() would abort a body that already started: an
+    // early token_usage is followed by the answer after streamHead but inside
+    // streamIdle, and the stale head timer would cut it and call it a head
+    // stall. sse's own readWithin owns the head -> idle move from here, and
+    // done() keeps the outer signal attached (dispose() below drops it).
+    began.done()
+    const it = open(res.body)[Symbol.asyncIterator]()
+    try {
+      const { held, done } = await first(it)
+      return { res, it, held, done }
+    } catch (e) {
+      // only a stream that wrote nothing at all is asked again. A Quiet here
+      // is that only in its head phase: an idle one means first had already
+      // read past an event (a token_usage), so Trae had begun the answer and
+      // a second ask would be that answer twice. Anything after the first
+      // event is the turn's own: openai ends the stream with the error.
+      began.dispose()
+      if (!(e instanceof Quiet) || e.phase !== "head" || signal?.aborted || last) {
+        it.return?.()
+        res.body?.cancel?.().catch(() => {})
+        throw e
+      }
+      say(`kept quiet for ${Math.round(e.ms / 1000)}s before any event; asking again`)
+      it.return?.()
+      res.body?.cancel?.().catch(() => {})
+      await pause(signal, askWait(attempt))
+    }
+  }
+}
 
 // headers are the IDE's, for the account and its device. client is the
 // client named instead of the site's own ({version, code}: site.ideClient
@@ -1563,7 +2246,21 @@ function msRefTarget(root,ref) {
   return cur;
 }
 
-const msHasRefInside=s=>JSON.stringify(s).includes('"$ref"');
+// what the tools of one request may together have read and copied while they
+// are rewritten, over four times the length of each. A $def whose fields each
+// name the one before it is three of it written out, the next nine, and 2 KB
+// of schema filled the memory; past this a $ref beside a type loses the type,
+// as one that can't be written out does, and a target with no type may be of any
+const msSchemaRoom=()=>({left:16<<20});
+
+// whether s has a $ref in it; what its copy would take is counted too. Past
+// work it can't be written out, and counts as having one
+const msHasRefInside=(s,work)=>{
+  if(work.left<0)return true;
+  const text=JSON.stringify(s);
+  work.left-=text.length;
+  return work.left<0||text.includes('"$ref"');
+};
 
 function msValueType(v) {
   if(v===null)return 'null';
@@ -1593,18 +2290,31 @@ function msEnumType(vals) {
 }
 
 // the types s can have, as its type, keywords, values or branches say;
-// undefined when they don't say
-function msSchemaTypes(root,s,depth=0) {
+// undefined when they don't say. What each says is kept in work.types: read
+// again at every $ref to it, branches of branches took 6^n
+function msSchemaTypes(root,s,work,depth=0) {
   if(depth>16||!jsIsObj(s))return undefined;
+  if(!work.types.has(s))work.types.set(s,[]);
+  const known=work.types.get(s);
+  if(!(depth in known)) {
+    work.left-=16;
+    for(const k of ['type','enum','oneOf','anyOf','allOf'])if(Array.isArray(s[k]))work.left-=s[k].length;
+    known[depth]=work.left<0?undefined:msReadTypes(root,s,work,depth);
+  }
+  return known[depth];
+}
+
+function msReadTypes(root,s,work,depth) {
   if('type' in s)return new Set([].concat(s.type).map(String));
-  if('$ref' in s){const t=msRefTarget(root,s.$ref);return t===undefined?undefined:msSchemaTypes(root,t,depth+1);}
+  if('$ref' in s){const t=msRefTarget(root,s.$ref);return t===undefined?undefined:msSchemaTypes(root,t,work,depth+1);}
   if(Array.isArray(s.enum)||'const' in s)return new Set(('const' in s?[s.const]:s.enum).map(msValueType));
   for(const k of ['oneOf','anyOf','allOf']) {
     if(!Array.isArray(s[k]))continue;
     const ts=new Set();
     for(const b of s[k]) {
-      const bt=msSchemaTypes(root,b,depth+1);
+      const bt=msSchemaTypes(root,b,work,depth+1);
       if(!bt){if(k!=='allOf')return undefined;continue;}
+      work.left-=bt.size;
       for(const t of bt)ts.add(t);
     }
     if(ts.size)return ts;
@@ -1617,11 +2327,12 @@ function msSchemaTypes(root,s,depth=0) {
   return undefined;
 }
 
-function msTypeFor(root,s) {
+function msTypeFor(root,s,work) {
   if(Array.isArray(s.enum))return msEnumType(s.enum);
   if('const' in s)return msEnumType([s.const]);
-  const ts=msSchemaTypes(root,s);
-  if(!ts||!ts.size)return [...msALL_TYPES];
+  work.types=new Map(); // a target typed since then says more
+  const ts=new Set(msSchemaTypes(root,s,work));
+  if(work.left<0||!ts.size)return [...msALL_TYPES];
   if(ts.has('integer')&&ts.has('number'))ts.delete('integer');
   const names=msALL_TYPES.filter(t=>ts.has(t));
   return names.length===1?names[0]:names;
@@ -1630,13 +2341,17 @@ function msTypeFor(root,s) {
 // the same object with type written first, as an agent would have
 const msWithType=(s,type)=>{const rest={...s};delete rest.type;for(const k of Object.keys(s))delete s[k];Object.assign(s,{type},rest);};
 
-function moonshotSchema(root) {
+function moonshotSchema(root,room=msSchemaRoom()) {
   let changed=false;
+  const n=JSON.stringify(root).length;
+  const spare=Math.min(64*1024+60*n,room.left);
+  const work={left:4*n+spare,types:new Map()};
+  const mixed=new Set(); // targets no one type fits
   // a $ref beside a type, and a type beside an anyOf
   msEachSchema(root,s=>{
     if('$ref' in s&&'type' in s) {
       const t=msRefTarget(root,s.$ref);
-      if(jsIsObj(t)&&!msHasRefInside(t)) {
+      if(jsIsObj(t)&&!msHasRefInside(t,work)) {
         const own={...s};delete own.$ref;
         for(const k of Object.keys(s))delete s[k];
         Object.assign(s,structuredClone(t),own);
@@ -1655,10 +2370,11 @@ function moonshotSchema(root) {
   msEachSchema(root,s=>{
     if(typeof s.$ref!=='string')return;
     const t=msRefTarget(root,s.$ref);
-    if(!jsIsObj(t)||'type' in t||'anyOf' in t||'$ref' in t||!Object.keys(t).length)return;
-    const typ=msTypeFor(root,t);
-    if(typ!==undefined){msWithType(t,typ);changed=true;}
+    if(!jsIsObj(t)||'type' in t||'anyOf' in t||'$ref' in t||mixed.has(t)||!Object.keys(t).length)return;
+    const typ=msTypeFor(root,t,work);
+    if(typ!==undefined){msWithType(t,typ);changed=true;} else mixed.add(t);
   });
+  room.left-=Math.min(spare,Math.max(0,spare-work.left));
   return changed;
 }
 
@@ -1667,16 +2383,18 @@ const moonshotModel = (...names) => names.some((n) => /kimi|moonshot/i.test(Stri
 
 // nativeTools are the tools as Trae names them: parameters a JSON string.
 // moonshot is whether a Kimi model takes them (moonshotSchema)
-const nativeTools = (tools, moonshot = false) =>
-  tools.map((t) => {
+const nativeTools = (tools, moonshot = false) => {
+  const room = msSchemaRoom()
+  return tools.map((t) => {
     const f = t.function ?? t
     let p = f.parameters
     if (moonshot && jsIsObj(p)) {
       p = structuredClone(p)
-      moonshotSchema(p)
+      moonshotSchema(p, room)
     }
     return { type: "function", function: { name: f.name, description: f.description ?? "", parameters: typeof p === "string" ? p : JSON.stringify(p ?? {}) } }
   })
+}
 
 // SESSION carries the conversation magpie (or OpenCode) names a request by,
 // from the chat.headers hook to the loader's fetch. It goes no further.
@@ -1755,6 +2473,21 @@ function conversationID(chat, session, who = "") {
   return text.trim() ? uuidOf("magpie-trae-first|" + account + "|" + text) : ""
 }
 
+// accountWho names the account a request is made as, for the conversation_id
+// and the per-account state beside it. An enterprise seat signed in on its
+// console often carries no uid or name (its sign-in returns neither): the id
+// (or email) its token names, else its device, keeps its conversations and
+// per-account state its own. With "" every such seat shared one
+// conversation_id, one console refusal and one renewal.
+function accountWho(a) {
+  const named = String(a?.uid ?? "").trim() || String(a?.name ?? "").trim()
+  if (named) return named
+  const c = jwtClaims(a?.token)?.data ?? {}
+  const fromToken = String(c.id ?? c.user_id ?? c.email ?? "").trim()
+  if (fromToken) return fromToken
+  return String(a?.deviceId || a?.machineId || "").trim()
+}
+
 // uuidOf is a version 4 UUID made of a hash's first 16 bytes: the shape
 // randomUUID() returns, since that is what session_id carried before.
 function uuidOf(s) {
@@ -1815,6 +2548,19 @@ function chatBody(req, fn, modelName, most = 0, max = null, session = "", sees =
     // each turn takes its share of it (turnBilling).
     session_id: session || randomUUID(),
   }
+  // conversation_id is the IDE's conversation id, which its own client sends
+  // with every llm_utils_chat request: the field table of Trae CN 3.4.38's
+  // agent (libharness) names it beside session_id, access_type, metadata,
+  // scene_params, usage, queue_id, request_seq and is_remote_req. Trae's
+  // support asks a reporter for it by name when it looks for a request in
+  // its logs, and a request that names no conversation is one it cannot see
+  // as part of any conversation — it is booked as a nameless one-off, which
+  // is what the usage detail shows for a request that carries no id of its
+  // own. It is the very conversation the session_id above names, so it is
+  // taken from there: a second id of its own would make Trae read one
+  // conversation as two (as it would with the account's own id, which is
+  // salted per account on purpose, conversationID).
+  body.conversation_id = body.session_id
   const effort = effortOf(levels, req.reasoning_effort ?? req.reasoningEffort)
   if (effort) body.reasoning_effort = effort
   // the reply limit is always sent when the list gives the model one, as
@@ -2103,10 +2849,16 @@ async function* debugEnd(rid, parts, limit, cut) {
   }
 }
 
-// sse reads Trae's events: {event, data} for each, data parsed when JSON
+// sse reads Trae's events: {event, data} for each, data parsed when JSON.
+// A read Trae leaves silent is given up after streamHead at the start and
+// streamIdle between events (readWithin): a body that stays open with
+// nothing in it would otherwise be a turn that never ends.
 async function* sse(stream) {
   const reader = stream.getReader()
   const dec = new TextDecoder()
+  const head = streamHead()
+  const idle = streamIdle()
+  let started = false
   let buf = ""
   let event = ""
   let data = []
@@ -2123,8 +2875,9 @@ async function* sse(stream) {
   }
   try {
     for (;;) {
-      const { value, done } = await reader.read()
+      const { value, done } = await readWithin(reader, started ? idle : head, started ? "idle" : "head")
       if (done) break
+      started = true
       buf += dec.decode(value, { stream: true })
       let i
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -2233,13 +2986,16 @@ function tokensOf(u) {
 const BILLING_PATH = "/api/v1/commercial/get_session_usage"
 // BILLING_TIMEOUT is the longest one read may take: no answer is held by a
 // connection that hangs. BILLING_WAIT is how long an answer's end waits for
-// the record at all: a stream's is short, because a settled record arrives
-// with the answer and a stream's end must not be held back for it; a body's
-// is the longer one, since nothing closes early there. BILLING_SETTLE is how
-// long a record still being written is asked again, within that wait.
-const BILLING_TIMEOUT = 2000
-const BILLING_WAIT = { stream: 400, body: 2500 }
-const BILLING_SETTLE = [150, 300, 600]
+// the record to settle (plugins#2565: commercial records frequently land >1 s
+// after the answer ends). BILLING_SETTLE is the pauses between reads within
+// that wait; its last one repeats until the wait is over, so the reads cover
+// the whole wait whatever the reads cost (0.2.75's list ended them at about
+// 2.6 s with real read times). BILLING_LAST is kept free of the wait for the
+// last read, so it is not asked just before the deadline and cut off by it.
+const BILLING_TIMEOUT = 1500
+const BILLING_WAIT = { stream: 3000, body: 3000 }
+const BILLING_SETTLE = [150, 300, 550, 800, 900]
+const BILLING_LAST = 250
 const BILLING_KEPT = 512 // conversations whose last reading is remembered
 const BILLING_CREDITS = ["credits_float", "creditsFloat", "credits_consumed", "consumed_credits", "credit_cost", "credits_cost", "amount_float", "amountFloat"]
 const numOrNull = (v) => {
@@ -2255,7 +3011,11 @@ const readings = new Map()
 // signalWithTimeout is signal, plus one abort of its own after ms.
 function signalWithTimeout(signal, ms) {
   const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), ms)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctl.abort()
+  }, ms)
   const onAbort = () => ctl.abort()
   if (signal) {
     if (signal.aborted) ctl.abort()
@@ -2263,6 +3023,9 @@ function signalWithTimeout(signal, ms) {
   }
   return {
     signal: ctl.signal,
+    get timedOut() {
+      return timedOut
+    },
     done() {
       clearTimeout(timer)
       signal?.removeEventListener?.("abort", onAbort)
@@ -2309,7 +3072,10 @@ async function recordOf(a, site, session, signal, budget) {
     if ((credits || 0) > 0 || (input || 0) > 0 || (output || 0) > 0 || (cacheRead || 0) > 0) return { credits, cacheRead, input, output }
     return null
   } catch {
-    return null
+    // a cancelled caller wants no more reads. A read that timed out is asked
+    // again while the wait lasts: one slow answer is not a record that won't
+    // settle, and the wait bounds what a hanging endpoint costs either way
+    return signal?.aborted ? false : null
   } finally {
     t.done()
   }
@@ -2347,41 +3113,77 @@ function ownCharge(record, usage) {
 // is asked again within the wait, and a turn that never moved reports nothing
 // rather than a false 0: its share is then taken with the next turn's, which
 // is what keeps a real cache hit from reading as a 0% miss.
-async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body } = {}) {
+// track keeps the baseline of a turn whose fresh first share is reported in
+// full: a v5 user turn's first request and its continuations share one record
+// (keyed by user_message_id), so the first share is reported whole and each
+// later request takes its delta from the reading before it.
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false, track = false } = {}) {
   if (!session) return null
-  const key = (a.uid || a.accountId || "") + "|" + session
-  const before = readings.get(key) ?? null
+  const key = accountWho(a) + "|" + session
+  const before = fresh ? null : (readings.get(key) ?? null)
   const saw = before ? total(before) : null
+  // Trae's commercial record updates fields asynchronously: input_token can
+  // grow before cache_read_token and credits land (plugins#2565). Accepting
+  // an input-only record advances the baseline and freezes a false cached=0,
+  // so require cacheRead or credits to have moved before calling it settled.
+  // With no baseline, a record that isn't this turn's own charge (a
+  // conversation this plugin hasn't read) reports nothing either way: it is
+  // only the baseline, and is taken at once rather than waited on. A fresh
+  // single-turn session (askV3's random task.session_id) has no prior turns
+  // in it, so it always waits for cacheRead or credits and never needs the
+  // readings baseline map.
+  const settled = (r) =>
+    before
+      ? (r.cacheRead ?? 0) > (before.cacheRead ?? 0) || (r.credits ?? 0) > (before.credits ?? 0)
+      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0 || (!fresh && !ownCharge(r, usage))
+  const moved = (r) => r && (saw === null || total(r) > saw)
   const deadline = Date.now() + wait
   let record = null
   for (let attempt = 0; ; attempt++) {
     record = await recordOf(a, site, session, signal, deadline - Date.now())
-    if (record === false) return null // a record Trae refused: asking again will not settle it
-    if (record && (saw === null || total(record) > saw)) break // this turn's charge is in it
-    if (record && total(record) < saw) {
+    if (record === false) return null // a record Trae refused, or a cancelled turn: asking again will not settle it
+    if (record && saw !== null && total(record) < saw) {
       // its books went back: another record (a new period, a reset), not
       // this turn's share. It becomes the baseline, and this turn reports
       // nothing of Trae's.
       remember(key, record)
       return null
     }
-    const pause = BILLING_SETTLE[attempt]
-    if (!pause || Date.now() + pause >= deadline) break
-    await new Promise((r) => setTimeout(r, pause))
+    if (moved(record) && settled(record)) break // this turn's charge is in it
+    const left = deadline - Date.now() - BILLING_LAST
+    if (left <= 0 || signal?.aborted) break
+    await new Promise((r) => setTimeout(r, Math.min(left, BILLING_SETTLE[Math.min(attempt, BILLING_SETTLE.length - 1)])))
   }
-  if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
-  if (!record || (saw !== null && total(record) <= saw)) return null // never moved: keep the old baseline
-  remember(key, record)
+  const whole = moved(record) && settled(record)
+  if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}${whole ? "" : " (not settled)"}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
+  if (!whole) {
+    // never settled. Against a baseline, the baseline stays: the next turn's
+    // share takes this one's. With none, a record that moved but is still
+    // half-written becomes the baseline, so the next turn has one to take
+    // its share from (what is still to come of this turn goes into it), and
+    // this turn reports nothing.
+    if ((!fresh || track) && saw === null && moved(record)) remember(key, record)
+    return null
+  }
+  if (!fresh || track) remember(key, record)
+  const asked = Number(usage?.prompt_tokens) || 0
+  const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
     // no baseline for this conversation: a record that holds only this turn's
     // own prompt and reply is this turn's charge - a conversation this plugin
     // has not read before, or one whose session names the turn (a caller that
     // names no conversation) - and is reported as it is. One that holds more
     // is the conversation's, and is only the baseline of the turns after it.
-    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: record.cacheRead } : null
+    // A fresh session's turn of several calls is booked with every call's
+    // prompt together, while its usage has the first one's (turnUsage), so
+    // its cache is taken at that share: clamped alone, it would read as a
+    // prompt that came from the cache whole.
+    if (fresh && record.cacheRead != null && asked > 0 && record.input > asked) return { credits: record.credits, cacheRead: clampCache(Math.round((record.cacheRead * asked) / record.input)) }
+    return fresh || ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
-  return { credits: share(record.credits, before.credits), cacheRead: share(record.cacheRead, before.cacheRead) }
+  const cacheRead = record.cacheRead == null ? null : clampCache(share(record.cacheRead, before.cacheRead))
+  return { credits: share(record.credits, before.credits), cacheRead }
 }
 
 let callSeq = 0
@@ -2406,13 +3208,28 @@ class TextTools {
     this.sent = "" // the text given out so far, to tell a block in code from a call
     this.bad = new Set() // where the waiting block's JSON was tried and not read, not tried again
     this.mark = 0 // where in sent the text after the last call starts
+    this.copied = false // a call in flatten's own words was read (plugins#3176)
+    this.over = false // the rest is the model's made-up conversation
   }
   push(s, end = false) {
+    if (this.over) return { text: "", calls: [], reasoning: "" }
     this.buf += s
     let text = ""
     let reasoning = ""
     const calls = []
     for (;;) {
+      if (this.copied) {
+        // after such a call only another one is read: what else the model
+        // writes, the call's result first, it made up (plugins#3176)
+        this.buf = this.buf.replace(/^\s*\]?\s*/, "")
+        if (!this.buf) break
+        if (!COPIED_CALL.test(this.buf)) {
+          if (!end && copiedStart(this.buf)) break
+          this.buf = ""
+          this.over = true
+          break
+        }
+      }
       if (this.after) {
         const m = this.buf.match(LEFTOVER)
         if (m) this.buf = this.buf.slice(m[0].length)
@@ -2428,10 +3245,37 @@ class TextTools {
       const i = om ? om.index : -1
       const d = this.buf.search(DSML_AT)
       const r = this.buf.search(REASON_AT)
-      const sm = this.buf.match(STRAY_AT)
+      const sm = strayAt(this.buf)
       const s = sm ? sm.index : -1
       const x = this.buf.search(XML_AT)
       const j = jsonCallAt(this.buf, this.sent + text)
+      const c = this.tools.length ? copiedAt(this.buf, this.sent + text) : -1
+      if (c >= 0 && [i, d, r, x, s, j].every((y) => y < 0 || c < y)) {
+        // flatten's own words for a call or its result, which a model copies
+        // from the conversation it was sent as text (plugins#3176)
+        const head = this.buf.slice(0, c)
+        const at = this.buf.slice(c)
+        const b = quoted(this.sent + text + head) ? { text: true } : this.copiedCall(at, end)
+        text += head
+        this.buf = at
+        if (b.wait) break
+        if (b.text && !this.copied) {
+          text += at[0]
+          this.buf = at.slice(1)
+          continue
+        }
+        if (!b.call) {
+          this.buf = ""
+          this.over = true
+          this.sent += text
+          return b.error ? { text, calls, reasoning, error: b.error } : { text, calls, reasoning }
+        }
+        calls.push(b.call)
+        this.mark = this.sent.length + text.length
+        this.buf = b.rest
+        this.copied = true
+        continue
+      }
       if (j >= 0 && [i, d, r, x, s].every((y) => y < 0 || j < y)) {
         // OpenAI's own wire shape written as text, {"tool_calls":[{…}]} on
         // a line of its own (plugins#1114): whole and readable, its calls;
@@ -2523,7 +3367,8 @@ class TextTools {
           this.buf = at.slice(opener.length)
           continue
         }
-        text += head
+        // DeepSeek's line before it (<｜tool invokes>) is the call's
+        text += head.replace(PIPE_TAIL, "")
         if (b.error) {
           this.buf = ""
           this.sent += text
@@ -2536,7 +3381,14 @@ class TextTools {
         continue
       }
       if (d >= 0 && (i < 0 || d < i)) {
-        text += this.buf.slice(0, d)
+        const head = this.buf.slice(0, d)
+        if (quoted(this.sent + text + head)) {
+          // shown in a code fence or backticks: an example, not a call
+          text += head + "<"
+          this.buf = this.buf.slice(d + 1)
+          continue
+        }
+        text += head
         this.buf = this.buf.slice(d)
         const tag = this.buf.match(DSML_TAG)
         if (!tag) {
@@ -2625,17 +3477,40 @@ class TextTools {
       this.buf = ""
     } else {
       // keep back an opened block, or what may be the start of one
-      const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text)].filter((x) => x >= 0)
+      const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text), ...(this.tools.length ? [copiedAt(this.buf, this.sent + text), copiedHoldAt(this.buf, this.sent + text)] : [])].filter((x) => x >= 0)
       let keep = at.length ? this.buf.length - Math.min(...at) : 0
       if (!keep) for (let k = Math.min(MARK_MAX - 1, this.buf.length); k > 0; k--) if (MARKS.some((m) => m.startsWith(this.buf.slice(-k)))) { keep = k; break }
+      // and DeepSeek's <｜tool invokes>, which goes with a call after it
+      const pt = this.buf.slice(0, this.buf.length - keep).match(PIPE_HOLD)
+      if (pt) keep = this.buf.length - pt.index
       // and braces, brackets, quotes or a > a close may still come after
-      const sh = this.buf.slice(0, this.buf.length - keep).match(STRAY_HOLD)
-      if (sh) keep = this.buf.length - sh.index
+      const sh = strayHold(this.buf.slice(0, this.buf.length - keep))
+      if (sh >= 0) keep = this.buf.length - sh
       text += this.buf.slice(0, this.buf.length - keep)
       this.buf = this.buf.slice(this.buf.length - keep)
     }
     this.sent += text
     return { text, calls, reasoning }
+  }
+
+  // copiedCall reads one line of the conversation as flatten writes it, s
+  // starting at it: {call, rest} for a call to a tool the request declared,
+  // {over} for a result, which only the client can have, {wait} while the
+  // arguments are still coming, {text} for no call, {error} for one that is
+  // cut short or can't be read.
+  copiedCall(s, end) {
+    const m = s.match(COPIED_CALL)
+    if (!m) return { over: true }
+    const name = toolNamed(m[1], this.tools)
+    if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+    const body = s.slice(m[0].length)
+    // a call without arguments
+    if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
+    const o = objectEnd(body, 0)
+    if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
+    if (o < 0) return { text: true }
+    const v = repairedJSON(body.slice(0, o).trim())
+    return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
   }
 
   // xmlCall reads a call written in Anthropic's tags (<function_calls>
@@ -2788,6 +3663,36 @@ const JSON_CALL_AT = /(^|\n)[ \t]*\{\s*"tool_calls"\s*:\s*\[\s*\{/g
 const JSON_CALL_KEY = '{"tool_calls":[{'
 const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n") + 1))
 
+// The words agentv3's flatten gives a call and its result, at a line's
+// start. On the agent task the conversation goes as one text, and Kimi K3
+// went on writing it: a call as such a line, a result and a user's turn it
+// made up, and no call for the client (plugins#3176).
+const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):)/g
+const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
+
+// copiedStart says line may still grow into one
+const copiedStart = (line) => !line.includes("\n") && line.length < 400 && COPIED_KEYS.some((k) => k.startsWith(line) || line.startsWith(k))
+
+// copiedAt is where in buf the first such line starts, or -1; before is what
+// came before buf
+function copiedAt(buf, before) {
+  for (const m of buf.matchAll(COPIED_AT)) {
+    const at = m.index + m[0].length
+    if (m[1] || atLineStart(before)) return at
+  }
+  return -1
+}
+
+// copiedHoldAt is where buf's last line starts when it may still grow into
+// one, or -1
+function copiedHoldAt(buf, before) {
+  const k = buf.lastIndexOf("\n") + 1
+  if (k === 0 && !atLineStart(before)) return -1
+  const line = buf.slice(k).trimStart()
+  return line && copiedStart(line) ? k : -1
+}
+
 // jsonCallAt is where in buf the line holding such an object starts, or -1
 function jsonCallAt(buf, before) {
   for (const m of buf.matchAll(JSON_CALL_AT)) {
@@ -2834,9 +3739,25 @@ const OPEN_HOLD = /<tool_?call(?:\s[^<>{}\n]{0,200})?$/
 const TAIL_JUNK = /^[\s}\]"'>]*/
 // a close with no call open, and that leftover before it: the tail of a
 // call Trae's service read itself, or of one already read (magpie#1945)
-const STRAY_AT = /[}\]"'>]*\s*<\/tool_?calls?>/
-// the end of text that may be such a tail still being written
-const STRAY_HOLD = /[}\]"'>][\s}\]"'>]*$/
+// read back from the close: a pattern that starts with what may come before
+// it tries every place in a long run of blanks
+const STRAY_CLOSE = /<\/tool_?calls?>/
+const STRAY_MARK = /[}\]"'>]/
+function strayAt(s) {
+  const m = STRAY_CLOSE.exec(s)
+  if (!m) return null
+  let i = m.index
+  while (i > 0 && /\s/.test(s[i - 1])) i--
+  while (i > 0 && STRAY_MARK.test(s[i - 1])) i--
+  return { index: i, 0: s.slice(i, m.index + m[0].length) }
+}
+// where the end of text may be such a tail still being written, or -1
+function strayHold(s) {
+  let i = s.length
+  while (i > 0 && /[\s}\]"'>]/.test(s[i - 1])) i--
+  while (i < s.length && !STRAY_MARK.test(s[i])) i++
+  return i < s.length ? i : -1
+}
 // closeAt is where the next close is from i, </tool_call> or </toolcall>,
 // and its length: [-1, 0] when there is none
 function closeAt(s, i = 0) {
@@ -2847,15 +3768,15 @@ function closeAt(s, i = 0) {
 }
 // DeepSeek's half-and-half call: {"name":"x"} (or its brace or > left
 // out), then <parameter name="k">v</parameter> or Qwen's <parameter=k>
-const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*\}?\s*>?\s*(?=<parameter\b)/
-const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s>]+))\s*>/g
+const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*(?:\}\s*)?(?:>\s*)?(?=<parameter\b)/
+const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"(?:\s+\w+\s*=\s*"[^"]*")*|=([^\s<>]+))\s*>/g
 
-// quoted says text ends inside a code fence or inline code: what comes
-// next is shown, not done
+// quoted says text ends inside a code fence, inline code or a block quote:
+// what comes next is shown, not done
 function quoted(text) {
-  if ((text.match(/```/g)?.length ?? 0) % 2) return true
+  if ((text.match(/```/g)?.length ?? 0) % 2 || (text.match(/^[ \t]*~~~/gm)?.length ?? 0) % 2) return true
   const line = text.slice(text.lastIndexOf("\n") + 1).replace(/```/g, "")
-  return (line.match(/`/g)?.length ?? 0) % 2 === 1
+  return /^\s*>./.test(line) || (line.match(/`/g)?.length ?? 0) % 2 === 1
 }
 
 // paramArgs reads <parameter name="k">v</parameter> (or <parameter=k>)
@@ -2982,7 +3903,23 @@ function quoteFix(s) {
 
 // GLM's call template: the tool's name, then each argument as
 // <arg_key>k</arg_key><arg_value>v</arg_value>
-const GLM_ARG = /<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/g
+const GLM_SEP = /<\/arg_key>\s*<arg_value>/g
+
+// glmArgs lists the arguments s writes as [name, value]. Read tag by tag:
+// one pattern over the lot takes time with the cube of a run of spaces the
+// model writes (4,000 of them held every plugin for 13 seconds).
+function glmArgs(s) {
+  const out = []
+  for (let k = s.indexOf("<arg_key>"); k >= 0; ) {
+    GLM_SEP.lastIndex = k + "<arg_key>".length
+    const sep = GLM_SEP.exec(s)
+    const end = sep ? s.indexOf("</arg_value>", GLM_SEP.lastIndex) : -1
+    if (end < 0) break
+    out.push([s.slice(k + "<arg_key>".length, sep.index).trim(), s.slice(sep.index + sep[0].length, end)])
+    k = s.indexOf("<arg_key>", end)
+  }
+  return out
+}
 
 // glmCall is a call GLM wrote in its template ({name, arguments}), null
 // when s isn't one. A value is its text where the tool's schema says
@@ -2997,16 +3934,15 @@ function glmCall(s, tools = []) {
   if (k < 0 && !tools.some((t) => (t.function ?? t)?.name === name)) return null
   const props = (tools.find((t) => (t.function ?? t)?.name === name)?.function ?? {}).parameters?.properties ?? {}
   const args = {}
-  for (const m of s.matchAll(GLM_ARG)) {
-    const raw = m[2]
-    if (props[m[1]]?.type === "string") {
-      args[m[1]] = raw
+  for (const [arg, raw] of glmArgs(s)) {
+    if (props[arg]?.type === "string") {
+      args[arg] = raw
       continue
     }
     try {
-      args[m[1]] = JSON.parse(raw.trim())
+      args[arg] = JSON.parse(raw.trim())
     } catch {
-      args[m[1]] = raw
+      args[arg] = raw
     }
   }
   if (k >= 0 && !Object.keys(args).length) return null
@@ -3024,6 +3960,25 @@ const NAMECALL = /^\s*\{\s*"name"\s*:\s*"([^"\\]*)"\s*,\s*"(?:arguments|input|pa
 // the same shape, wherever it starts
 const NAMEHEAD = /\{\s*"name"\s*:\s*"([^"\\]*)"\s*,\s*"(?:arguments|input|parameters)"\s*:\s*\{/
 const NAMETAG = /<\/?arg_(?:key|value)\s*>/
+
+// cutNameCall is a call Trae's service handed on cut at its parameter tag:
+// the tool's name, the invoke tag's close, then the model's parameter tags
+// with the opening of the first cut away — `Bash"> parameter name="command"
+// string="true">ls -la` (DeepSeek's DSML parameters, seen on
+// trae-cn/DeepSeek-V4.1-Flash-1214-max, 2026-12-31). The tool must be one
+// the request has and a parameter must be read from it.
+const CUTNAME = /^([A-Za-z_][\w.:-]*)"\s*>\s*((?:<\s*)?parameter\s+name\s*=\s*"[^"]+"(?:\s+\w+\s*=\s*"[^"]*")*\s*>)/
+function cutNameCall(s, tools = []) {
+  const text = String(s ?? "")
+  const m = CUTNAME.exec(text)
+  if (!m) return null
+  const name = toolNamed(m[1], tools)
+  if (!tools.some((t) => (t.function ?? t)?.name === name)) return null
+  const at = m[0].length - m[2].length
+  const rest = (m[2].trimStart().startsWith("<") ? "" : "<") + text.slice(at)
+  const p = paramArgs(rest, name, tools)
+  return Object.keys(p.args).length && Object.values(p.args).some((v) => String(v ?? "").trim() !== "") ? { name, arguments: p.args } : null
+}
 
 // nameCall is the call a name holds when it is one the model wrote there
 // ({name, arguments}), null when it isn't: a name without the wrapper, one
@@ -3094,7 +4049,7 @@ function nameFields(body) {
       value = rest.slice(0, stop).replace(/^[\s,:]+/, "")
       // the field's own close: the structure that follows it, and a quote
       // the service cut it at where an escape isn't what stands before it
-      value = value.replace(/[\s,}\]]+$/, "").replace(/(?<!\\)"$/, "").replace(/[\s,}\]]+$/, "")
+      value = bareEnd(bareEnd(value).replace(/(?<!\\)"$/, ""))
       i += stop
       // nothing introduced a value (no colon, no quote, no tag) and none
       // stands: the wrapper is cut at the key, and an empty call read out
@@ -3104,6 +4059,13 @@ function nameFields(body) {
     out.push([key.text, value])
   }
   return out
+}
+
+// bareEnd is s without the structure and the blanks at its end
+function bareEnd(s) {
+  let i = s.length
+  while (i > 0 && /[\s,}\]]/.test(s[i - 1])) i--
+  return s.slice(0, i)
 }
 
 // endsValue is what may stand after a string's closing quote: the structure
@@ -3119,7 +4081,7 @@ function endsValue(rest) {
 // model's own (sed -n 1,9p), so only a brace or a bracket closes a field.
 function valueEnd(rest) {
   const stops = [
-    rest.search(/"(?:(?:[^"\\<>]*)"\s*(?::|,|\s*<\/?[a-z_]+\s*>)|[^"\\<>]*<\/?[a-z_]+\s*>)/),
+    rest.search(/"(?:(?:[^"\\<>]*)"\s*(?::|,|<\/?[a-z_]+\s*>)|[^"\\<>]*<\/?[a-z_]+\s*>)/),
     rest.search(/<\/?[a-z_]+\s*>/),
     rest.search(/[}\]]/),
   ].filter((x) => x >= 0)
@@ -3176,12 +4138,20 @@ function decode(src) {
 // (Read for read, list-files for list_files); name itself when the request
 // has none like it. A tool it has none of goes on as named: the agent tells
 // the model there's no such tool, which it can act on, where a call
-// dropped here would end the turn with nothing.
+// dropped here would end the turn with nothing. Letters of every script
+// count, so 读取2 is no 写入2, and a name with no a-z or digit in it (读取)
+// is only ever itself.
 function toolNamed(name, tools) {
   const names = tools.map((t) => (t.function ?? t)?.name).filter(Boolean)
   if (!names.length || names.includes(name)) return name
-  const norm = (n) => String(n).toLowerCase().replace(/[^a-z0-9]/g, "")
-  return names.find((n) => norm(n) === norm(name)) ?? name
+  const norm = (n) => {
+    const l = String(n).toLowerCase()
+    return /[a-z0-9]/.test(l) ? l.replace(/[^\p{L}\p{M}\p{N}]/gu, "") : ""
+  }
+  const key = norm(name)
+  const fits = key ? names.filter((n) => norm(n) === key) : []
+  if (fits.length > 1 && /[^a-z0-9]/.test(key)) return name
+  return fits[0] ?? name
 }
 
 // unwrapped is a call's arguments with the layer a model put around them
@@ -3224,6 +4194,10 @@ const XML_AT = /<(?:antml:)?(?:function_calls>|invoke\s+name\s*=|function=)/
 const XML_HOLD = /<(?:antml:)?(?:invoke\s[^<>]{0,300}|function=[^<>]{0,300})$/
 const XML_STARTS = ["<invoke ", "<antml:invoke ", "<function="]
 const XML_NEXT = /<(?:antml:)?invoke\s+name\s*=|<function=/
+// a DeepSeek tag other than DSML's before a call in Anthropic's tags,
+// <｜tool invokes> on a line of its own, whole or still being written
+const PIPE_TAIL = /<[|｜][^<>\n]{0,60}>\s*$/
+const PIPE_HOLD = /<[|｜](?:[^<>\n]{0,60}|[^<>\n]{0,60}>\s*)$/
 // what is left after a call: blanks, our close, DeepSeek's tags but the
 // next call's, the closes of Anthropic's and Qwen's
 const LEFTOVER = new RegExp(String.raw`^(?:\s+|<\/tool_?calls?>|<tool_?calls>|<\/(?:antml:)?(?:function_calls|invoke|function)>|` + DSML + String.raw`(?![\s|｜]*invoke\b)[^<>]*>)+`)
@@ -3369,8 +4343,16 @@ class NativeCalls {
     if (c.index !== null && o.index === null) o.index = c.index
     const prev = o.arguments
     const next = c.arguments
-    if (!next || prev.startsWith(next)) return // nothing new
-    if (next.startsWith(prev) || done(prev)) o.arguments = next // the arguments so far
+    if (!next) return // nothing new
+    // a piece can be a start of what came before, or all of it: `{"`
+    // opening an array's first object after `{"steps": [`, `***` opening a
+    // patch's second line, `*` after `*`, as gpt-6-luna and
+    // deepseek-v4.1-flash stream them (plugins#2348: `[{"title":` arrived as
+    // `[title":`). Only an earlier snapshot of the call is nothing new: one
+    // that opens with its first key whole, comes after the arguments are
+    // whole, or is all of them again and longer than a piece is
+    if (prev.startsWith(next) && (done(prev) || sameFirstKey(prev, next) || (next === prev && next.length >= 8))) return
+    if ((next !== prev && next.startsWith(prev)) || done(prev)) o.arguments = next // the arguments so far
     else if (resent(prev, next)) o.arguments = next // the whole call again, written apart (plugins#24)
     else o.arguments = prev + next // a piece
   }
@@ -3384,7 +4366,8 @@ class NativeCalls {
       // like any other
       const w = name.trimStart().startsWith("{") ? looseJSON(name) ?? nameCall(name, tools)
         : NAMEHEAD.test(name) ? nameCall(name, tools)
-        : name.includes("<arg_key>") ? glmCall(name, tools) : null
+        : name.includes("<arg_key>") ? glmCall(name, tools)
+        : cutNameCall(name, tools)
       if (w?.name) {
         name = String(w.name)
         // the name's own arguments are the model's; what the name read fills
@@ -3424,10 +4407,19 @@ function nameArgs(native, fromName) {
 // prev and it joined don't make whole; a piece that is a value of its own
 // (12, "ls", {}) doesn't open with prev's first key.
 function resent(prev, next) {
-  const key = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
   if (!next.trimStart().startsWith("{") || !done(next) || done(prev + next)) return false
-  const k = key(prev)
-  return k !== undefined && k === key(next)
+  return sameFirstKey(prev, next)
+}
+
+// firstKey is the first key a call's arguments open with, once it is whole
+const firstKey = (s) => s.match(/^\s*\{\s*"((?:[^"\\]|\\.)*)"/)?.[1]
+
+// sameFirstKey says next opens with prev's first key, whole: a snapshot of
+// the same call, not a piece of it (a piece that opens an object, `{"`, has
+// no key yet)
+function sameFirstKey(prev, next) {
+  const k = firstKey(prev)
+  return k !== undefined && k === firstKey(next)
 }
 
 // done says arguments are a whole JSON value already
@@ -3543,19 +4535,28 @@ function reasoned(model, rounds, cut, why = "") {
   return `${who}wrote no answer: it spent ${rounds} round${rounds === 1 ? "" : "s"} in a row only reasoning, each cut at Trae's ${cut}-token round limit for enterprise models${why ? `, and the next ask ${why}` : ""}. Try a shorter task or another model.`
 }
 
-// addUsage is two asks' usage as one: each ask is billed on its own, so
-// both its prompt and its reply count
+// addUsage is a cut reply's usage over the asks continued made of it: each ask
+// re-reads the same prompt (plus what the earlier asks wrote), so the prompt
+// and the cache read are the first ask's, while what was written and thought
+// is all of the asks together (turnUsage, #2860). A later ask's cache read
+// belongs to its larger prompt, so mixing it with the first prompt can read
+// as cache >= prompt. Cache is named once, in the first ask's shape; only a
+// first ask that named no cache keeps magpie_cache_unknown.
 function addUsage(a, b) {
   if (!a) return b
   if (!b) return a
-  const out = {
-    prompt_tokens: a.prompt_tokens + b.prompt_tokens,
-    completion_tokens: a.completion_tokens + b.completion_tokens,
-    total_tokens: a.total_tokens + b.total_tokens,
+  const prompt = Number(a.prompt_tokens) || 0
+  const completion = (Number(a.completion_tokens) || 0) + (Number(b.completion_tokens) || 0)
+  const out = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }
+  const read = Math.max(Number(a.prompt_tokens_details?.cached_tokens) || 0, Number(a.cache_read_input_tokens) || 0)
+  if (a.prompt_tokens_details) {
+    out.prompt_tokens_details = { ...a.prompt_tokens_details, cached_tokens: read }
+  } else if (read) {
+    out.cache_read_input_tokens = read
   }
-  const cached = (u) => Number(u.prompt_tokens_details?.cached_tokens) || 0
-  if (a.prompt_tokens_details || b.prompt_tokens_details) out.prompt_tokens_details = { cached_tokens: cached(a) + cached(b) }
-  if (a.magpie_cache_unknown || b.magpie_cache_unknown) out.magpie_cache_unknown = true
+  const thought = (Number(a.completion_tokens_details?.reasoning_tokens) || 0) + (Number(b.completion_tokens_details?.reasoning_tokens) || 0)
+  if (a.completion_tokens_details || b.completion_tokens_details) out.completion_tokens_details = { reasoning_tokens: thought }
+  if (!read && a.magpie_cache_unknown) out.magpie_cache_unknown = true
   return out
 }
 
@@ -3582,8 +4583,9 @@ function addUsage(a, b) {
 // writes it whole.
 // A later round that fails (an error, a stream broken off, nothing written
 // short of the cut) ends the asking: the text written stays, and the reply
-// ends for length, not as an error. The usage sent is every round's
-// together; a reply still cut at the end ends for length.
+// ends for length, not as an error. The usage sent is the rounds' together
+// over the first round's prompt (addUsage); a reply still cut at the end ends
+// for length.
 async function* continued(answer, limit, cut, more, model = "") {
   let text = ""
   let total = null
@@ -3705,13 +4707,27 @@ class Thoughts {
 // parts turns Trae's events into what the answer is made of: text,
 // reasoning, tool calls, the token counts, the finish, or an error. tools
 // are the request's, a call to one named otherwise going on under its name.
-async function* parts(events, tools = []) {
-  const tt = new TextTools(tools)
+// v5text, on a v5 turn, takes the calls the text holds to Trae's own tools,
+// which no client is to see (V5Text).
+async function* parts(events, tools = [], v5text = null) {
+  const reader = () => new TextTools(v5text ? v5text.offered : tools)
+  let tt = reader()
   const nc = new NativeCalls()
   const th = new Thoughts()
   const call = (c) => {
     const name = toolNamed(c.name, tools)
     return { call: { ...c, name, arguments: unwrapped(c.arguments, name, tools) } }
+  }
+  const read = function* (r, end = false) {
+    const t = r.reasoning && th.add(r.reasoning)
+    if (t) yield { reasoning: t }
+    const said = v5text ? v5text.read(r.text, end) : { text: r.text, calls: [] }
+    if (said.text) yield { text: said.text }
+    for (const c of [...said.calls, ...r.calls]) {
+      const got = v5text ? v5text.take(c) : c
+      if (got) yield call({ ...got, id: callId() })
+    }
+    if (r.error) yield { error: r.error, code: null }
   }
   let finish = ""
   // with MAGPIE_TRAE_DEBUG, what Trae sent that nothing here reads: the
@@ -3725,6 +4741,15 @@ async function* parts(events, tools = []) {
       const name = eventName(event)
       const d = data && typeof data === "object" ? data : {}
       if (data === "[DONE]") break
+      // a round of the turn is over: what its text still held back is
+      // read before v5Events decides whether to ask for another
+      if (name === "v5_round") {
+        const r = tt.push("", true)
+        yield* read(r, true)
+        if (r.error) return
+        tt = reader()
+        continue
+      }
       if (unread) {
         if (!ANSWER.has(name) && !["error", "token_usage", "done", "response_done", "stream_done"].includes(name)) note(`event:${name}`, JSON.stringify(data ?? "").length)
         else if (ANSWER.has(name)) {
@@ -3735,7 +4760,7 @@ async function* parts(events, tools = []) {
         }
       }
       if (name === "error" || (name !== "output" && d.code && d.message && !d.response && !d.content)) {
-        const e = errorOf(d)
+        const e = chatError(d)
         // the realm answering is named by the caller, which knows it; a bare
         // word here reads as neither realm's
         yield { error: e.message || "Trae returned an error", code: e.code, extra: d.extra ?? null, plan: planOf(d) }
@@ -3767,14 +4792,8 @@ async function* parts(events, tools = []) {
       if (/^(Building prompt:|Completed building prompt)/.test(text)) text = ""
       if (text) {
         const r = tt.push(text)
-        const t = r.reasoning && th.add(r.reasoning)
-        if (t) yield { reasoning: t }
-        if (r.text) yield { text: r.text }
-        for (const c of r.calls) yield call({ ...c, id: callId() })
-        if (r.error) {
-          yield { error: r.error, code: null }
-          return
-        }
+        yield* read(r)
+        if (r.error) return
       }
       for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) nc.push(tc)
       const u = tokensOf(d.usage)
@@ -3782,14 +4801,8 @@ async function* parts(events, tools = []) {
       finish = finishOf(d) || finish
     }
     const r = tt.push("", true)
-    const t = r.reasoning && th.add(r.reasoning)
-    if (t) yield { reasoning: t }
-    if (r.text) yield { text: r.text }
-    for (const c of r.calls) yield call({ ...c, id: callId() })
-    if (r.error) {
-      yield { error: r.error, code: null }
-      return
-    }
+    yield* read(r, true)
+    if (r.error) return
     for (const c of nc.take(tools)) yield call(c)
     if (finish) yield { finish }
   } finally {
@@ -3819,6 +4832,14 @@ async function* chain(held, it) {
   }
 }
 
+// tooLong is the response for a request refused for its length: a 400 in the
+// words and code an agent compacts on. A 5xx is asked of the next account and
+// a 429 rests this one, and neither makes the prompt shorter
+function tooLong(site, status, code, message, ctx = "") {
+  const said = `${site.realm}: prompt is too long: ${message || statusLine(status)}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`
+  return errorResponse(400, said, undefined, {}, { type: "invalid_request_error", code: "context_length_exceeded" })
+}
+
 // failure is the response for an error Trae answered with
 // ctx, when given, says what was asked: an error that isn't a lapse or a
 // quota names it, so a 502 says which model, where and through what
@@ -3827,6 +4848,7 @@ function failure(site, status, code, message, ctx = "") {
   if (status === 401 || lapsedCode(code, site) || (status === 403 && lapsedWords.test(message))) {
     return errorResponse(401, `${site.realm}'s sign-in has expired (${message}); sign in again`, "expired")
   }
+  if (overlong(code, message)) return tooLong(site, status, code, message, ctx)
   if (status === 429 || quotaCode(code) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
@@ -3834,6 +4856,9 @@ function failure(site, status, code, message, ctx = "") {
 // the settled turn record fills the two readings token_usage leaves out: the
 // credits the turn spent and the cache it really read. A cache the stream
 // named wins; the commercial count is only used when the stream gave none.
+// A record that counts 0 read says no more than a stream that does (tokensOf):
+// since 12-28 Trae CN settles every turn with cache_read_token 0 while its
+// credits are the cache price's, so it stays unknown, not a 0% (#3102).
 function withBilling(usage, bill) {
   if (!usage || !bill) return usage
   // magpie's ledger reads the settled charge as `credit` (singular) on the
@@ -3843,7 +4868,7 @@ function withBilling(usage, bill) {
     usage.credit = bill.credits
     usage.credits = bill.credits
   }
-  if (bill.cacheRead != null && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
+  if (bill.cacheRead > 0 && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
     usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: bill.cacheRead }
     delete usage.magpie_cache_unknown
   }
@@ -3866,7 +4891,7 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
     let usage = null
     let finish = ""
     for await (const p of it) {
-      if (p.error) return failure(site, 502, p.code, p.error)
+      if (p.error) return failure(site, v5Status(p.code, 502), p.code, p.error)
       if (p.text) text += p.text
       if (p.reasoning) reasoning += p.reasoning
       if (p.call) calls.push(p.call)
@@ -3907,11 +4932,15 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
         quietFrom = Date.now()
         if (!gone) ctl.enqueue(b)
       }
-      // an enterprise model's reply may be asked on (continued): the
-      // stream is kept alive while the next ask waits (tune.keepEvery)
-      keep = cut > 0 ? setInterval(() => {
+      // an enterprise model's reply may be asked on (continued), or a turn's
+      // end may wait for commercial billing to settle (plugins#2565): keep
+      // the stream alive while waiting (tune.keepEvery)
+      // The quiet is checked a few times a keepEvery, so a comment comes soon
+      // after keepEvery of it, not up to twice that: a 3 s billing wait then
+      // always has one in it
+      keep = cut > 0 || billing ? setInterval(() => {
         if (!gone && Date.now() - quietFrom >= tune.keepEvery) put(enc.encode(": keepalive\n\n"))
-      }, tune.keepEvery) : null
+      }, Math.max(10, Math.floor(tune.keepEvery / 4))) : null
       const putCall = (c) => {
         sent.push(c)
         put(chunk({ tool_calls: [{ index: calls++, id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } }] }))
@@ -4087,6 +5116,19 @@ const enterpriseDetail = (m) => devModel(m) ?? (Array.isArray(m?.model_detail_li
 // keeps the bare name, which is what a request for it asked before.
 const TWIN = "//"
 const twinId = (m) => (String(m?.provider || enterpriseDetail(m)?.provider || "").trim() || "enterprise") + TWIN + String(m?.config_name ?? "")
+// Trae CN's lists also mark entries the picker hides (is_invisible_to_user),
+// and some of them are not chat models at all: auto-routing channels that
+// v5/generate refuses with 500 code 5900000 (glm-4.6-auto, minimax-m2-auto,
+// minimax-m2.1-auto) or sub-agent models (browser_use_subagent,
+// explore_sub_agent_v2, file_search_agent, sagitta) whose v5 turn fails with
+// code 3003 or never leaves progress_notice; Trae's own client never lists
+// them (no entry in its model list; only the harness's model -> skill
+// directory table still names sagitta). Hidden entries that v5 does answer
+// directly (glm-4.7-auto, kimi-k2, glm-5-turbo, aquila, ...) stay listed.
+const TRAE_CN_INTERNAL = new Set([
+  "glm-4.6-auto", "minimax-m2-auto", "minimax-m2.1-auto",
+  "browser_use_subagent", "explore_sub_agent_v2", "file_search_agent", "sagitta",
+])
 function chatModel(m, site) {
   const id = String(m?.config_name ?? "")
   if (!id) return false
@@ -4099,6 +5141,7 @@ function chatModel(m, site) {
   // pay-as-you-go twins of another entry (gemini-3.1-pro vs -paygo/-auto,
   // the search_agent family), not entries to pick by hand
   if (site?.hidesInvisible && m.is_invisible_to_user === true) return false
+  if (site?.id === "trae-cn" && m.is_invisible_to_user === true && TRAE_CN_INTERNAL.has(id)) return false
   return true
 }
 
@@ -4303,12 +5346,30 @@ const effortOf = (levels, effort) => {
 // the soonest end of a pack that still has credits left and has not ended:
 // a spent daily pack or one already past its end changes nothing on the
 // account, so it does not name the date the credits turn over (#718, #1157).
-function credits(v, now = Date.now()) {
+//
+// free is whether a pack that still has credits left and has not ended was
+// given for nothing: Trae charged nothing for it (charge_amount 0, as the
+// monthly 每月登录赠送 pack and each 签到奖励 reward are, #718) and it is no
+// paid plan's own pack (plans: the realm's [product_type, identity] table,
+// identity 0 being Free). A paid plan's pack is never counted free, so an
+// answer that left charge_amount at 0 on one can't make a paid account free.
+//
+// outlasts is the credits left in packs that end after until, at most all
+// that is left. The window's reset is until, and magpie takes everything
+// left as lost at a window's reset unless told what outlasts it, so 2.51
+// credits ending first made it hurry the other 300 too (#2910). A pack
+// naming no end it can read isn't counted, as in the WorkBuddy plugin.
+function credits(v, now = Date.now(), plans = []) {
   let limit = 0
   let used = 0
   let unlimited = false
   let soonest = 0
   let lapsing = 0
+  let dated = 0 // left in every live pack that names its end
+  let free = false
+  // a pack with credits left that hasn't ended (one naming no end counts)
+  let live = false
+  const paid = new Set((Array.isArray(plans) ? plans : []).filter(([, id]) => id !== 0).map(([type]) => type))
   for (const p of v?.user_entitlement_pack_list ?? []) {
     const bi = p?.entitlement_base_info ?? {}
     const l = Number(bi?.quota?.credits_limit)
@@ -4319,17 +5380,25 @@ function credits(v, now = Date.now()) {
     if (u > 0) used += u
     const end = whenOf(bi.end_time ?? bi.expire_time ?? p.end_time)
     const left = l === -1 || (l > 0 && u < l)
+    if (left && !(end && end <= now)) live = true
     if (!(end && end > now && left)) continue
+    if (l > 0 && bi.charge_amount !== undefined && bi.charge_amount !== null && Number(bi.charge_amount) === 0 && !paid.has(Number(bi.product_type))) free = true
     // what a finite pack has left is lost at its end, whether or not a
     // new pack follows: lapsing is the credits that go at the soonest end
     // (#718: a TraeCode CN account's sign-in rewards are 31-day packs of
     // 100, one a day)
     const rest = l === -1 ? 0 : Math.max(0, l - Math.max(0, u))
+    dated += rest
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing }
+  const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
+  return { limit, used, unlimited, until: soonest, lapsing, outlasts, free, live }
 }
+
+// drainedOf is whether a credits page has packs and none with credits left
+// (OUT)
+const drainedOf = (c) => !c.unlimited && c.limit > 0 && !c.live
 
 const round = (n) => Math.round(n * 100) / 100
 
@@ -4343,9 +5412,10 @@ const yuan = (n) => "¥" + Number(n).toLocaleString("en-US", { minimumFractionDi
 // byteplus $), so each realm's console is asked with its own.
 const DOLLARS = (n) => "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-// seatUsageWindow is the seat pool's window, which both realms' consoles
-// name the same way: the pool as the limit and the models' own cost as what
-// was spent, in the realm's money, resetting when the console's period does.
+// seatUsageWindow is one pool's window, which both realms' consoles name
+// the same way: the pool as the limit and what was spent of it, in the
+// realm's money, resetting when the console's period does. The seat pool
+// is "Seat Usage"; a pay-as-you-go allowance passes its own name.
 // The count rides on the window (amount of limit), as the consumer window's
 // does, so magpie says it in the window's row; display carries the currency
 // the card's own row can't name (yetone/magpie#694).
@@ -4354,9 +5424,9 @@ const DOLLARS = (n) => "$" + Number(n).toLocaleString("en-US", { minimumFraction
 // nothing: the window says no percent and no amount, and its display names
 // the pool with a question mark, so magpie reads the account as unknown
 // rather than as one that has spent none of its allowance.
-function seatUsageWindow(pool, used, until, money, unit) {
+function seatUsageWindow(pool, used, until, money, unit, name = "Seat Usage") {
   const w = {
-    name: "Seat Usage",
+    name,
     display: used === null ? `? / ${money(pool.limit)}` : `${money(used)} / ${money(pool.limit)}`,
     limit: round(pool.limit),
     unit,
@@ -4372,7 +5442,8 @@ function seatUsageWindow(pool, used, until, money, unit) {
 
 // PAYGO_UNLIMITED is the console's "no limit": a pay-as-you-go pool is
 // handed this instead of a real one (9999999999), which is not a limit a
-// card should show. The seat pool is the limit that matters.
+// card should show. A finite paygo_currency_quota strictly below it is a
+// real overage allowance and is its own window (#2659).
 const PAYGO_UNLIMITED = 1e9
 
 // seatPoolOf reads an enterprise account's allowance as its console has it:
@@ -4440,6 +5511,58 @@ function seatSpentOf(v, uid, field = "total_cost_currency") {
 function entResetOf(v) {
   const t = whenOf(v?.Data?.ResetTime)
   return t > 0 ? new Date(t).toISOString() : null
+}
+
+// paygoPoolOf is a pay-as-you-go currency allowance the console named as a
+// real one (paygo_currency_quota). PAYGO_UNLIMITED is no limit, as a seat
+// pool's sentinel is, and is not a card. null, missing, "" and a non-number
+// are no allowance either: Number() would read null and "" as 0, which
+// would draw an allowance of nothing. 0 and below are no allowance. A
+// finite quota strictly below the sentinel — ¥400 beside a ¥100 seat — is
+// the overage the console shows (#2659).
+function paygoPoolOf(v) {
+  const raw = v?.user_model_quota?.paygo_currency_quota
+  if (raw === null || raw === undefined || raw === "") return null
+  const limit = Number(raw)
+  if (!Number.isFinite(limit) || limit <= 0 || limit >= PAYGO_UNLIMITED) return null
+  return { limit }
+}
+
+// paygoSpentOf is what that allowance has been spent. The core page names
+// it PayAsYouGoUsed. PayAsYouGoTotal on the same page stays 0 even when the
+// quota names a real allowance, so it is neither the limit nor the spend,
+// and the models' seat cost is not this pool's either. A used figure that
+// is a finite number is the spend (a negative is not one). One that is
+// missing, null, "" or not a number — or a core page that failed — is
+// unknown (null): Number(null) and Number("") are 0, which would read as
+// nothing spent, so the window says "? / ¥400" instead.
+function paygoSpentOf(core) {
+  const raw = core?.Data?.PayAsYouGoUsed
+  if (raw === null || raw === undefined || raw === "") return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? Math.max(0, n) : null
+}
+
+// paygoWindow is that allowance in the seat window's shape, so the card
+// reads it as pay-as-you-go currency beside Seat Usage. A pool the console
+// leaves at the sentinel has no limit, and no row of its own — unless it is
+// being spent: measured 12-29 on a tenant whose seat sat still while its
+// requests burned the pay-as-you-go account (¥268.36 of a period), and a
+// spend under the sentinel is real money the card should name. That row is
+// the spend alone, with no share of anything ("used", so it isn't taken for
+// money left). null when there is no real
+// quota, or a sentinel no one has spent.
+function paygoWindow(quota, core, money, unit) {
+  const name = "Pay-as-you-go"
+  const p = paygoPoolOf(quota)
+  if (p) return seatUsageWindow(p, paygoSpentOf(core), entResetOf(core), money, unit, name)
+  const raw = quota?.user_model_quota?.paygo_currency_quota
+  const used = Number.isFinite(Number(raw)) && Number(raw) >= PAYGO_UNLIMITED ? paygoSpentOf(core) : null
+  if (!(used > 0)) return null
+  const w = { name, used: null, display: `${money(used)} used`, amount: round(used), unit }
+  const until = entResetOf(core)
+  if (until) w.resetsAt = until
+  return w
 }
 
 // TOKEN_PRODUCTS are the tenant products whose seat pool the console counts
@@ -4523,7 +5646,17 @@ function dollarUsageOf(v) {
 
 // ---- the plugin ---------------------------------------------------------------------
 
-const makePlugin = (site) => async ({ client }) => {
+// the provider editor's Plugin options (auth.options): the two Trae CN channels
+// can be turned off there; the chat path (llm_utils_chat) stays either way
+const AGENT_V3_OPTION = "agent_v3"
+const AGENT_V5_OPTION = "agent_v5"
+
+const makePlugin = (site) => async ({ client, magpie }) => {
+  // a channel switch read live: on unless the user turned it off (OpenCode,
+  // with no magpie, has both on)
+  const optionOn = (key) => magpie?.option?.(site.id, key) !== false
+  const agentV3Channel = () => optionOn(AGENT_V3_OPTION)
+  const agentV5Channel = () => optionOn(AGENT_V5_OPTION)
   // renewals under way, one to a refresh token (Trae spends it once), and
   // the last each account got here, so a sign-in from before it is given
   // that one rather than spending the token again
@@ -4535,6 +5668,31 @@ const makePlugin = (site) => async ({ client }) => {
   const refreshRefused = new Set()
   // the chat function that served each account last
   const fnOf = new Map()
+  // when each account's last chat was asked, and its run of Trae CN 4011s
+  // with nothing answered between: {since, idle}, idle being how long
+  // nothing had been asked before the first of them (refusedLong)
+  const askedAt = new Map()
+  const refusals = new Map()
+  // when each Trae CN account's credits page was last read with no pack
+  // holding credits (drainedOf), for its 4008 (OUT)
+  const drainedAt = new Map()
+  // a 16/32 auth whose derived device has answered a chat (shaped) is
+  // asked as that device from then on. One whose derived device was
+  // answered 1001 is not asked that way again (shapeNo).
+  const shaped = new Set()
+  const shapeNo = new Set()
+  // onV3: when an account's llm_utils_chat last answered 4011 and Trae's
+  // agent task answered it instead (plugins#2204). For V3_HOLD from then
+  // its chats go to the task first, and llm_utils_chat is asked again
+  // after, in case Trae lets it chat there again.
+  const onV3 = new Map()
+  // seatVia: where a seat that chats on its console was answered after the
+  // console's v5 refused it, by account and model (who|base): "billing", a
+  // preset refused 5900000 for every function and answered by v5's billing
+  // host, or "v3", one whose v5 turned the seat's token away (401, code 1001)
+  // and the console's own llm_utils_chat answered (plugins#3086). For
+  // SEAT_VIA_HOLD from then the model is asked there first.
+  const seatVia = new Map()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -4636,7 +5794,7 @@ const makePlugin = (site) => async ({ client }) => {
   // lapse is worth reading again for (the host wants the truth; a request does
   // not pay a round trip to learn it).
   const readList = async (a, { strict = false } = {}) => {
-    const who = a.uid || a.name || String(site.id)
+    const who = accountWho(a) || String(site.id)
     const was = readAt.get(who)
     let rec
     if (was === undefined) rec = await runRead(a, who)
@@ -4654,7 +5812,7 @@ const makePlugin = (site) => async ({ client }) => {
   const planAt = new Map()
   const accountPlan = (a) => {
     if (!site.plans || isEnterprise(a, site)) return Promise.resolve(null)
-    const who = a.uid || a.name || String(site.id)
+    const who = accountWho(a) || String(site.id)
     const was = planAt.get(who)
     if (was && Date.now() - was.at < REREAD_MS) return was.p
     const p = (async () => {
@@ -4695,13 +5853,19 @@ const makePlugin = (site) => async ({ client }) => {
   // hostOf is the account's model host, with that mark applied
   const hostOf = (a) => {
     const h = apiOf(a, site)
-    if (site.hosts.console && h === site.hosts.console && consoleRefused.has(a.uid || a.name)) return site.hosts.api
+    if (site.hosts.console && h === site.hosts.console && consoleRefused.has(accountWho(a))) return site.hosts.api
     return h
   }
   // onConsole: the host is the enterprise console, where a 4245 is the
   // seat's console refusing chats rather than this model or function
   const onConsole = (host) => !!site.hosts.console && host === site.hosts.console && host !== site.hosts.api
   const consoleRefuses = (code) => String(code) === "4245"
+
+  // v5Enterprise is what v5 asks an enterprise's built-in model with beside
+  // its name (v5Request): its provider, as chatBody sends it, and the console
+  // that has it. A seat that doesn't chat on the console asks v5's own host,
+  // as for a preset. null for any other model.
+  const v5Enterprise = (entry, sent, host) => (enterpriseModel(entry) ? { provider: sent.provider, host: onConsole(host) ? host : "" } : null)
 
   // askedOf says what a refused chat asked for: the model, the functions
   // tried and the host, and whether the account's list has the model at all.
@@ -4785,7 +5949,7 @@ const makePlugin = (site) => async ({ client }) => {
         const movedLater = (x.refreshExpiresAt || 0) > (a.refreshExpiresAt || 0)
         const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, refreshExpiresAt: x.refreshExpiresAt || 0, refreshLead: x.refreshLead || 0, refreshEndSettled: sameToken && !!x.refreshExpiresAt && !movedLater, clientId: x.clientId || a.clientId, renewed: true }
         if (x.devicePrivateKey) Object.assign(got, { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey })
-        renewed.set(a.uid || a.name, { was: a.refresh, got })
+        renewed.set(accountWho(a), { was: a.refresh, got })
         if (keep && (await saveRenewal(toAuth(got, site))) === false) {
           // with the token it replaced: a device-bound renewal keeps the
           // refresh token, so that alone doesn't tell the store unchanged
@@ -4826,7 +5990,7 @@ const makePlugin = (site) => async ({ client }) => {
     if (!a) throw new Expired(`${site.realm}: not signed in`)
     // a renewal the sign-in doesn't hold yet. A device-bound one keeps the
     // refresh token, so the token tells it, and it is renewed in its turn
-    if (newerHere(a)) a = { ...renewed.get(a.uid || a.name).got, renewed: false }
+    if (newerHere(a)) a = { ...renewed.get(accountWho(a)).got, renewed: false }
     // a renewal is due near the access token's end (EARLY_MS), or near the
     // refresh token's own end (refreshLead, kept with the sign-in: at most
     // REFRESH_LEAD_MS and never more than half the life the last renewal
@@ -4866,7 +6030,7 @@ const makePlugin = (site) => async ({ client }) => {
   const refresh = async (auth) => {
     const a = fromAuth(auth, site)
     if (!a || !a.refresh) return undefined
-    const last = renewed.get(a.uid || a.name)
+    const last = renewed.get(accountWho(a))
     // a device key made for the account is kept with the sign-in. The
     // refresh-token end is always sent, 0 when the renewal named none:
     // magpie merges what refresh gives over the stored sign-in
@@ -4919,7 +6083,7 @@ const makePlugin = (site) => async ({ client }) => {
   // newerHere: this account was renewed here since the sign-in a was read
   // from, to a token that runs longer
   const newerHere = (a) => {
-    const last = renewed.get(a.uid || a.name)
+    const last = renewed.get(accountWho(a))
     return !!last && last.was === a.refresh && last.got.token !== a.token && (last.got.expires || 0) > (a.expires || 0)
   }
 
@@ -4928,6 +6092,23 @@ const makePlugin = (site) => async ({ client }) => {
     const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }, client), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
     const text = await res.text()
     return { status: res.status, text, v: parseJSON(text) }
+  }
+
+  // seatSignedIn says whether an enterprise seat whose chat was turned away
+  // as signed out (401, code 1001) is signed in after all: its console still
+  // reads the seat's allowance with the same token. Since 2026-12-29 Trae CN
+  // refuses some seats' chats so, freshly signed in too, and signing in again
+  // changes nothing (plugins#3086). false when the console turns the token
+  // away as well, or the read fails: nothing then says the refusal is wrong.
+  const seatSignedIn = async (a) => {
+    if (site.id !== "trae-cn" || !isEnterprise(a, site)) return false
+    try {
+      const r = await post(a, site.hosts.console + site.usage.ent.quota.path, {})
+      const { code } = errorOf(r.v)
+      return r.status === 200 && !!r.v && (!code || String(code) === "0")
+    } catch {
+      return false
+    }
   }
 
   // ownRequest sends a request for one of Trae CN's own JSON pages as the
@@ -4951,7 +6132,7 @@ const makePlugin = (site) => async ({ client }) => {
     // (yetone/magpie#808). Other pages go with the chat's headers.
     const ug = ugPage(url)
     let sent = method === "GET" || method === "HEAD" ? undefined : typeof body === "string" ? body : "{}"
-    if (ug && sent !== undefined && /^\s*(\{\s*\})?\s*$/.test(sent)) sent = JSON.stringify({ req_source: 1 })
+    if (ug && sent !== undefined && /^(?:\{\s*\})?$/.test(sent.trim())) sent = JSON.stringify({ req_source: 1 })
     // the account this machine's own Trae CN client is signed in as checks
     // in on the client's device, the one Trae registered: on one account
     // the client's own claim went through while the plugin's, on a device
@@ -5109,7 +6290,7 @@ const makePlugin = (site) => async ({ client }) => {
       // every one of that realm's enterprise accounts expired, and signing in
       // again would not clear it.
       if (r.status === 401 || lapsedCode(e.code, site)) {
-        return site.consoleTakesIdeToken ? { gone: true } : { error: e.message || statusLine(r.status) }
+        return site.consoleTakesIdeToken ? { gone: true } : { error: e.message || statusLine(r.status), refused: true }
       }
       if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: e.message || statusLine(r.status) }
       return { v: r.v }
@@ -5126,10 +6307,17 @@ const makePlugin = (site) => async ({ client }) => {
     // allowance is still worth showing but the spend is unknown, and the
     // window says so (used: null) rather than reading as nothing spent — a
     // failed read is not a spend of zero
+    // whether a read beside the quota turned the token away (a 401 or the
+    // realm's lapsed code): the card stands, but a token one page refused
+    // isn't shown to work, so the read says nothing new of the sign-in
+    // (cleanRead). A page that failed otherwise (a 500, no answer) is that
+    // page's trouble, as the card already takes it.
+    let refused = false
     let spent = { v: {} }
     try {
       const got = await ask(ent.spent.path)
       if (!got.gone && !got.error) spent = got
+      if (got.gone || got.refused) refused = true
     } catch {}
     // the console's own period, for the date the pool refills: a failure
     // there costs the card its reset date and nothing else
@@ -5137,6 +6325,7 @@ const makePlugin = (site) => async ({ client }) => {
     try {
       const got = await ask(ent.core.path)
       if (!got.gone && !got.error) core = got
+      if (got.gone || got.refused) refused = true
     } catch {}
     // the tenant's product, for whether the seat pool is counted in tokens:
     // a failure leaves it unknown, and the pool is read in money, as before
@@ -5145,6 +6334,7 @@ const makePlugin = (site) => async ({ client }) => {
       try {
         const got = await ask(ent.user.path)
         if (!got.gone && !got.error) user = got
+        if (got.gone || got.refused) refused = true
       } catch {}
     }
     // the credits page is the card's second row, never the count: a failure
@@ -5156,10 +6346,21 @@ const makePlugin = (site) => async ({ client }) => {
         const r = await post(a, site.usage.host(site, a) + site.usage.path, site.usage.body)
         const e = errorOf(r.v)
         if (r.status === 200 && (!e.code || String(e.code) === "0")) page = r.v
+        else if (r.status === 401 || lapsedCode(e.code, site)) refused = true
       } catch {}
     }
-    return ent.read({ quota: quota.v, spent: spent.v, core: core.v, user: user.v, credits: page }, a, signIn, { credits, round })
+    const out = ent.read({ quota: quota.v, spent: spent.v, core: core.v, user: user.v, credits: page }, a, signIn, { credits, round })
+    return refused ? out : cleanRead(out)
   }
+
+  // cleanRead says "renewed" of a usage read that answered with no error:
+  // it was made just now with the token requests send (fresh()), so
+  // the sign-in works, and "renewed" takes off a lapse magpie marked before
+  // (a request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96) do.
+  // "kept" left the account signed out in magpie while its usage read fine.
+  // A read with an error, or one where a page turned the token away, still
+  // says "kept".
+  const cleanRead = (out) => (out && !out.error && out.signIn === "kept" ? { ...out, signIn: "renewed" } : out)
 
   const usage = async (getAuth) => {
     let a
@@ -5181,7 +6382,12 @@ const makePlugin = (site) => async ({ client }) => {
     const e = errorOf(r.v)
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
-    return site.usage.read(r.v, a, signIn, { credits, round, statusLine })
+    if (site.usage.kind === "credits") {
+      const who = accountWho(a) || String(site.id)
+      if (drainedOf(credits(r.v, Date.now(), site.plans))) drainedAt.set(who, Date.now())
+      else drainedAt.delete(who)
+    }
+    return cleanRead(site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine }))
   }
 
   // batchLists is every chat function's model list in one ask, as TRAE
@@ -5387,7 +6593,7 @@ const makePlugin = (site) => async ({ client }) => {
     // again, and a request arriving meanwhile joins this read instead of
     // asking — the catalog read a host makes counts as that read too
     const models = [...out.values()].map((x) => x.m)
-    const who = a.uid || a.name || String(site.id)
+    const who = accountWho(a) || String(site.id)
     const at = readAt.get(who)
     // a readList run records itself; a read nobody recorded (a caller reaching
     // liveModels directly) is recorded here, unless a read is in flight
@@ -5491,7 +6697,7 @@ const makePlugin = (site) => async ({ client }) => {
           // identities leave the plan out — asked anyway, Trae answers 1005
           // (yetone/magpie: Kimi-K3.1-Pro on a Lite account, plan 5). One
           // Trae turned away for this plan stays out too, its Max with it.
-          const who = a.uid || a.name || String(site.id)
+          const who = accountWho(a) || String(site.id)
           const ms = all.filter((m) => onPlan(m, identity) && !refusedOnPlan(who, idOf(m), identity))
           const ids = new Set(ms.map(idOf))
           const listed = Object.fromEntries(ms.flatMap((m) => {
@@ -5520,6 +6726,36 @@ const makePlugin = (site) => async ({ client }) => {
     },
     auth: {
       provider: site.id,
+      ...(site.id === "trae-cn"
+        ? {
+            // the two Trae CN channels, each a switch in the provider editor's
+            // Plugin options (magpie's auth.options); both on unless turned off
+            options: [
+              {
+                key: AGENT_V3_OPTION,
+                label: "Try the agent channel when chat is refused",
+                description: "When Trae answers 4011 (access_rejected), the request is sent again the way Trae's own agent task goes. Off: you get the 4011.",
+                default: true,
+                labels: { zh: "对话被拒时改走智能体通道", "zh-TW": "對話被拒時改走智慧體通道" },
+                descriptions: {
+                  zh: "Trae 返回 4011（access_rejected）时，换成 Trae 智能体任务的方式再发一次。关闭后会直接收到 4011。",
+                  "zh-TW": "Trae 回傳 4011（access_rejected）時，換成 Trae 智慧體任務的方式再送一次。關閉後會直接收到 4011。",
+                },
+              },
+              {
+                key: AGENT_V5_OPTION,
+                label: "Ask the v5 channel first",
+                description: "Each request goes to Trae's v5 channel first. Off: it goes to the older chat channel first, which spares a try if v5 always refuses your account.",
+                default: true,
+                labels: { zh: "先走 v5 通道", "zh-TW": "先走 v5 通道" },
+                descriptions: {
+                  zh: "每个请求先发到 Trae 的 v5 通道。关闭后先走旧的对话通道；如果 v5 总是拒绝你的账号，可以少试一次。",
+                  "zh-TW": "每個請求先送到 Trae 的 v5 通道。關閉後先走舊的對話通道；如果 v5 總是拒絕你的帳號，可以少試一次。",
+                },
+              },
+            ],
+          }
+        : {}),
       usage,
       checkin,
       // magpie renews the token LEAD_MS before its end, once, before its
@@ -5550,7 +6786,7 @@ const makePlugin = (site) => async ({ client }) => {
               throw e
             }
             const signIn = a.renewed ? "renewed" : "kept"
-            const who = a.uid || a.name
+            const who = accountWho(a)
             // a twin id asked before the list was read here: Trae knows it by
             // no name, so the list is read (once per REREAD_MS) for its entry.
             // So is a model the site's fallback list doesn't name, on a site
@@ -5640,66 +6876,315 @@ const makePlugin = (site) => async ({ client }) => {
                 return out
               }
             }
-            for (let round = 0; round < 2; round++) {
+            // Trae CN's agent task (agentv3.mjs), asked as the account's
+            // chat device for the base model (never a Max's -max id): the
+            // answer, or null when the task can't carry the request or
+            // refused it, the chat then going on as it would have. A
+            // model whose own name ends in -max (qwen4-max, qwen3.8-max)
+            // is asked under that name: cut to "qwen4" it was a model
+            // Trae doesn't have, refused, and the chat's 4011 went out
+            // instead (MingZee_mz on X)
+            const v3able = site.id === "trae-cn" && !isEnterprise(a, site) && agentV3Channel()
+            const v3Model = base.endsWith(MAX) && !entry ? base.slice(0, -MAX.length) : base
+            let triedV3 = false
+            // v3Why: what the task last said when it refused, and whether
+            // that was about this request (taskRefusedRequest) and not the
+            // account, so the chat's 4011 isn't what goes out for it
+            let v3Why = null
+            // v3Asked: whether the task was asked at all; an image that
+            // didn't go up leaves it unasked, which says nothing of whether
+            // it answers the account
+            let v3Asked = false
+            const askV3 = async () => {
+              triedV3 = true
+              v3Why = null
+              const dev = chatDevice(a, site)
+              const rid = randomUUID()
+              const url = site.hosts.billing + V3_PATH
+              const say = (what) => {
+                if (traeDebug()) console.error(`trae debug: request ${rid} (agent task, ${v3Model}) ${what}`)
+              }
+              const flat = flatten(req.messages, { sees })
+              if (!flat) return null
+              // its images go up first, together: one that doesn't leaves
+              // the request to the chat, which takes them in the message
+              const up = AbortSignal.any([ac.signal, AbortSignal.timeout(UPLOAD_WAIT)])
+              let imageIds
+              try {
+                imageIds = await Promise.all(flat.images.map((image) => uploadImage(dev, site, image, { signal: up })))
+              } catch (e) {
+                if (ac.signal.aborted) throw e
+                say(`not asked, an image wasn't uploaded (${e?.message ?? e})`)
+                return null
+              }
+              const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", flat, imageIds })
+              if (!task) return null
+              const refused = (status, code, message) => {
+                v3Why = { status, code, message }
+              }
+              const sealed = seal(JSON.stringify(task))
+              v3Asked = true
+              let ask
+              try {
+                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId, TextTools, offered: offeredOf(req) }) })
+              } catch (e) {
+                if (ac.signal.aborted) throw e
+                say(`not answered (${e?.message ?? e})`)
+                return null
+              }
+              const res = ask.res
+              if (!ask.it) {
+                const text = await res.text().catch(() => "")
+                const e = errorOf(text)
+                say(`refused ${res.status} code=${e.code} message=${JSON.stringify(e.message || text.trim().slice(0, 300))}`)
+                refused(res.status, e.code, e.message || text.trim().slice(0, 300))
+                return null
+              }
+              const err = ask.held.find((p) => p.error)
+              if (err) {
+                ask.it.return?.()
+                res.body?.cancel?.().catch(() => {})
+                say(`refused in the stream code=${err.code} message=${JSON.stringify(err.error)}`)
+                refused(res.status, err.code ?? "", String(err.error))
+                return null
+              }
+              say("answered")
+              const answer = ask.done ? ask.held : chain(ask.held, ask.it)
+              // Trae books each agent-v3 turn under its own fresh task.session_id
+              // rather than conversation_id (plugins#2904): read its settled charge
+              // and cache_read_token the same way llm_utils_chat does.
+              const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
+              out.headers.set("X-Magpie-Sign-In", "renewed")
+              return out
+            }
+            if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
+              const out = await askV3()
+              if (out?.ok) return out
+              // the task refusing this request (a model it doesn't have)
+              // says nothing of the account: it still goes to the task first
+              if (v3Asked && !taskRefusedRequest(v3Why, site)) onV3.delete(who)
+            }
+            const askedFrom = Date.now()
+            const askedBefore = askedAt.get(who)
+            askedAt.set(who, askedFrom)
+            // a seat that chats on its console asks its presets on the
+            // console's v5, as its client does: the console bills the seat
+            // pool, v5's own billing host the login's own credits — and since
+            // 2026-12-28 it also refuses presets the console answers
+            // (DeepSeek-V4.1-Flash-1017). A preset the console's v5 refuses
+            // for every function is asked on the billing host once, and a
+            // model whose v5 turns the seat's token away on the console's
+            // llm_utils_chat once; the one that answers is asked first for
+            // SEAT_VIA_HOLD (seatVia)
+            const viaKey = `${who}|${base}`
+            const kept = onConsole(hostOf(a)) ? seatVia.get(viaKey) : null
+            const via = kept && Date.now() - kept.at < SEAT_VIA_HOLD ? kept.via : ""
+            let v5billing = via === "billing" && !enterpriseModel(entry)
+            let v3only = via === "v3"
+            let fell = ""
+            // the asks above, and the console refusing the seat's chats
+            // (4245), each happen once
+            for (let round = 0; round < 4; round++) {
               const host = hostOf(a)
               let refused = false
-              for (const fn of [...new Set(fns)]) {
+              // Trae CN's v5 (v5bridge.mjs) answers as a solo_agent turn: its
+              // ToolSearch / DeferExecuteTool bridge for the client's tools
+              // exists only there, so solo_agent is tried first when the model
+              // has it; a model it doesn't take (500 5900000) falls through to
+              // the other functions, which list models solo_agent refuses
+              // (chat_v3's kimi-k2 and qwen3-coder, solo_work_lite's glm-5-turbo…)
+              const fnOrder = site.id === "trae-cn" && fns.includes("solo_agent") ? ["solo_agent", ...fns.filter((f) => f !== "solo_agent")] : fns
+              // until the host is known to have v5 (a 404 means it doesn't),
+              // the loop asks solo_agent first; a host without v5 then starts
+              // over in the order the plugin has always used
+              let v5absent = v3only
+              // the pictures of the turn go up once, before v5 is asked. One
+              // that doesn't leaves the model told it can't see them
+              let v5ids = null
+              const imagesUp = async (dev, say) => {
+                const up = AbortSignal.any([ac.signal, AbortSignal.timeout(UPLOAD_WAIT)])
+                try {
+                  return await v5Images(req.messages, (image) => uploadImage(dev, site, image, { signal: up }))
+                } catch (e) {
+                  if (ac.signal.aborted) throw e
+                  say(`asked without its images, one wasn't uploaded (${e?.message ?? e})`)
+                  return new Map()
+                }
+              }
+              const fnList = () => [...new Set(v5absent ? fns : fnOrder)]
+              fns: for (let fi = 0; fi < fnList().length; fi++) {
+                const fn = fnList()[fi]
                 tried.push(fn)
                 const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
+                // the stored device, unless its derived device has already
+                // answered a chat. A 4011 retries once as chatDevice. A 1001
+                // on that device is answered as the stored 4011, and is not
+                // asked that way again.
+                let dev = shaped.has(who) ? chatDevice(a, site) : a
+                let triedAlt = false
+                let storedWhy = null
+                let storedLast = null
+                const flip = (code) => {
+                  if (site.id !== "trae-cn" || !oldShape(a)) return false
+                  const alt = chatDevice(a, site)
+                  if (alt === a) return false
+                  if (!triedAlt && dev === a && REFUSED.includes(code) && !shapeNo.has(who)) {
+                    storedWhy = why
+                    storedLast = last
+                    dev = alt
+                    triedAlt = true
+                    return true
+                  }
+                  if (dev !== a && lapsedCode(code, site)) {
+                    shaped.delete(who)
+                    shapeNo.add(who)
+                    if (storedWhy) {
+                      why = storedWhy
+                      last = storedLast
+                    }
+                    return false
+                  }
+                  return false
+                }
+                device: for (;;) {
                 const rid = randomUUID()
-                debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
-                const res = await fetch(host + "/api/agent/v3/llm_utils_chat", {
+                // Trae CN: its v3 chat is refused (4011, plugins#2998), its own v5
+                // generate (v5bridge.mjs) answers
+                const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
+                const v5able = site.id === "trae-cn" && !v5absent && agentV5Channel()
+                // the Max window: a -max variant, or a base entry the list
+                // widens to the Max window (WIDENED)
+                const v5Max = !!max || (WIDENED[site.id]?.has(String(base).toLowerCase()) ?? false)
+                if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, sent, host), conv: session, max: v5Max }) : null
+                if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
+                // an ask that never became an answer throws, as one that never
+                // reached Trae always has: the turn is not told a model failed
+                // when the way to it did
+                const askV3 = () => askTrae(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
-                  headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
+                  headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
-                })
+                }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                const v5Parts = (body, v5, asked = req) => {
+                  const tools = Array.isArray(req.tools) ? req.tools : []
+                  const text = new V5Text({ tools, tool_choice: asked?.tool_choice })
+                  return parts(v5Events(body, { dev, site, v5, req: asked, tools, text, signal: ac.signal, log: v5say }), tools, text)
+                }
+                let v5on = !!v5
+                // the v5 request Trae answered: its record is the one to bill
+                let v5sent = v5
+                let ask = v5
+                  ? await askTrae(v5.url, {
+                      method: "POST",
+                      headers: v5.headers,
+                      body: v5.body,
+                      signal: ac.signal,
+                    }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, v5) })
+                  : await askV3()
+                // a continuation the server no longer takes (its context or
+                // history expired, or was dropped): ask again with the whole
+                // transcript
+                if (v5 && v5.cont && v5.fresh && !ask.res.ok) {
+                  ask.res.body?.cancel?.().catch(() => {})
+                  const whole5 = { ...v5, cont: null, fresh: null, reset: true, obj: v5.fresh.obj ?? v5.obj }
+                  ask = await askTrae(v5.url, {
+                    method: "POST",
+                    headers: v5.fresh.headers,
+                    body: v5.fresh.body,
+                    signal: ac.signal,
+                  }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, whole5) })
+                  v5sent = whole5
+                }
+                // a host without the v5 endpoint (a service that predates it,
+                // the tests' fake) answers 404: its v3 chat still answers
+                if (v5 && ask.res.status === 404) {
+                  ask.res.body?.cancel?.().catch(() => {})
+                  v5on = false
+                  if (!v5absent) {
+                    v5absent = true
+                    if (fn !== fnList()[0]) {
+                      tried.pop()
+                      fi = -1
+                      continue fns
+                    }
+                  }
+                  debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
+                  ask = await askV3()
+                } else if (v5) {
+                  debugSent(v5.url, rid, sent)
+                }
+                const res = ask.res
+                // the host this ask went to: v5 has its own, and a refusal
+                // named the sign-in's (plugins#3042, #3046)
+                const hostAsked = v5on ? v5.host : host
                 if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
                 if (!res.ok) {
                   const text = await res.text()
                   const e = errorOf(text)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
+                  why = keptRefusal(why, { status: v5on ? v5Status(e.code, res.status) : res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host: hostAsked, plan: planOfText(text) })
                   last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break }
-                  if (res.status === 400 && wrongFunction(e.code)) continue
-                  break
+                  // v5 refuses (500 5900000) a model asked as an agent it is
+                  // not listed for: the next function that lists it may take it
+                  if (v5on && String(e.code) === "5900000") continue fns
+                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                  if (res.status === 400 && wrongFunction(e.code)) continue fns
+                  if (flip(e.code)) continue device
+                  break fns
                 }
                 const ct = res.headers.get("content-type") ?? ""
                 if (!ct.includes("event-stream") && ct.includes("json")) {
                   // an answer that isn't a stream is an error in a 200
                   const body = await res.text()
-                  const e = errorOf(body)
+                  const e = chatError(body)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
+                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host: hostAsked, plan: planOfText(body) })
                   last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break }
-                  if (wrongFunction(e.code)) continue
-                  break
+                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                  if (wrongFunction(e.code)) continue fns
+                  if (flip(e.code)) continue device
+                  break fns
                 }
-                const it = parts(sse(res.body), Array.isArray(req.tools) ? req.tools : [])[Symbol.asyncIterator]()
-                const { held, done } = await first(it)
+                const it = ask.it
+                const { held, done } = ask
                 const err = held.find((p) => p.error)
                 if (err) {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
-                  why = keptRefusal(why, { status: 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
+                  why = keptRefusal(why, { status: v5on ? v5Status(err.code, 502) : 502, code: err.code, message: err.error, host: hostAsked, plan: err.plan ?? null })
                   last = failure(site, why.status, why.code, why.message)
+                  if (v5on && String(err.code) === "5900000") {
+                    // another function that lists the model may take it
+                    it.return?.()
+                    res.body.cancel?.().catch(() => {})
+                    continue fns
+                  }
                   if (onConsole(host) && consoleRefuses(err.code)) {
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
                     refused = true
-                    break
+                    break fns
                   }
                   if (wrongFunction(err.code)) {
                     // another function may take it: this answer's read goes
                     // with the function it came from, not left hanging
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
-                    continue
+                    continue fns
                   }
-                  break
+                  if (flip(err.code)) {
+                    it.return?.()
+                    res.body.cancel?.().catch(() => {})
+                    continue device
+                  }
+                  break fns
                 }
+                if (dev !== a) shaped.add(who)
                 fnOf.set(who, fn)
+                refusals.delete(who)
+                if (fell && onConsole(host)) seatVia.set(viaKey, { via: fell, at: Date.now() })
                 const cut = enterpriseModel(entry) ? TRAE_CUT : 0
                 const answer = done ? held : chain(held, it)
                 const got = traeDebug() ? debugEnd(rid, answer, sent.max_tokens || 0, cut) : answer
@@ -5721,47 +7206,161 @@ const makePlugin = (site) => async ({ client }) => {
                   }
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
-                  debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
-                  const r = await fetch(host + "/api/agent/v3/llm_utils_chat", {
+                  const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
+                  const v5again = site.id === "trae-cn" && !v5absent && agentV5Channel() ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
+                  if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
+                  // a next ask is asked again when it never became an answer,
+                  // as the first one is: nothing has been read of it yet, and
+                  // the stream is kept alive while it waits (tune.keepEvery).
+                  // open is left off: this answer's own stream reads its first
+                  // event, while the request holds the header wait (askTrae)
+                  const moreV3 = () => askTrae(host + "/api/agent/v3/llm_utils_chat", {
                     method: "POST",
-                    headers: ideHeaders(a, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
+                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
-                  })
+                  }, { signal: ac.signal, note: id })
+                  let v5more = !!v5again
+                  let r = (await askTrae(v5again ? v5again.url : host + "/api/agent/v3/llm_utils_chat", v5again ? {
+                    method: "POST",
+                    headers: v5again.headers,
+                    body: v5again.body,
+                    signal: ac.signal,
+                  } : {
+                    method: "POST",
+                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
+                    body: JSON.stringify(body),
+                    signal: ac.signal,
+                  }, { signal: ac.signal, note: id })).res
+                  if (v5again && r.status === 404) {
+                    r.body?.cancel?.().catch(() => {})
+                    v5more = false
+                    debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
+                    r = (await moreV3()).res
+                  } else if (v5again) {
+                    debugSent(v5again.url, id, body)
+                  }
                   if (traeDebug()) console.error(`trae debug: request ${id} answered ${r.status} ${r.headers.get("content-type") ?? ""} round=${round} wait_ms=${Date.now() - asked}`)
                   if (!r.ok || !(r.headers.get("content-type") ?? "").includes("event-stream")) {
                     r.body?.cancel?.().catch(() => {})
                     return null
                   }
-                  const p = parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
+                  const p = v5more
+                    ? v5Parts(r.body, v5again, again)
+                    : parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }
                 // this turn's share of the conversation's record, read when the
                 // answer ends: a stream waits only a little for it, a body as
                 // long as the record may settle
-                const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
+                // a v5 turn's settled record is keyed by its own
+                // user_message_id (its conversation_id is made fresh for
+                // every request), and that record is the only place the
+                // turn's cache read and credits are named: v5's token_usage
+                // answers cache_read_input_tokens 0 while Trae bills the turn
+                // at its cache price
+                const billSession = v5on ? (v5sent?.obj?.turn?.user_message_id ?? "") : sent.session_id
+                // a v5 turn's first request opens user_message_id and
+                // continuations on it reuse that same id (0.2.106): their
+                // record's credits grow over the turn, so the first request
+                // reports its charge and stores the baseline (track), and
+                // each continuation diffs against it. A continuation Trae turned
+                // away was asked again whole, under an id of its own: that one
+                // is a first request too
+                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on && !v5sent?.cont, track: !!v5on })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
-                out.headers.set("X-Magpie-Sign-In", signIn)
+                // a working reply proves the sign-in (even when the refresh
+                // fell back to the token already held and signIn is "kept",
+                // plugins#2749); a non-200 keeps what openai already said
+                // (e.g. "expired" on a mid-stream 1001)
+                if (!out.headers.has("X-Magpie-Sign-In")) {
+                  out.headers.set("X-Magpie-Sign-In", out.ok ? "renewed" : signIn)
+                }
                 return out
+                }
               }
+              // the console's v5 refused this preset for every function: the
+              // billing host may still answer it
+              if (!refused && !v5billing && !v5absent && why && String(why.code) === "5900000" && onConsole(host) && !enterpriseModel(entry)) {
+                v5billing = true
+                fell = "billing"
+                continue
+              }
+              // v5 turned the seat's token away, on the console or on the
+              // billing host: the console's llm_utils_chat may still take it
+              if (!refused && !v5absent && why && last.status === 401 && onConsole(host)) {
+                v3only = true
+                fell = "v3"
+                continue
+              }
+              // where it was answered before didn't answer now: the console's
+              // v5 is asked first again next time
+              seatVia.delete(viaKey)
               if (!refused) break
+              v3only = false
               consoleRefused.add(who)
               a = { ...a, consoleChat: false }
               await save(toAuth(a, site))
               readAt.delete(who)
             }
-            if (why?.plan != null && last.status !== 401) {
+            if (v3able && !triedV3 && why && REFUSED.includes(why.code)) {
+              // llm_utils_chat turned the account away with 4011 on every
+              // function and device: its agent task may still answer it
+              const out = await askV3()
+              if (out?.ok) {
+                onV3.set(who, Date.now())
+                refusals.delete(who)
+                return out
+              }
+            }
+            if (why && last.status === 401 && await seatSignedIn(a)) {
+              // a 403, not a 401: the seat's sign-in is good, so it isn't
+              // marked for a new one, and a gateway asks its next account
+              last = errorResponse(403, `${site.realm} refuses this enterprise account's chats: ${why.message || statusLine(why.status)} (code ${why.code || why.status}); its sign-in still works, as its usage is read, so signing in again doesn't help; ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`, "renewed")
+            }
+            else if (why?.plan != null && last.status !== 401) {
               // the model this plan doesn't have: kept out of this account's
               // list from now on, and the answer says which plans have it
               // and which models this one does
               const identity = await accountPlan(a)
-              const owner = a.uid || a.name || String(site.id)
+              const owner = accountWho(a) || String(site.id)
               const by = planRefused.get(owner) ?? new Map()
               by.set(String(req.model), { at: Date.now(), identity })
               planRefused.set(owner, by)
               last = errorResponse(403, `${site.realm}: the model ${req.model} is not available to this account's plan${planSays(owner, base, entry, identity)} (code ${why.code}, plan ${why.plan}); ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`)
             }
             else if (why && last.status !== 401 && last.status !== 429) last = failure(site, why.status, why.code, why.message, await askedOf(a, base, entry, [...new Set(tried)], why.host))
+            else if (why && last.status === 429 && site.usage.kind === "credits" && OUT.includes(why.code) && drainedAt.has(who) && sameBeijingDay(drainedAt.get(who), Date.now())) {
+              // out of credits, as today's reading of its packs said: back
+              // with the next day's check-in, not in a quarter of an hour
+              const next = nextCheckIn(Date.now())
+              last = errorResponse(429, `${site.realm}: ${why.message || statusLine(why.status)} (code ${why.code}); none of this account's packs has credits left, so it waits for the next check-in day, 00:00 Beijing time, or until credits are added`, null, {}, { resets_at: Math.floor(next / 1000) })
+            }
+            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code) && taskRefusedRequest(v3Why, site)) {
+              // llm_utils_chat answers this account 4011 whatever it is
+              // asked, and the task, which does answer it, refused this
+              // request: the task's refusal is the one that says why, and
+              // it is no rate limit, so magpie doesn't take it for the
+              // account's limit
+              const refusal = taskOverlong(v3Why) ? tooLong : failure
+              last = refusal(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
+            }
+            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
+              // Trae CN's 4011: Trae's words and its code, until the run
+              // of them shows it isn't a short limit (refusedLong)
+              const now = Date.now()
+              let run = refusals.get(who)
+              if (!run) {
+                run = { since: askedFrom, idle: askedBefore == null ? 0 : askedFrom - askedBefore }
+                refusals.set(who, run)
+              }
+              const message = why.message || statusLine(why.status)
+              last = accessRejected.test(message)
+                ? refusedApp(site, message, why.code)
+                : now - run.since >= REFUSED_LONG || run.idle >= REFUSED_LONG
+                  ? refusedLong(site, message, run, now)
+                  : errorResponse(429, `${site.realm}: ${message} (code ${why.code})`)
+            }
             if (!last.headers.has("X-Magpie-Sign-In")) last.headers.set("X-Magpie-Sign-In", signIn)
             return last
           },
@@ -5771,6 +7370,23 @@ const makePlugin = (site) => async ({ client }) => {
         { type: "oauth", label: `${site.name} account (browser)`, authorize: () => browserSignIn(site) },
         { type: "oauth", label: `${site.name} enterprise account (browser)`, authorize: () => browserSignIn(site, { enterprise: true }) },
       ],
+      // two sign-ins are one account when they name the same Trae user id
+      // (uid): a file's label and a browser sign-in's name for one account
+      // differ, the id doesn't. A personal account and an enterprise seat, or
+      // two tenants' seats, of one id are left to magpie's own rules
+      // (undefined), as sign-ins that name no id are.
+      same: (a, b) => {
+        const ua = typeof a?.uid === "string" ? a.uid : ""
+        const ub = typeof b?.uid === "string" ? b.uid : ""
+        if (!ua || !ub) return undefined
+        if (ua !== ub) return false
+        return tenantOf(a.access) === tenantOf(b.access) ? true : undefined
+      },
+      // accounts from a file (magpie's "Import accounts from a file…",
+      // `magpie accounts import <provider> <file>`)
+      importFrom: IMPORT_FROM[site.id].en,
+      importFroms: IMPORT_FROM[site.id].froms,
+      import: (texts, opts) => importTraeAccounts(site, texts, opts),
     },
   }
 }
@@ -5786,4 +7402,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, tokensOf, importEntriesIn, importTraeAccounts, IMPORT_FROM, jwtClaims }

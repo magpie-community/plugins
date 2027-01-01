@@ -145,7 +145,22 @@ test("a control server whose port was taken meanwhile listens on another, and th
   })
 })
 
-test("tools_not_loaded from a shim gone as agy started says why, names the plugin's own shim, and the next try heals", async () => {
+// the bridge's own log lines, "[agy-bridge] {json}" on stderr
+function captureStderr() {
+  const lines = []
+  const original = process.stderr.write
+  process.stderr.write = function write(chunk, ...rest) {
+    const text = String(chunk)
+    if (text.startsWith("[agy-bridge] ")) {
+      try { lines.push(JSON.parse(text.slice("[agy-bridge] ".length))) } catch {}
+      return true
+    }
+    return original.call(this, chunk, ...rest)
+  }
+  return { lines, restore: () => { process.stderr.write = original } }
+}
+
+test("tools_not_loaded from a shim gone as agy started says why, makes the shim again, and the session opens in a new agy", async () => {
   let taken = false
   const listTools = (env) => {
     if (!taken) {
@@ -156,22 +171,22 @@ test("tools_not_loaded from a shim gone as agy started says why, names the plugi
     return shimFirst(env)
   }
   let kit
-  await withKit({ listTools }, async (made) => {
-    kit = made
-    const response = await kit.request(conversation("one"))
-    const text = await response.text()
-    assert.equal(response.status, 502, text)
-    const message = JSON.parse(text).error.message
-    assert.match(message, /agy never loaded the request's 1 tool:/)
-    assert.match(message, /this plugin's own `nc` shim \(not a netcat installed on this computer\)/)
-    assert.match(message, /nc shim: missing/)
-    assert.match(message, /control port \d+: listening/)
-    assert.match(message, /made again, the next try uses it/)
-    assert.match(message, /agy stderr: mcp: ide-tools: exited before answering/)
-
-    await ok(kit, conversation("one"))
-    assert.ok(kit.listings.some((listing) => listing.tools.includes("Read")))
-  })
+  const log = captureStderr()
+  try {
+    await withKit({ listTools }, async (made) => {
+      kit = made
+      // the request itself is answered, by an agy the made-again shim reaches
+      await ok(kit, conversation("one"))
+      assert.equal(kit.acpSpawns.length, 2)
+      assert.ok(kit.listings.some((listing) => listing.spawn === 1 && listing.tools.includes("Read")))
+      const unloaded = log.lines.filter((line) => line.action === "tools_not_loaded")
+      assert.equal(unloaded.length, 1, JSON.stringify(log.lines))
+      assert.equal(unloaded[0].shim, "missing")
+      assert.equal(unloaded[0].healed, true)
+    })
+  } finally {
+    log.restore()
+  }
 })
 
 test("tools_not_loaded with the shim and the control server fine says so", async () => {

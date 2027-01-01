@@ -105,15 +105,72 @@
   "methods": [
     {
       "type": "oauth",
-      "label": "Agnes browser sign-in (plan key)"
+      "label": "Agnes browser sign-in (plan key)",
+      "prompts": [
+        {
+          "type": "select",
+          "key": "browser",
+          "message": "Which browser should open for the sign-in?",
+          "options": [
+            {
+              "label": "Chrome",
+              "value": "/opt/chromium/chrome",
+              "hint": "/opt/chromium/chrome"
+            },
+            {
+              "label": "Edge",
+              "value": "/opt/edge/msedge",
+              "hint": "/opt/edge/msedge"
+            }
+          ]
+        }
+      ]
     },
     {
       "type": "oauth",
-      "label": "Agnes browser sign-in (personal key)"
+      "label": "Agnes browser sign-in (personal key)",
+      "prompts": [
+        {
+          "type": "select",
+          "key": "browser",
+          "message": "Which browser should open for the sign-in?",
+          "options": [
+            {
+              "label": "Chrome",
+              "value": "/opt/chromium/chrome",
+              "hint": "/opt/chromium/chrome"
+            },
+            {
+              "label": "Edge",
+              "value": "/opt/edge/msedge",
+              "hint": "/opt/edge/msedge"
+            }
+          ]
+        }
+      ]
     },
     {
       "type": "oauth",
-      "label": "Agnes browser sign-in (enterprise key)"
+      "label": "Agnes browser sign-in (enterprise key)",
+      "prompts": [
+        {
+          "type": "select",
+          "key": "browser",
+          "message": "Which browser should open for the sign-in?",
+          "options": [
+            {
+              "label": "Chrome",
+              "value": "/opt/chromium/chrome",
+              "hint": "/opt/chromium/chrome"
+            },
+            {
+              "label": "Edge",
+              "value": "/opt/edge/msedge",
+              "hint": "/opt/edge/msedge"
+            }
+          ]
+        }
+      ]
     },
     {
       "type": "api",

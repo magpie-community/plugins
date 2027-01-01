@@ -72,6 +72,33 @@
       ctxLow: "low",
       ctxMedium: "medium",
       ctxHigh: "high",
+      tabImage: "Image",
+      tabGemini: "Gemini API",
+      imgModels: "Image models in Magpie",
+      imgDefault: "Default model",
+      imgSize: "Size",
+      imgQuality: "Quality",
+      imgKey: "Gateway key (optional)",
+      imgNone: "No image model enabled in Magpie",
+      imgRefresh: "Refresh models",
+      gemSource: "Auth & routing",
+      gemSrcNative: "Magpie native route",
+      gemSrcManual: "Manual keys",
+      gemNativeProvider: "Magpie provider ID",
+      gemNativeEndpoint: "Native endpoint",
+      gemGatewayKey: "Gateway key (optional)",
+      gemKeys: "keys",
+      gemManualKeys: "Manual API keys (comma or space separated)",
+      gemInstall: "Install CLI",
+      gemInstalling: "Installing…",
+      gemInstalled: "Installed",
+      gemNotInstalled: "CLI not installed",
+      gemVersion: "Version",
+      gemTarget: "pinned",
+      gemBinaryPath: "Custom binary path",
+      gemDefaultModel: "Default model override",
+      gemTools: "Tools",
+      gemNativeBadge: "via Magpie",
     },
     zh: {
       title: "MCP 工具箱",
@@ -136,7 +163,50 @@
       ctxLow: "低",
       ctxMedium: "中",
       ctxHigh: "高",
+      tabImage: "图像生成",
+      tabGemini: "Gemini API",
+      imgModels: "Magpie 中的图像模型",
+      imgDefault: "默认模型",
+      imgSize: "尺寸",
+      imgQuality: "质量",
+      imgKey: "网关密钥（可选）",
+      imgNone: "Magpie 未启用任何图像模型",
+      imgRefresh: "刷新模型列表",
+      gemSource: "鉴权与路由",
+      gemSrcNative: "Magpie 原生通道",
+      gemSrcManual: "手动密钥",
+      gemNativeProvider: "Magpie 提供商 ID",
+      gemNativeEndpoint: "原生端点",
+      gemGatewayKey: "网关密钥（可选）",
+      gemKeys: "个密钥",
+      gemManualKeys: "手动 API 密钥（逗号或空格分隔）",
+      gemInstall: "安装 CLI",
+      gemInstalling: "安装中…",
+      gemInstalled: "已安装",
+      gemNotInstalled: "CLI 未安装",
+      gemVersion: "版本",
+      gemTarget: "锁定",
+      gemBinaryPath: "自定义二进制路径",
+      gemDefaultModel: "默认模型覆盖",
+      gemTools: "工具开关",
+      gemNativeBadge: "经 Magpie 转发",
     },
+  };
+
+  const GEMINI_TOOL_I18N = {
+    generate: { en: ["generate", "Text generation with optional media inputs"], zh: ["generate", "文本生成，可附带媒体输入"] },
+    image: { en: ["image", "Image generation and editing"], zh: ["image", "图像生成与编辑"] },
+    tts: { en: ["tts", "Text-to-speech audio generation"], zh: ["tts", "文字转语音"] },
+    music: { en: ["music", "Music generation"], zh: ["music", "音乐生成"] },
+    video: { en: ["video", "Video generation"], zh: ["video", "视频生成"] },
+    analyze: { en: ["analyze", "Analyze media or text with a question"], zh: ["analyze", "分析媒体或文本内容"] },
+    decide: { en: ["decide", "Yes/no, pick-one and rating decisions"], zh: ["decide", "是非、选择与评分决策"] },
+    transcribe: { en: ["transcribe", "Audio/video transcription"], zh: ["transcribe", "音视频转写"] },
+    agent: { en: ["agent", "Managed agent interactions"], zh: ["agent", "托管 Agent 交互"] },
+    files: { en: ["files", "Gemini Files API upload/list/delete"], zh: ["files", "Gemini Files 上传/列表/删除"] },
+    models: { en: ["models", "List and inspect Gemini models"], zh: ["models", "列出与查看 Gemini 模型"] },
+    voices: { en: ["voices", "Manage TTS voices"], zh: ["voices", "管理 TTS 音色"] },
+    manage: { en: ["manage", "environments/triggers/usage/whoami (allow-listed)"], zh: ["manage", "environments/triggers/usage/whoami（白名单）"] },
   };
 
   function detectLang(raw) {
@@ -153,6 +223,8 @@
     $("page-title").textContent = t("title");
     $("refresh-btn").textContent = t("refresh");
     $("tab-search").textContent = t("tabSearch");
+    $("tab-image").textContent = t("tabImage");
+    $("tab-gemini").textContent = t("tabGemini");
     $("tab-skills").textContent = t("tabSkills");
     $("tab-activity").textContent = t("tabActivity");
     $("test-query").placeholder = t("queryPlaceholder");
@@ -414,11 +486,122 @@
       : `<div class="empty">${esc(t("noActivity"))}</div>`;
   }
 
+  let imageModelsCache = null;
+
+  async function loadImageModels(refresh) {
+    try {
+      const r = await api("api/ui/image/models" + (refresh ? "?refresh=1" : ""));
+      imageModelsCache = r.error ? { error: r.error, models: [] } : r;
+    } catch (err) {
+      imageModelsCache = { error: err.message, models: [] };
+    }
+    renderImage();
+  }
+
+  function renderImage() {
+    const panel = $("image-panel");
+    if (!panel || !state) return;
+    const im = state.config.image;
+    const cache = imageModelsCache;
+    let modelsHtml = `<span class="muted">…</span>`;
+    if (cache) {
+      if (cache.error) {
+        modelsHtml = `<span class="pill err">${esc(cache.error.slice(0, 120))}</span>`;
+      } else if (!cache.models || cache.models.length === 0) {
+        modelsHtml = `<span class="muted">${esc(t("imgNone"))}</span>`;
+      } else {
+        modelsHtml = `<div class="seg" role="radiogroup" aria-label="${esc(t("imgDefault"))}">
+          ${cache.models.map((m) => `<button type="button" class="seg-btn ${im.defaultModel === m.id ? "active" : ""}" role="radio" aria-checked="${im.defaultModel === m.id}" data-img-model="${esc(m.id)}" title="${esc(m.id)}">${esc(m.label)}</button>`).join("")}
+        </div>`;
+      }
+    }
+    panel.innerHTML = `
+      <div class="tier-card">
+        <div class="tier-head"><div class="tier-title"><span>${esc(t("imgModels"))}</span></div>
+          <div class="btn-row"><button type="button" class="btn sm" id="img-refresh-btn">${esc(t("imgRefresh"))}</button></div>
+        </div>
+        <div class="field-grid">
+          <div class="field full"><label>${esc(t("imgDefault"))}</label>${modelsHtml}</div>
+          <div class="field"><label>${esc(t("imgSize"))}</label><input class="mono-input" data-cfg="image.defaultSize" value="${esc(im.defaultSize)}" placeholder="auto"></div>
+          <div class="field"><label>${esc(t("imgQuality"))}</label><input class="mono-input" data-cfg="image.defaultQuality" value="${esc(im.defaultQuality)}" placeholder="auto"></div>
+          <div class="field full"><label>${esc(t("imgKey"))}</label>${keyInputHtml("image.apiKey", im.hasApiKey, im.preview, false)}</div>
+        </div>
+      </div>`;
+  }
+
+  function renderGemini() {
+    const panel = $("gemini-panel");
+    if (!panel || !state) return;
+    const ga = state.config.geminiApi;
+    const st = state.geminiApi || {};
+    const isNative = ga.keySource !== "manual";
+    const srcSeg = `
+      <div class="seg" role="radiogroup" aria-label="${esc(t("gemSource"))}">
+        <button type="button" class="seg-btn ${isNative ? "active" : ""}" role="radio" aria-checked="${isNative}" data-gem-src="native">${esc(t("gemSrcNative"))}</button>
+        <button type="button" class="seg-btn ${!isNative ? "active" : ""}" role="radio" aria-checked="${!isNative}" data-gem-src="manual">${esc(t("gemSrcManual"))}</button>
+      </div>`;
+    const modeSummary = isNative
+      ? `${esc(t("gemNativeBadge"))} (${esc(ga.nativeProvider || "google")})`
+      : `${st.manualKeyCount || 0} ${esc(t("gemKeys"))}`;
+    const binPill = st.binaryInstalled
+      ? `<span class="pill ok">${esc(t("gemInstalled"))}: ${esc(st.version || "?")} <span class="muted">(${esc(t("gemTarget"))} ${esc(st.targetVersion || "")})</span></span>`
+      : `<span class="pill err">${esc(t("gemNotInstalled"))}</span>`;
+    const toolRows = Object.keys(GEMINI_TOOL_I18N).map((name) => {
+      const pair = GEMINI_TOOL_I18N[name][lang] || GEMINI_TOOL_I18N[name].en;
+      const label = pair[0];
+      const desc = pair[1];
+      const on = ga.tools && ga.tools[name] !== false;
+      return `<div class="btn-row" style="justify-content:space-between">
+          <span><span class="mono">${esc(label)}</span> <span class="muted" style="font-size:11px">${esc(desc)}</span></span>
+          <button type="button" class="switch ${on ? "on" : ""}" data-gem-tool="${esc(name)}" aria-label="${esc(label)}"></button>
+        </div>`;
+    }).join("");
+    panel.innerHTML = `
+      <div class="tier-card">
+        <div class="tier-head"><div class="tier-title"><span>Gemini API CLI</span>
+          <span class="muted" style="font-size:11px;font-weight:400">${modeSummary}</span></div>
+          <div class="btn-row">${binPill}<button type="button" class="btn sm" id="gem-install-btn">${esc(t("gemInstall"))}</button></div>
+        </div>
+        <div class="field-grid">
+          <div class="field full"><label>${esc(t("gemSource"))}</label>${srcSeg}</div>
+          <div class="field" id="gem-provider-row" ${isNative ? "" : "hidden"}>
+            <label>${esc(t("gemNativeProvider"))}</label>
+            <input class="mono-input" data-cfg="geminiApi.nativeProvider" value="${esc(ga.nativeProvider || "google")}" placeholder="google">
+          </div>
+          <div class="field" id="gem-endpoint-row" ${isNative ? "" : "hidden"}>
+            <label>${esc(t("gemNativeEndpoint"))}</label>
+            <span class="mono muted">${esc(st.nativeServerUrl || "—")}</span>
+          </div>
+          <div class="field full" id="gem-gwkey-row" ${isNative ? "" : "hidden"}>
+            <label>${esc(t("gemGatewayKey"))}</label>
+            ${keyInputHtml("geminiApi.gatewayKey", ga.hasGatewayKey, ga.gatewayKeyPreview, false)}
+          </div>
+          <div class="field full" id="gem-manual-row" ${!isNative ? "" : "hidden"}>
+            <label>${esc(t("gemManualKeys"))}</label>
+            <div class="key-row">
+              <input type="password" class="mono-input" id="gem-manual-keys" autocomplete="off" placeholder="${esc(t("enterKey"))}">
+              <button type="button" class="btn sm" id="gem-manual-save">${esc(t("set"))}</button>
+              ${ga.manualKeyCount ? `<button type="button" class="btn sm danger" id="gem-manual-clear">${esc(t("clear"))}</button>` : ""}
+            </div>
+            <span class="muted" style="font-size:11px">${ga.manualKeyCount || 0} ${esc(t("gemKeys"))}</span>
+          </div>
+          <div class="field full"><label>${esc(t("gemBinaryPath"))}</label><span class="mono muted">${esc(st.binaryPath || "—")}</span></div>
+          <div class="field full"><label>${esc(t("gemDefaultModel"))}</label><input class="mono-input" data-cfg="geminiApi.defaultModel" value="${esc(ga.defaultModel || "")}" placeholder="(CLI default)"></div>
+        </div>
+      </div>
+      <div class="tier-card">
+        <div class="tier-head"><div class="tier-title"><span>${esc(t("gemTools"))}</span></div></div>
+        ${toolRows}
+      </div>`;
+  }
+
   function renderAll() {
     if (!state) return;
     renderTiers();
     renderSkills();
     renderActivity();
+    renderImage();
+    renderGemini();
   }
 
   function showResult(el, html) {
@@ -456,9 +639,10 @@
       tab.addEventListener("click", () => {
         activeTab = tab.dataset.tab;
         document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === tab));
-        for (const [panel, name] of [["panel-search", "search"], ["panel-skills", "skills"], ["panel-activity", "activity"]]) {
+        for (const [panel, name] of [["panel-search", "search"], ["panel-image", "image"], ["panel-gemini", "gemini"], ["panel-skills", "skills"], ["panel-activity", "activity"]]) {
           $(panel).hidden = name !== activeTab;
         }
+        if (activeTab === "image" && !imageModelsCache) loadImageModels(false);
       });
     });
 
@@ -530,6 +714,40 @@
         }
         cur[parts[parts.length - 1]] = "";
         saveConfig(patch).catch((err) => toast(err.message, true));
+      } else if (el.dataset.imgModel) {
+        saveConfig({ image: { defaultModel: el.dataset.imgModel } }).catch((err) => toast(err.message, true));
+      } else if (el.id === "img-refresh-btn") {
+        loadImageModels(true);
+      } else if (el.dataset.gemSrc) {
+        saveConfig({ geminiApi: { keySource: el.dataset.gemSrc } }).catch((err) => toast(err.message, true));
+      } else if (el.dataset.gemTool) {
+        const name = el.dataset.gemTool;
+        const cur = state.config.geminiApi.tools && state.config.geminiApi.tools[name] !== false;
+        saveConfig({ geminiApi: { tools: { [name]: !cur } } }).catch((err) => toast(err.message, true));
+      } else if (el.id === "gem-install-btn") {
+        el.disabled = true;
+        el.textContent = t("gemInstalling");
+        try {
+          const r = await api("api/ui/gemini-api/install", { method: "POST", body: "{}" });
+          if (r.error) toast(r.error, true);
+          else toast(`${t("gemInstalled")}: ${r.version}`);
+          await refresh();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      } else if (el.id === "gem-manual-save") {
+        const input = document.getElementById("gem-manual-keys");
+        const raw = (input && input.value || "").trim();
+        if (!raw) return toast(t("emptyKey"), true);
+        const keys = raw.split(/[\s,]+/).filter(Boolean);
+        try {
+          await saveConfig({ geminiApi: { apiKeys: keys } });
+          if (input) input.value = "";
+        } catch (err) {
+          toast(err.message, true);
+        }
+      } else if (el.id === "gem-manual-clear") {
+        saveConfig({ geminiApi: { apiKeys: [] } }).catch((err) => toast(err.message, true));
       } else if (el.id === "test-fetch-btn") {
         const url = document.getElementById("magpie-fetch-url")?.value.trim();
         if (!url) return;

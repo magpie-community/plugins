@@ -18,12 +18,17 @@ function run(args, timeout, env = {}) {
 
 for (const [name, mocks] of [
   ["platform.mjs", true],
+  ["away-folder.mjs", false],
+  ["mei-temp.mjs", false],
   ["compat.mjs", true],
   ["prefill.mjs", false],
   ["images.mjs", false],
   ["usage.mjs", true],
   ["signin.mjs", false],
   ["catalog.mjs", false],
+  ["levels.mjs", false],
+  ["local-models.mjs", false],
+  ["degraded-session.mjs", false],
   ["step-usage.mjs", false],
   ["tool-schema.mjs", false],
   ["tool-summary.mjs", false],
@@ -33,17 +38,26 @@ for (const [name, mocks] of [
   ["dropped-call.mjs", false],
   ["dropped-step.mjs", false],
   ["rebase-resume.mjs", false],
+  ["failed-step-kept.mjs", false],
+  ["superseded-result.mjs", false],
   ["repeat-batch.mjs", false],
+  ["bare-empty-ending.mjs", false],
+  ["compaction-loop.mjs", false],
   ["unmatched-results.mjs", false],
   ["conversation-key.mjs", false],
+  ["history-rewrite.mjs", false],
   ["windows-nc.mjs", false],
   ["spare.mjs", false],
   ["account-scope.mjs", false],
+  ["import-concurrency.mjs", false],
   ["stateless-reuse.mjs", false],
   ["tools-listed.mjs", false],
+  ["mcp-list-read.mjs", false],
+  ["long-tool-names.mjs", false],
   ["bridge-heal.mjs", false],
   ["slash-commands.mjs", false],
   ["concurrent-convs.mjs", false],
+  ["concurrent-fork.mjs", false],
   ["masking-drift.mjs", false],
   ["spilled-output.mjs", false],
   ["web-search.mjs", false],
@@ -53,6 +67,7 @@ for (const [name, mocks] of [
   ["tool-step-retry.mjs", false],
   ["image-bytes.mjs", false],
   ["invalid-prompt.mjs", false],
+  ["media-limit.mjs", false],
   ["dsh-replay-state.mjs", false],
   ["duplicate-result-notice.mjs", false],
   ["image-slim.mjs", false],
@@ -67,16 +82,18 @@ for (const [name, mocks] of [
   ["claude-code-sessions.mjs", false],
   ["media-input.mjs", false],
   ["default-agent.mjs", false],
+  ["no-magpie-upstream.mjs", false],
   ["workspace-handoff.mjs", false],
   ["late-after-reply.mjs", false],
   ["restart-resume.mjs", false],
   ["idle-reuse.mjs", false],
-  ["experiments.mjs", false],
+  ["session-mcp.mjs", false],
   ["status-ending.mjs", false],
   ["estimate-booked.mjs", false],
   ["history-gc.mjs", false],
   ["shim-noexec.mjs", false],
   ["owed-usage.mjs", false],
+  ["unified.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests
@@ -105,7 +122,11 @@ test("test/smoke.mjs against a fake agy", () => {
   // accounts out of this subprocess's fake account tests.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-smoke-home-"))
   try {
-    const env = { HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(home, "state") }
+    const env = {
+      HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(home, "state"),
+      // Invalid overrides must leave the four probes and eight links intact.
+      AGY_CLI_IMPORT_CONCURRENCY: "0", AGY_CLI_OAUTH_CONCURRENCY: "1.5",
+    }
     const { code, output } = run([path.join(dir, "smoke.mjs")], 240_000, env)
     expect(output).toMatch(/ALL OK \(\d+ checks\)/)
     expect(code).toBe(0)
