@@ -195,6 +195,24 @@ const messageOf = (payload) => String(payload?.desc ?? payload?.message ?? "").t
 
 const beijingMidnight = () => Math.floor((Date.now() + 8 * 3600e3) / 86400e3) * 86400e3 + 86400e3 - 8 * 3600e3
 
+// the points endpoint returns the day's balance, but not the day's limit
+// pair any more. The debit records still carry the points spent per chat, so
+// sum the ones stamped in Beijing's current day; null when the reply has no
+// records list, where the wallet must stay an amount without a made-up limit.
+const todaySpentFrom = (records) => {
+  if (!Array.isArray(records)) return null
+  const start = Math.floor((beijingMidnight() - 86400e3) / 1000)
+  const today = records.filter((row) => {
+    const at = Number(row?.createdAt)
+    return Number.isFinite(at) && at >= start
+  })
+  if (today.length === 0) return null
+  return today.reduce((sum, row) => {
+    const points = toNum(row?.points)
+    return points != null ? sum + points : sum
+  }, 0)
+}
+
 // the vendor's business day, YYYY-MM-DD in Asia/Shanghai (UTC+8 all year),
 // as the check-in's businessDate: worked from the instant, never from the
 // machine's own zone, so a computer in UTC or UTC-11 asks for Beijing's day
@@ -1422,7 +1440,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
         try {
           a = await getAuth()
           if (a?.type !== "oauth") return { error: "not signed in", signIn: "kept" }
-          const payload = await tokenRequest("GET", "/api/v2/points/records?pageNo=1&pageSize=1&direction=debit&granularity=chat", a.access)
+          const payload = await tokenRequest("GET", "/api/v2/points/records?pageNo=1&pageSize=100&direction=debit&granularity=chat", a.access)
           const code = codeOf(payload)
           if (AUTH_CODES.has(code)) return { error: lapsedText(a, messageOf(payload) || `code=${code}`), signIn: "expired" }
           if (code !== OK) return { error: `积分查询失败：${messageOf(payload) || `code=${code}`}`, signIn: "kept" }
@@ -1450,13 +1468,15 @@ export async function LoomyAuthPlugin({ client } = {}) {
           // `amount` the credits spent of `limit` (plugins#889): sent as a
           // count and as what was left, a percentage cap read 800 spent as
           // 800% and an amount cap compared the credits left with the cap
-          const dailySpent = dailyLimit != null && dailyRemaining != null ? Math.min(dailyLimit, Math.max(0, dailyLimit - dailyRemaining)) : null
+          const dailySpent = dailyLimit != null && dailyRemaining != null ? Math.min(dailyLimit, Math.max(0, dailyLimit - dailyRemaining)) : todaySpentFrom(data.list)
           const dailyWallet =
             dailyLimit != null && dailyRemaining != null
               ? { name: "每日赠送积分", used: dailyLimit > 0 ? (100 * dailySpent) / dailyLimit : 0, amount: dailySpent, limit: dailyLimit, unit: "credits", resetsAt: beijingMidnight(), span: 86400 }
-              : daily != null
-                ? { name: "每日赠送积分", used: 0, display: `${daily} credits` }
-                : null
+              : daily != null && dailySpent != null
+                ? { name: "每日赠送积分", used: dailySpent + daily > 0 ? (100 * dailySpent) / (dailySpent + daily) : 0, amount: dailySpent, limit: dailySpent + daily, unit: "credits", resetsAt: beijingMidnight(), span: 86400 }
+                : daily != null
+                  ? { name: "每日赠送积分", used: 0, display: `${daily} credits` }
+                  : null
           // the permanent wallet comes back as a balance alone, with no
           // total and nothing spent, so on its own there is no share or
           // spent amount a cap could read
