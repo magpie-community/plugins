@@ -34,7 +34,7 @@ magpie plugin add @magpie-community/page-fingerprint
 ```
 
 Open **Fingerprint** in the sidebar, or choose **Fingerprint** from a provider's menu.
-Starting a detection sends three requests per selected model and uses that provider's quota.
+Starting a detection sends three requests per target and uses that provider's quota.
 
 History holds up to 200 batches. In **History**, use **Export all** to copy the
 saved batches as a JSON array or download it in a standalone browser. Keep it
