@@ -1798,6 +1798,16 @@ function formatSchema(f) {
   return s && typeof s === "object" && !Array.isArray(s) ? s : undefined
 }
 
+// callable is the caller's tools the model may call: none under tool_choice
+// none, the one named when one is. Qoder takes no tool_choice, and would
+// call any other tool it was given.
+function callable(chat) {
+  const choice = chat.tool_choice
+  if (choice === "none") return []
+  const one = typeof choice === "object" ? choice?.function?.name : ""
+  return (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name && (!one || t.function.name === one))
+}
+
 // formatted is the chat as it is asked of Qoder: one whose response_format
 // is a json_schema of an object and that has no tools of its own gets
 // FORMAT_TOOL as its one tool, required; any other chat is itself.
@@ -1806,7 +1816,7 @@ function formatted(chat) {
   if (f?.type !== "json_schema" || chat[FORMAT]) return chat
   const schema = formatSchema(f)
   if (schema?.type !== "object") return chat
-  const own = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
+  const own = callable(chat)
   if (own.length) return chat
   const said = String(f.json_schema?.description ?? f.description ?? "").trim()
   const description = "Return the answer as this tool's arguments. You MUST call this tool exactly once." + (said ? " " + said : "")
@@ -1875,10 +1885,10 @@ async function* formatAnswer(it, first) {
 function qoderBody(chat, m, named = "", task, site) {
   const given = (chat.messages ?? []).filter((x) => x.role === "system" || x.role === "developer").map((x) => textOf(x.content)).filter(Boolean).join("\n\n")
   const system = nameAlone(harnessComma(asAgentSDK(neutralKimi(given))))
-  const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
+  const tools = callable(chat)
   const baseSystem = site?.systemPrompt ?? QODER_SYS
   let sysText = system ? baseSystem + "\n\n" + system : baseSystem
-  if (chat.tool_choice === "required" && tools.length) sysText += "\nYou must call an available function in this response."
+  if ((chat.tool_choice === "required" || chat.tool_choice?.function?.name) && tools.length) sysText += "\nYou must call an available function in this response."
   const format = formatLine(chat)
   if (format) sysText += "\n\n" + format
   const sys = { type: "text", text: sysText }
@@ -5045,7 +5055,7 @@ const makePlugin = (site) => async (input) => {
           if (res.ok)
             open = await opened(
               res,
-              chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : [],
+              callable(chat),
               (reader) => {
                 pendingRead = reader
               },
@@ -5178,7 +5188,7 @@ const makePlugin = (site) => async (input) => {
     if (!want) return errorResponse({ status: 400, message: `unknown model "${chat.model}"; this dedicated domain serves ${list.map((x) => x.key).join(", ")}` })
     const order = [want, ...list.filter((x) => x !== want)]
     const task = taskOf(sessionOf(chat, named), chat)
-    const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : []
+    const tools = callable(chat)
     let relogged = false
     let reclamped = false
     let mended = 0

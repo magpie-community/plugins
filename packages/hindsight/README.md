@@ -1,6 +1,6 @@
 # Hindsight Memory (magpie-hindsight)
 
-[中文](#中文) · [English](#english) · v0.2.0 · Apache-2.0
+[中文](#中文) · [English](#english) · v0.2.2 · Apache-2.0
 
 ---
 

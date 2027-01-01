@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { agentKindProblems, codePorts, ownOnlyProblems, declaredPorts, portProblems, providerProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+import { agentKindProblems, codePorts, ownOnlyProblems, declaredPorts, portProblems, providerProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems, framingProblems, FRAMED_BY } from "./registry.mjs"
 
 const spawnTimeout = 30_000
 
@@ -230,6 +230,34 @@ test("any two packages declaring one default port fail (plugins#1931, #1933)", (
   expect(pkgs.filter((p) => declaredPorts(p).length).length).toBeGreaterThan(10)
   expect(portProblems(pkgs)).toEqual([])
 })
+
+// A page's service sends its token with the page, so a website that could
+// put the page in a frame of its own could have its buttons clicked:
+// eighteen packages here had no frame-ancestors, or *.
+test("a page's service names who may frame it, and never every website", () => {
+  const page = { name: "p", magpie: { page: { file: "p.html" } } }
+  const serve = (csp) => [{ path: "server.mjs", text: `// frame-ancestors 'none' is said here only\nhttp.createServer((q, r) => r.writeHead(200, { "content-type": "text/html", ${csp} }))` }]
+  const [line, ...rest] = framingProblems(page, serve(""))
+  expect(rest).toEqual([])
+  expect(line).toStartWith("p serves its page from server.mjs with no frame-ancestors")
+  for (const every of ["*", "* wails:", "'self' http: https:", "https://*", "http://*:* wails:"])
+    expect(framingProblems(page, serve(`csp: "default-src 'self'; frame-ancestors ${every}; base-uri 'none'"`)), every).toHaveLength(1)
+  for (const own of [FRAMED_BY, "\"frame-ancestors 'none'\"", "\"default-src 'self'; frame-ancestors 'self' wails:\""])
+    expect(framingProblems(page, serve(`csp: ${own}`)), own).toEqual([])
+  // wails.localhost is magpie's window on Windows alone (plugins#3210)
+  for (const all of ["\"frame-ancestors 'self' http://wails.localhost:* wails:\"", "\"frame-ancestors 'self' https://wails.localhost\"", "`frame-ancestors 'self' ${process.platform !== \"win32\" ? \"http://wails.localhost:*\" : \"wails:\"}`", "`frame-ancestors ${mine()}`, mine: () => [\"http://wails.localhost\"]"]) {
+    const said = framingProblems(page, serve(`csp: ${all}`))
+    expect(said, all).toHaveLength(1)
+    expect(said[0]).toStartWith("p lets http://wails.localhost put its page in a frame on every system (server.mjs)")
+  }
+  // a sign-in's callback page is no page of the plugin's, and a page with
+  // no service has magpie's own policy
+  expect(framingProblems({ name: "p", magpie: {} }, serve(""))).toEqual([])
+  expect(framingProblems(page, [{ path: "card.js", text: 'x.type === "text/html"' }])).toEqual([])
+  const own = new URL("../packages/", import.meta.url)
+  const dirs = readdirSync(own).filter((n) => existsSync(new URL(n + "/package.json", own)))
+  expect(dirs.flatMap((n) => framingProblems(JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")), sourceFiles(fileURLToPath(new URL(n, own)))))).toEqual([])
+}, 60_000)
 
 // a port set in code only is one the check above can't see, so it has
 // to be declared too (page-agent-console's gate on 3488, plugins#1933)

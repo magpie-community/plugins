@@ -82,7 +82,7 @@ test("losslessly quotes the instructions template when a tool result shows it", 
   await l.fetch(messages, { method: "POST", body: JSON.stringify(request) })
   const sent = JSON.parse(seen.at(-1).body).messages[1].content
   for (const encoded of [sent[0].content, sent[1].content[0].text]) {
-    expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+    expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
     expect(encoded).not.toContain(GLOBAL)
     expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
   }

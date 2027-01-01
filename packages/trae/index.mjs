@@ -3113,7 +3113,11 @@ function ownCharge(record, usage) {
 // is asked again within the wait, and a turn that never moved reports nothing
 // rather than a false 0: its share is then taken with the next turn's, which
 // is what keeps a real cache hit from reading as a 0% miss.
-async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false } = {}) {
+// track keeps the baseline of a turn whose fresh first share is reported in
+// full: a v5 user turn's first request and its continuations share one record
+// (keyed by user_message_id), so the first share is reported whole and each
+// later request takes its delta from the reading before it.
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false, track = false } = {}) {
   if (!session) return null
   const key = accountWho(a) + "|" + session
   const before = fresh ? null : (readings.get(key) ?? null)
@@ -3158,10 +3162,10 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // half-written becomes the baseline, so the next turn has one to take
     // its share from (what is still to come of this turn goes into it), and
     // this turn reports nothing.
-    if (!fresh && saw === null && moved(record)) remember(key, record)
+    if ((!fresh || track) && saw === null && moved(record)) remember(key, record)
     return null
   }
-  if (!fresh) remember(key, record)
+  if (!fresh || track) remember(key, record)
   const asked = Number(usage?.prompt_tokens) || 0
   const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
@@ -7070,6 +7074,8 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                   return parts(v5Events(body, { dev, site, v5, req: asked, tools, text, signal: ac.signal, log: v5say }), tools, text)
                 }
                 let v5on = !!v5
+                // the v5 request Trae answered: its record is the one to bill
+                let v5sent = v5
                 let ask = v5
                   ? await askTrae(v5.url, {
                       method: "POST",
@@ -7090,6 +7096,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                     body: v5.fresh.body,
                     signal: ac.signal,
                   }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, whole5) })
+                  v5sent = whole5
                 }
                 // a host without the v5 endpoint (a service that predates it,
                 // the tests' fake) answers 404: its v3 chat still answers
@@ -7252,8 +7259,15 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                 // turn's cache read and credits are named: v5's token_usage
                 // answers cache_read_input_tokens 0 while Trae bills the turn
                 // at its cache price
-                const billSession = v5on ? (v5?.obj?.turn?.user_message_id ?? "") : sent.session_id
-                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on })
+                const billSession = v5on ? (v5sent?.obj?.turn?.user_message_id ?? "") : sent.session_id
+                // a v5 turn's first request opens user_message_id and
+                // continuations on it reuse that same id (0.2.106): their
+                // record's credits grow over the turn, so the first request
+                // reports its charge and stores the baseline (track), and
+                // each continuation diffs against it. A continuation Trae turned
+                // away was asked again whole, under an id of its own: that one
+                // is a first request too
+                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on && !v5sent?.cont, track: !!v5on })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 // a working reply proves the sign-in (even when the refresh
                 // fell back to the token already held and signIn is "kept",

@@ -50,9 +50,8 @@ test("serves a native UI with no HTML CORS, and rejects missing token, wrong ori
     }
   }
   assert.ok(directives["frame-ancestors"]?.includes("'self'"));
-  assert.ok(directives["frame-ancestors"]?.includes("wails:"));
-  assert.ok(directives["frame-ancestors"]?.includes("http://wails.localhost"));
-  assert.ok(directives["frame-ancestors"]?.includes("https://wails.localhost"));
+  // magpie's window; on macOS and Linux wails.localhost is any page's
+  assert.deepEqual(directives["frame-ancestors"].filter((x) => x.includes("wails")), [process.platform === "win32" ? "http://wails.localhost:*" : "wails:"]);
   assert.ok(directives["frame-ancestors"]?.includes("http://127.0.0.1:*"));
   assert.ok(directives["frame-ancestors"]?.includes("http://localhost:*"));
   assert.ok(!directives["frame-ancestors"]?.includes("*"), "frame-ancestors must not allow arbitrary remote origins");

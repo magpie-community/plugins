@@ -148,7 +148,7 @@ test("loopback service serves a read-only page and token-gated APIs", async () =
     }
     assert.ok(
       policy.includes(
-        "frame-ancestors 'self' wails://localhost http://wails.localhost",
+        `frame-ancestors 'self' ${process.platform === "win32" ? "http://wails.localhost" : "wails://localhost"}`,
       ),
       policy,
     );
