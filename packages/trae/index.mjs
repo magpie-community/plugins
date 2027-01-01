@@ -3225,7 +3225,7 @@ class TextTools {
         // writes, the call's result first, it made up (plugins#3176)
         this.buf = this.buf.replace(/^\s*\]?\s*/, "")
         if (!this.buf) break
-        if (!COPIED_CALL.test(this.buf)) {
+        if (!COPIED_HEAD(this.buf)) {
           if (!end && copiedStart(this.buf)) break
           this.buf = ""
           this.over = true
@@ -3545,18 +3545,37 @@ class TextTools {
   // arguments are still coming, {text} for no call, {error} for one that is
   // cut short or can't be read.
   copiedCall(s, end) {
-    const m = s.match(COPIED_CALL)
+    let m = s.match(COPIED_CALL)
+    if (m) {
+      const name = toolNamed(m[1], this.tools)
+      if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+      const body = s.slice(m[0].length)
+      // a call without arguments
+      if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
+      const o = objectEnd(body, 0)
+      if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
+      if (o < 0) return { text: true }
+      const v = repairedJSON(body.slice(0, o).trim())
+      return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
+    }
+    // a model that copied flatten's bracket head but wrote the arguments in the
+    // client's <parameter name="k">v</parameter> tags, ending with </invoke>
+    // (plugins#3219): read it with the same parameter reader xmlInvoke uses
+    m = s.match(COPIED_PARAMS)
     if (!m) return { over: true }
     const name = toolNamed(m[1], this.tools)
-    if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+    const tool = this.tools.find((t) => (t.function ?? t)?.name === name)
+    if (!tool) return { text: true }
     const body = s.slice(m[0].length)
-    // a call without arguments
-    if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
-    const o = objectEnd(body, 0)
-    if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
-    if (o < 0) return { text: true }
-    const v = repairedJSON(body.slice(0, o).trim())
-    return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
+    const close = body.search(COPIED_INVOKE_END)
+    if (close < 0 && !end) return { wait: true }
+    const region = body.slice(0, close < 0 ? undefined : close)
+    const p = paramArgs(region, name, this.tools)
+    if (!p.closed) return { error: CUT_SHORT }
+    const props = (tool.function ?? tool).parameters?.properties ?? {}
+    const args = {}
+    for (const k of Object.keys(p.args)) if (k in props) args[k] = p.args[k]
+    return { call: { name, arguments: JSON.stringify(args) }, rest: close < 0 ? "" : body.slice(close + body.slice(close).match(COPIED_INVOKE_END)[0].length) }
   }
 
   // xmlCall reads a call written in Anthropic's tags (<function_calls>
@@ -3714,9 +3733,14 @@ const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n")
 // went on writing it: a call as such a line, a result and a user's turn it
 // made up, and no call for the client (plugins#3176).
 const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
-const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):)/g
+// the same bracket head, but with the argument tags it also sees on the client
+// side of the conversation, and no (call_id=…) with arguments: tail (plugins#3219)
+const COPIED_PARAMS = /^\[Assistant called tool ([^\s">]+)(?:\"?>|>)?/
+const COPIED_HEAD = (s) => COPIED_CALL.test(s) || COPIED_PARAMS.test(s)
+const COPIED_INVOKE_END = /<\/(?:antml:)?invoke\s*>/
 const COPIED_RESULT = /^Tool result \(call_id=[^)\n]*\):/
 const MADE_USER = /(^|\n)[ \t]*User:/
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):|\[Assistant called tool \S+">)/g
 const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
 
 // copiedStart says line may still grow into one
