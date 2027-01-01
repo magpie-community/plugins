@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+
+// One fake vendor and the plugin's catalog maps, shared by every test here.
+// bun test runs a file's tests at the same time unless they say otherwise,
+// and these then read whichever server and kind won the race.
 import { RaccoonAuthPlugin, _internal } from "./index.mjs"
 
 // Two accounts of different kinds, as one magpie holds them. Raccoon lists a
@@ -83,7 +87,7 @@ afterEach(() => {
 
 // ---- each account's own list ------------------------------------------------
 
-test("each account is listed the catalog its own token is given", async () => {
+test.serial("each account is listed the catalog its own token is given", async () => {
   startVendor()
   const hooks = await plugin()
   const [a, b] = await Promise.all([listOf(hooks, paid()), listOf(hooks, free())])
@@ -99,7 +103,7 @@ test("each account is listed the catalog its own token is given", async () => {
   expect(b[Symbol.for("magpie.fellBack")]).toBeUndefined()
 })
 
-test("the account listed first does not decide what the next one is given", async () => {
+test.serial("the account listed first does not decide what the next one is given", async () => {
   startVendor()
   const hooks = await plugin()
   // the free account first this time: the paid one was answered with the free
@@ -110,7 +114,7 @@ test("the account listed first does not decide what the next one is given", asyn
   expect(Object.keys(a)).toEqual(["sn-kimi-k3-1-pro", "sn-qwen4-max", "raccoon-chat-ml-5-5"])
 })
 
-test("an account's list is kept for its next ask, and another's is read afresh", async () => {
+test.serial("an account's list is kept for its next ask, and another's is read afresh", async () => {
   startVendor()
   const hooks = await plugin()
   await listOf(hooks, paid())
@@ -120,7 +124,7 @@ test("an account's list is kept for its next ask, and another's is read afresh",
   expect(seen.catalog).toEqual(["Bearer paid-token", "Bearer free-token"])
 })
 
-test("the user's own refresh asks the vendor again", async () => {
+test.serial("the user's own refresh asks the vendor again", async () => {
   startVendor()
   const hooks = await plugin()
   await listOf(hooks, paid())
@@ -128,7 +132,7 @@ test("the user's own refresh asks the vendor again", async () => {
   expect(seen.catalog).toEqual(["Bearer paid-token", "Bearer paid-token"])
 })
 
-test("a renewed token of the same account is still its own list", async () => {
+test.serial("a renewed token of the same account is still its own list", async () => {
   startVendor()
   const hooks = await plugin()
   await listOf(hooks, paid())
@@ -140,7 +144,7 @@ test("a renewed token of the same account is still its own list", async () => {
 
 // ---- one kind of account alone, and both kinds together -----------------------
 
-test("a paid account alone is listed the vendor's -p ids", async () => {
+test.serial("a paid account alone is listed the vendor's -p ids", async () => {
   startVendor()
   const hooks = await plugin()
   const a = await listOf(hooks, paid())
@@ -150,7 +154,7 @@ test("a paid account alone is listed the vendor's -p ids", async () => {
   expect(a["sn-kimi-k3-1-pro-p"].former).toEqual(["sn-kimi-k3-1-pro"])
 })
 
-test("a free account alone is listed its bare ids, and says no other id", async () => {
+test.serial("a free account alone is listed its bare ids, and says no other id", async () => {
   startVendor()
   const hooks = await plugin()
   const b = await listOf(hooks, free())
@@ -158,7 +162,7 @@ test("a free account alone is listed its bare ids, and says no other id", async 
   expect(b["sn-kimi-k3-1-pro"].former).toBeUndefined()
 })
 
-test("a listing waits for the account asked beside it", async () => {
+test.serial("a listing waits for the account asked beside it", async () => {
   startVendor()
   const hooks = await plugin()
   // side by side, as the host asks them: neither answers before the other's
@@ -169,7 +173,7 @@ test("a listing waits for the account asked beside it", async () => {
   expect(Object.keys(a)).toContain("sn-kimi-k3-1-pro")
 })
 
-test("once both kinds have been read every model is listed once, without its -p", async () => {
+test.serial("once both kinds have been read every model is listed once, without its -p", async () => {
   startVendor()
   const hooks = await plugin()
   // listed one at a time with no wait: the first listing has read one kind alone
@@ -188,7 +192,7 @@ test("once both kinds have been read every model is listed once, without its -p"
   expect(b["sn-qwen4-max"]).toBeUndefined()
 })
 
-test("an account whose catalog carries both spellings keeps the first", async () => {
+test.serial("an account whose catalog carries both spellings keeps the first", async () => {
   startVendor({
     catalog: (req) =>
       Response.json({
@@ -212,7 +216,7 @@ test("an account whose catalog carries both spellings keeps the first", async ()
 })
 // ---- the model a chat is sent ------------------------------------------------
 
-test("a chat on a paid account goes out as the -p id that account lists", async () => {
+test.serial("a chat on a paid account goes out as the -p id that account lists", async () => {
   startVendor()
   const { res, sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro", messages: [] })
   expect(res.status).toBe(200)
@@ -221,7 +225,7 @@ test("a chat on a paid account goes out as the -p id that account lists", async 
   expect((await res.json()).model).toBe("sn-kimi-k3-1-pro")
 })
 
-test("a chat on a free account goes out as the bare id that account lists", async () => {
+test.serial("a chat on a free account goes out as the bare id that account lists", async () => {
   startVendor()
   const { res, sent } = await chatWith(free(), { model: "sn-kimi-k3-1-pro-p", messages: [] })
   expect(res.status).toBe(200)
@@ -229,13 +233,13 @@ test("a chat on a free account goes out as the bare id that account lists", asyn
   expect((await res.json()).model).toBe("sn-kimi-k3-1-pro-p")
 })
 
-test("a chat for the id the account lists itself is sent as it came", async () => {
+test.serial("a chat for the id the account lists itself is sent as it came", async () => {
   startVendor()
   const { sent } = await chatWith(paid(), { model: "sn-qwen4-max-p", messages: [{ role: "user", content: "hi" }] })
   expect(sent).toEqual({ model: "sn-qwen4-max-p", messages: [{ role: "user", content: "hi" }] })
 })
 
-test("a model the account lists neither way is not sent to the vendor", async () => {
+test.serial("a model the account lists neither way is not sent to the vendor", async () => {
   startVendor()
   const { res } = await chatWith(free(), { model: "sn-qwen4-max-p", messages: [] })
   expect(res.status).toBe(404)
@@ -249,21 +253,21 @@ test("a model the account lists neither way is not sent to the vendor", async ()
   expect(seen.chat).toEqual([])
 })
 
-test("an id no catalog lists is not sent either", async () => {
+test.serial("an id no catalog lists is not sent either", async () => {
   startVendor()
   const { res } = await chatWith(paid(), { model: "sn-does-not-exist", messages: [] })
   expect(res.status).toBe(404)
   expect(seen.chat).toEqual([])
 })
 
-test("a chat is sent as it came when the account's catalog cannot be read", async () => {
+test.serial("a chat is sent as it came when the account's catalog cannot be read", async () => {
   startVendor({ catalog: () => new Response("{}", { status: 500 }) })
   const { res, sent } = await chatWith(paid(), { model: "sn-does-not-exist", messages: [] })
   expect(res.status).toBe(200)
   expect(sent.model).toBe("sn-does-not-exist")
 })
 
-test("a model named with the gateway's provider prefix is found by its id", async () => {
+test.serial("a model named with the gateway's provider prefix is found by its id", async () => {
   startVendor()
   const { sent } = await chatWith(paid(), { model: "raccoon/sn-kimi-k3-1-pro", messages: [] })
   expect(sent.model).toBe("sn-kimi-k3-1-pro-p")
@@ -271,7 +275,7 @@ test("a model named with the gateway's provider prefix is found by its id", asyn
 
 // ---- the output a request asks for --------------------------------------------
 
-test("a request asking for more output than the model takes is capped at its limit", async () => {
+test.serial("a request asking for more output than the model takes is capped at its limit", async () => {
   startVendor()
   const { res, sent } = await chatWith(paid(), {
     model: "sn-kimi-k3-1-pro-p",
@@ -284,13 +288,13 @@ test("a request asking for more output than the model takes is capped at its lim
   expect(sent.max_tokens).toBe(262144)
 })
 
-test("a request within the model's limit is left alone", async () => {
+test.serial("a request within the model's limit is left alone", async () => {
   startVendor()
   const { sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro-p", messages: [], max_completion_tokens: 1000 })
   expect(sent).toEqual({ model: "sn-kimi-k3-1-pro-p", messages: [], max_completion_tokens: 1000 })
 })
 
-test("the cap follows the model the request is sent as", async () => {
+test.serial("the cap follows the model the request is sent as", async () => {
   startVendor()
   const { sent } = await chatWith(paid(), { model: "sn-qwen4-max", messages: [], max_completion_tokens: 4194304 })
   expect(sent.model).toBe("sn-qwen4-max-p")
@@ -311,19 +315,19 @@ const LEVELS = {
 const withLevels = (name) => () =>
   Response.json({ code: 0, data: { categories: [{ type: "chat", models: [{ name, params: { max_tokens: 1000, raccoon_thinking: LEVELS } }] }] } })
 
-test("a request sent as the account's own spelling keeps its thinking level", async () => {
+test.serial("a request sent as the account's own spelling keeps its thinking level", async () => {
   startVendor({ catalog: withLevels("sn-kimi-k3-1-pro-p") })
   const { sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro", messages: [], reasoning_effort: "minimal" })
   expect(sent).toEqual({ model: "sn-kimi-k3-1-pro-p", messages: [], raccoon_thinking_level: "level_1" })
 })
 
-test("a request whose output is capped keeps its thinking level", async () => {
+test.serial("a request whose output is capped keeps its thinking level", async () => {
   startVendor({ catalog: withLevels("sn-kimi-k3-1-pro-p") })
   const { sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro-p", messages: [], reasoning_effort: "minimal", max_tokens: 5000 })
   expect(sent).toEqual({ model: "sn-kimi-k3-1-pro-p", messages: [], raccoon_thinking_level: "level_1", max_tokens: 1000 })
 })
 
-test("a request with the gateway's provider prefix is capped too", async () => {
+test.serial("a request with the gateway's provider prefix is capped too", async () => {
   startVendor()
   const { sent } = await chatWith(paid(), { model: "raccoon/sn-qwen4-max-p", messages: [], max_tokens: 4194304 })
   expect(sent.max_tokens).toBe(100000)
@@ -335,7 +339,7 @@ const ageLists = () => {
   for (const kept of _internal.catalogs.values()) kept.at -= 11 * 60 * 1000
 }
 
-test("a list past its time is read again before a model is refused", async () => {
+test.serial("a list past its time is read again before a model is refused", async () => {
   let models = [{ name: "sn-kimi-k3-1-pro-p" }]
   startVendor({ catalog: () => Response.json({ code: 0, data: { categories: [{ type: "chat", models }] } }) })
   expect((await chatWith(paid(), { model: "sn-new-model", messages: [] })).res.status).toBe(404)
@@ -346,7 +350,7 @@ test("a list past its time is read again before a model is refused", async () =>
   expect(sent.model).toBe("sn-new-model-p")
 })
 
-test("a model is not refused on an old list that cannot be read again", async () => {
+test.serial("a model is not refused on an old list that cannot be read again", async () => {
   let broken = false
   startVendor({
     catalog: () =>
@@ -364,7 +368,7 @@ test("a model is not refused on an old list that cannot be read again", async ()
 
 // ---- the pieces ---------------------------------------------------------------
 
-test("modelFor names what the account's own catalog gives a request", () => {
+test.serial("modelFor names what the account's own catalog gives a request", () => {
   const { modelFor } = _internal
   const models = [{ id: "sn-kimi-k3-1-pro-p" }, { id: "sn-qwen4-max-p" }]
   expect(modelFor("sn-kimi-k3-1-pro-p", models)).toBe("sn-kimi-k3-1-pro-p")
@@ -382,7 +386,7 @@ test("modelFor names what the account's own catalog gives a request", () => {
   expect(modelFor("sn-kimi-k3-1-pro", [])).toBeNull()
 })
 
-test("listedModels lists a model once when both kinds are on the host", () => {
+test.serial("listedModels lists a model once when both kinds are on the host", () => {
   const { listedModels } = _internal
   const models = [
     { id: "sn-kimi-k3-1-pro-p", name: "Kimi", context: 1000, output: 100 },
@@ -405,7 +409,7 @@ test("listedModels lists a model once when both kinds are on the host", () => {
   expect(alone["sn-kimi-k3-1-pro-p"].limit.output).toBe(100)
   expect(listedModels({ id: "raccoon" }, [], true)).toEqual({})
 })
-test("capOutput caps only what the catalog names as the model's limit", () => {
+test.serial("capOutput caps only what the catalog names as the model's limit", () => {
   const { capOutput, parseCatalog } = _internal
   const [named, guessed] = parseCatalog({
     data: { categories: [{ models: [{ name: "named", params: { max_tokens: 262144 } }, { name: "guessed" }] }] },
@@ -425,7 +429,7 @@ test("capOutput caps only what the catalog names as the model's limit", () => {
   expect(capOutput(null, named)).toBe(false)
 })
 
-test("accountKeyOf names an account without keeping its token", () => {
+test.serial("accountKeyOf names an account without keeping its token", () => {
   const { accountKeyOf } = _internal
   expect(accountKeyOf({ accountId: "Raccoon-pu-1", access: "secret" })).toBe("Raccoon-pu-1")
   expect(accountKeyOf({ uid: "pu-2", access: "secret" })).toBe("pu-2")
