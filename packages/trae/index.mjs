@@ -3211,6 +3211,19 @@ class TextTools {
     this.copied = false // a call in flatten's own words was read (plugins#3176)
     this.over = false // the rest is the model's made-up conversation
     this.made = null // what follows a result the model made up with no call before it (plugins#3233)
+    this.hadCall = false // a call has already been read this round, across push() chunks
+  }
+  // Once a call has been read this round, a trailing copied hybrid left cut
+  // short must not mix an error into a stream whose call chunk has already gone
+  // out: end the answer there as the copied-call rule does. Genuine errors in
+  // the other call formats still surface (xmlcall.test.mjs).
+  // askTrae only retries before its first event, never after a stream started.
+  failCopied(err, text, calls, reasoning) {
+    if (this.hadCall || calls.length) err = null
+    this.buf = ""
+    this.over = true
+    this.sent += text
+    return err ? { text, calls, reasoning, error: err } : { text, calls, reasoning }
   }
   push(s, end = false) {
     if (this.over) return { text: "", calls: [], reasoning: "" }
@@ -3276,12 +3289,8 @@ class TextTools {
           const r = this.afterMade(at.slice(line.length), end)
           return { ...r, text: text + r.text, calls: [...calls, ...r.calls], reasoning: reasoning + r.reasoning }
         }
-        if (!b.call) {
-          this.buf = ""
-          this.over = true
-          this.sent += text
-          return b.error ? { text, calls, reasoning, error: b.error } : { text, calls, reasoning }
-        }
+        if (!b.call) return this.failCopied(b.error, text, calls, reasoning)
+        this.hadCall = true
         calls.push(b.call)
         this.mark = this.sent.length + text.length
         this.buf = b.rest
@@ -3313,6 +3322,7 @@ class TextTools {
           continue
         }
         text += head
+        this.hadCall = true
         calls.push(...got)
         this.mark = this.sent.length + text.length
         this.buf = this.buf.slice(o)
@@ -3386,6 +3396,7 @@ class TextTools {
           this.sent += text
           return { text, calls, reasoning, error: b.error }
         }
+        this.hadCall = true
         calls.push(b.call)
         this.mark = this.sent.length + text.length
         this.buf = b.rest
@@ -3428,6 +3439,7 @@ class TextTools {
           if (!end) break
           stop = body.length
         }
+        this.hadCall = true
         calls.push({ name: inv[1], arguments: dsmlArgs(body.slice(0, stop)) })
         this.mark = this.sent.length + text.length
         this.buf = body.slice(c && c.index === stop ? stop + c[0].length : stop)
@@ -3470,6 +3482,7 @@ class TextTools {
         this.sent += text
         return { text, calls, reasoning, error: b.error }
       }
+      this.hadCall = true
       calls.push(b.call)
       this.mark = this.sent.length + text.length
       this.buf = b.rest
@@ -3569,7 +3582,8 @@ class TextTools {
     const body = s.slice(m[0].length)
     const close = body.search(COPIED_INVOKE_END)
     if (close < 0 && !end) return { wait: true }
-    const region = body.slice(0, close < 0 ? undefined : close)
+    // the region may use Anthropic's antml:parameter tags, as xmlInvoke's does
+    const region = body.slice(0, close < 0 ? undefined : close).replace(/<(\/?)antml:parameter\b/g, "<$1parameter")
     const p = paramArgs(region, name, this.tools)
     // a complete invoke close ends the call even with no parameter (empty args), just as
     // xmlInvoke reads a whole <invoke> with none; only an invoke the stream ends inside,
