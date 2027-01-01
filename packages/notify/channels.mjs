@@ -9,26 +9,89 @@ const TIMEOUT = 10_000
 
 // A failed fetch or a refusal body can echo the endpoint back; webhook URLs,
 // query credentials, tokens in paths and secrets in headers or bodies are all
-// credentials, so they never ride an error string.
-function redact(s) {
-  return String(s)
+// credentials, so they never ride an error string. Three layers, each testable:
+//  1. the channel's own configured secrets (token, key, webhook URL, header
+//     values…) are replaced literally, wherever they appear;
+//  2. hard credential keys (authorization, appToken, pushkey, …) are masked by
+//     shape, quoted JSON keys included;
+//  3. soft keys (token, key, uid, user) also appear in human prose (Pushover
+//     answers errors.token with a sentence), so their quoted JSON values are
+//     masked by shape only when they look like a token: no whitespace.
+const HARD = "authorization|x-gotify-key|access[_-]?token|app[_-]?token|appToken|push[_-]?key|pushKey|api[_-]?key|device[_-]?key|secret|password|sign"
+const SOFT = "token|key|uid|user"
+const SECRET_FIELDS = ["token", "key", "appToken", "app_token", "pushKey", "pushkey", "secret", "pass", "password", "uid", "user"]
+
+function channelSecrets(c) {
+  const out = new Set()
+  const add = (v, min = 4) => { if (typeof v === "string") { const s = v.trim(); if (s.length >= min) out.add(s) } }
+  if (!c || typeof c !== "object") return []
+  for (const k of SECRET_FIELDS) add(c[k])
+  if (c.headers && typeof c.headers === "object") for (const v of Object.values(c.headers)) add(v)
+  for (const k of ["url", "webhook"]) {
+    const u = c[k]
+    if (typeof u !== "string" || !u) continue
+    add(u)
+    try {
+      const p = new URL(u)
+      // long path segments only: "hook" or "message" in a sentence is not a secret
+      for (const seg of p.pathname.split("/")) add(seg, 8)
+      for (const v of p.searchParams.values()) add(v)
+      add(p.username); add(p.password)
+    } catch {}
+  }
+  // a server URL may carry userinfo or query credentials (e.g. OneBot's access_token)
+  if (typeof c.server === "string") {
+    try {
+      const p = new URL(c.server)
+      add(p.username); add(p.password)
+      for (const v of p.searchParams.values()) add(v)
+    } catch {}
+  }
+  // SMTP AUTH LOGIN sends the user and password base64-encoded: a reply that
+  // echoes them must not expose either form
+  if (c.type === "smtp") {
+    for (const k of ["user", "pass"]) {
+      if (typeof c[k] === "string" && c[k]) add(Buffer.from(c[k], "utf8").toString("base64"))
+    }
+  }
+  return [...out].sort((a, b) => b.length - a.length)
+}
+
+function redact(s, c) {
+  let out = String(s)
+  for (const secret of channelSecrets(c)) out = out.split(secret).join("[redacted]")
+  return out
     .replace(/(https?:\/\/)[^\s"'<>]*@/gi, "$1[redacted]@")
-    // credential-bearing path segments such as /bot<token>/, /send/<key>.send,
-    // /key/<secret>/, /hooks/<secret> — not ordinary words like /send/message
-    .replace(/(https?:\/\/[^\s"'<>]*?)(?:(\/bot[^\s"'<>/?]+)|(\/send\/[^\s"'<>/?]+)|(\/key\/[^\s"'<>/?]+)|(\/hooks\/[^\s"'<>/?]+))/gi,
-      (_, prefix, a, b, c, d) => prefix + (a ? "/bot[redacted]" : b ? "/send/[redacted]" : c ? "/key/[redacted]" : "/hooks/[redacted]"))
-    .replace(/([?&](?:access[_-]?|app|api[_-]?|bot)?(?:token|key|secret|password|pushkey)=)[^&\s"']*/gi, "$1[redacted]")
-    // JSON or form fields carrying credentials, and Authorization headers
-    .replace(/((?:authorization|x-gotify-key|access_token|appToken|app_token|pushkey|api[_-]?key|token|secret|password|sign)\s*[:=]\s*["']?)[^"',\s&}\]]+/gi, "$1[redacted]")
-    .replace(/\b(access[_-]?token|appToken|app_token|pushkey|api[_-]?key|token|secret|password|sign)\s+[^\s"',;}\]]+/gi, "$1 [redacted]")
     .replace(/\bBearer\s+[^\s"',}\]]+/gi, "[redacted]")
+    .replace(/\bBasic\s+[^\s"',}\]]+/gi, "[redacted]")
+    // credential-bearing path segments: /bot<token>/ (Telegram),
+    // /send/<key>.send (Server酱, Qmsg), /key/<secret>/, /hooks?/<secret>,
+    // /api/webhooks/<id>/<token> (Discord), /services/<…> (Slack) — not
+    // ordinary words like /send/message
+    .replace(/(https?:\/\/[^\s"'<>]*?)(\/bot)[^\s"'<>/?]+/gi, (_, p, a) => p + a + "[redacted]")
+    .replace(/(https?:\/\/[^\s"'<>]*?)(\/(?:send|key)\/)[^\s"'<>/?]+/gi, "$1$2[redacted]")
+    .replace(/(https?:\/\/[^\s"'<>]*?)(\/hooks?\/)[^\s"'<>/?]+/gi, "$1$2[redacted]")
+    .replace(/(https?:\/\/[^\s"'<>]*?\/webhooks\/)(?:[^\s"'<>/?]+\/)?[^\s"'<>/?]+/gi, "$1[redacted]")
+    .replace(/(https?:\/\/[^\s"'<>]*?\/services\/)(?:[^\s"'<>/?]+\/)*[^\s"'<>/?]+/gi, "$1[redacted]")
+    .replace(/([?&](?:(?:access|app|api|bot|device)[_-]?)?(?:token|key|secret|password|pushkey|sign)=)[^&\s"']*/gi, "$1[redacted]")
+    // hard keys: quoted JSON keys ("appToken":"S") and bare ones (form
+    // fields, headers), value quoted or not
+    .replace(new RegExp(`(\\b(?:${HARD})["']?\\s*[:=]\\s*)(?!\\[redacted\\])(?:"[^"]*"|'[^']*'|[^\\s"',;&}]+)`, "gi"), "$1[redacted]")
+    // soft keys, quoted value without whitespace: "token":"SECRET" is masked,
+    // "token":"invalid application token" (a sentence) is kept
+    .replace(new RegExp(`(\\b(?:${SOFT})["']?\\s*[:=]\\s*)(["'])(?!\\[redacted\\])(?:[^\\s"']+)\\2`, "gi"), "$1$2[redacted]$2")
+    // soft keys with a bare value: token=abc in a form body or a query; a
+    // quoted soft value stays prose unless it looks like a token (rule above)
+    .replace(new RegExp(`(\\b(?:${SOFT})\\s*=\\s*)(?!\\[redacted\\])[^\\s"',;&}]+`, "gi"), "$1[redacted]")
+    // prose: "with token SECRET"
+    .replace(new RegExp(`\\b(${HARD}|token)\\s+(?!\\[redacted\\])[^\\s"',;}\\]]+`, "gi"), "$1 [redacted]")
 }
 
 // A 307/308 redirect preserves method and body, and fetch carries custom
-// headers such as Authorization to the new origin. Refuse to follow a
-// cross-origin redirect when the request carries credentials, and never
-// follow a redirect that would land on a different origin with a custom auth
-// header set — the credential would leak to the redirect target.
+// headers such as Authorization to the new origin. Every send therefore uses
+// redirect: "manual"; only a same-origin 307/308 is repeated (same origin,
+// method and body kept), and anything else fails instead of leaking the
+// credential or message body or passing a 3xx off as success.
 function sameOrigin(a, b) {
   try {
     const u = new URL(a), v = new URL(b)
@@ -38,28 +101,23 @@ function sameOrigin(a, b) {
 
 async function post(url, body, headers = {}, form = false, method = "POST", codes, redirects = 0) {
   const hdrs = { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", ...headers }
-  const hasAuth = Object.keys(headers).some((k) => /(auth|token|key|secret|cookie)/i.test(k))
-    || /[?&](?:access[_-]?|app|api[_-]?|bot)?(?:token|key|secret|password|pushkey)=/i.test(String(url))
-    || /\/(?:bot|send|key|hooks)\/[^/?#]+/i.test(String(url))
   const res = await fetch(url, {
     method,
     headers: hdrs,
     body: form ? new URLSearchParams(body).toString() : JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT),
-    redirect: hasAuth ? "manual" : "follow",
+    redirect: "manual",
   })
-  if (hasAuth && res.status >= 300 && res.status < 400) {
+  if (res.status >= 300 && res.status < 400) {
     const loc = res.headers?.get?.("location")
-    if (loc) {
-      const target = new URL(loc, url).toString()
-      // A cross-origin redirect would carry the credential elsewhere; an
-      // origin-preserving one is safe to retry only for 307/308, where the
-      // method and body are unchanged.
-      if (!sameOrigin(url, target)) return { ok: false, status: res.status, error: "refused cross-origin redirect" }
-      if ((res.status === 307 || res.status === 308) && sameOrigin(url, target) && redirects < 3) {
-        return post(target, body, headers, form, method, codes, redirects + 1)
-      }
+    if (!loc) return { ok: false, status: res.status, error: "refused redirect without location" }
+    let target
+    try { target = new URL(loc, url).toString() } catch { return { ok: false, status: res.status, error: "refused redirect" } }
+    if (!sameOrigin(url, target)) return { ok: false, status: res.status, error: "refused cross-origin redirect" }
+    if ((res.status === 307 || res.status === 308) && redirects < 3) {
+      return post(target, body, headers, form, method, codes, redirects + 1)
     }
+    return { ok: false, status: res.status, error: "refused redirect" }
   }
   // the IM robots answer 200 with an error code in the body; `codes` states
   // the one key and the values that mean success for a single service, so no
@@ -75,9 +133,11 @@ async function post(url, body, headers = {}, form = false, method = "POST", code
       && (data?.errcode == null || data?.errcode === 0 || data?.errcode === 200)
       && (data?.StatusCode == null || data?.StatusCode === 0 || data?.StatusCode === 200))
   const errors = data?.errors && typeof data.errors === "object" ? JSON.stringify(data.errors) : null
+  const raw = String(data?.msg ?? data?.errmsg ?? data?.description ?? data?.errorDescription
+    ?? (typeof data?.error === "string" ? data.error : null) ?? data?.message ?? errors ?? res.statusText ?? "")
   return res.ok && okBody
     ? { ok: true, status: res.status }
-    : { ok: false, status: res.status, error: redact(String(data?.msg ?? data?.errmsg ?? data?.description ?? data?.errorDescription ?? data?.message ?? errors ?? res.statusText ?? "")).slice(0, 200) }
+    : { ok: false, status: res.status, error: raw.slice(0, 2000) }
 }
 
 const trimSlash = (s) => String(s).replace(/\/+$/, "")
@@ -185,10 +245,11 @@ export const kinds = {
     const raw = String(c.topicIds ?? "").split(",").map((s) => s.trim()).filter(Boolean)
     const ids = topicIds(c)
     if (raw.length && ids.length !== raw.length) throw new Error("wxpusher topicIds must be 1-5 positive integers")
-    if (!c.uid && !ids.length) throw new Error("wxpusher needs a uid or 1-5 positive numeric topicIds")
+    const uid = String(c.uid ?? "").trim()
+    if (!uid && !ids.length) throw new Error("wxpusher needs a uid or 1-5 positive numeric topicIds")
     return post("https://wxpusher.zjiecode.com/api/send/message", {
       appToken: c.appToken, content: text(m), summary: capChars(m.title, 100), contentType: 1,
-      uids: c.uid ? [c.uid] : [],
+      uids: uid ? [uid] : [],
       topicIds: ids,
     }, {}, false, "POST", { key: "code", success: [1000] })
   },
@@ -223,12 +284,15 @@ export const kinds = {
     }, {}, false, "POST", { key: "retcode", success: [0] })
   },
 
-  // Matrix client API: PUT with a transaction id
+  // Matrix client API: PUT with a transaction id; success is a JSON object
+  // carrying a non-empty event id ($opaque), not just any 2xx JSON
   matrix: (c, m) => {
     const txn = `magpie${Date.now()}${Math.floor(Math.random() * 1_000_000)}`
     return post(withPath(trimSlash(c.server), `/_matrix/client/v3/rooms/${enc(c.roomId)}/send/m.room.message/${txn}`), {
       msgtype: "m.text", body: text(m),
-    }, { authorization: `Bearer ${c.token}` }, false, "PUT")
+    }, { authorization: `Bearer ${c.token}` }, false, "PUT", {
+      check: (d) => d != null && typeof d === "object" && typeof d.event_id === "string" && /^\$\S+$/.test(d.event_id),
+    })
   },
 
   // Pushover: title <= 250 and message <= 1024 characters; text(m) already
@@ -278,7 +342,8 @@ function safeMailbox(value, what, utf8 = false) {
   if (utf8) {
     if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(envelope) || envelope.includes('"')) throw new Error(`bad ${what}`)
   } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(envelope)) throw new Error(`bad ${what}`)
-  return { header: m[1] ? `${m[1]} <${envelope}>` : envelope, envelope }
+  // the display name as written (quoted form kept); the envelope is the addr-spec
+  return { display: m[2] != null ? (m[1] ?? "").trim() : "", envelope }
 }
 
 // Split a recipient list on commas and semicolons that sit outside quoted
@@ -305,10 +370,11 @@ function wrapBase64(s) {
   return b.match(/.{1,76}/g)?.join("\r\n") ?? ""
 }
 
-// RFC 2047 encoded-word for a header value; each encoded word is at most 76
-// characters and continuation lines start with whitespace (folding).
-function encodeHeader(s, name, always = false) {
-  if (!always && !/[\x00-\x1f\x7f-\uffff]/.test(s)) return foldHeader(`${name}: ${s}`)
+const needsEncoding = (s) => /[\x00-\x1f\x7f-\uffff]/.test(s)
+
+// RFC 2047 encoded-words for a phrase: each word is at most 75 characters and
+// continuation lines start with whitespace (folding). Never wraps an addr-spec.
+function encodedWords(s) {
   const words = []
   let cur = ""
   for (const ch of Array.from(s)) {
@@ -320,11 +386,11 @@ function encodeHeader(s, name, always = false) {
     } else cur = next
   }
   if (cur) words.push(`=?UTF-8?B?${Buffer.from(cur, "utf8").toString("base64")}?=`)
-  return `${name}: ${words.join("\r\n ")}`
+  return words.join("\r\n ")
 }
 
-// Fold a long unstructured header at whitespace so every line stays under
-// 998 octets (RFC 5322); never split inside a token or an encoded word.
+// Fold a long header at whitespace so every line stays under 998 octets
+// (RFC 5322); never split inside a token or an encoded word.
 function foldHeader(line) {
   if (Buffer.byteLength(line, "utf8") <= 998) return line
   const parts = line.split(/(\s+)/)
@@ -337,6 +403,25 @@ function foldHeader(line) {
     else out.push(" " + token)
   }
   return out.join("\r\n")
+}
+
+// A display name is a phrase: only its non-ASCII part is RFC 2047 encoded; the
+// addr-spec stays a literal, parseable address (raw UTF-8 only with SMTPUTF8).
+function mailboxHeader(mb) {
+  if (!mb.display) return mb.envelope
+  if (!needsEncoding(mb.display)) return `${mb.display} <${mb.envelope}>`
+  const name = /^".*"$/.test(mb.display) ? mb.display.slice(1, -1).replace(/\\(.)/g, "$1") : mb.display
+  return `${encodedWords(name)} <${mb.envelope}>`
+}
+
+function addressHeader(name, mailboxes) {
+  return foldHeader(`${name}: ${mailboxes.map(mailboxHeader).join(", ")}`)
+}
+
+// Unstructured header (Subject): RFC 2047 encoded-words for the whole value.
+function encodeHeader(s, name, always = false) {
+  if (!always && !needsEncoding(s)) return foldHeader(`${name}: ${s}`)
+  return `${name}: ${encodedWords(s)}`
 }
 
 export function buildSmtp(c, m) {
@@ -355,8 +440,8 @@ export function buildSmtp(c, m) {
   // skip auth the user meant to have; refuse instead of guessing
   if ((user === "") !== (pass === "")) throw new Error("smtp needs both user and pass, or neither")
   const headers = [
-    encodeHeader(from.header, "From"),
-    encodeHeader(to.map((e) => e.header).join(", "), "To"),
+    addressHeader("From", [from]),
+    addressHeader("To", to),
     encodeHeader(String(m.title), "Subject", true),
     `Date: ${new Date().toUTCString()}`,
     "MIME-Version: 1.0",
@@ -385,53 +470,50 @@ async function sendSmtp(plan, c) {
     if (waiter) { const w = waiter; waiter = null; w.reject(e) }
   }
   const queue = []
-  // EHLO's extension lines follow the first 250 status line: `250-name\r\n`,
-  // `250-SMTPUTF8\r\n`, ending in `250 AUTH LOGIN\r\n`. Collect the whole
-  // reply inside onData so no later command's reply can be stolen.
-  let ehlo = [], ehloDone = null
   const push = (line) => {
-    if (ehloDone) {
-      ehlo.push(line)
-      if (!/^250-/.test(line)) { const done = ehloDone; ehloDone = null; done() }
-    } else if (waiter) { const w = waiter; waiter = null; w.resolve(line) }
+    if (waiter) { const w = waiter; waiter = null; w.resolve(line) }
     else queue.push(line)
   }
   const onData = (chunk) => {
     buffer += chunk.toString("utf8")
-    let i = buffer.indexOf("\n")
-    while (i >= 0) {
-      const line = buffer.slice(0, i + 1)
+    let i
+    while ((i = buffer.indexOf("\n")) >= 0) {
+      const raw = buffer.slice(0, i + 1)
       buffer = buffer.slice(i + 1)
-      if (/^\d{3}[- ]/.test(line) || /^\d{3}\r?\n$/.test(line)) push(line.replace(/\r?\n$/, ""))
-      i = buffer.indexOf("\n")
+      push(raw.replace(/\r?\n$/, ""))
     }
   }
   const onError = (e) => fail(e)
   const onClose = () => { closed = true; fail(new Error("connection closed by server")) }
   const attach = (s) => { s.on("data", onData); s.on("error", onError); s.on("close", onClose) }
   const detach = (s) => { s.removeListener("data", onData); s.removeListener("error", onError); s.removeListener("close", onClose) }
-  const read = () => {
+  const readLine = () => {
     if (failure) return Promise.reject(failure)
     if (queue.length) return Promise.resolve(queue.shift())
     return new Promise((resolve, reject) => { waiter = { resolve, reject } })
   }
-  const command = async (line, expect) => {
-    if (expect === "250") {
-      ehlo = []
-      const done = new Promise((resolve) => { ehloDone = resolve })
-      active.write(line + "\r\n")
-      // A single 250 line (or a timeout on a broken server) finishes the reply;
-      // `250-` lines keep the multiline reply open until `250 `.
-      await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 50))])
-      ehloDone = null
-      if (!ehlo.length) throw new Error("smtp: expected 250, got no reply")
-      if (!ehlo[0].startsWith("250")) throw new Error("smtp: expected 250, got " + ehlo[0])
-      return ehlo[0]
+  // One SMTP reply (RFC 5321): `250-...` continuation lines followed by a
+  // final `250 ...` (or a bare `250`). A command reads its whole reply here,
+  // so no line is left over for the next command, however slow the server is.
+  const readReply = async () => {
+    const lines = []
+    let code = null
+    for (;;) {
+      const line = await readLine()
+      const m = /^(\d{3})([- ]|$)/.exec(line)
+      if (!m) throw new Error("smtp: malformed reply " + line.slice(0, 80))
+      if (code == null) code = m[1]
+      else if (m[1] !== code) throw new Error("smtp: mismatched reply code in multiline reply")
+      lines.push(line)
+      if (m[2] !== "-") return { code, lines }
     }
+  }
+  const command = async (line, expect) => {
     active.write(line + "\r\n")
-    const reply = await read()
-    if (!reply.startsWith(expect)) throw new Error("smtp: expected " + expect + ", got " + reply)
-    return reply
+    const reply = await readReply()
+    const expected = Array.isArray(expect) ? expect : [expect]
+    if (!expected.includes(reply.code)) throw new Error("smtp: expected " + expected.join("/") + ", got " + reply.lines[0])
+    return reply.lines
   }
   attach(active)
   try {
@@ -452,9 +534,9 @@ async function sendSmtp(plan, c) {
       active.once(event, onConnect)
       active.once("error", onErrorConnect)
     })
-    const greeting = await read()
-    if (!greeting.startsWith("220")) throw new Error("smtp: bad greeting " + greeting)
-    await command("EHLO magpie-notify", "250")
+    const greeting = await readReply()
+    if (greeting.code !== "220") throw new Error("smtp: bad greeting " + greeting.lines[0])
+    let ehlo = await command("EHLO magpie-notify", "250")
     let smtputf8 = ehlo.some((l) => /^250[- ]SMTPUTF8(?:\s|$)/i.test(l))
     if (plan.secure === "starttls") {
       await command("STARTTLS", "220")
@@ -470,7 +552,7 @@ async function sendSmtp(plan, c) {
       } catch (e) { secure.destroy(); plain.destroy(); throw e }
       attach(secure)
       active = secure // every later command, and the timeout, ride the TLS socket
-      await command("EHLO magpie-notify", "250")
+      ehlo = await command("EHLO magpie-notify", "250")
       smtputf8 = ehlo.some((l) => /^250[- ]SMTPUTF8(?:\s|$)/i.test(l))
     }
     // Non-ASCII addresses need SMTPUTF8 on the server; without it the
@@ -487,16 +569,14 @@ async function sendSmtp(plan, c) {
     }
     await command(`MAIL FROM:<${plan.from}>${utf8Opt}`, "250")
     for (const to of plan.to) {
-      active.write(`RCPT TO:<${to}>\r\n`)
-      const reply = await read()
-      // 251 (user not local, will forward) and 252 (cannot verify, will
-      // accept) are valid SMTP acceptance of a recipient.
-      if (!/^25[012] /.test(reply)) throw new Error("smtp: RCPT TO refused " + reply)
+      // RFC 5321: RCPT TO succeeds with 250 or 251 only; 252 belongs to
+      // VRFY/EXPN, not to a recipient acceptance.
+      await command(`RCPT TO:<${to}>`, ["250", "251"])
     }
     await command("DATA", "354")
     active.write(plan.data.replace(/\r\n\./g, "\r\n..") + ".\r\n")
-    const reply = await read()
-    if (!reply.startsWith("250")) throw new Error("smtp: DATA refused " + reply)
+    const reply = await readReply()
+    if (reply.code !== "250") throw new Error("smtp: DATA refused " + reply.lines[0])
     // say goodbye on the line the protocol asks for, then let the write flush
     active.write("QUIT\r\n")
     sent = true
@@ -513,8 +593,10 @@ async function sendSmtp(plan, c) {
 export async function send(c, m) {
   try {
     if (!usable(c)) return { ok: false, error: "channel not configured" }
-    return await kinds[c.type](c, m)
+    const r = await kinds[c.type](c, m)
+    if (r && r.ok === false && r.error != null) return { ...r, error: redact(String(r.error), c).slice(0, 200) }
+    return r
   } catch (e) {
-    return { ok: false, error: redact(String(e?.message ?? e)).slice(0, 200) }
+    return { ok: false, error: redact(String(e?.message ?? e), c).slice(0, 200) }
   }
 }

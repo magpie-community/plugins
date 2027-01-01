@@ -237,6 +237,7 @@ test("every one of the 20 HTTP channels reports success on its own success body 
   const success = {
     pushplus: { code: 200 }, wxpusher: { code: 1000 }, pushdeer: { code: 0 }, qmsg: { code: 0 },
     kook: { code: 0 }, onebot: { retcode: 0 }, pushover: { status: 1 }, discord: { id: "123" },
+    matrix: { event_id: "$abc:example.com" },
   }
   const cfgs = [
     { type: "ntfy", topic: "x" }, { type: "bark", key: "k" }, { type: "gotify", server: "https://g", token: "t" },
@@ -312,7 +313,17 @@ function smtpDialog(sock, log, opts = {}) {
       }
       log.lines.push({ where, line })
       if (line.startsWith("EHLO") || line.startsWith("HELO")) {
-        if (opts.smtputf8) sock.write("250-fake\r\n250-SMTPUTF8\r\n250 AUTH LOGIN\r\n")
+        // a slow server: the extension lines and the final `250 ` land well
+        // after 50ms — the reply must still be read whole
+        if (opts.ehloStall) {
+          sock.write("250-fake\r\n")
+          setTimeout(() => {
+            if (opts.ehloStall === "truncate") return // the final line never comes
+            if (opts.ehloStall === "close") { sock.destroy(); return }
+            if (opts.smtputf8) sock.write("250-SMTPUTF8\r\n")
+            setTimeout(() => sock.write("250 AUTH LOGIN\r\n"), opts.ehloStall)
+          }, opts.ehloStall)
+        } else if (opts.smtputf8) sock.write("250-fake\r\n250-SMTPUTF8\r\n250 AUTH LOGIN\r\n")
         else sock.write("250-fake\r\n250 AUTH LOGIN\r\n")
       }
       else if (line === "STARTTLS") {
@@ -324,10 +335,21 @@ function smtpDialog(sock, log, opts = {}) {
         secure.on("error", () => {})
         smtpDialog(secure, log, { ...opts, where: "tls", starttls: false })
         return
-      } else if (authStep === 1) { authStep = 2; sock.write("334 " + b64("Password:") + "\r\n") }
-      else if (authStep === 2) { authStep = 0; sock.write("235 ok\r\n") }
+      } else if (authStep === 1) { authStep = 2; log.authUser = line; sock.write("334 " + b64("Password:") + "\r\n") }
+      else if (authStep === 2) {
+        authStep = 0
+        // a misbehaving server that echoes the credentials it was sent
+        if (opts.authReject) sock.write(`535 rejected ${log.authUser ?? ""} ${line}\r\n`)
+        else sock.write("235 ok\r\n")
+      }
       else if (line === "AUTH LOGIN") { authStep = 1; sock.write("334 " + b64("Username:") + "\r\n") }
-      else if (line.startsWith("MAIL FROM")) sock.write("250 ok\r\n")
+      else if (line.startsWith("MAIL FROM")) {
+        // a reply landing later than the old 50ms race, and multiline
+        if (opts.slowMail) {
+          sock.write("250-ok\r\n")
+          setTimeout(() => sock.write("250 queued\r\n"), opts.slowMail)
+        } else sock.write("250 ok\r\n")
+      }
       else if (line.startsWith("RCPT TO")) sock.write(`${opts.rcptCode ?? 250} ok\r\n`)
       else if (line === "DATA") { inData = true; log.dataWhere = where; sock.write("354 go\r\n") }
       else if (line === "QUIT") { sock.write("221 bye\r\n"); setTimeout(() => sock.end(), 10) }
@@ -439,6 +461,18 @@ test("a server that drops the connection after the greeting fails the send clean
   } finally { await s.close() }
 })
 
+test("SMTP an AUTH failure reply that echoes the credentials is redacted", async () => {
+  const s = await startSmtp({ authReject: true })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", user: "alice-smtp-user", pass: "sup3r-smtp-secret", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok).toBe(false)
+    expect(String(r.error)).toContain("535")
+    expect(String(r.error)).not.toContain("sup3r-smtp-secret")
+    expect(String(r.error)).not.toContain(b64("sup3r-smtp-secret"))
+    expect(String(r.error)).not.toContain(b64("alice-smtp-user"))
+  } finally { await s.close() }
+})
+
 test("an SMTP server that never answers times the send out", async () => {
   const s = await startSmtp({ silent: true })
   try {
@@ -474,23 +508,23 @@ test("SMTP TCP connect phase times out and rejects instead of hanging", async ()
   expect(Date.now() - t0).toBeGreaterThan(9000)
 }, 15000)
 
-test("SMTP RCPT TO accepts 250, 251 and 252, rejects 550", async () => {
-  const s = await startSmtp({ rcptCode: 251 })
-  try {
-    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
-    expect(r.ok, JSON.stringify(r)).toBe(true)
-  } finally { await s.close() }
-  const s2 = await startSmtp({ rcptCode: 252 })
-  try {
-    const r = await send({ type: "smtp", host: "127.0.0.1", port: s2.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
-    expect(r.ok, JSON.stringify(r)).toBe(true)
-  } finally { await s2.close() }
-  const s3 = await startSmtp({ rcptCode: 550 })
-  try {
-    const r = await send({ type: "smtp", host: "127.0.0.1", port: s3.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
-    expect(r.ok).toBe(false)
-    expect(String(r.error)).toContain("550")
-  } finally { await s3.close() }
+test("SMTP RCPT TO accepts 250 and 251 only; 252, 4xx and 5xx are failures", async () => {
+  for (const rcptCode of [250, 251]) {
+    const s = await startSmtp({ rcptCode })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+      expect(r.ok, `${rcptCode} ${JSON.stringify(r)}`).toBe(true)
+    } finally { await s.close() }
+  }
+  // RFC 5321: 252 is a VRFY/EXPN answer, not an acceptance of a recipient
+  for (const rcptCode of [252, 450, 550]) {
+    const s = await startSmtp({ rcptCode })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+      expect(r.ok, `${rcptCode} must refuse`).toBe(false)
+      expect(String(r.error)).toContain(String(rcptCode))
+    } finally { await s.close() }
+  }
 })
 
 test("SMTP negotiates SMTPUTF8 from a multiline EHLO and allows non-ASCII addresses and headers", async () => {
@@ -744,4 +778,363 @@ test("boundary: SMTP disconnect mid-session and bad greeting are clean failures"
     expect(r.ok).toBe(false)
     expect(String(r.error).length).toBeGreaterThan(0)
   } finally { await s.close() }
+})
+
+// ---- multiline replies: no fixed 50ms assumption ----------------------------
+
+test("SMTP reads a multiline EHLO whole when its lines land slower than 50ms", async () => {
+  const s = await startSmtp({ smtputf8: true, ehloStall: 120 })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", user: "u", pass: "p", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok, JSON.stringify(r)).toBe(true)
+    await until(() => s.log.lines.some((l) => l.line === "QUIT"))
+    // AUTH rode its own 334s, not leftover EHLO lines; the slow reply also
+    // kept the SMTPUTF8 capability, so the envelope asked for it
+    expect(s.log.lines.map((l) => l.line)).toEqual([
+      "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
+      "MAIL FROM:<a@b.com> SMTPUTF8", "RCPT TO:<c@d.com>", "DATA", "QUIT",
+    ])
+  } finally { await s.close() }
+}, 20000)
+
+test("SMTP keeps the SMTPUTF8 capability of a slow multiline EHLO", async () => {
+  const s = await startSmtp({ smtputf8: true, ehloStall: 120 })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "发件@a.例子.中国", to: "c@d.com" }, m)
+    expect(r.ok, JSON.stringify(r)).toBe(true)
+    await until(() => s.log.lines.some((l) => l.line.startsWith("MAIL FROM")))
+    // the capability survived the slow reply: the envelope asked for SMTPUTF8
+    expect(s.log.lines.some((l) => l.line.startsWith("MAIL FROM:<发件@a.例子.中国> SMTPUTF8"))).toBe(true)
+  } finally { await s.close() }
+}, 20000)
+
+test("SMTP a MAIL FROM reply slower than 50ms is waited out, and RCPT reads its own reply", async () => {
+  const s = await startSmtp({ slowMail: 150, rcptCode: 550 })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+    // the 550 is the RCPT's own answer — not MAIL FROM's leftover 250
+    expect(r.ok).toBe(false)
+    expect(String(r.error)).toContain("550")
+  } finally { await s.close() }
+}, 20000)
+
+test("SMTP an EHLO reply that never finishes times out instead of false success", async () => {
+  const s = await startSmtp({ ehloStall: "truncate" })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok).toBe(false)
+    expect(String(r.error)).toContain("timed out")
+  } finally { await s.close() }
+}, 20000)
+
+test("SMTP an EHLO reply cut off by a disconnect fails, never reports success", async () => {
+  const s = await startSmtp({ ehloStall: "close" })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok).toBe(false)
+    expect(String(r.error).length).toBeGreaterThan(0)
+  } finally { await s.close() }
+}, 20000)
+
+// ---- RFC 2047: only the display name is encoded, never the addr-spec --------
+
+// Parse the header block back: every address before its <addr-spec> must be
+// plain ASCII text or RFC 2047 encoded-words only, never inside one.
+function decodeHeaderHeaders(data) {
+  const head = data.split("\r\n\r\n")[0]
+  // unfold continuation lines first
+  const logical = head.split("\r\n").reduce((acc, line) => {
+    if (/^[ \t]/.test(line) && acc.length) acc[acc.length - 1] += " " + line.trim()
+    else acc.push(line)
+    return acc
+  }, [])
+  const out = {}
+  for (const line of logical) {
+    const m = /^([A-Za-z-]+):(.*)$/.exec(line)
+    if (m) out[m[1].toLowerCase()] = m[2].trim()
+  }
+  return out
+}
+const decodeWords = (s) => s.replace(/=\?UTF-8\?B\?([^?]*)\?=/g, (_, b) => Buffer.from(b, "base64").toString("utf8"))
+
+test("RFC 2047: a Chinese display name is encoded, the addr-spec stays outside the encoded-word", () => {
+  const p = buildSmtp({ host: "h", port: 465, utf8: true, from: "张三 <sender@example.com>", to: "收件人 <a@example.com>, plain@example.com, 李四 <b@example.com>" },
+    { title: "标题", body: "B", ok: true })
+  const h = decodeHeaderHeaders(p.data)
+  // every addr-spec parses literally, encoded words never wrap an address
+  const addrs = (v) => [...v.matchAll(/<([^<>]+)>/g)].map((x) => x[1]).concat(
+    v.split(",").map((s) => s.trim()).filter((s) => /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$/.test(decodeWords(s))))
+  expect(addrs(h.from)).toEqual(["sender@example.com"])
+  expect(p.from).toBe("sender@example.com")
+  expect(addrs(h.to).sort()).toEqual(["a@example.com", "b@example.com", "plain@example.com"])
+  expect(p.to).toEqual(["a@example.com", "plain@example.com", "b@example.com"])
+  // no encoded word contains an @ — encoded words only cover the display names
+  const words = (h.from + h.to).match(/=\?[^?]+\?[BQ]\?[^?]*\?=/gi) ?? []
+  expect(words.length).toBeGreaterThan(0)
+  expect(words.every((w) => !w.includes("@"))).toBe(true)
+  // the display names decode back exactly, the envelopes exactly
+  expect(decodeWords(h.from)).toBe("张三 <sender@example.com>")
+  expect(decodeWords(h.to)).toBe("收件人 <a@example.com>, plain@example.com, 李四 <b@example.com>")
+})
+
+test("RFC 2047: ASCII and missing display names are kept literal, per recipient", () => {
+  const h1 = decodeHeaderHeaders(buildSmtp({ host: "h", port: 465, from: "Notify <a@b.com>", to: "c@d.com" }, m).data)
+  expect(h1.from).toBe("Notify <a@b.com>")
+  expect(h1.to).toBe("c@d.com")
+  // mixed list: only the Chinese display name is encoded; no encoded-word spans
+  // two recipients and no comma inside a display name splits the wrong way
+  const h2 = decodeHeaderHeaders(buildSmtp({ host: "h", port: 465, utf8: true, from: "a@b.com", to: "plain@example.com, 张三 <a@example.com>" }, m).data)
+  expect(h2.from).toBe("a@b.com")
+  expect(decodeWords(h2.to)).toBe("plain@example.com, 张三 <a@example.com>")
+  const quoted = decodeHeaderHeaders(buildSmtp({ host: "h", port: 465, utf8: true, from: '"张三, 通知" <s@example.com>', to: "c@d.com" }, m).data)
+  expect(decodeWords(quoted.from)).toBe("张三, 通知 <s@example.com>")
+})
+
+// ---- Matrix: success requires a real event_id --------------------------------
+
+test("Matrix success needs a non-empty string event_id; {} and bad event_ids fail", async () => {
+  const cfg = { type: "matrix", server: "https://m", roomId: "!a:b", token: "t" }
+  const cases = [
+    [Response.json({ event_id: "$abc:example.com" }), true],
+    [Response.json({}), false],
+    [Response.json({ event_id: "" }), false],
+    [Response.json({ event_id: 42 }), false],
+    [Response.json({ event_id: null }), false],
+    [Response.json({ event_id: "$" }), false],
+    [new Response("ok", { status: 200 }), false],
+    [Response.json({ event_id: "$abc" }, { status: 500 }), false],
+    [Response.json({ errcode: "M_FORBIDDEN", error: "no perms" }, { status: 403 }), false],
+  ]
+  for (const [resp, want] of cases) {
+    answer = () => resp
+    expect((await send(cfg, m)).ok, JSON.stringify(resp) + " -> " + want).toBe(want)
+  }
+  // the error keeps a readable message, without the bearer token
+  answer = () => Response.json({ errcode: "M_FORBIDDEN", error: "no perms" }, { status: 403 })
+  const r = await send(cfg, m)
+  expect(r.error).toContain("no perms")
+  expect(r.error).not.toContain("Bearer t")
+})
+
+// ---- body credentials never ride a redirect ----------------------------------
+
+// One local server answering /redirect307 and /redirect308 with a Location to
+// ANOTHER origin; every channel whose credentials sit in the request body must
+// fail there without the second origin ever seeing the secret or the message.
+async function redirectTrap(status) {
+  const { createServer } = await import("node:http")
+  const first = [], second = []
+  const target = createServer((req, res) => {
+    const chunks = []
+    req.on("data", (d) => chunks.push(d))
+    req.on("end", () => {
+      second.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") })
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true, code: 0, errcode: 0, id: "x", event_id: "$x:y" }))
+    })
+  })
+  await new Promise((r) => target.listen(0, "127.0.0.1", r))
+  const trap = createServer((req, res) => {
+    const chunks = []
+    req.on("data", (d) => chunks.push(d))
+    req.on("end", () => {
+      first.push({ url: req.url, body: Buffer.concat(chunks).toString("utf8") })
+      res.writeHead(status, { location: `http://127.0.0.1:${target.address().port}/collect` })
+      res.end()
+    })
+  })
+  await new Promise((r) => trap.listen(0, "127.0.0.1", r))
+  return {
+    origin: `http://127.0.0.1:${trap.address().port}`,
+    first, second,
+    async close() {
+      await new Promise((r) => trap.close(r))
+      await new Promise((r) => target.close(r))
+    },
+  }
+}
+
+const bodyCredChannels = (origin) => [
+  // device_key in the body; the URL itself carries no credential at all
+  [{ type: "bark", key: "{{SECRET_bark}}", server: origin }, "{{SECRET_bark}}"],
+  [{ type: "pushplus", token: "{{SECRET_pushplus}}" }, "{{SECRET_pushplus}}"],
+  [{ type: "wxpusher", appToken: "{{SECRET_wx_app}}", uid: "{{SECRET_wx_uid}}" }, "{{SECRET_wx_app}}"],
+  [{ type: "pushover", token: "{{SECRET_po}}", user: "{{SECRET_po_user}}" }, "{{SECRET_po}}"],
+  [{ type: "pushdeer", pushKey: "{{SECRET_pd}}", server: origin }, "{{SECRET_pd}}"],
+  [{ type: "serverchan", key: "{{SECRET_sc}}" }, "{{SECRET_sc}}"],
+  [{ type: "qmsg", key: "{{SECRET_qmsg}}" }, "{{SECRET_qmsg}}"],
+  [{ type: "webhook", url: `${origin}/hook`, headers: { "x-api-key": "{{SECRET_hdr}}" } }, "{{SECRET_hdr}}"],
+  [{ type: "webhook", url: `${origin}/hook`, headers: { authorization: "Bearer {{SECRET_auth}}" } }, "{{SECRET_auth}}"],
+]
+
+// The channels above post to fixed service hosts; there is no network in the
+// tests. sendViaTrap rewrites whatever URL a channel builds onto the local trap
+// (same path), so the real plugin code runs end to end against it.
+async function sendViaTrap(c, origin) {
+  const real = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url))
+    return real(`${origin}${u.pathname}${u.search}`, init)
+  }
+  try { return await send(c, m) } finally { globalThis.fetch = real }
+}
+
+for (const status of [307, 308]) {
+  test(`a body-credential send gets no cross-origin ${status}: the redirect target never sees the secret or the body`, async () => {
+    globalThis.fetch = realFetch
+    const trap = await redirectTrap(status)
+    try {
+      for (const [cfg, secret] of bodyCredChannels(trap.origin)) {
+        const r = await sendViaTrap(cfg, trap.origin)
+        expect(r.ok, cfg.type + " must fail on a cross-origin redirect").toBe(false)
+        expect(r.error ?? "", cfg.type + " error must not echo its secret").not.toContain(secret)
+      }
+      // the real endpoint saw every request once…
+      expect(trap.first.length).toBeGreaterThanOrEqual(bodyCredChannels(trap.origin).length)
+      // …and nothing was ever replayed at the other origin
+      expect(trap.second, "no credential-bearing body may reach the redirect target").toHaveLength(0)
+    } finally {
+      await trap.close()
+      globalThis.fetch = realFetch
+    }
+  }, 30000)
+}
+
+test("a same-origin 307 is followed with the same method and body, up to three times", async () => {
+  const { createServer } = await import("node:http")
+  const hits = []
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on("data", (d) => chunks.push(d))
+    req.on("end", () => {
+      hits.push({ url: req.url, method: req.method, body: Buffer.concat(chunks).toString("utf8") })
+      if (hits.length < 3) {
+        res.writeHead(307, { location: "/hop" })
+        res.end()
+      } else {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: true }))
+      }
+    })
+  })
+  await new Promise((r) => server.listen(0, "127.0.0.1", r))
+  globalThis.fetch = realFetch
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`
+    const r = await send({ type: "webhook", url: `${origin}/start`, headers: { authorization: "Bearer {{SECRET_hop}}" } }, m)
+    expect(r.ok).toBe(true)
+    expect(hits.length).toBe(3)
+    // the same-origin hops kept method and body; nothing went cross-origin
+    expect(hits.every((h) => h.method === "POST" && h.body.includes("T"))).toBe(true)
+  } finally {
+    await new Promise((r) => server.close(r))
+    globalThis.fetch = realFetch
+  }
+}, 15000)
+
+test("a same-origin redirect chain longer than three hops fails instead of looping", async () => {
+  const { createServer } = await import("node:http")
+  let hops = 0
+  const server = createServer((req, res) => {
+    hops++
+    res.writeHead(307, { location: `/hop${hops}` })
+    res.end()
+  })
+  await new Promise((r) => server.listen(0, "127.0.0.1", r))
+  globalThis.fetch = realFetch
+  try {
+    const r = await send({ type: "webhook", url: `http://127.0.0.1:${server.address().port}/start` }, m)
+    expect(r.ok).toBe(false)
+    expect(hops).toBeLessThanOrEqual(4)
+  } finally {
+    await new Promise((r) => server.close(r))
+    globalThis.fetch = realFetch
+  }
+}, 15000)
+
+test("a redirect without a Location header, and 301/302, are failures, not success", async () => {
+  const { createServer } = await import("node:http")
+  const server = createServer((req, res) => {
+    if (req.url.startsWith("/noloc")) { res.writeHead(307); res.end(); return }
+    res.writeHead(302, { location: "/elsewhere" })
+    res.end()
+  })
+  await new Promise((r) => server.listen(0, "127.0.0.1", r))
+  globalThis.fetch = realFetch
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`
+    const a = await send({ type: "webhook", url: `${origin}/noloc` }, m)
+    expect(a.ok).toBe(false)
+    expect(a.status).toBe(307)
+    const b = await send({ type: "webhook", url: `${origin}/moved` }, m)
+    expect(b.ok).toBe(false)
+    expect(b.status).toBe(302)
+  } finally {
+    await new Promise((r) => server.close(r))
+    globalThis.fetch = realFetch
+  }
+}, 15000)
+
+// ---- redaction coverage -------------------------------------------------------
+
+test("redaction: webhook URLs by shape and configured secrets by value never ride an error", async () => {
+  // Slack, Discord and Feishu webhook URLs are themselves credentials:
+  // a failure whose text echoes them must hide the token part
+  const slack = await sendFailureEcho("https://hooks.slack.com/services/{{SECRET_slack_hook}}", { type: "slack", url: "https://hooks.slack.com/services/{{SECRET_slack_hook}}" })
+  expect(slack).not.toContain("{{SECRET_slack_hook}}")
+  const discord = await sendFailureEcho("https://discord.com/api/webhooks/123/{{SECRET_discord}}", { type: "discord", url: "https://discord.com/api/webhooks/123/{{SECRET_discord}}" })
+  expect(discord).not.toContain("{{SECRET_discord}}")
+  const feishu = await sendFailureEcho("https://open.feishu.cn/open-apis/bot/v2/hook/{{SECRET_fs_hook}}", { type: "feishu", webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/{{SECRET_fs_hook}}" })
+  expect(feishu).not.toContain("{{SECRET_fs_hook}}")
+})
+
+async function sendFailureEcho(echoText, cfg) {
+  answer = () => { throw new Error("upstream said: " + echoText) }
+  const r = await send(cfg, m)
+  expect(r.ok).toBe(false)
+  return String(r.error)
+}
+
+test("redaction: quoted JSON keys carry the secret into the error and leave masked", async () => {
+  answer = () => Response.json({ code: 1, msg: 'rejected {"appToken":"SECRET_JSON_A","token":"SECRET_JSON_B","pushkey":"SECRET_JSON_C"}' }, { status: 400 })
+  const r = await send({ type: "wxpusher", appToken: "AT_x", uid: "U1" }, m)
+  expect(r.ok).toBe(false)
+  for (const s of ["SECRET_JSON_A", "SECRET_JSON_B", "SECRET_JSON_C"]) expect(r.error).not.toContain(s)
+  expect(r.error).toContain("[redacted]")
+  // the message keeps its shape: the keys are still there, only values go
+  expect(r.error).toContain("appToken")
+  // a human sentence under errors.token stays readable (the service's own
+  // advice, not a credential)
+  answer = () => Response.json({ status: 0, errors: { token: "invalid application token" } })
+  const po = await send({ type: "pushover", token: "ptoken_long", user: "uuser_long" }, m)
+  expect(po.error).toContain("invalid application token")
+})
+
+test("redaction: query and userinfo credentials in URLs are masked; ordinary fields survive", async () => {
+  answer = () => { throw new Error("connect failed for https://user:secret2@onebot.example/send_msg?access_token=SECRET_Q1&target=42") }
+  const r = await send({ type: "onebot", server: "http://127.0.0.1:5700", target: "1" }, m)
+  expect(r.error).not.toContain("SECRET_Q1")
+  expect(r.error).not.toContain("secret2")
+  // the non-sensitive part of the message stays for debugging
+  expect(r.error).toContain("connect failed")
+  expect(r.error).toContain("target=42")
+})
+
+test("WxPusher: a whitespace-only uid counts as no uid", async () => {
+  answer = () => Response.json({ code: 1000 })
+  // blank uid with valid topics: sends, and the body carries no blank uid entry
+  const ok = await send({ type: "wxpusher", appToken: "AT_x", uid: "   ", topicIds: "1, 2" }, m)
+  expect(ok.ok, JSON.stringify(ok)).toBe(true)
+  expect(JSON.parse(calls.at(-1).body).uids).toEqual([])
+  // blank uid alone: refused before sending
+  const n = calls.length
+  const r = await send({ type: "wxpusher", appToken: "AT_x", uid: "  \t " }, m)
+  expect(r.ok).toBe(false)
+  expect(calls.length).toBe(n)
+  // trimmed uid is what goes out
+  await send({ type: "wxpusher", appToken: "AT_x", uid: " U_9 " }, m)
+  expect(JSON.parse(calls.at(-1).body).uids).toEqual(["U_9"])
+  // blank + missing + valid topics behave the documented way through usable()
+  expect(usable({ type: "wxpusher", appToken: "AT", uid: "   ", topicIds: "7" })).toBe(true)
+  expect(usable({ type: "wxpusher", appToken: "AT", uid: "   " })).toBe(false)
 })
