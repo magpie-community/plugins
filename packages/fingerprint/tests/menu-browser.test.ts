@@ -22,7 +22,7 @@ interface Locator {
   isDisabled(): Promise<boolean>;
   locator(selector: string): Locator;
   press(key: string): Promise<void>;
-  waitFor(o?: { timeout?: number }): Promise<void>;
+  waitFor(o?: { timeout?: number; state?: 'hidden' }): Promise<void>;
 }
 interface PwResponse {
   json(): Promise<any>;
@@ -194,6 +194,7 @@ for (const [name, engine] of engines) {
           name: `Seat ${i + 1}`,
           provider: model.provider,
         }));
+        let catalogAccounts = [...accounts, { ...accounts[0], provider: other.provider }];
         const submitted: Target[][] = [];
         const page = await browser.newPage({
           viewport: { width: 420, height: 760 },
@@ -206,7 +207,7 @@ for (const [name, engine] of engines) {
             json: {
               ...body,
               models: [model, secondModel, other],
-              accounts: [...accounts, { ...accounts[0], provider: other.provider }],
+              accounts: catalogAccounts,
             },
           });
         });
@@ -230,6 +231,10 @@ for (const [name, engine] of engines) {
         const selectedAccounts = page.locator('.account-list :checked');
         const estimate = page.locator('.run-footer strong');
 
+        await otherModel.click();
+        expect(await page.locator('.account-picker').count()).toBe(0);
+        expect(await estimate.innerText()).toBe('3');
+        await otherModel.click();
         await primaryModel.click();
         await second.click();
         expect(await page.locator('.account-list input').count()).toBe(13);
@@ -246,6 +251,7 @@ for (const [name, engine] of engines) {
         expect(await estimate.innerText()).toBe('3');
 
         await otherModel.click();
+        expect(await page.locator('.account-list input').count()).toBe(13);
         const firstSeat = page.getByRole('checkbox', {
           name: new RegExp(`^Seat 1 ${model.provider}$`),
         });
@@ -285,9 +291,11 @@ for (const [name, engine] of engines) {
           await page.getByRole('button', { name: /Default gateway routing.*Completed/ }).count(),
         ).toBe(1);
 
-        await firstSeat.click();
-        await secondSeat.click();
         await otherModel.click();
+        catalogAccounts = [accounts[0]];
+        await page.getByRole('button', { name: 'Refresh models and history' }).click();
+        await page.locator('.account-picker').waitFor({ state: 'hidden' });
+        expect(await estimate.innerText()).toBe('3');
         await start.click();
         await page
           .getByRole('button', {

@@ -109,8 +109,9 @@ Magpie middleware and protocol adapters still apply. A changed actual provider/m
 invalidates that target's aggregate score. Tokenizer probing is deferred.
 
 To compare accounts, select the models first, then select accounts individually or
-choose **Select all accounts**. Each model runs once per selected account from its
-provider. A provider with no accounts selected uses Magpie's default routing.
+choose **Select all accounts**. The picker lists providers with at least two
+available accounts. Each model runs once per selected account from its provider.
+A provider with no accounts selected uses Magpie's default routing.
 For models from a single provider, **Advanced settings** also accepts a manually
 entered account ID or name when no listed account is selected. Account pinning
 does not turn a routed channel into an upstream identity guarantee.

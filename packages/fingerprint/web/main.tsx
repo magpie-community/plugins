@@ -520,12 +520,15 @@ function App() {
   );
   const accounts = useMemo(() => {
     const seen = new Set<string>();
-    return (boot?.accounts ?? []).filter((a) => {
+    const counts = new Map<string, number>();
+    const eligible = (boot?.accounts ?? []).filter((a) => {
       const key = accountKey(a);
       if (!selectedProviders.has(a.provider) || seen.has(key)) return false;
       seen.add(key);
+      counts.set(a.provider, (counts.get(a.provider) ?? 0) + 1);
       return true;
     });
+    return eligible.filter((a) => (counts.get(a.provider) ?? 0) > 1);
   }, [boot?.accounts, selectedProviders]);
   useEffect(() => {
     const available = new Set(accounts.map(accountKey));
@@ -993,10 +996,10 @@ function App() {
                     <h2>{t.settings}</h2>
                   </div>
                 </div>
-                <div className="account-picker" role="group" aria-labelledby="account-label">
-                  <div className="account-picker-head">
-                    <span id="account-label">{t.account}</span>
-                    {accounts.length > 0 && (
+                {accounts.length > 0 && (
+                  <div className="account-picker" role="group" aria-labelledby="account-label">
+                    <div className="account-picker-head">
+                      <span id="account-label">{t.account}</span>
                       <button
                         className="text ghost-button"
                         onClick={() =>
@@ -1007,9 +1010,7 @@ function App() {
                           ? localize(t, '清空账号', '清除帳號', 'Clear accounts')
                           : localize(t, '全选账号', '全選帳號', 'Select all accounts')}
                       </button>
-                    )}
-                  </div>
-                  {accounts.length > 0 && (
+                    </div>
                     <div className="account-list">
                       {accounts.map((a) => {
                         const key = accountKey(a);
@@ -1044,13 +1045,7 @@ function App() {
                         );
                       })}
                     </div>
-                  )}
-                  {!selectedModels.length ? (
-                    <p className="muted-line">
-                      {localize(t, '请先选择模型', '請先選擇模型', 'Select a model first')}
-                    </p>
-                  ) : (
-                    usesDefaultRouting && (
+                    {usesDefaultRouting && (
                       <p className="muted-line">
                         {chosenCount
                           ? localize(
@@ -1061,9 +1056,9 @@ function App() {
                             )
                           : defaultRouting(t)}
                       </p>
-                    )
-                  )}
-                </div>
+                    )}
+                  </div>
+                )}
                 <div className="two-col">
                   <label>
                     {t.protocol}
