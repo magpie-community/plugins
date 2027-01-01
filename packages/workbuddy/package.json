@@ -1,12 +1,16 @@
 {
   "name": "@magpie-community/opencode-workbuddy-auth",
-  "version": "0.2.104",
+  "version": "0.2.105",
   "description": "OpenCode provider plugins for WorkBuddy's plans: WorkBuddy (CodeBuddy, copilot.tencent.com) and WorkBuddy AI (www.workbuddy.ai)",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
   "files": [
     "index.mjs",
+    "travel.mjs",
+    "rewards.mjs",
+    "daily.mjs",
+    "checkin-day.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md"

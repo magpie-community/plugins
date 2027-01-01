@@ -1,5 +1,9 @@
 # @magpie-community/opencode-workbuddy-auth
 
+国内个人版的「猫猫每日自动活动」(`buddy_daily`) 默认关闭。开启后按北京时间随个人额度刷新执行：领取上一趟旅行奖励并派出，领取所有可领连登档位，用完免费抽奖机会。另开「每日活动中自动开盲盒」(`buddy_boxes`，默认关闭) 才会每 10 能量开一个盲盒，直到不足 10。不会补登、切换猫猫或填写地址。实物奖品请自行到官网处理。
+
+昨天的猫猫尚未回来时，整批推迟到到达后的首次刷新。全部完成后按账号只保存日期，当天重启也跳过；中途失败不写完成日期，半小时后随刷新按服务端状态重试。国内个人版的普通签到也单独按账号记录成功或已签日期，北京时间零点前手动重复签到也不会再请求签到接口。减少重复请求不代表自动参加活动没有账号受限风险。
+
 Signs in to the plans of WorkBuddy, Tencent's desktop agent from CodeBuddy.
 It has one provider for each of WorkBuddy's two builds:
 
