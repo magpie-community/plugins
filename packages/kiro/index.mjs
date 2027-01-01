@@ -1488,6 +1488,16 @@ const toolName = (name) => {
   return n.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64 - 1 - hash.length) + "_" + hash
 }
 
+// callable is the caller's tools the model may call: none under tool_choice
+// none, the one named when one is. Kiro takes no tool_choice, and would call
+// any other tool it was given.
+function callable(req) {
+  const choice = req.tool_choice
+  if (choice?.type === "none") return []
+  const one = choice?.type === "tool" ? choice.name : ""
+  return (req.tools ?? []).filter((t) => !one || t?.name === one)
+}
+
 // toolNames is the name the caller knows for each tool a request names
 // that Kiro is sent under another name.
 function toolNames(req) {
@@ -2060,7 +2070,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
   const offered = new Set()
   const EMPTY = { type: "object", properties: {} }
   const hosted = hostedSearch(req)
-  for (const t of req.tools ?? []) {
+  for (const t of callable(req)) {
     if (hosted && t === hosted.tool) {
       // Kiro's own web search, run here when the model calls it (searching)
       offered.add(SEARCH_NAME)
@@ -3190,14 +3200,14 @@ function hostedSearch(req) {
   // as this provider searches (config: searches), passes it here rather
   // than searching for it: one this can't search with is refused, not
   // dropped, so a search asked for isn't silently gone
-  const searches = (req.tools ?? []).filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
+  const searches = callable(req).filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
   const odd = searches.find((t) => t.type !== SEARCH_TYPE || t.name !== SEARCH_NAME)
   if (odd) return { error: `the hosted web search on Kiro is {type: "${SEARCH_TYPE}", name: "${SEARCH_NAME}"}, not {type: ${JSON.stringify(odd.type)}, name: ${JSON.stringify(odd.name ?? null)}}; ` +
     "set provider.kiro.searches to false to have magpie search for it" }
   if (searches.length > 1) return { error: "web_search is offered more than once" }
   const tool = searches[0]
   if (!tool) return null
-  if ((req.tools ?? []).some((t) => t !== tool && toolName(t?.name ?? "") === SEARCH_NAME))
+  if (callable(req).some((t) => t !== tool && toolName(t?.name ?? "") === SEARCH_NAME))
     return { error: "two tools are named web_search: the hosted web search and another" }
   // Kiro's search has no place for where the user is
   if (tool.user_location) return { error: "web_search's user_location isn't supported on Kiro" }

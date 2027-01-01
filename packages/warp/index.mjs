@@ -874,8 +874,11 @@ function buildRequest(chat) {
 
   const req = new PB()
 
-  // the agent's tools, as one MCP server's tools
-  const tools = (chat.tools ?? []).filter((t) => t?.type === "function" && t?.function?.name)
+  // the agent's tools, as one MCP server's tools: none under tool_choice
+  // none, the one named when one is. Warp takes no tool_choice, and would
+  // call any other tool it was given.
+  const one = typeof chat.tool_choice === "object" ? chat.tool_choice?.function?.name : ""
+  const tools = chat.tool_choice === "none" ? [] : (chat.tools ?? []).filter((t) => t?.type === "function" && t?.function?.name && (!one || t.function.name === one))
   if (tools.length) {
     const server = new PB().s(1, "magpie").s(5, "magpie")
     for (const t of tools) {
