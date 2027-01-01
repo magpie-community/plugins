@@ -476,9 +476,31 @@ async function stopTree(child, done, cdp, transport) {
   throw fail('browser_close_failed', 'Chromium did not exit')
 }
 
+// A Chromium that stays up without publishing DevToolsActivePort gets a
+// second launch over the debugging pipe, which needs neither the port file
+// nor a listener. Observed under magpie's UI plugin host on Windows: the
+// port launch times out there while the same launch answers
+// Browser.getVersion over the pipe in about a second. The port launch stays
+// primary, and its error is kept when the pipe cannot answer either. A
+// child that died is a launch failure, not a transport one, and is never
+// retried.
 export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn, env }) {
   if (!browser) throw fail('browser_missing', 'No Chromium executable configured')
   if (!isFile(browser)) throw fail('browser_launch_failed', 'Chromium executable not found')
+  let first
+  for (const attempt of transport === 'port' ? ['port', 'pipe'] : [transport]) {
+    try {
+      return await launchBrowser({ browser, profile, transport: attempt, headless, url, args, timeout, lockTimeout, lockRoot, spawnProcess, env })
+    } catch (error) {
+      first ??= error
+      if (attempt === 'port' && error.code === 'cdp_timeout') continue
+      throw first
+    }
+  }
+  throw first
+}
+
+async function launchBrowser({ browser, profile, transport, headless, url, args, timeout, lockTimeout, lockRoot, spawnProcess, env }) {
   const command = browserArgs({ browser, profile, transport, headless, url, args })
   await mkdir(profile, { recursive: true, mode: 0o700 })
   const release = await lockProfile(profile, { timeout: lockTimeout, root: lockRoot })
