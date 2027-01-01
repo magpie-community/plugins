@@ -47,6 +47,8 @@
 // <instance>-openapi.vpc.qoder.com.cn, and gateway.qoder.com.cn becomes
 // <instance>-gateway.vpc.qoder.com.cn. The instance is kept on the account,
 // and an account with none is served as before.
+import { activityOption, taskCardFor } from "./activity.mjs"
+import { autoOption, autoProgressFor, startAutoQueue, stopAutoQueue } from "./task-auto.mjs"
 import { createCipheriv, createDecipheriv, createHash, publicEncrypt, randomBytes, randomUUID, constants } from "node:crypto"
 import { execFile } from "node:child_process"
 import { readFile, readdir, stat } from "node:fs/promises"
@@ -4233,6 +4235,48 @@ const SITES = {
 const makePlugin = (site) => async (input) => {
   const { client } = input ?? {}
   const ID = site.id
+  const data = process.env.XDG_DATA_HOME || (process.platform === "win32" ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local") : join(homedir(), ".local", "share"))
+  const accountFile = join(data, "opencode-qoder-auth", ID)
+  const cardActions = ID === "qwenwork" && input?.magpie?.cardActions === true
+  const autoEnabled = () => input?.magpie?.option?.(ID, autoOption.key) === true
+  async function accountContext(getAuth, cred) {
+    const read = async (token, path = site.usagePath) => {
+      const s = siteOf(site, cred)
+      const res = await fetch(`${s.openapi}${path}`, {
+        headers: { Accept: "application/json", ...(s.clientHeaders?.() ?? {}), Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(20_000), redirect: "error",
+      })
+      if (res.status !== 200) throw new UsageStatus(res.status)
+      return res.json()
+    }
+    let env
+    let token = cred.deviceToken ?? cred.access
+    try {
+      env = await read(token)
+    } catch (e) {
+      if (!(e instanceof UsageStatus) || (e.status !== 401 && e.status !== 403)) throw e
+      if (!cred.deviceToken) throw e
+      token = await deviceToken(getAuth, cred.deviceToken)
+      env = await read(token)
+    }
+    return { env, token, read }
+  }
+
+  const personal = (user, uid) => !!uid && String(user?.id) === String(uid) && (user?.is_biz ?? user?.isBiz) === false
+  async function checkinTasks(getAuth) {
+    if (!autoEnabled()) return { outcome: "inactive", message: "未开启自动每日任务" }
+    try {
+      const cred = await fresh(getAuth)
+      const { env, token } = await accountContext(getAuth, cred)
+      const user = (env?.data ?? env)?.user
+      if ((user?.is_biz ?? user?.isBiz) === true) return { outcome: "ineligible", message: "非个人版账号" }
+      if (!personal(user, cred.uid)) return { outcome: "failed", message: "无法核实个人账号" }
+      const job = startAutoQueue({ uid: cred.uid, token, file: accountFile, enabled: autoEnabled, onModels: () => models(cred) })
+      return { outcome: "done", message: job.message }
+    } catch (e) {
+      return { outcome: "failed", message: e?.message ?? String(e), ...(e?.expired ? { signIn: "expired" } : {}) }
+    }
+  }
   // the user's own Continue with Credits switch (PAID_OPTION), read at
   // each refusal so a change reaches the next request; off wherever
   // magpie's option isn't there (OpenCode) or the site doesn't offer it
@@ -4670,7 +4714,7 @@ const makePlugin = (site) => async (input) => {
   // a refused job refresh marks it, a renewed one clears it, and nothing
   // else does — not a clean read, nor a refused device token, which serves
   // only the account pages
-  const usage = async (getAuth) => {
+  const usage = async (getAuth, _provider, options) => {
     let signIn = "kept"
     try {
       const cred = await fresh(getAuth)
@@ -4683,25 +4727,7 @@ const makePlugin = (site) => async (input) => {
       // like any other call and answered with its own envelope) is read
       // there; a 401 rotates the device token once, as the qoder path does
       if (site.usagePath) {
-        const read = async (token, path = site.usagePath) => {
-          const s = siteOf(site, cred)
-          const res = await fetch(`${s.openapi}${path}`, {
-            headers: { Accept: "application/json", ...(s.clientHeaders?.() ?? {}), Authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(20_000),
-          })
-          if (res.status !== 200) throw new UsageStatus(res.status)
-          return res.json()
-        }
-        let env
-        let token = cred.deviceToken ?? cred.access
-        try {
-          env = await read(token)
-        } catch (e) {
-          if (!(e instanceof UsageStatus) || (e.status !== 401 && e.status !== 403)) throw e
-          if (!cred.deviceToken) throw e
-          token = await deviceToken(getAuth, cred.deviceToken)
-          env = await read(token)
-        }
+        const { env, token, read } = await accountContext(getAuth, cred)
         // the pools behind the balance, as the client asks for a personal
         // account's; a failed read leaves the balance without them
         let wallets
@@ -4709,7 +4735,38 @@ const makePlugin = (site) => async (input) => {
         if (site.walletsPath && ctxUser?.is_biz !== true && ctxUser?.isBiz !== true) {
           try { wallets = await read(token, site.walletsPath) } catch {}
         }
-        return { ...(site.parseUsage ? site.parseUsage(env, wallets) : { windows: [] }), signIn, ...who }
+        const usage = site.parseUsage ? site.parseUsage(env, wallets) : { windows: [] }
+        const auto = ID === "qwenwork" && autoEnabled()
+        const progress = ID === "qwenwork" && input?.magpie?.option?.(ID, activityOption.key) === true
+        if ((auto || progress) && personal(ctxUser, cred.uid)) {
+          const card = await taskCardFor(cred.uid, token, Date.now(), options?.asked === true).catch(() => undefined)
+          if (progress && card) usage.windows = [...(usage.windows ?? []), card.window]
+          if (auto) {
+            const prog = autoProgressFor(cred.uid, accountFile)
+            if (prog) {
+              const label = prog.status === "running"
+                ? `后台执行中：已完成 ${prog.done} 项${prog.current ? `，正在「${prog.current}」` : ""}`
+                : prog.status === "done"
+                  ? `今日后台队列结束（完成 ${prog.done} 项${prog.failed ? `，未完成 ${prog.failed} 项` : ""}）`
+                  : `队列已停止（完成 ${prog.done} 项，未完成 ${prog.failed} 项）`
+              const w = { name: "Auto tasks", used: null, display: label, limit: 0, amount: 0, unit: "", aside: true }
+              if (prog.log?.length) w.display = label + " · " + prog.log.slice(-3).join(" / ")
+              usage.windows = [...usage.windows, w]
+            }
+            const remaining = card?.remaining ?? 0
+            const running = prog?.status === "running"
+            if (cardActions && (running || remaining > 0)) {
+              usage.actions = running ? [{
+                id: "task_auto_stop", label: "Stop auto tasks", labels: { zh: "停止自动任务队列" },
+              }] : [{
+                id: "task_auto_fill", label: `Auto fill remaining (${remaining})`, labels: { zh: `一键自动完成剩余任务 (${remaining})` },
+                confirm: "Run remaining tasks in the background one by one (free model, or cheapest), continuing through each task's reply? Progress shows on this card.",
+                confirms: { zh: "将在后台按云端顺序依次执行剩余任务（优先免费模型，无免费选最低倍率），每个做完等回复结束再发下一个。进度显示在卡片上，是否开始？" },
+              }]
+            }
+          }
+        }
+        return { ...usage, signIn, ...who }
       }
       const { env, token, site: s } = await usageEnv(getAuth, cred)
       const quota = env.displayMode === "enterprise" ? await fetchEnterpriseQuota(s, cred, token) : undefined
@@ -5255,7 +5312,7 @@ const makePlugin = (site) => async (input) => {
       // magpie's switches for the provider (#2038), read with
       // input.magpie.option at each refusal: Continue with Credits, off
       // unless the user turns it on (plugins#2332)
-      options: site.paidContinue
+      options: ID === "qwenwork" ? [activityOption, autoOption] : site.paidContinue
         ? [
             {
               key: PAID_OPTION,
@@ -5436,10 +5493,13 @@ const makePlugin = (site) => async (input) => {
           : []),
       ],
       usage,
-      // the daily check-in reads the vendor's desktop device identity and
-      // posts it to the campaign endpoint: a site without one (QwenWork)
-      // sets checkin: false and gets none
-      ...(site.checkin === false ? {} : { checkin }),
+      ...(cardActions ? { action: async (getAuth, _provider, { id }) => {
+        if (id === "task_auto_stop") return { message: stopAutoQueue((await getAuth()).uid) }
+        if (id !== "task_auto_fill" || !autoEnabled()) throw Error("Auto daily tasks disabled")
+        const { message } = await checkinTasks(getAuth)
+        return { message }
+      } } : {}),
+      ...(ID === "qwenwork" ? { checkin: checkinTasks } : site.checkin === false ? {} : { checkin }),
     },
     async config(config) {
       config.provider ??= {}

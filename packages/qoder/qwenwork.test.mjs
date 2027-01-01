@@ -232,11 +232,12 @@ test("a 503 catalog falls back to the shipped list; a 500 doesn't", async () => 
   }
 })
 
-test("the public plugin offers no PAT and no check-in", async () => {
+test("only personal QwenWork exposes task check-in; neither plugin offers PAT", async () => {
   const { pub, ent } = await load()
   expect(pub.auth.methods.some((m) => m.label.includes("PAT"))).toBe(false)
   expect(ent.auth.methods.some((m) => m.label.includes("PAT"))).toBe(false)
-  expect(pub.auth.checkin).toBeUndefined()
+  expect(typeof pub.auth.checkin).toBe("function") // runs task_auto only; Qoder credit campaign checkin stays off
+  expect(ent.auth.checkin).toBeUndefined()
 })
 
 
