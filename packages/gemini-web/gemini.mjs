@@ -556,13 +556,30 @@ export class Session {
     await this.tokens({ signal })
     return this.ent
   }
-  async models({ signal } = {}) {
-    const { res } = await this.retryWithTokens((tok) => this.rpc(BATCH, tok, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal), { signal })
-    if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
-    const raw = await res.text(), out = parseModels(raw)
-    if (Object.keys(out).length) return out
-    throw new GeminiError(`otAQ7b 的回复里没有模型列表（${noModels(raw)}）`)
+  async models({ signal, previous } = {}) {
+    const list = (tok) => this.rpc(BATCH, tok, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal)
+    let refreshing
+    const { res, t } = await this.retryWithTokens(tok => {
+      refreshing = this.reading // may finish (or fail) before the picker responds
+      return list(tok)
+    }, { signal })
+    const out = await readPicker(res)
+    // A stale token can get a successful visitor list while /app renews the account.
+    // Only recheck a downgrade, and never start a page read or extend the list deadline.
+    if (previous && out["gemini-auto"] && Object.keys(out).length === 1 &&
+        Object.keys(previous).some((id) => id !== "gemini-auto")) {
+      const fresh = refreshing ? await waitFor(refreshing, signal) : this.tok
+      if (fresh && fresh !== t) return readPicker(await list(fresh))
+    }
+    return out
   }
+}
+
+async function readPicker(res) {
+  if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
+  const raw = await res.text(), out = parseModels(raw)
+  if (Object.keys(out).length) return out
+  throw new GeminiError(`otAQ7b 的回复里没有模型列表（${noModels(raw)}）`)
 }
 
 // Only 1037 mentions usage limits; other messages avoid quota words so magpie does not rest the whole account.

@@ -662,6 +662,84 @@ test("the account's list asked for twice at once is read once", async () => {
   expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b").length).toBe(2)
 })
 
+// A signed-out picker is still HTTP 200. It can finish before the shared page
+// read which restores the account, or arrive just after that read finishes.
+test("a relist that sees only Auto during renewal checks the restored account before caching", async () => {
+  const payload = new Array(16).fill(null)
+  payload[15] = [["1111111111111111", "Auto"], ["2222222222222222", "Neon"]]
+  const paid = `)]}'\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(payload)]])}\n`
+  const picks = []
+  let expired = false, release, started
+  const renewing = new Promise((r) => (started = r))
+  const gate = new Promise((r) => (release = r))
+  const g = fakeGoogle({ rotate: 401, page: ({ headers }) =>
+    !expired ? PAGE() : headers.cookie.includes("ts-fresh") ? PAGE("fresh") : PAGE("") })
+  const fetchImpl = async (url, init) => {
+    if (new URL(url).searchParams.get("rpcids") !== "otAQ7b") return g(url, init)
+    const token = init.body.get("at")
+    picks.push(token)
+    return new Response(!expired || token === "fresh" ? paid : OTAQ7B)
+  }
+  const browser = { renew: async () => { started(); await gate; return { "__Secure-1PSIDTS": "ts-fresh" } } }
+  jest.useFakeTimers()
+  try {
+    const { p } = await load(fetchImpl, SIGNED_IN, { browser, cdpURL: "" })
+    const list = () => p.provider.models({}, { auth: SIGNED_IN })
+    expect(Object.keys(await list())).toContain("gemini-neon")
+    expired = true
+    jest.advanceTimersByTime(16 * 60_000)
+    const both = Promise.all([list(), list()])
+    await renewing
+    release()
+    for (const table of await both) expect(Object.keys(table)).toContain("gemini-neon")
+    expect(picks).toEqual(["AJvLN6Mtoken", "AJvLN6Mtoken", "fresh"])
+    expect(g.calls.filter((c) => c.path === "/RotateCookies")).toHaveLength(1)
+  } finally { release(); jest.useRealTimers() }
+})
+
+test("a refreshed picker can really drop to Auto, even if the page wins the race", async () => {
+  let now = 0
+  const g = fakeGoogle({ page: () => PAGE(now ? "fresh" : "old") })
+  const s = new Session({ cookies: COOKIES, now: () => now, fetchImpl: async (url, init) => {
+    if (init.body?.get?.("at") === "old") await s.reading
+    return g(url, init)
+  } })
+  await s.tokens()
+  now += 16 * 60_000
+  expect(Object.keys(await s.models({ previous: MODELS }))).toEqual(["gemini-auto"])
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b").map((c) => c.body.at)).toEqual(["old", "fresh"])
+  expect(apps(g)).toBe(2)
+})
+
+test("canceling an Auto-only recheck leaves the shared page read running", async () => {
+  let now = 0
+  const g = gatedPage(fakeGoogle({ page: () => PAGE(now ? "fresh" : "old") }))
+  const s = new Session({ cookies: COOKIES, now: () => now, fetchImpl: g })
+  await s.tokens()
+  now += 16 * 60_000
+  const open = g.hold(), caller = new AbortController()
+  const list = s.models({ previous: MODELS, signal: caller.signal })
+  const other = s.tokens({ force: true })
+  try {
+    await Bun.sleep(0)
+    caller.abort()
+    await expect(within(list)).rejects.toMatchObject({ name: "AbortError" })
+  } finally { open() }
+  expect((await within(other)).at).toBe("fresh")
+  expect(apps(g)).toBe(2)
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b")).toHaveLength(1)
+})
+
+test("a failed page refresh does not turn a stale Auto-only reply into a confirmed list", async () => {
+  let now = 0
+  const g = fakeGoogle({ page: () => PAGE(now ? "" : "old"), rotate: 401 })
+  const s = new Session({ cookies: COOKIES, now: () => now, fetchImpl: g })
+  await s.tokens()
+  now += 16 * 60_000
+  await expect(s.models({ previous: MODELS })).rejects.toMatchObject({ code: "gemini_signed_out" })
+  expect(g.calls.filter((c) => c.query.rpcids === "otAQ7b")).toHaveLength(1)
+})
+
 test("a prompt past what the app reads is refused before it is sent", async () => {
   const g = fakeGoogle()
   await expect(new Session({ fetchImpl: g }).ask("x".repeat(MAX_PROMPT + 1))).rejects.toMatchObject({ status: 413, code: "context_length_exceeded" })
