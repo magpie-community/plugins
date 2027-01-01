@@ -279,10 +279,15 @@ function safeWriteJsonSync(targetPath, dataObj, defaultMode = 0o600) {
   }
 }
 
+const validTheme = value => value === "light" || value === "dark"
+const validFontSize = value => Number.isInteger(value) && value >= 11 && value <= 18
+
 function normalize(raw) {
   const c = { ...DEFAULTS, ...(raw && typeof raw === "object" ? raw : {}) }
   c.excludeProviders = Array.isArray(c.excludeProviders) ? c.excludeProviders.map(String) : [...DEFAULTS.excludeProviders]
   c.providerOverrides = c.providerOverrides && typeof c.providerOverrides === "object" && !Array.isArray(c.providerOverrides) ? c.providerOverrides : {}
+  if (!validTheme(c.uiTheme)) delete c.uiTheme
+  if (!validFontSize(c.uiFontSize)) delete c.uiFontSize
   c.overwriteUserHeaders = c.overwriteUserHeaders === true
   const rawProfiles = raw && typeof raw === "object" && raw.profiles && typeof raw.profiles === "object" && !Array.isArray(raw.profiles) ? raw.profiles : null
   c.profiles = sanitizeProfilesFromConfig(c.profiles)
@@ -1016,6 +1021,8 @@ function state() {
     excludeProviders: cfg.excludeProviders,
     providerOverrides: cfg.providerOverrides,
     overwriteUserHeaders: cfg.overwriteUserHeaders === true,
+    uiTheme: cfg.uiTheme,
+    uiFontSize: cfg.uiFontSize,
     skippedUserHeaders: { ...skippedUserHeaders },
     autoVersions: cfg.autoVersions !== false,
     port: server && typeof server === "object" ? server.port : cfg.port,
@@ -1240,13 +1247,25 @@ async function handleUI(req, url, embedded) {
         patch.autoVersions = body.autoVersions
       }
       if (incomingProfiles) patch.profiles = incomingProfiles
+      if ("uiTheme" in body) {
+        if (!validTheme(body.uiTheme)) throw new Error("uiTheme 必须是 light 或 dark")
+        patch.uiTheme = body.uiTheme
+      }
+      if ("uiFontSize" in body) {
+        if (!validFontSize(body.uiFontSize)) throw new Error("uiFontSize 必须是 11 到 18 之间的整数")
+        patch.uiFontSize = body.uiFontSize
+      }
     } catch (e) {
       return json({ ok: false, error: e?.message ?? String(e) }, 400)
     }
     const cfg = saveCfg(patch)
-    try {
-      providersApply(cfg)
-    } catch {}
+    // Appearance-only updates should not trigger a provider rewrite.
+    const keys = Object.keys(patch)
+    if (!keys.length || keys.some(key => key !== "uiTheme" && key !== "uiFontSize")) {
+      try {
+        providersApply(cfg)
+      } catch {}
+    }
     return json({ ok: true, state: state() })
   }
   const m = url.pathname.match(/^\/set\/([A-Za-z0-9._-]+)$/)

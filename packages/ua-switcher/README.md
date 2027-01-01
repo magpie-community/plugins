@@ -25,6 +25,7 @@ magpie plugin add @magpie-community/page-ua-switcher
 
 **Standalone page** — <http://127.0.0.1:3426> remains available. Managed installs use the Magpie plugin's `port` option, defaulting to 3426. To choose a port, set `{"port":12345}` in that plugin's `options` in `plugins.json`. Both entry points switch profiles by clicking a card and edit everything else inline (saved hot, into the same config file):
 
+- **Appearance**: Theme and font size (11–18 px) are saved in `ua-switcher.json` so they survive reopening the embedded page even when browser storage is unavailable.
 - **Version pins**: one input per client version — leave empty to follow the auto-update, type a version to pin it
 - **Exclusions**: add/remove providers that are never rewritten
 - **Per-provider overrides**: a dropdown per provider (follow global / off / any profile)
