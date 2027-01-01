@@ -466,29 +466,24 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       return null;
     }
     if (!cookies.length) return null;
+    // Only an external Chromium has a live context to recover into. A local
+    // sign-in would need a headless browser waiting for an interactive OIDC
+    // callback nobody can answer; a host that restarts during that wait leaves
+    // it behind. Its refresh token is the local path's renewal.
+    if (!remote.cdp) return null;
     const pkce = createPkce();
     const recoveryTimeoutMs = Math.min(loginTimeoutMs, RECOVERY_TIMEOUT_MS);
     let session;
     try {
-      session = remote.cdp
-        ? await startCdpCapture({
-            cdpURL: remote.cdp,
-            browserContextId: stored.metadata?.browserContextId,
-            cookies,
-            authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
-            expectedState: pkce.state,
-            timeoutMs: recoveryTimeoutMs,
-            log: (message) => log("info", `sensenova: ${message}`),
-          })
-        : await _internal.startLoginCapture({
-            authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
-            expectedState: pkce.state,
-            timeoutMs: recoveryTimeoutMs,
-            headless: true,
-            browserPath: browserPathOf(undefined),
-            cookies,
-            log: (message) => log("info", `sensenova: ${message}`),
-          });
+      session = await startCdpCapture({
+        cdpURL: remote.cdp,
+        browserContextId: stored.metadata?.browserContextId,
+        cookies,
+        authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
+        expectedState: pkce.state,
+        timeoutMs: recoveryTimeoutMs,
+        log: (message) => log("info", `sensenova: ${message}`),
+      });
     } catch (e) {
       log("warn", `sensenova: browser recovery failed (${cleanDetail(e?.message ?? e)}); using the saved tokens`);
       return null;
@@ -997,9 +992,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         };
         // External Chromium (CDP): a still-live BrowserContext is the sign-in
         // itself, so recovery keeps its original first place. A local browser
-        // sign-in has no such context: the refresh token is tried first (it
-        // is the normal path), and only its failure falls back to the saved
-        // session cookies — a headless pass must not stall every renewal.
+        // sign-in has no such context: the refresh token is the whole local
+        // path, and when it fails the sign-in is over.
         const cdpRecoverable =
           remote.cdp &&
           stored.tokenHost === "browser" &&
@@ -1035,16 +1029,6 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             expires: Date.now() + lifetimeOf(t.expires_in),
           };
         } catch (e) {
-          // A recovery is another headless browser on the same broken route
-          // (a proxy that is down, a VPN that just switched), so only a
-          // failure that may have spent the token is worth one.
-          if (!e?.unspent && !remote.cdp && stored.tokenHost === "browser" && stored.browserSession) {
-            const recovered = await tryRecover().catch(() => null);
-            if (recovered) {
-              unsaved.delete(stored.refresh);
-              return recovered;
-            }
-          }
           const why = cleanDetail(e?.message ?? e);
           const error = new Error(
             e?.invalidGrant ? ended(`the console ended this session: ${why}`) : `refresh failed: ${why}`,

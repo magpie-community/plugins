@@ -24,7 +24,8 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 401 或 403 拒绝过期会话，额度读取在两者上都会续期一次。
 
 会话真的结束（平台不再接受这个登录态）时，插件会说明是什么结束的、该怎么做：
-插件从不保存密码，所以不能自己重新登录；浏览器登录会用保存的会话静默续期。
+插件从不保存密码，所以不能自己重新登录；浏览器登录靠刷新令牌续期，
+刷新令牌被吊销时会提示重新登录。
 
 设置 `SENSENOVA_BROWSER_CDP` 后，浏览器登录改为连接这个专用 Chromium
 （`http(s)://` 或 `ws(s)://`，不能带用户名密码），不再启动本机浏览器。
@@ -33,8 +34,9 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 上下文丢失后，下一次续期用这份会话材料静默重新授权——只有恢复出的身份与
 本账号一致、并且平台用它读过一次额度，才保存新的 `browserContextId`。任何
 一步失败都销毁新上下文，回到原来的刷新令牌流程。本机浏览器登录同样保存
-平台 cookie；刷新令牌被平台吊销时，下一次续期用无头浏览器带着这份会话
-材料静默重新授权，身份与额度校验通过才采用新令牌，失败仍回到原来的流程。
+平台 cookie；但没有可接管的外部 Chromium 时，插件不会为恢复另起无头浏览器
+去等一个需要真人的授权回跳——刷新令牌被平台吊销就判定这次登录结束，
+请用户重新登录。
 
 浏览器登录创建的 Key 名为 `magpie-<host>-<账号哈希>-…`：**另一台机器的、
 或另一个 SenseNova 账号的 Key 都不会被复用或删除。** 同一个账号保存了两次时，
@@ -145,7 +147,8 @@ expired session with 401 or 403; a credit read renews once on either.
 
 When the session really ends (the platform no longer accepts it), the plugin
 says what ended it and what to do: it keeps no password, so it cannot sign in
-by itself; the browser sign-in renews itself from the session it saved.
+by itself; a browser sign-in renews with its refresh token, and when the
+platform revokes that token the plugin asks for a new sign-in.
 
 `SENSENOVA_BROWSER_CDP` switches browser sign-in to that dedicated Chromium
 (`http(s)://` or `ws(s)://`, no credentials in the URL) and never launches a
@@ -156,12 +159,12 @@ restarts and the context is gone, the next renewal silently re-authorizes from
 that saved session: a new `browserContextId` is saved only after the recovered
 identity matches this account and the platform serves a request with the
 recovered token. Any failure disposes the new context and falls back to the
-refresh token. A local browser sign-in saves the same platform cookies; when
-the platform revokes the refresh token, the next renewal re-authorizes
-silently in a headless browser carrying that session, and the new tokens are
-used only after identity and quota checks pass. A renewal the network never
-carried (a proxy that is down, DNS, a network switch) spends no token and
-starts no browser: it reports that route and keeps the sign-in as it is.
+refresh token. A local browser sign-in saves the same platform cookies, but
+with no external Chromium to recover into it never starts a headless browser
+to wait for an interactive OIDC callback: a revoked refresh token ends the
+sign-in and asks for a new one. A renewal the network never carried (a proxy
+that is down, DNS, a network switch) spends no token and starts no browser: it
+reports that route and keeps the sign-in as it is.
 
 Browser-created keys are named `magpie-<host>-<account-hash>-…`. Another machine's
 or another SenseNova account's keys are never reused or pruned; two saved sign-ins of
