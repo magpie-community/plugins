@@ -110,6 +110,31 @@ test("a balance saved before the free trial's credit was left out is counted aga
   assert.deepEqual([credits.remaining, credits.original, credits.runsOut, credits.runsOutAt, credits.trialUnusable], [100, 100, 100, "2099-12-01T00:00:00.000Z", 300])
 })
 
+// A balance written by an older rule may have left an upgraded trial's money
+// out: read again, it is judged by the rule as it stands, and a stored
+// trialUnusable goes with it (plugins#2960).
+test("a saved balance holding an upgraded trial is judged again and its trialUnusable cleared (#2960)", async (t) => {
+  const f = await fixture(t)
+  await f.read({ ttl: 86400 })
+  const folder = join(f.root, "magpie", "gcp-ai")
+  const [name] = (await readdir(folder)).filter((file) => /^credits-[0-9a-f]+\.json$/.test(file))
+  const saved = JSON.parse(await readFile(join(folder, name), "utf8"))
+  const credit = (id, status, remaining, start, end, extra = {}) => ({ id, name: id, status, remaining, original: remaining, start, end, scope: "", ...extra })
+  await writeFile(join(folder, name), JSON.stringify({
+    ...saved, remaining: 0, original: 0, used: 0, usedPercent: 100, trialUnusable: 213.07,
+    credits: [
+      credit("FreeTrialUpgrade:CreditId-FreeTrial:Credit-<billing>", "Available", 213.07, "2026-11-16T00:00:00.000Z", "2099-02-15T00:00:00.000Z", { eligible: false, trialUnusable: true }),
+      credit("FreeTrial:Credit-<billing>", "Expired", 300, "2026-11-15T00:00:00.000Z", "2026-11-16T00:00:00.000Z", { eligible: false }),
+    ],
+  }))
+  const credits = await f.read({ ttl: 86400 })
+  assert.equal(credits.cached, true)
+  assert.equal(credits.remaining, 213.07)
+  assert.equal(credits.trialUnusable, undefined)
+  assert.equal(credits.credits.find((credit) => /^FreeTrialUpgrade:/.test(credit.id)).trialUnusable, undefined)
+  assert.equal((await f.requests()).length, 1)
+})
+
 test("bridge failures and malformed replies are reported, never a balance", async (t) => {
   const f = await fixture(t)
   const cases = [
