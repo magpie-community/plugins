@@ -951,7 +951,7 @@ function cursorEvents(s, opts) {
 // GENERIC (tool execution RUNNING/DONE), ERROR_MESSAGE.
 function agyUserText(raw) {
   const s = String(raw ?? "")
-  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(s)
+  const m = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(s)
   if (m) return m[1].trim()
   return s
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, "")

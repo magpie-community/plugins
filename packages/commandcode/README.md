@@ -36,7 +36,7 @@ on the request's answer). A clean usage read takes the mark off.
   - The other models speak chat completions.
 - **Go** has no Provider API access. Its key is only accepted where the CLI
   asks, `POST /v1/generate`, in the CLI's own format (command-code
-  1.96.1 and its headers). The plugin's `fetch` handles this:
+  1.100.3 and its headers). The plugin's `fetch` handles this:
   - It turns OpenCode's chat completion into that format.
   - The working directory and the git repository it names are the agent's,
     as magpie tells them, and the system is the one it runs on: a request
@@ -201,7 +201,7 @@ adds it to every plan's list, marked `decides`, and sets `decide` on the
 provider. magpie then offers it as a routing group's classifier and at its
 `/v1/systemone` (as `commandcode-plan/typesafe/jev`), never to an agent to
 chat with. A question goes to `POST /provider/v1/systemone` as the CLI
-(1.96.1) sends it, with the CLI's headers, and Zero Data Retention when the
+(1.100.3) sends it, with the CLI's headers, and Zero Data Retention when the
 switch is on. Command Code decides which plans may use it; a refusal reaches
 magpie with its status, as a chat's does.
 

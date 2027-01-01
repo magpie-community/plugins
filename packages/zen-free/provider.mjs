@@ -133,7 +133,9 @@ function remotePath(value) {
 
 // The repository directory holds, as OpenCode finds it: the nearest .git
 // up from directory, its worktree, and the remote OpenCode names it by
-// (origin, else the first one listed).
+// (origin, else the first one listed). A .git file, and the commondir of the
+// folder it names, are the repository's own words: on Windows a path on a
+// stranger's computer in one isn't looked at, as directory itself isn't.
 export function repository(directory) {
   if (strangersPath(directory)) return undefined;
   let dir = directory;
@@ -149,12 +151,14 @@ export function repository(directory) {
         if (stat.isFile()) {
           const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
           if (!gitdir) return undefined;
+          if (strangersPath(gitdir)) return { root: dir, remote: undefined };
           const own = resolve(dir, gitdir);
-          let shared = own;
+          let shared = "";
           try {
-            shared = resolve(own, readFileSync(join(own, "commondir"), "utf8").trim());
+            shared = readFileSync(join(own, "commondir"), "utf8").trim();
           } catch {}
-          common = shared;
+          if (strangersPath(shared)) return { root: dir, remote: undefined };
+          common = resolve(own, shared);
         }
         const config = readFileSync(join(common, "config"), "utf8");
         const remotes = [...config.matchAll(/^\s*\[remote\s+"([^"]+)"\]([^[]*)/gm)].map((m) => ({

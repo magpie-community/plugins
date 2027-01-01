@@ -131,3 +131,14 @@ test("a quota end is named, and so is an internal error", async () => {
   const err = await collect([event(3, new PB().m(7, new PB().s(1, "boom")))])
   expect(err.at(-1).end).toMatchObject({ reason: "internal", message: "boom" })
 })
+
+test("Warp is given the tools tool_choice allows", () => {
+  const tools = ["run", "read"].map((name) => ({ type: "function", function: { name, parameters: { type: "object", properties: {} } } }))
+  const sent = (tool_choice) => {
+    const mcp = byNum(buildRequest(chat({ tools, tool_choice })).body, 6)[0] // absent when no tool is given
+    return mcp ? byNum(byNum(mcp.data, 3)[0].data, 4).map((t) => str(byNum(t.data, 1)[0])) : []
+  }
+  for (const c of [undefined, "auto", "required"]) expect(sent(c)).toEqual(["run", "read"])
+  expect(sent({ type: "function", function: { name: "read" } })).toEqual(["read"])
+  expect(sent("none")).toEqual([])
+})

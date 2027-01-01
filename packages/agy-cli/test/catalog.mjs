@@ -2364,13 +2364,23 @@ test("#1602 agy models 在资格检查拒绝、agy acp 却给出档位时，用 
     assert.ok((await kit.models())["gemini-4-argon"])
     await warmed(kit)
   })
-  // a turn whose model agy won't set is the model's, not a refusal
-  await withKit({ modelsBehavior: REFUSED_REGION, offeredModels: OFFERED_PRO, sessionTier: PRO_TIER, setModelError: { code: -32603, message: "Unknown model ID: gemini-4-argon-high" } }, async (kit) => {
-    const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] }))
-    assert.equal(response.status, 400)
-    assert.match((await response.json()).error.message, /unavailable to this agy account/)
-    await settle(kit)
-  })
+  // a turn whose model agy won't set is the model's, not a refusal: 400
+  // when the session doesn't list it, and a session to open again when it
+  // does (plugins#3137)
+  const setModelError = { code: -32603, message: "Unknown model ID: gemini-4-argon-high" }
+  for (const [offeredModels, status, says] of [
+    [OFFERED_PRO.filter(([id]) => id !== "gemini-4-argon-high"), 400, /unavailable to this agy account/],
+    [OFFERED_PRO, 502, /agy lists gemini-4-argon in this session but did not take gemini-4-argon-high/],
+  ]) {
+    await withKit({ modelsBehavior: REFUSED_REGION, offeredModels, sessionTier: PRO_TIER, setModelError }, async (kit) => {
+      const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] }))
+      const { message } = (await response.json()).error
+      assert.equal(response.status, status, message)
+      assert.match(message, says)
+      assert.doesNotMatch(message, /refuses this account/)
+      await settle(kit)
+    })
+  }
 })
 
 test("#1602 agy acp 不给档位（真不合格）或一个型号都不开放时，仍说账号被拒", async () => {

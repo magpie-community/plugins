@@ -23,6 +23,9 @@ beforeEach(() => {
   globalThis.fetch = async () => { throw new Error("no network in tests") }
   _internal.routes.clear()
   _internal.blocked.clear()
+  _internal.aloneSeen.clear()
+  // a reply a test leaves unread keeps its Start Plan slot (startGate)
+  _internal.startGate.lanes.clear()
 })
 
 const ok = (data) => new Response(JSON.stringify({ code: 0, data }))
@@ -175,11 +178,89 @@ for (const status of ["active", "pending_unknown_word"]) {
   })
 }
 
-test("a sign-in with no plan at all, or only an expired one, still says so", async () => {
+test("a sign-in with no plan at all, or only an expired one, is kept", async () => {
   for (const plans of [[], [{ ...next("expired") }], [{ ...live, ends_at: now - 60 }]]) {
     bigmodel(plans)
     const r = await signIn()
-    expect(r.type).toBe("failed")
-    expect(r.error).toContain("ZCode's Start Plan has ended or was never started")
+    expect(r.type).toBe("success")
+    expect(await usage(oauth(JSON.parse(r.refresh)))).toMatchObject({ plan: "ZCode", windows: [{ name: "Plan", aside: true, display: "No plan" }] })
   }
+})
+
+// The sign-in kept with no plan (#1344). What it can spend is only what its
+// balance says: read and empty, it lists nothing and sends nothing; not
+// read, it is unknown, and neither its model list nor its requests are
+// taken away for that.
+const bareAuth = () => oauth({ site: "bigmodel", base: "https://open.bigmodel.cn/api/anthropic", key: "own.s", jwt: jwt(now + 86400), device: "d", plan: "No plan yet" })
+const LANDED = { plans: [live], balances: [bucket("up1", 1000, "GLM-5.3-Flash")] }
+const down = () => new Response("bad gateway", { status: 502 })
+// bare serves such an account: balance and list are what its balance and its
+// coding plan list answer now
+function bare(state) {
+  return serve(({ url }) => {
+    const p = url.pathname
+    if (p === "/api/v1/zcode-plan/billing/balance") return state.balance ? ok({ server_time: now, ...state.balance }) : down()
+    if (p === "/api/biz/subscription/list") return state.list ? ok(state.list) : down()
+    if (p.endsWith("/v1/messages")) return Response.json({ type: "message", content: [{ type: "text", text: "hi" }] })
+  })
+}
+const at = (calls, end) => calls.filter((c) => c.url.pathname.endsWith(end))
+const models = async () => (await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })).provider.models({ models: {} }, { auth: bareAuth() })
+async function ask() {
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const opts = await hooks.auth.loader(async () => bareAuth(), { id: "zcode" })
+  return opts.fetch("https://api.z.ai/api/anthropic/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "GLM-5.3-Flash", max_tokens: 16, messages: [{ role: "user", content: "hi" }] }),
+  })
+}
+
+test("a sign-in with no plan yet lists no model until a gift lands", async () => {
+  const state = { balance: { plans: [], balances: [] }, list: [] }
+  bare(state)
+  expect(await models()).toEqual({})
+  state.balance = LANDED
+  expect(Object.keys(await models())).toContain("GLM-5.3-Flash")
+})
+
+test("a balance that can't be read doesn't empty the list of a sign-in with no plan yet", async () => {
+  const state = { balance: LANDED, list: [] }
+  bare(state)
+  expect(Object.keys(await models())).toContain("GLM-5.3-Flash")
+  // magpie keeps the list it had when models throws; {} would empty it
+  state.balance = null
+  await expect(models()).rejects.toThrow()
+})
+
+test("a sign-in with no plan yet is refused here, its balance read once a minute, and served once a gift lands", async () => {
+  const state = { balance: { plans: [], balances: [] }, list: [] }
+  const calls = bare(state)
+  for (let i = 0; i < 2; i++) {
+    const res = await ask()
+    expect(res.status).toBe(403)
+    expect((await res.json()).error.message).toBe("No plan yet")
+  }
+  expect(at(calls, "/billing/balance")).toHaveLength(1)
+  expect(at(calls, "/v1/messages")).toHaveLength(0)
+  state.balance = LANDED
+  for (const seen of _internal.aloneSeen.values()) seen.at -= 61_000
+  expect((await ask()).status).toBe(200)
+  expect(at(calls, "/v1/messages").map((c) => c.url.host)).toEqual(["zcode.z.ai"])
+})
+
+test("a request isn't refused for a balance that can't be read", async () => {
+  const calls = bare({ balance: null, list: [] })
+  expect((await ask()).status).toBe(200)
+  expect(at(calls, "/v1/messages")).toHaveLength(1)
+})
+
+test("a coding plan bought since keeps its requests when a later plan list fails", async () => {
+  const state = { balance: { plans: [], balances: [] }, list: [{ productName: "GLM Coding Pro", status: "VALID" }] }
+  const calls = bare(state)
+  expect((await ask()).status).toBe(200)
+  state.list = null
+  for (const r of _internal.routes.values()) r.at = 0
+  expect((await ask()).status).toBe(200)
+  expect(at(calls, "/v1/messages").map((c) => c.url.host)).toEqual(["open.bigmodel.cn", "open.bigmodel.cn"])
 })

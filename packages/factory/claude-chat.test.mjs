@@ -104,10 +104,12 @@ test("tool output quoting Claude Code's identity is encoded, on chat and Respons
   let b = await send(chat, JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "user", content: "read it" }, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "Read", arguments: "{}" } }] }, { role: "tool", tool_call_id: "c1", content: read }] }))
   const tool = b.messages.find((m) => m.role === "tool")
   expect(tool.content).not.toContain("You are Claude Code")
-  expect(tool.content.startsWith("Tool output encoded as a JSON string.")).toBe(true)
+  const label = "Tool output encoded as a JSON string:\n"
+  expect(tool.content).toStartWith(label)
+  expect(JSON.parse(tool.content.slice(label.length))).toBe(read)
   expect(tool.tool_call_id).toBe("c1")
   b = await send(responses, JSON.stringify({ model: "glm-5.3-flash", input: [{ type: "function_call", call_id: "c1", name: "Read", arguments: "{}" }, { type: "function_call_output", call_id: "c1", output: read }] }))
-  expect(b.input[1].output).not.toContain("You are Claude Code")
+  expect(b.input[1].output).toBe(tool.content)
   expect(b.input[1].call_id).toBe("c1")
   // other tool output stays byte for byte
   b = await send(chat, JSON.stringify({ model: "glm-5.3-flash", messages: [{ role: "tool", tool_call_id: "c2", content: "ok" }] }))

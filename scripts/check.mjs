@@ -11,7 +11,7 @@ import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync }
 import { tmpdir } from "node:os"
 import { join, posix, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { agentKindProblems, ownOnlyProblems, portProblems, providerProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+import { agentKindProblems, ownOnlyProblems, portProblems, providerProblems, registryProblems, sourceFiles, undeclaredPortProblems, framingProblems } from "./registry.mjs"
 
 const root = resolve(import.meta.dir, "..", "packages")
 const only = process.argv[2]
@@ -37,6 +37,15 @@ const declared = []
   const ports = [...portProblems(pkgs), ...undeclared]
   if (ports.length) failed++
   console.log(ports.length ? `✗ ports\n  ${ports.join("\n  ")}` : "✓ ports")
+}
+{
+  // only magpie's window may put a page in a frame: its service's token is
+  // in it, and a website that framed it could have its buttons clicked
+  const framed = readdirSync(root)
+    .filter((n) => existsSync(join(root, n, "package.json")))
+    .flatMap((n) => framingProblems(JSON.parse(readFileSync(join(root, n, "package.json"), "utf8")), sourceFiles(join(root, n))))
+  if (framed.length) failed++
+  console.log(framed.length ? `✗ framing\n  ${framed.join("\n  ")}` : "✓ framing")
 }
 {
   // magpie serves a page's icon with the page, so it has to sit in the

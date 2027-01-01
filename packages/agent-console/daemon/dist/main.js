@@ -48,7 +48,7 @@ function guardConsole() {
   }
 }
 function log(level, msg, extra) {
-  const line = `[${(/* @__PURE__ */ new Date()).toISOString()}] [${level}] ${msg}${extra !== void 0 ? " " + safeJson(extra) : ""}`;
+  const line2 = `[${(/* @__PURE__ */ new Date()).toISOString()}] [${level}] ${msg}${extra !== void 0 ? " " + safeJson(extra) : ""}`;
   try {
     const d = /* @__PURE__ */ new Date();
     const name = fileName(d);
@@ -56,7 +56,7 @@ function log(level, msg, extra) {
       today = name;
       logFile = join3(logDir, name);
     }
-    if (logFile) appendFileSync(logFile, line + "\n", "utf8");
+    if (logFile) appendFileSync(logFile, line2 + "\n", "utf8");
   } catch {
   }
   guardConsole();
@@ -257,7 +257,13 @@ var init_i18n = __esm({
         "fs.notFile": "\u4E0D\u662F\u6587\u4EF6",
         "fs.unreadable": "\u65E0\u6CD5\u8BFB\u53D6",
         "git.missing": "\u627E\u4E0D\u5230 git\uFF08\u8BF7\u5148\u5B89\u88C5 git \u5E76\u52A0\u5165 PATH\uFF09",
-        "git.binary": "\u4E8C\u8FDB\u5236\u6216\u65E0\u6CD5\u8BFB\u53D6"
+        "git.binary": "\u4E8C\u8FDB\u5236\u6216\u65E0\u6CD5\u8BFB\u53D6",
+        "git.badConfig": "\u8BFB\u4E0D\u51FA\u8FD9\u4E2A\u9879\u76EE\u7684 git \u914D\u7F6E\uFF1A{why}",
+        "git.oddProgram": "\u8FD9\u4E2A\u9879\u76EE\u7684 git \u914D\u7F6E\u91CC\u5199\u4E86\u8981\u8FD0\u884C\u7684\u7A0B\u5E8F\uFF08{name}\uFF09\uFF0C\u800C\u4E14\u5173\u4E0D\u6389\uFF0C\u6240\u4EE5\u6CA1\u6709\u5728\u8FD9\u91CC\u8FD0\u884C git",
+        "git.manyPrograms": "\u8FD9\u4E2A\u9879\u76EE\u7684 git \u914D\u7F6E\u91CC\u5199\u4E86 {n} \u4E2A\u8981\u8FD0\u884C\u7684\u7A0B\u5E8F\uFF0C\u6240\u4EE5\u6CA1\u6709\u5728\u8FD9\u91CC\u8FD0\u884C git",
+        "git.away": "\u8FD9\u4E2A\u9879\u76EE\u7684 git \u914D\u7F6E\u6307\u5411\u53E6\u4E00\u53F0\u7535\u8111\uFF08{where}\uFF09\uFF0C\u6240\u4EE5\u6CA1\u6709\u5728\u8FD9\u91CC\u8FD0\u884C git",
+        "git.spread": "\u8FD9\u4E2A\u9879\u76EE\u7684 git \u914D\u7F6E\u6216\u5BF9\u8C61\u5206\u6563\u5728\u592A\u591A\u5730\u65B9\uFF0C\u6240\u4EE5\u6CA1\u6709\u5728\u8FD9\u91CC\u8FD0\u884C git",
+        "git.filterOff": "\u8FD9\u4E2A\u6587\u4EF6\u8981\u7531\u9879\u76EE\u81EA\u5E26 git \u914D\u7F6E\u91CC\u5199\u7684\u7A0B\u5E8F\uFF08{name}\uFF09\u8FD8\u539F\uFF0C\u8FD9\u91CC\u4E0D\u4F1A\u8FD0\u884C\u5B83\u3002\u4FE1\u4EFB\u8FD9\u4E2A\u9879\u76EE\u7684\u8BDD\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u91CC\u8FD8\u539F"
       },
       en: {
         "thread.defaultTitle": "New chat",
@@ -375,7 +381,13 @@ var init_i18n = __esm({
         "fs.notFile": "Not a file",
         "fs.unreadable": "Can't read the file",
         "git.missing": "git was not found (install git and add it to PATH)",
-        "git.binary": "Binary or unreadable"
+        "git.binary": "Binary or unreadable",
+        "git.badConfig": "Can't read this project's git config: {why}",
+        "git.oddProgram": "This project's git config names a program to run ({name}) that can't be turned off, so git isn't run here",
+        "git.manyPrograms": "This project's git config names {n} programs to run, so git isn't run here",
+        "git.away": "This project's git config leads to another computer ({where}), so git isn't run here",
+        "git.spread": "This project's git config or objects are spread over too many places, so git isn't run here",
+        "git.filterOff": "This file is restored by a program that the project's own git config names ({name}), which isn't run here. If you trust the project, restore it in the terminal"
       }
     };
   }
@@ -1331,8 +1343,9 @@ function extraBinDirs({ platform = process.platform, env = process.env, home = h
   return dirs;
 }
 function searchDirs({ platform = process.platform, env = process.env, home = homedir2(), extra = true } = {}) {
+  const p = platform === "win32" ? path.win32 : path.posix;
   const sep6 = platform === "win32" ? ";" : ":";
-  const raw = String(envGet(env, "PATH") ?? "").split(sep6).map((d) => d.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
+  const raw = String(envGet(env, "PATH") ?? "").split(sep6).map((d) => d.trim().replace(/^"(.*)"$/, "$1")).filter((d) => p.isAbsolute(d));
   const all = extra ? [...raw, ...extraBinDirs({ platform, env, home })] : raw;
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -1382,8 +1395,29 @@ var init_pathscan = __esm({
   }
 });
 
-// daemon/src/util/gitBash.ts
+// daemon/src/util/winSystem.ts
 import path2 from "node:path";
+function winProgram(env, ...rel) {
+  const key = Object.keys(env).find((k) => /^systemroot$/i.test(k)) ?? Object.keys(env).find((k) => /^windir$/i.test(k));
+  const root = key ? env[key] : "";
+  return path2.win32.join(root && path2.win32.isAbsolute(root) ? root : "C:\\Windows", ...rel);
+}
+function winCmd(env = process.env) {
+  const key = Object.keys(env).find((k) => /^comspec$/i.test(k));
+  const said = key && env[key] || "";
+  return path2.win32.isAbsolute(said) ? said : winProgram(env, "System32", "cmd.exe");
+}
+var winPowerShell, winTaskkill, winExplorer;
+var init_winSystem = __esm({
+  "daemon/src/util/winSystem.ts"() {
+    winPowerShell = (env = process.env) => winProgram(env, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    winTaskkill = (env = process.env) => winProgram(env, "System32", "taskkill.exe");
+    winExplorer = (env = process.env) => winProgram(env, "explorer.exe");
+  }
+});
+
+// daemon/src/util/gitBash.ts
+import path3 from "node:path";
 import { statSync as statSync3 } from "node:fs";
 import { spawn } from "node:child_process";
 function envGet2(env, name) {
@@ -1525,7 +1559,7 @@ function probeInChild(paths, ms) {
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (d) => {
       out += d;
-      for (const line of out.split("\n").slice(0, -1)) if (/^\d+$/.test(line)) hits.add(Number(line));
+      for (const line2 of out.split("\n").slice(0, -1)) if (/^\d+$/.test(line2)) hits.add(Number(line2));
       out = out.slice(out.lastIndexOf("\n") + 1);
       if (hits.has(0)) finish();
     });
@@ -1560,7 +1594,7 @@ var W, GIT_FOR_WINDOWS_URL, norm, ALL_DRIVES;
 var init_gitBash = __esm({
   "daemon/src/util/gitBash.ts"() {
     init_pathscan();
-    W = path2.win32;
+    W = path3.win32;
     GIT_FOR_WINDOWS_URL = "https://git-scm.com/download/win";
     norm = (p) => W.normalize(p).replace(/[\\/]+$/, "").toLowerCase();
     ALL_DRIVES = "CDEFGHIJKLMNOPQRSTUVWXYZ".split("");
@@ -1626,7 +1660,7 @@ var init_agentShell = __esm({
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { readFile as readFile3 } from "node:fs/promises";
 import { existsSync as existsSync4 } from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 function which(name) {
   return findOnPath(name);
 }
@@ -1644,15 +1678,15 @@ function escapeCmdArgument(arg, doubleEscape) {
 }
 function argvFor(r, args) {
   if (r.via === "cmd-shim" && r.shim) {
-    const line = [escapeCmdCommand(r.shim), ...args.map((a) => escapeCmdArgument(a, true))].join(" ");
-    return { cmd: r.cmd, args: ["/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
+    const line2 = [escapeCmdCommand(r.shim), ...args.map((a) => escapeCmdArgument(a, true))].join(" ");
+    return { cmd: r.cmd, args: ["/d", "/s", "/c", `"${line2}"`], windowsVerbatimArguments: true };
   }
   return { cmd: r.cmd, args: [...r.prefixArgs, ...args] };
 }
 function reapOnExit() {
   for (const pid of liveTrees) {
     try {
-      if (IS_WIN) execFileSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 3e3 });
+      if (IS_WIN) execFileSync(winTaskkill(), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 3e3 });
       else process.kill(-pid, "SIGKILL");
     } catch {
     }
@@ -1685,7 +1719,7 @@ function spawnBin(r, args, opts = {}) {
 }
 function shimTarget(cmdText, cmdDir, deps = {}) {
   const exists = deps.exists ?? existsSync4;
-  const P = deps.win ?? IS_WIN ? path3.win32 : path3;
+  const P = deps.win ?? IS_WIN ? path4.win32 : path4;
   const cands = [];
   const re = /"([^"]+?\.(?:js|mjs|cjs|exe|cmd|bat))"/gi;
   let m;
@@ -1708,7 +1742,7 @@ function shimTarget(cmdText, cmdDir, deps = {}) {
 }
 function findNode2() {
   if (isNodeExecutable(process.execPath)) return process.execPath;
-  return findNode() ?? "node";
+  return findNode() ?? process.execPath;
 }
 async function resolveBin(name) {
   const hit = cache.get(name);
@@ -1736,7 +1770,7 @@ function resolveBinUncached(name) {
 async function resolveBinWith(name, deps = {}) {
   const platform = deps.platform ?? process.platform;
   const win = platform === "win32";
-  const P = win ? path3.win32 : path3.posix;
+  const P = win ? path4.win32 : path4.posix;
   const exists = deps.exists ?? existsSync4;
   const hits = (deps.find ?? which)(name);
   if (!hits.length) return { ok: false, reason: tr("bin.notOnPath", { name }) };
@@ -1747,7 +1781,7 @@ async function resolveBinWith(name, deps = {}) {
   if (ext === ".ps1") {
     return {
       ok: true,
-      cmd: "powershell.exe",
+      cmd: winPowerShell(),
       prefixArgs: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", first],
       display: first,
       via: "ps1"
@@ -1769,7 +1803,7 @@ async function resolveBinWith(name, deps = {}) {
   if (target && /\.exe$/i.test(target)) {
     return { ok: true, cmd: target, prefixArgs: [], display: target, via: "shim-exe" };
   }
-  const comspec = deps.comspec ?? (process.env.ComSpec || "cmd.exe");
+  const comspec = deps.comspec ?? winCmd();
   return { ok: true, cmd: comspec, prefixArgs: [], display: first, via: "cmd-shim", shim: first };
 }
 function killTree(child, { graceMs = 3e3 } = {}) {
@@ -1777,7 +1811,7 @@ function killTree(child, { graceMs = 3e3 } = {}) {
   const pid = child.pid;
   if (IS_WIN) {
     return new Promise((resolvePromise) => {
-      const tk = spawn2("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+      const tk = spawn2(winTaskkill(), ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
       tk.on("error", () => {
         try {
           child.kill();
@@ -1831,6 +1865,7 @@ var IS_WIN, cache, CACHE_MS, CMD_META, liveTrees, exitHookInstalled;
 var init_bin = __esm({
   "daemon/src/util/bin.ts"() {
     init_pathscan();
+    init_winSystem();
     init_i18n();
     init_agentShell();
     IS_WIN = process.platform === "win32";
@@ -2302,7 +2337,7 @@ function systemLegacyEncoding(platform = process.platform) {
   if (platform !== "win32") return null;
   let cp3 = null;
   try {
-    const r = spawnSync("reg", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage", "/v", "ACP"], { encoding: "latin1", timeout: 2e3, windowsHide: true });
+    const r = spawnSync(winProgram(process.env, "System32", "reg.exe"), ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage", "/v", "ACP"], { encoding: "latin1", timeout: 2e3, windowsHide: true });
     cp3 = parseCodePage(String(r.stdout ?? ""));
   } catch {
   }
@@ -2349,6 +2384,7 @@ function decodeOutput(buf, legacy) {
 var CP, systemLabel, OutputDecoder;
 var init_decode = __esm({
   "daemon/src/util/decode.ts"() {
+    init_winSystem();
     CP = {
       936: "gbk",
       54936: "gb18030",
@@ -2542,12 +2578,12 @@ var init_cli = __esm({
         this.buf += d;
         let i;
         while ((i = this.buf.indexOf("\n")) >= 0) {
-          const line = this.buf.slice(0, i).trim();
+          const line2 = this.buf.slice(0, i).trim();
           this.buf = this.buf.slice(i + 1);
-          if (!line) continue;
+          if (!line2) continue;
           let m;
           try {
-            m = JSON.parse(line);
+            m = JSON.parse(line2);
           } catch {
             continue;
           }
@@ -3011,10 +3047,10 @@ import { readdir, readFile as readFile5, stat as stat4 } from "node:fs/promises"
 import { existsSync as existsSync7 } from "node:fs";
 import { join as join6 } from "node:path";
 import { homedir as homedir4 } from "node:os";
-function parseLine(line) {
+function parseLine(line2) {
   let r;
   try {
-    r = rec2(JSON.parse(line));
+    r = rec2(JSON.parse(line2));
   } catch {
     return null;
   }
@@ -3030,10 +3066,10 @@ function parseLine(line) {
   }
   return { cwd, userText };
 }
-async function* linesOf(path5) {
-  const text = await readFile5(path5, "utf8").catch(() => "");
-  for (const line of text.split("\n")) {
-    if (line.trim()) yield line;
+async function* linesOf(path8) {
+  const text = await readFile5(path8, "utf8").catch(() => "");
+  for (const line2 of text.split("\n")) {
+    if (line2.trim()) yield line2;
   }
 }
 async function listClaudeHistory(cwd) {
@@ -3043,12 +3079,12 @@ async function listClaudeHistory(cwd) {
     const dirPath = join6(CLAUDE_ROOT, d);
     const files = (await readdir(dirPath).catch(() => [])).filter((f) => f.endsWith(".jsonl"));
     for (const f of files) {
-      const path5 = join6(dirPath, f);
+      const path8 = join6(dirPath, f);
       let match = false;
       let title = "";
       let count = 0;
-      for await (const line of linesOf(path5)) {
-        const p = parseLine(line);
+      for await (const line2 of linesOf(path8)) {
+        const p = parseLine(line2);
         if (!p) continue;
         if (!match) {
           if (!p.cwd) continue;
@@ -3059,7 +3095,7 @@ async function listClaudeHistory(cwd) {
         if (p.userText) count++;
       }
       if (!match) continue;
-      const s = await stat4(path5).catch(() => null);
+      const s = await stat4(path8).catch(() => null);
       out.push({
         sessionId: f.replace(/\.jsonl$/, ""),
         title: title || tr("history.untitled"),
@@ -3074,19 +3110,19 @@ async function listClaudeHistory(cwd) {
 async function readClaudeHistory(sessionId, cwd) {
   const dirs = await readdir(CLAUDE_ROOT).catch(() => []);
   for (const d of dirs) {
-    const path5 = join6(CLAUDE_ROOT, d, `${sessionId}.jsonl`);
-    if (!existsSync7(path5)) continue;
+    const path8 = join6(CLAUDE_ROOT, d, `${sessionId}.jsonl`);
+    if (!existsSync7(path8)) continue;
     const msgs = [];
     let matched = false;
-    for await (const line of linesOf(path5)) {
-      const p = parseLine(line);
+    for await (const line2 of linesOf(path8)) {
+      const p = parseLine(line2);
       if (!matched) {
         if (p?.cwd && samePath(p.cwd, cwd)) matched = true;
         else continue;
       }
       let r;
       try {
-        r = rec2(JSON.parse(line));
+        r = rec2(JSON.parse(line2));
       } catch {
         continue;
       }
@@ -3237,19 +3273,19 @@ async function* walk(dir, depth = 0) {
 }
 async function listCodexHistory(cwd) {
   const out = [];
-  for await (const path5 of walk(CODEX_ROOT)) {
-    const m = /rollout-.*-([0-9a-f-]{36})\.jsonl$/i.exec(path5);
+  for await (const path8 of walk(CODEX_ROOT)) {
+    const m = /rollout-.*-([0-9a-f-]{36})\.jsonl$/i.exec(path8);
     const sessionId = m?.[1];
     if (!sessionId) continue;
-    const text = await readFile6(path5, "utf8").catch(() => "");
+    const text = await readFile6(path8, "utf8").catch(() => "");
     let match = false;
     let title = "";
     let count = 0;
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
+    for (const line2 of text.split("\n")) {
+      if (!line2.trim()) continue;
       let r;
       try {
-        r = rec3(JSON.parse(line));
+        r = rec3(JSON.parse(line2));
       } catch {
         continue;
       }
@@ -3272,7 +3308,7 @@ async function listCodexHistory(cwd) {
       }
     }
     if (!match) continue;
-    const s = await stat5(path5).catch(() => null);
+    const s = await stat5(path8).catch(() => null);
     out.push({ sessionId, title: title || tr("history.untitled"), updatedAt: s ? Math.round(s.mtimeMs) : 0, messageCount: count });
   }
   out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -3298,11 +3334,11 @@ async function readCodexHistory(sessionId, cwd) {
     seenText.add(key);
     out.push(type === "user_message" ? { type, text: t } : { type, itemId: `imp_a${aid++}`, text: t });
   };
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
+  for (const line2 of text.split("\n")) {
+    if (!line2.trim()) continue;
     let r;
     try {
-      r = rec3(JSON.parse(line));
+      r = rec3(JSON.parse(line2));
     } catch {
       continue;
     }
@@ -3433,14 +3469,14 @@ var init_rpc = __esm({
         this.buf += chunk;
         let i;
         while ((i = this.buf.indexOf("\n")) >= 0) {
-          const line = this.buf.slice(0, i).trim();
+          const line2 = this.buf.slice(0, i).trim();
           this.buf = this.buf.slice(i + 1);
-          if (!line) continue;
+          if (!line2) continue;
           let msg;
           try {
-            msg = JSON.parse(line);
+            msg = JSON.parse(line2);
           } catch {
-            log("warn", "codex rpc: \u975E JSON \u884C", { line: line.slice(0, 200) });
+            log("warn", "codex rpc: \u975E JSON \u884C", { line: line2.slice(0, 200) });
             continue;
           }
           void this.dispatch(msg);
@@ -3810,15 +3846,15 @@ function parseFrontMatter(raw) {
   if (end === -1) return { meta: {}, body: raw };
   const fm = raw.slice(4, end);
   const meta = {};
-  for (const line of fm.split(/\r?\n/)) {
-    const m = line.match(/^([a-zA-Z0-9_-]+):\s*(.+)$/);
+  for (const line2 of fm.split(/\r?\n/)) {
+    const m = line2.match(/^([a-zA-Z0-9_-]+):\s*(.+)$/);
     if (m) meta[m[1]] = m[2].trim().replace(/^["']|["']$/g, "");
   }
   return { meta, body: raw.slice(end + 5) };
 }
 function firstLine(body) {
-  for (const line of body.split(/\r?\n/)) {
-    const t = line.trim();
+  for (const line2 of body.split(/\r?\n/)) {
+    const t = line2.trim();
     if (t && !t.startsWith("#")) return t.replace(/^#+\s*/, "").slice(0, 120);
   }
   return "";
@@ -3833,11 +3869,11 @@ async function readPromptFiles(dir) {
   }
   for (const f of names) {
     if (!f.endsWith(".md")) continue;
-    const path5 = join8(dir, f);
+    const path8 = join8(dir, f);
     try {
-      const st = await stat6(path5);
+      const st = await stat6(path8);
       if (!st.isFile()) continue;
-      const raw = await readFile7(path5, "utf8");
+      const raw = await readFile7(path8, "utf8");
       const { meta, body } = parseFrontMatter(raw);
       const name = basename3(f, ".md");
       out.push({
@@ -4345,8 +4381,8 @@ function tomlValue(raw) {
 function parseCodexConfig(text) {
   let section = "";
   const values = /* @__PURE__ */ new Map();
-  for (const line of text.split(/\r?\n/)) {
-    const s = line.trim();
+  for (const line2 of text.split(/\r?\n/)) {
+    const s = line2.trim();
     if (!s || s.startsWith("#")) continue;
     const header = s.match(/^\[([^\]]+)\]$/);
     if (header) {
@@ -5525,8 +5561,17 @@ var init_provider3 = __esm({
 });
 
 // daemon/src/providers/acp/dsh.ts
+var dsh_exports = {};
+__export(dsh_exports, {
+  DSH_ACP_ARGS: () => DSH_ACP_ARGS,
+  dshAcpArgs: () => dshAcpArgs,
+  dshDefaultModel: () => dshDefaultModel,
+  dshRoute: () => dshRoute,
+  dshRoutePatch: () => dshRoutePatch,
+  keepDshPatchesIn: () => keepDshPatchesIn
+});
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir2, mkdtemp, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join10 } from "node:path";
 function dshRoute(model) {
@@ -5550,9 +5595,13 @@ function dshRoutePatch(route) {
     ""
   ].join("\n");
 }
-async function dshAcpArgs(model, dir = join10(tmpdir(), "agent-console-dsh")) {
+function keepDshPatchesIn(dir) {
+  patchDir = Promise.resolve(dir);
+}
+async function dshAcpArgs(model, into) {
   const route = dshRoute(model);
   if (!route) return [...DSH_ACP_ARGS];
+  const dir = into ?? await (patchDir ??= mkdtemp(join10(tmpdir(), "agent-console-dsh-")));
   const body = dshRoutePatch(route);
   const file = join10(dir, `acp-route-${createHash2("sha256").update(body).digest("hex").slice(0, 16)}.yml`);
   await mkdir2(dir, { recursive: true });
@@ -5562,10 +5611,11 @@ async function dshAcpArgs(model, dir = join10(tmpdir(), "agent-console-dsh")) {
 function dshDefaultModel(models2, current) {
   return models2.find((m) => /magpie/i.test(m.id))?.id ?? current ?? models2[0]?.id ?? null;
 }
-var DSH_ACP_ARGS;
+var DSH_ACP_ARGS, patchDir;
 var init_dsh = __esm({
   "daemon/src/providers/acp/dsh.ts"() {
     DSH_ACP_ARGS = ["--profile", "acp"];
+    patchDir = null;
   }
 });
 
@@ -5633,12 +5683,12 @@ function probeAcpRaw(r, acpArgs, timeoutMs = 3e4, extMethod) {
       buf += d;
       let n;
       while ((n = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, n).trim();
+        const line2 = buf.slice(0, n).trim();
         buf = buf.slice(n + 1);
-        if (!line) continue;
+        if (!line2) continue;
         let m;
         try {
-          m = JSON.parse(line);
+          m = JSON.parse(line2);
         } catch {
           continue;
         }
@@ -5830,9 +5880,9 @@ import { join as join11 } from "node:path";
 function magpieTokenFor(agentId) {
   return `${MAGPIE_GATEWAY_TOKEN}-${agentId}`;
 }
-async function readJson(path5) {
+async function readJson(path8) {
   try {
-    return JSON.parse(await readFile11(path5, "utf8"));
+    return JSON.parse(await readFile11(path8, "utf8"));
   } catch {
     return null;
   }
@@ -6152,13 +6202,13 @@ var init_enabled = __esm({
 import { execFile } from "node:child_process";
 function decodePickFolderStdout(stdout) {
   const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout, "utf8");
-  const line = buf.toString("utf8").trim().split(/\r?\n/).pop()?.trim() ?? "";
-  if (!line) return null;
-  if (/^[A-Za-z0-9+/]+=*$/.test(line)) {
-    const decoded = Buffer.from(line, "base64").toString("utf8");
+  const line2 = buf.toString("utf8").trim().split(/\r?\n/).pop()?.trim() ?? "";
+  if (!line2) return null;
+  if (/^[A-Za-z0-9+/]+=*$/.test(line2)) {
+    const decoded = Buffer.from(line2, "base64").toString("utf8");
     if (decoded && !decoded.includes("\uFFFD")) return decoded;
   }
-  if (!line.includes("\uFFFD")) return line;
+  if (!line2.includes("\uFFFD")) return line2;
   const gbkLine = new TextDecoder("gbk").decode(buf).trim().split(/\r?\n/).pop()?.trim() ?? "";
   return gbkLine || null;
 }
@@ -6168,7 +6218,7 @@ function pickFolderWindows(initial) {
     const init = (initial ?? "").replace(/'/g, "''");
     const script = "Add-Type -AssemblyName System.Windows.Forms;$d = New-Object System.Windows.Forms.FolderBrowserDialog;$d.Description = '\u9009\u62E9\u9879\u76EE\u6587\u4EF6\u5939';$d.ShowNewFolderButton = $true;" + (init ? `$d.SelectedPath = '${init}';` : "") + "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.SelectedPath)) }";
     execFile(
-      "powershell.exe",
+      winPowerShell(),
       ["-NoProfile", "-STA", "-NonInteractive", "-Command", script],
       { timeout: 12e4, windowsHide: false, encoding: "buffer" },
       (e, stdout) => {
@@ -6180,6 +6230,7 @@ function pickFolderWindows(initial) {
 }
 var init_pickFolderWin = __esm({
   "daemon/src/util/pickFolderWin.ts"() {
+    init_winSystem();
   }
 });
 
@@ -6510,7 +6561,7 @@ var init_url = __esm({
 // daemon/src/util/openExternal.ts
 import { execFile as execFile3 } from "node:child_process";
 function openerFor(platform, href) {
-  if (platform === "win32") return { cmd: "rundll32.exe", args: ["url.dll,FileProtocolHandler", href] };
+  if (platform === "win32") return { cmd: winProgram(process.env, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", href] };
   if (platform === "darwin") return { cmd: "open", args: [href] };
   return { cmd: "xdg-open", args: [href] };
 }
@@ -6541,6 +6592,7 @@ async function openExternal(raw, opts = {}) {
 var init_openExternal = __esm({
   "daemon/src/util/openExternal.ts"() {
     init_url();
+    init_winSystem();
   }
 });
 
@@ -6548,13 +6600,13 @@ var init_openExternal = __esm({
 import { spawn as spawn4 } from "node:child_process";
 import { existsSync as existsSync9, readdirSync as readdirSync2 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
-import path4 from "node:path";
+import path5 from "node:path";
 function envGet3(env, key) {
   const k = Object.keys(env).find((x) => x.toLowerCase() === key.toLowerCase());
   return k ? env[k] : void 0;
 }
 function exeNearShim(shim, exes, exists) {
-  const P = path4.win32;
+  const P = path5.win32;
   let dir = P.dirname(shim);
   for (let up = 0; up < 4; up++) {
     for (const exe of exes) {
@@ -6577,14 +6629,14 @@ function ideLaunchFor(spec, dir, deps = {}) {
     const hit = find(bin)[0];
     if (!hit) continue;
     if (!win) return { cmd: hit, args: [dir] };
-    const ext = path4.win32.extname(hit).toLowerCase();
+    const ext = path5.win32.extname(hit).toLowerCase();
     if (ext === ".exe" || ext === ".com") return { cmd: hit, args: [dir] };
     if (ext === ".cmd" || ext === ".bat") {
       const exe = exeNearShim(hit, spec.winExe, exists);
       if (exe) return { cmd: exe, args: [dir] };
       const r = {
         ok: true,
-        cmd: deps.comspec ?? envGet3(env, "ComSpec") ?? "cmd.exe",
+        cmd: deps.comspec ?? winCmd(env),
         prefixArgs: [],
         display: hit,
         via: "cmd-shim",
@@ -6597,7 +6649,7 @@ function ideLaunchFor(spec, dir, deps = {}) {
     for (const d of spec.winDirs) {
       const base = envGet3(env, d.base);
       if (!base) continue;
-      const f = path4.win32.join(base, d.rel);
+      const f = path5.win32.join(base, d.rel);
       if (exists(f)) return { cmd: f, args: [dir] };
     }
     if (spec.winJetBrains) {
@@ -6611,10 +6663,10 @@ function ideLaunchFor(spec, dir, deps = {}) {
       for (const key of ["ProgramFiles", "ProgramFiles(x86)"]) {
         const base = envGet3(env, key);
         if (!base) continue;
-        const jb = path4.win32.join(base, "JetBrains");
+        const jb = path5.win32.join(base, "JetBrains");
         const names = list(jb).filter((n) => n.startsWith(spec.winJetBrains.prefix)).sort().reverse();
         for (const n of names) {
-          const f = path4.win32.join(jb, n, spec.winJetBrains.exe);
+          const f = path5.win32.join(jb, n, spec.winJetBrains.exe);
           if (exists(f)) return { cmd: f, args: [dir] };
         }
       }
@@ -6623,8 +6675,8 @@ function ideLaunchFor(spec, dir, deps = {}) {
   if (platform === "darwin") {
     const home = deps.home ?? homedir9();
     for (const app of spec.macApps) {
-      for (const root of ["/Applications", path4.posix.join(home, "Applications")]) {
-        const bundle = path4.posix.join(root, `${app}.app`);
+      for (const root of ["/Applications", path5.posix.join(home, "Applications")]) {
+        const bundle = path5.posix.join(root, `${app}.app`);
         if (exists(bundle)) return { cmd: "open", args: ["-a", bundle, dir] };
       }
     }
@@ -6640,11 +6692,11 @@ function detectIde(dir, deps = {}) {
 }
 function revealLaunch(platform, target, isDir2) {
   if (platform === "win32") {
-    const p = path4.win32.normalize(target);
-    return isDir2 ? { cmd: "explorer.exe", args: [p] } : { cmd: "explorer.exe", args: [`/select,"${p}"`], windowsVerbatimArguments: true };
+    const p = path5.win32.normalize(target);
+    return isDir2 ? { cmd: winExplorer(), args: [p] } : { cmd: winExplorer(), args: [`/select,"${p}"`], windowsVerbatimArguments: true };
   }
   if (platform === "darwin") return isDir2 ? { cmd: "open", args: [target] } : { cmd: "open", args: ["-R", target] };
-  return { cmd: "xdg-open", args: [isDir2 ? target : path4.posix.dirname(target)] };
+  return { cmd: "xdg-open", args: [isDir2 ? target : path5.posix.dirname(target)] };
 }
 function launchDetached(l, opts = {}) {
   const run = opts.spawn ?? spawn4;
@@ -6685,6 +6737,7 @@ var init_osOpen = __esm({
   "daemon/src/util/osOpen.ts"() {
     init_pathscan();
     init_bin();
+    init_winSystem();
     IDES = [
       {
         name: "Cursor",
@@ -7151,8 +7204,8 @@ var init_proxy = __esm({
           return;
         }
         l.lastUsed = this.now();
-        const path5 = (req.url ?? "/").split("?")[0];
-        if (path5 === PREVIEW_PING_PATH) {
+        const path8 = (req.url ?? "/").split("?")[0];
+        if (path8 === PREVIEW_PING_PATH) {
           const body = g.role === "canary" ? l.canaryNonce : l.nonce;
           res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "null", "referrer-policy": "no-referrer" });
           res.end(req.method === "HEAD" ? void 0 : body);
@@ -7167,7 +7220,7 @@ var init_proxy = __esm({
           this.refuse(res, req, 403, "magpie");
           return;
         }
-        if (path5 === PREVIEW_SCRIPT_PATH) {
+        if (path8 === PREVIEW_SCRIPT_PATH) {
           res.writeHead(200, {
             "content-type": "text/javascript; charset=utf-8",
             "cache-control": "no-store",
@@ -7581,7 +7634,7 @@ function registerMethods(gw, svc) {
     const proj = await svc.projects.get(p.id);
     if (!proj) throw new ApiError("not_found", tr("err.projectMissing"));
     if (!existsSync10(proj.path)) throw new ApiError("bad_path", tr("err.dirMissing"));
-    const cmd = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+    const cmd = process.platform === "win32" ? winExplorer() : process.platform === "darwin" ? "open" : "xdg-open";
     const target = process.platform === "win32" ? win32Path.normalize(proj.path) : proj.path;
     execFile4(cmd, [target], { windowsHide: true }, () => {
     }).on("error", () => {
@@ -7823,8 +7876,8 @@ function registerMethods(gw, svc) {
   gw.method("terminal.create", wrap(
     z.object({ projectId: z.string(), cols: z.number().int().min(20).max(500).default(80), rows: z.number().int().min(5).max(200).default(24) }),
     async (p) => {
-      const path5 = await projectPath(p.projectId);
-      const r = await svc.terminals.create(p.projectId, path5, p.cols, p.rows);
+      const path8 = await projectPath(p.projectId);
+      const r = await svc.terminals.create(p.projectId, path8, p.cols, p.rows);
       if ("error" in r) throw new ApiError("bad_params", r.error);
       return r;
     }
@@ -7993,7 +8046,7 @@ ${e.text}
 }
 function revealInFileManager(filePath) {
   if (process.platform === "win32") {
-    execFile4("explorer.exe", ["/select," + win32Path.normalize(filePath)], { windowsHide: true }, () => {
+    execFile4(winExplorer(), ["/select," + win32Path.normalize(filePath)], { windowsHide: true }, () => {
     }).on("error", () => {
     });
     return;
@@ -8027,6 +8080,7 @@ var init_methods = __esm({
     init_osOpen();
     init_agentShell();
     init_gitBash();
+    init_winSystem();
     init_proxy();
     init_url();
     init_host();
@@ -8187,8 +8241,8 @@ async function readJsonl(file) {
     return [];
   }
   const out = [];
-  for (const line of text.split("\n")) {
-    const t = line.trim();
+  for (const line2 of text.split("\n")) {
+    const t = line2.trim();
     if (!t) continue;
     try {
       out.push(JSON.parse(t));
@@ -8229,7 +8283,7 @@ __export(legacy_exports, {
   migrateLegacy: () => migrateLegacy
 });
 import { cp as cp2, mkdir as mkdir8, readdir as readdir6, readFile as readFile18 } from "node:fs/promises";
-import { existsSync as existsSync14 } from "node:fs";
+import { existsSync as existsSync15 } from "node:fs";
 import { join as join21 } from "node:path";
 function stamp() {
   const d = /* @__PURE__ */ new Date();
@@ -8241,17 +8295,17 @@ async function migrateLegacy(dataDir, stores) {
   if (settings.v1Migrated) return { migrated: 0, skipped: true };
   const oldDir = join21(dataDir, "sessions");
   const oldSettingsPath = join21(dataDir, "settings.json");
-  if (!existsSync14(oldDir) && !existsSync14(oldSettingsPath)) {
+  if (!existsSync15(oldDir) && !existsSync15(oldSettingsPath)) {
     await stores.settings.set({ v1Migrated: true });
     return { migrated: 0, skipped: true };
   }
   const backup = join21(dataDir, "trash", `legacy-${stamp()}`);
   await mkdir8(backup, { recursive: true });
-  if (existsSync14(oldDir)) await cp2(oldDir, join21(backup, "sessions"), { recursive: true }).catch(() => {
+  if (existsSync15(oldDir)) await cp2(oldDir, join21(backup, "sessions"), { recursive: true }).catch(() => {
   });
-  if (existsSync14(oldSettingsPath)) await cp2(oldSettingsPath, join21(backup, "settings.json")).catch(() => {
+  if (existsSync15(oldSettingsPath)) await cp2(oldSettingsPath, join21(backup, "settings.json")).catch(() => {
   });
-  const oldSettings = existsSync14(oldSettingsPath) ? JSON.parse(await readFile18(oldSettingsPath, "utf8").catch(() => "{}")) : {};
+  const oldSettings = existsSync15(oldSettingsPath) ? JSON.parse(await readFile18(oldSettingsPath, "utf8").catch(() => "{}")) : {};
   const projectIdByPath = /* @__PURE__ */ new Map();
   const lc = (p) => p.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
   for (const p of oldSettings.projects ?? []) {
@@ -8265,7 +8319,7 @@ async function migrateLegacy(dataDir, stores) {
   }
   let sessionIds = [];
   try {
-    sessionIds = (await readdir6(oldDir)).filter((d) => validId(d) && existsSync14(join21(oldDir, d, "meta.json")));
+    sessionIds = (await readdir6(oldDir)).filter((d) => validId(d) && existsSync15(join21(oldDir, d, "meta.json")));
   } catch {
   }
   const metas = [];
@@ -8285,7 +8339,7 @@ async function migrateLegacy(dataDir, stores) {
     extraDirs.push(m.cwd);
   }
   for (const d of extraDirs) {
-    if (!existsSync14(d)) continue;
+    if (!existsSync15(d)) continue;
     try {
       const name = d.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? d;
       const proj = await stores.projects.create(d, name);
@@ -8342,7 +8396,7 @@ async function migrateLegacy(dataDir, stores) {
         seq: 0
       };
       const tdir = join21(threadsDir, meta.id);
-      if (existsSync14(tdir)) meta.id = `t_${m.id}_v1`.slice(0, 80);
+      if (existsSync15(tdir)) meta.id = `t_${m.id}_v1`.slice(0, 80);
       await mkdir8(join21(threadsDir, meta.id), { recursive: true });
       const oldEvts = (await readFile18(join21(oldDir, m.id, "events.jsonl"), "utf8").catch(() => "")).split("\n").filter((l) => l.trim()).map((l) => {
         try {
@@ -8921,19 +8975,19 @@ var ProjectsStore = class {
     this.writing = this.writing.then(() => writeJsonAtomic(this.file, snap));
     await this.writing;
   }
-  async create(path5, name) {
-    if (!path5 || typeof path5 !== "string") throw new ApiError("bad_params", "\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
-    if (!existsSync11(path5) || !statSync6(path5).isDirectory()) {
+  async create(path8, name) {
+    if (!path8 || typeof path8 !== "string") throw new ApiError("bad_params", "\u8DEF\u5F84\u4E0D\u80FD\u4E3A\u7A7A");
+    if (!existsSync11(path8) || !statSync6(path8).isDirectory()) {
       throw new ApiError("bad_path", "\u76EE\u5F55\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u6587\u4EF6\u5939");
     }
-    const np = normPath(path5);
+    const np = normPath(path8);
     const list = await this.list();
     const dup = list.find((p) => normPath(p.path) === np);
     if (dup) return dup;
     const proj = {
       id: newId(),
-      name: name?.trim() || path5.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path5,
-      path: path5,
+      name: name?.trim() || path8.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path8,
+      path: path8,
       createdAt: Date.now()
     };
     list.push(proj);
@@ -9128,6 +9182,8 @@ init_log();
 init_i18n();
 import { WebSocketServer, WebSocket } from "ws";
 import { randomBytes as randomBytes6 } from "node:crypto";
+var MAX_FRAME = 16 * 1024 * 1024;
+var MAX_BEFORE_HELLO = 64 * 1024;
 var Conn = class {
   id;
   ws;
@@ -9172,7 +9228,7 @@ var Conn = class {
 var Gateway = class {
   constructor(cfg2) {
     this.cfg = cfg2;
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
   }
   cfg;
   wss;
@@ -9200,17 +9256,34 @@ var Gateway = class {
       socket.destroy();
       return;
     }
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${this.cfg.port}`);
-    if (url.pathname !== "/ws") {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url ?? "/", `http://127.0.0.1:${this.cfg.port}`).pathname;
+    } catch {
+    }
+    if (pathname !== "/ws") {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
       return;
     }
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConn(ws));
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConn(ws, socket));
   }
-  onConn(ws) {
+  onConn(ws, socket) {
     const conn = new Conn(ws);
     this.conns.set(conn.id, conn);
+    let unknown = 0;
+    const count = (chunk) => {
+      if (conn.authed) {
+        socket.off("data", count);
+        return;
+      }
+      unknown += chunk.length;
+      if (unknown > MAX_BEFORE_HELLO) {
+        socket.off("data", count);
+        ws.terminate();
+      }
+    };
+    socket.on("data", count);
     const timer = setTimeout(() => {
       if (!conn.authed) ws.close(4401, "auth_timeout");
     }, 5e3);
@@ -9218,12 +9291,13 @@ var Gateway = class {
     ws.on("message", (data, isBinary) => {
       conn.lastMsg = Date.now();
       if (isBinary) {
-        this.onBinary(conn, data);
+        if (conn.authed) this.onBinary(conn, data);
         return;
       }
       let msg;
       try {
         msg = JSON.parse(String(data));
+        if (msg === null) throw new Error("null");
       } catch {
         conn.send({ t: "res", id: 0, ok: false, e: { code: "bad_json", message: "\u6D88\u606F\u4E0D\u662F\u5408\u6CD5 JSON" } });
         return;
@@ -10291,16 +10365,191 @@ var AgentManager = class {
 
 // daemon/src/git/service.ts
 init_i18n();
-init_decode();
-import { execFile as execFile5 } from "node:child_process";
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 import { cp, mkdir as mkdir7, readFile as readFile16, rename as rename4, rm, stat as stat12 } from "node:fs/promises";
 import { join as join16, normalize as normalize2, sep as sep4 } from "node:path";
+
+// daemon/src/git/safe.ts
+init_pathscan();
+init_decode();
+init_i18n();
+import { execFile as execFile5 } from "node:child_process";
+import path7 from "node:path";
+
+// daemon/src/git/away.ts
+init_i18n();
+import { closeSync, existsSync as existsSync12, lstatSync, openSync, readFileSync as readFileSync2, readSync, statSync as statSync7 } from "node:fs";
+import { isIPv4 } from "node:net";
+import { homedir as homedir11, tmpdir as tmpdir3 } from "node:os";
+import path6 from "node:path";
+var MOST_FILES = 50;
+var dots = (part) => part.replace(/[. ]+$/, "") === "";
+function hostOf2(p) {
+  const s = p.replaceAll("/", "\\");
+  const rest = s.replace(/^\\+/, "");
+  const slashes = s.length - rest.length;
+  let parts = rest.split("\\").filter(Boolean);
+  let first = parts[0] ?? "";
+  if (slashes === 2 && (first === "." || first === "?") || slashes === 1 && first === "??") {
+    parts = parts.slice(1);
+    if (!parts.length || parts.some(dots)) return { host: "", network: false, ok: false };
+    first = parts[0];
+    if (/^[a-z]:$/i.test(first) || /^volume\{./i.test(first)) return { host: "", network: false, ok: true };
+    if (first.toUpperCase() !== "UNC" || parts.length < 2) return { host: "", network: false, ok: false };
+    return { host: parts[1], network: true, ok: true };
+  }
+  if (slashes < 2) return { host: "", network: false, ok: true };
+  if (parts.length > 1 && dots(parts[1])) return { host: "", network: false, ok: false };
+  return { host: first, network: true, ok: true };
+}
+var LAN = [".local", ".lan", ".home", ".corp", ".internal", ".intranet", ".localdomain", ".home.arpa"];
+function near(host, domain, home) {
+  const h = host.toLowerCase();
+  if (!h) return false;
+  if (h === "wsl$" || h === "wsl.localhost" || home && h === home.toLowerCase()) return true;
+  if (isIPv4(h)) return /^(10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(h);
+  if (!/^[0-9.\-_\p{L}\p{M}]+$/u.test(h)) return false;
+  if (!h.includes(".")) return !/^(0x[0-9a-f_]*|[0-9_]+|0[bo][0-9_]*)$/.test(h);
+  const d = domain.toLowerCase().replace(/^\.+|\.+$/g, "");
+  if (d.includes(".") && (h === d || h.endsWith(`.${d}`))) return true;
+  return LAN.some((end) => h.endsWith(end) && h.length > end.length);
+}
+function leadsAway(p, dir, o = {}) {
+  const to = hostOf2(p);
+  const home = hostOf2(o.home ?? homedir11()).host;
+  if (to.ok && (!to.network || near(to.host, o.domain ?? process.env.USERDNSDOMAIN ?? "", home))) return "";
+  const own = hostOf2(dir);
+  const named = (h) => h.toLowerCase() === "wsl$" ? "wsl.localhost" : h.toLowerCase();
+  if (to.ok && own.ok && own.network && named(own.host) === named(to.host)) return "";
+  return tr("git.away", { where: to.host || p });
+}
+function line(file) {
+  let fd;
+  try {
+    fd = openSync(file, "r");
+    const b = Buffer.alloc(1 << 16);
+    const n = readSync(fd, b, 0, b.length, 0);
+    return n === b.length ? "" : b.toString("utf8", 0, n).replace(/[\r\n]+$/, "");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== void 0) closeSync(fd);
+  }
+}
+var is = (look) => {
+  try {
+    look();
+    return true;
+  } catch {
+    return false;
+  }
+};
+function gitFolders(dir) {
+  for (let d = path6.resolve(dir); ; d = path6.dirname(d)) {
+    let own = path6.join(d, ".git");
+    const st = statSync7(own, { throwIfNoEntry: false });
+    if (st) {
+      if (!st.isDirectory()) {
+        const said = line(own);
+        if (!said.startsWith("gitdir: ")) return null;
+        const to = said.slice("gitdir: ".length);
+        const why2 = leadsAway(to, d);
+        if (why2) return { why: why2 };
+        own = path6.resolve(d, to);
+      }
+      const shared = line(path6.join(own, "commondir"));
+      const why = leadsAway(shared, d);
+      if (why) return { why };
+      if (!st.isDirectory() || is(() => lstatSync(path6.join(own, "HEAD")))) {
+        return { own, common: shared ? path6.resolve(own, shared) : own };
+      }
+    }
+    if (path6.dirname(d) === d) return null;
+  }
+}
+function pathIn(value) {
+  const p = value.replace(/^:\(optional\)/, "");
+  if (!p.startsWith("%(prefix)/")) return { p, gits: false };
+  const rest = p.slice("%(prefix)/".length);
+  return { p: rest, gits: !/^[\\/]|^.:/.test(rest) };
+}
+var from = (p, dir) => p.startsWith("~/") ? path6.join(homedir11(), p.slice(2)) : path6.resolve(dir, p);
+function address(key) {
+  const [section, sub, name] = split(key);
+  if (section === "url") return true;
+  if (section === "remote" || section === "submodule") return !!sub && (name === "url" || name === "pushurl");
+  return section === "branch" && (name === "remote" || name === "pushremote");
+}
+function objectsLedAway(objects, dir) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const todo = [objects]; todo.length; ) {
+    const o = todo.shift();
+    if (seen.has(o)) continue;
+    if (seen.add(o).size > MOST_FILES) return tr("git.spread");
+    let said = "";
+    try {
+      said = readFileSync2(path6.join(o, "info", "alternates"), "utf8");
+    } catch {
+      continue;
+    }
+    for (let l of said.split("\n")) {
+      if (!l || l[0] === "#") continue;
+      const quoted = /^"(.*)"\r?$/.exec(l);
+      if (quoted) l = quoted[1].replace(/\\([0-7]{3}|.)/g, (_, c) => c.length === 3 ? String.fromCharCode(parseInt(c, 8)) : c);
+      const why = leadsAway(l, dir);
+      if (why) return why;
+      todo.push(from(l, o));
+    }
+  }
+  return "";
+}
+async function ledAway(dir, run, platform = process.platform) {
+  if (platform !== "win32") return "";
+  const at = gitFolders(dir);
+  if (!at) return "";
+  if ("why" in at) return at.why;
+  const all = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const todo = [path6.join(at.common, "config"), path6.join(at.own, "config.worktree")]; todo.length; ) {
+    const f = todo.shift();
+    if (seen.has(f) || !existsSync12(f)) continue;
+    if (seen.add(f).size > MOST_FILES) return tr("git.spread");
+    const r = await run(["config", "--file", f, "--no-includes", "--list", "-z"], tmpdir3());
+    if (r.code !== 0) return tr("git.badConfig", { why: r.err.trim() });
+    for (const s of settingsIn(r.out, false)) {
+      const [section, , name] = split(s.key);
+      if ((section === "include" || section === "includeif") && name === "path") {
+        const { p, gits } = pathIn(s.value);
+        const why = leadsAway(p, dir);
+        if (why) return why;
+        if (gits) return tr("git.spread");
+        todo.push(from(p, path6.dirname(f)));
+      }
+      all.push(s);
+    }
+  }
+  const partial = all.some((s) => ["promisor", "partialclone"].includes(split(s.key)[2]));
+  for (const s of all) {
+    if (!partial && address(s.key)) continue;
+    const { p } = pathIn(s.value);
+    const why = p && leadsAway(p, dir);
+    if (why) return why;
+  }
+  return objectsLedAway(path6.join(at.common, "objects"), dir);
+}
+
+// daemon/src/git/safe.ts
 var TIMEOUT2 = 15e3;
-var DIFF_LIMIT = 1024 * 1024;
-function runGit(cwd, args) {
+var MOST_OFF = 100;
+function gitPath(o = {}) {
+  const win = (o.platform ?? process.platform) === "win32";
+  const P = win ? path7.win32 : path7.posix;
+  const hits = (o.find ?? ((n) => findOnPath(n)))("git");
+  return hits.find((f) => P.isAbsolute(f) && (!win || /\.(exe|com)$/i.test(f))) ?? null;
+}
+function exec(git, cwd, args, env) {
   return new Promise((res) => {
-    execFile5("git", ["-c", "core.quotepath=false", ...args], { cwd, timeout: TIMEOUT2, maxBuffer: 8 * 1024 * 1024, windowsHide: true, encoding: "buffer" }, (e, stdout, stderr) => {
+    execFile5(git, args, { cwd, env, timeout: TIMEOUT2, maxBuffer: 8 * 1024 * 1024, windowsHide: true, encoding: "buffer" }, (e, stdout, stderr) => {
       const code = e && typeof e.code === "number" ? e.code : e ? 1 : 0;
       const missing = e?.code === "ENOENT";
       const errText = stderr?.length ? decodeOutput(stderr) : "";
@@ -10308,6 +10557,163 @@ function runGit(cwd, args) {
     });
   });
 }
+var DROPPED = /* @__PURE__ */ new Set([
+  "GIT_PAGER",
+  "PAGER",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_TERMINAL_PROMPT",
+  "GIT_OPTIONAL_LOCKS",
+  "GIT_EDITOR",
+  "GIT_SSH_COMMAND",
+  "GIT_CONFIG",
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS"
+]);
+function environ() {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!DROPPED.has(k.toUpperCase())) env[k] = v;
+  return { ...env, GIT_PAGER: "cat", PAGER: "cat", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_LITERAL_PATHSPECS: "1" };
+}
+function settingsIn(out, scoped) {
+  const all = [];
+  const fields = out.replace(/\0$/, "").split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    let own = true;
+    if (scoped) {
+      own = !["system", "global", "command"].includes(fields[i]);
+      if (++i === fields.length) break;
+    }
+    const at = fields[i].indexOf("\n");
+    const key = at < 0 ? fields[i] : fields[i].slice(0, at);
+    if (key) all.push({ key, value: at < 0 ? "true" : fields[i].slice(at + 1), own });
+  }
+  return all;
+}
+function split(key) {
+  const first = key.indexOf(".");
+  const last = key.lastIndexOf(".");
+  if (first < 0) return [key, "", ""];
+  return [key.slice(0, first), first === last ? "" : key.slice(first + 1, last), key.slice(last + 1)];
+}
+var KNOWN_FILTER = /^(?:git-lfs (?:(?:clean|smudge)(?: --skip)?(?: --)? %f|filter-process(?: --skip)?)|"?git-crypt"? (?:clean|smudge)(?: --key-name=[A-Za-z0-9_-]+)?)$/;
+function instead(key) {
+  const [section, sub, name] = split(key);
+  if (key === "core.virtualfilesystem") return "";
+  if (section === "filter" && sub && ["clean", "smudge", "process"].includes(name)) return "";
+  if (section === "merge" && sub && name === "driver") return "git merge-file --marker-size=%L %A %O %B";
+  if (section === "gpg" && name === "program") return sub === "x509" ? "gpgsm" : sub === "ssh" ? "ssh-keygen" : "gpg";
+  return null;
+}
+function fetches(key) {
+  const [section, sub, name] = split(key);
+  if (section === "core") return ["sshcommand", "gitproxy", "askpass", "alternaterefscommand"].includes(name);
+  if (section === "remote") return !!sub && ["vcs", "uploadpack", "proxy", "proxyauthmethod"].includes(name);
+  return section === "credential" || section === "http" || section === "https";
+}
+var noHooks = () => process.platform === "win32" ? process.execPath : "/dev/null";
+function without(named, allowed = process.env.GIT_ALLOW_PROTOCOL) {
+  const users = /* @__PURE__ */ new Map();
+  const own = /* @__PURE__ */ new Map();
+  const hooks = /* @__PURE__ */ new Set();
+  let monitor = "false";
+  let submodule = "";
+  let protocols = "http:https:ssh:git";
+  let lfsRuns = false;
+  let textconv = false;
+  for (const { key, value, own: theirs } of named) {
+    if (key === "core.fsmonitor") {
+      monitor = ["true", "yes", "on", "1"].includes(value.toLowerCase()) ? "true" : "false";
+      continue;
+    }
+    if (key === "diff.submodule") {
+      submodule = value;
+      continue;
+    }
+    if (!theirs) {
+      users.set(key, value);
+      own.delete(key);
+      continue;
+    }
+    if (fetches(key)) protocols = "none";
+    if (key.startsWith("lfs.extension.") || key.startsWith("lfs.customtransfer.") || key === "lfs.standalonetransferagent") lfsRuns = true;
+    const [section, sub, name] = split(key);
+    if (section === "hook" && sub) hooks.add(sub);
+    if (section === "diff" && sub && name === "textconv") textconv = true;
+    if (instead(key) !== null) own.set(key, value);
+  }
+  const set = [
+    `core.fsmonitor=${monitor}`,
+    `core.hooksPath=${noHooks()}`,
+    "hook.post-index-change.enabled=false",
+    // what follows a fetch: gc.recentObjectsHook
+    "maintenance.auto=false",
+    "gc.auto=0",
+    "status.submoduleSummary=false",
+    "submodule.recurse=false"
+    // git restore, run in the submodule
+  ];
+  if (submodule === "diff") set.push("diff.submodule=log");
+  const off = [];
+  let odd = "";
+  const put = (key, value) => {
+    if (key.includes("=")) odd ||= key;
+    off.push(key);
+    set.push(`${key}=${value}`);
+    const [section, sub] = split(key);
+    if (section === "filter" && value === "") set.push(`filter.${sub}.required=false`);
+  };
+  for (const hook of [...hooks].sort()) {
+    if (hook.includes("=")) odd ||= `hook.${hook}`;
+    set.push(`hook.${hook}.enabled=false`);
+  }
+  for (const [key, value] of [...own].sort()) {
+    if (users.get(key) === value || key.startsWith("filter.") && KNOWN_FILTER.test(value)) continue;
+    const theirs = users.get(key) ?? instead(key);
+    if (value !== theirs) put(key, theirs);
+  }
+  if (lfsRuns) {
+    for (const [key, value] of [...users, ...own]) {
+      if (key.startsWith("filter.") && value.includes("lfs") && !off.includes(key)) put(key, "");
+    }
+  }
+  if (odd) return { error: tr("git.oddProgram", { name: odd }) };
+  const n = off.length + hooks.size;
+  if (n > MOST_OFF) return { error: tr("git.manyPrograms", { n }) };
+  if (allowed !== void 0 && protocols !== "none") {
+    protocols = protocols.split(":").filter((p) => allowed.split(":").includes(p)).join(":") || "none";
+  }
+  const env = { GIT_ALLOW_PROTOCOL: protocols };
+  if (protocols === "none") env.GIT_NO_LAZY_FETCH = "1";
+  return { set, off, env, textconv };
+}
+async function safeGit(dir) {
+  const git = gitPath();
+  if (!git) return { error: tr("git.missing"), missing: true };
+  const env = environ();
+  const away = await ledAway(dir, (args, cwd) => exec(git, cwd, args, env));
+  if (away) return { error: away };
+  const base = ["--no-pager", "-c", "core.quotepath=false", "-c", "safe.bareRepository=explicit"];
+  let scoped = true;
+  let listed = await exec(git, dir, [...base, "config", "--list", "-z", "--show-scope"], env);
+  if (listed.code === 129) {
+    scoped = false;
+    listed = await exec(git, dir, [...base, "config", "--list", "-z"], env);
+  }
+  if (listed.code !== 0) return { error: tr("git.badConfig", { why: listed.err.trim() }) };
+  const w = without(settingsIn(listed.out, scoped));
+  if ("error" in w) return w;
+  const all = [...base, ...w.set.flatMap((s) => ["-c", s])];
+  return {
+    off: w.off,
+    textconv: w.textconv,
+    run: (args) => exec(git, dir, [...all, ...args], { ...env, ...w.env })
+  };
+}
+
+// daemon/src/git/service.ts
+var DIFF_LIMIT = 1024 * 1024;
 function insidePath(projectPath, p) {
   const rel = normalize2(p).replace(/\\/g, "/");
   const abs = normalize2(join16(projectPath, rel));
@@ -10315,24 +10721,34 @@ function insidePath(projectPath, p) {
   if (abs !== proj && !abs.startsWith(proj + sep4)) return null;
   return rel.replace(/\\/g, "/");
 }
-async function moveAcrossDevices(from, to, ops = {}) {
+async function moveAcrossDevices(from2, to, ops = {}) {
   const ren = ops.rename ?? rename4;
   try {
-    await ren(from, to);
+    await ren(from2, to);
   } catch (e) {
     const code = e?.code;
     if (code !== "EXDEV") throw e;
-    await (ops.cp ?? cp)(from, to, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
-    await (ops.rm ?? rm)(from, { recursive: true, force: true });
+    await (ops.cp ?? cp)(from2, to, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
+    await (ops.rm ?? rm)(from2, { recursive: true, force: true });
   }
+}
+var SHALLOW = "--ignore-submodules=dirty";
+async function filterOff(git, rel) {
+  if (!git.off.length) return null;
+  const r = await git.run(["check-attr", "-z", "filter", "--", rel]);
+  const name = r.out.split("\0")[2] ?? "";
+  if (r.code !== 0) return "?";
+  return git.off.some((key) => key.startsWith(`filter.${name}.`)) ? name : null;
 }
 var GitService = class {
   // projectPath is resolved from projectId by the caller (the service doesn't know about the store)
   async status(projectPath) {
-    const inside = await runGit(projectPath, ["rev-parse", "--is-inside-work-tree"]);
+    const git = await safeGit(projectPath);
+    if ("error" in git) return git.missing ? { isRepo: false } : { isRepo: true, error: git.error };
+    const inside = await git.run(["rev-parse", "--is-inside-work-tree"]);
     if (inside.code !== 0 || inside.out.trim() !== "true") return { isRepo: false };
-    const br = await runGit(projectPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
-    const st = await runGit(projectPath, ["status", "--porcelain=v1", "-z", "-uall"]);
+    const br = await git.run(["rev-parse", "--abbrev-ref", "HEAD"]);
+    const st = await git.run(["status", "--porcelain=v1", "-z", "-uall", SHALLOW]);
     if (st.code !== 0) return { isRepo: true, branch: br.out.trim() || void 0, error: st.err.trim() || "status \u5931\u8D25" };
     const files = [];
     const parts = st.out.split("\0");
@@ -10341,7 +10757,7 @@ var GitService = class {
       if (!rec5 || rec5.length < 4) continue;
       const index = rec5[0];
       const worktree = rec5[1];
-      let path5 = rec5.slice(3);
+      let path8 = rec5.slice(3);
       let kind = "modified";
       if (index === "?" && worktree === "?") kind = "untracked";
       else if (index === "R" || worktree === "R") {
@@ -10349,7 +10765,7 @@ var GitService = class {
         i++;
       } else if (index === "A" || worktree === "A") kind = "added";
       else if (index === "D" || worktree === "D") kind = "deleted";
-      files.push({ path: path5, index, worktree, kind });
+      files.push({ path: path8, index, worktree, kind });
     }
     return { isRepo: true, branch: br.out.trim() || void 0, files };
   }
@@ -10357,10 +10773,12 @@ var GitService = class {
   async diff(projectPath, p) {
     const rel = insidePath(projectPath, p);
     if (!rel) return { error: tr("fs.pathDenied") };
-    const ls = await runGit(projectPath, ["ls-files", "--error-unmatch", "--", rel]);
+    const git = await safeGit(projectPath);
+    if ("error" in git) return { error: git.error };
+    const ls = await git.run(["ls-files", "--error-unmatch", "--", rel]);
     if (ls.code !== 0) {
       const full = join16(projectPath, rel);
-      if (!existsSync12(full)) return { error: tr("fs.fileMissing") };
+      if (!existsSync13(full)) return { error: tr("fs.fileMissing") };
       const s = await stat12(full);
       if (!s.isFile()) return { error: tr("fs.notFile") };
       if (s.size > DIFF_LIMIT) return { tooLarge: true };
@@ -10372,10 +10790,11 @@ var GitService = class {
 @@ -0,0 +1,${text.split("\n").length} @@
 ${lines}` };
     }
-    let d = await runGit(projectPath, ["diff", "--no-color", "--", rel]);
+    const how = ["--no-color", "--no-ext-diff", SHALLOW, ...git.textconv ? ["--no-textconv"] : [], "--", rel];
+    let d = await git.run(["diff", ...how]);
     if (d.code !== 0) return { error: d.err.trim() || "diff \u5931\u8D25" };
     if (!d.out.trim()) {
-      d = await runGit(projectPath, ["diff", "--cached", "--no-color", "--", rel]);
+      d = await git.run(["diff", "--cached", ...how]);
       if (d.code !== 0) return { error: d.err.trim() || "diff \u5931\u8D25" };
     }
     if (d.out.length > DIFF_LIMIT) return { tooLarge: true };
@@ -10386,15 +10805,19 @@ ${lines}` };
     const rel = insidePath(projectPath, p);
     if (!rel) return { ok: false, error: tr("fs.pathDenied") };
     if (rel === "." || rel === "" || rel === "./") return { ok: false, error: tr("fs.pathDenied") };
-    const ls = await runGit(projectPath, ["ls-files", "--error-unmatch", "--", rel]);
+    const git = await safeGit(projectPath);
+    if ("error" in git) return { ok: false, error: git.error };
+    const ls = await git.run(["ls-files", "--error-unmatch", "--", rel]);
     if (ls.code === 0) {
-      let r = await runGit(projectPath, ["restore", "--staged", "--worktree", "--", rel]);
-      if (r.code !== 0) r = await runGit(projectPath, ["checkout", "--", rel]);
+      const filter = await filterOff(git, rel);
+      if (filter !== null) return { ok: false, error: tr("git.filterOff", { name: filter }) };
+      let r = await git.run(["restore", "--staged", "--worktree", "--", rel]);
+      if (r.code !== 0) r = await git.run(["checkout", "--", rel]);
       if (r.code !== 0) return { ok: false, error: r.err.trim() || "\u653E\u5F03\u5931\u8D25" };
       return { ok: true };
     }
     const full = join16(projectPath, rel);
-    if (!existsSync12(full)) return { ok: false, error: tr("fs.fileMissing") };
+    if (!existsSync13(full)) return { ok: false, error: tr("fs.fileMissing") };
     const stamp2 = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const dest = join16(dataDir, "trash", "discarded", stamp2, rel);
     await mkdir7(join16(dest, ".."), { recursive: true });
@@ -10552,8 +10975,9 @@ init_pathscan();
 init_log();
 init_i18n();
 init_decode();
+init_winSystem();
 import { spawn as spawn5, execFileSync as execFileSync2 } from "node:child_process";
-import { accessSync as accessSync2, chmodSync, constants as fsc, existsSync as existsSync13, statSync as statSync7 } from "node:fs";
+import { accessSync as accessSync2, chmodSync, constants as fsc, existsSync as existsSync14, statSync as statSync8 } from "node:fs";
 import { createRequire as moduleRequire } from "node:module";
 import { release } from "node:os";
 import { dirname as dirname7, join as join18 } from "node:path";
@@ -10563,7 +10987,7 @@ var SNAP_LINES = 5e3;
 function isExecFile(file) {
   try {
     accessSync2(file, fsc.X_OK);
-    return statSync7(file).isFile();
+    return statSync8(file).isFile();
   } catch {
     return false;
   }
@@ -10578,10 +11002,9 @@ function pickShell(o = {}) {
       const hit = find(s);
       if (hit) return hit;
     }
-    const sysRoot = env.SystemRoot || env.SYSTEMROOT || env.windir || "C:\\Windows";
-    const ps = `${sysRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+    const ps = winPowerShell(env);
     if (isExec(ps)) return ps;
-    return env.ComSpec || env.COMSPEC || "cmd.exe";
+    return winCmd(env);
   }
   if (env.SHELL && env.SHELL.startsWith("/") && isExec(env.SHELL)) return env.SHELL;
   const order = platform === "darwin" ? ["/bin/zsh", "/bin/bash", "/bin/sh"] : ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/sh"];
@@ -10602,7 +11025,7 @@ function fixSpawnHelper() {
     const root = dirname7(req.resolve("node-pty/package.json"));
     for (const sub of [`prebuilds/darwin-${process.arch}`, "build/Release"]) {
       const f = join18(root, sub, "spawn-helper");
-      if (existsSync13(f) && !isExecFile(f)) {
+      if (existsSync14(f) && !isExecFile(f)) {
         chmodSync(f, 493);
         log("info", "\u5DF2\u4FEE\u590D node-pty spawn-helper \u7684\u53EF\u6267\u884C\u4F4D", { file: f });
       }
@@ -10747,8 +11170,8 @@ var TerminalService = class {
     }
     const args = ["/pid", String(pid), "/T", "/F"];
     try {
-      if (sync) execFileSync2("taskkill", args, { windowsHide: true, stdio: "ignore", timeout: 5e3 });
-      else spawn5("taskkill", args, { windowsHide: true, stdio: "ignore" }).on("error", () => {
+      if (sync) execFileSync2(winTaskkill(), args, { windowsHide: true, stdio: "ignore", timeout: 5e3 });
+      else spawn5(winTaskkill(), args, { windowsHide: true, stdio: "ignore" }).on("error", () => {
       });
     } catch {
     }
@@ -10825,7 +11248,7 @@ init_pathscan();
 import { delimiter } from "node:path";
 
 // lib/proc.mjs
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 import { join as join19 } from "node:path";
 var errCode = (error) => error && typeof error === "object" ? error.code : void 0;
 function validPid(pid) {
@@ -10833,7 +11256,7 @@ function validPid(pid) {
 }
 function processZombie(pid, {
   procRoot = "/proc",
-  readFile: readFile19 = (file) => readFileSync2(file, "utf8")
+  readFile: readFile19 = (file) => readFileSync3(file, "utf8")
 } = {}) {
   if (!validPid(pid)) return false;
   let stat14;
@@ -10894,8 +11317,8 @@ function augmentPath(env, nodeDir, platform = process.platform, home) {
 init_proxy();
 
 // daemon/src/preview/ports.ts
-import { readFileSync as readFileSync3 } from "node:fs";
-import { homedir as homedir11 } from "node:os";
+import { readFileSync as readFileSync4 } from "node:fs";
+import { homedir as homedir12 } from "node:os";
 import { basename as basename5, dirname as dirname8, isAbsolute as isAbsolute5, join as join20 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var MAGPIE_DEFAULT_PORTS = [3425, 3430];
@@ -10931,11 +11354,11 @@ function magpieConfigDirs(env = process.env, where = {}) {
   const x = env.XDG_CONFIG_HOME;
   if (x && isAbsolute5(x)) add(join20(x, "magpie"));
   const platform = where.platform ?? process.platform;
-  const home = where.home ?? (env === process.env ? homedir11() : platform === "win32" ? env.USERPROFILE : env.HOME);
+  const home = where.home ?? (env === process.env ? homedir12() : platform === "win32" ? env.USERPROFILE : env.HOME);
   if (home) add(join20(home, ".config", "magpie"));
   return out;
 }
-function savedGatewayPort(file, read = (f) => readFileSync3(f, "utf8")) {
+function savedGatewayPort(file, read = (f) => readFileSync4(f, "utf8")) {
   let raw;
   try {
     raw = read(file);
@@ -10994,6 +11417,8 @@ async function main() {
   const attachments = new AttachmentStore(join22(cfg.dataDir, "attachments"));
   const { bindAttachmentStore: bindAttachmentStore2 } = await Promise.resolve().then(() => (init_attachmentRefs(), attachmentRefs_exports));
   bindAttachmentStore2(attachments);
+  const { keepDshPatchesIn: keepDshPatchesIn2 } = await Promise.resolve().then(() => (init_dsh(), dsh_exports));
+  keepDshPatchesIn2(join22(cfg.dataDir, "dsh"));
   const settings = new SettingsStore(cfg.dataDir);
   const projects = new ProjectsStore(cfg.dataDir);
   const threads = new ThreadsStore(cfg.dataDir);

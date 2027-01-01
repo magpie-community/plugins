@@ -28,11 +28,11 @@ const ZERO_CACHE = { prompt_tokens: 12000, completion_tokens: 300, total_tokens:
 // the record a conversation of n settled turns has: Trae's own credits for
 // them (credits_by_source, a string, where credits_float rounds a small
 // charge to 0), its cache and token totals
-const record = (n) => ({
+const record = (n, read = 4096) => ({
   user_usage_group_by_session: {
     credits_float: 0,
     credits_by_source: { trae: (0.12 * n).toFixed(5) },
-    extra_info: { cache_read_token: 4096 * n, input_token: 12000 * n, output_token: 300 * n },
+    extra_info: { cache_read_token: read * n, input_token: 12000 * n, output_token: 300 * n },
     usage_group_details: [{ group_key: "default", credits_by_source: { trae: (0.12 * n).toFixed(5) } }],
   },
 })
@@ -40,7 +40,7 @@ const record = (n) => ({
 // serve answers n turns of one conversation with a cut-free reply, and the
 // record those turns come to
 let seq = 0
-function serve({ stream = false, cache = 0, session = "ses_" + ++seq } = {}) {
+function serve({ stream = false, cache = 0, read, session = "ses_" + ++seq } = {}) {
   f = fakeTrae()
   const turns = new Map()
   f.route("POST /api/agent/v3/llm_utils_chat", (r) => {
@@ -50,7 +50,7 @@ function serve({ stream = false, cache = 0, session = "ses_" + ++seq } = {}) {
   })
   f.route("POST /api/v1/commercial/get_session_usage", (r) => {
     expect(r.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
-    return json(record(turns.get(r.json.session_id) ?? 1))
+    return json(record(turns.get(r.json.session_id) ?? 1, read))
   })
   return { stream, session, turn: () => ask({ model: "glm-5", stream, messages: [{ role: "user", content: "hi" }] }, { session }) }
 }
@@ -75,6 +75,20 @@ for (const stream of [false, true]) {
     expect(usage.credit).toBe(0.12)
     expect(usage.prompt_tokens_details.cached_tokens).toBe(4096)
     expect(usage.magpie_cache_unknown).toBeUndefined()
+  })
+}
+
+// Trae CN since 12-28: every settled turn counts 0 read, and is charged the
+// cache price (plugins#3102: 536 of 540 turns of a day, all with credits)
+for (const stream of [false, true]) {
+  test(`a record that counts 0 read is charged, and its cache unknown (${stream ? "streamed" : "one body"})`, async () => {
+    const s = serve({ stream, read: 0 })
+    for (const turn of [1, 2]) {
+      const usage = await usageOf(await s.turn())
+      expect([turn, usage.credit]).toEqual([turn, 0.12])
+      expect(usage.prompt_tokens_details?.cached_tokens).toBeUndefined()
+      expect(usage.magpie_cache_unknown).toBe(true)
+    }
   })
 }
 
@@ -561,3 +575,94 @@ test("a stream waiting on billing has a keepalive soon after keepEvery of quiet"
     _internal.tune.keepEvery = was
   }
 }, 15000)
+
+test("continued v5 turns share one user_message_id record and report each step's delta", async () => {
+  f = fakeTrae()
+  const billSessions = []
+  const totals = [0.05, 0.11, 0.15]
+  f.route("POST /api/agent/v5/generate", (r) => {
+    const n = f.seen.filter((x) => x.path === "/api/agent/v5/generate").length
+    return sse([
+      ["context_config", { context_id: "ctx_v5_track" }],
+      ["history", { history: { history_id: "hist_track_" + n } }],
+      ["output_text_delta", { delta: "OK" }],
+      ["token_usage", { prompt_tokens: 3000, completion_tokens: 20, total_tokens: 3020, cache_read_input_tokens: 0 }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  f.route("POST /api/v1/commercial/get_session_usage", (r) => {
+    billSessions.push(r.json.session_id)
+    const n = Math.min(billSessions.length, totals.length)
+    const c = totals[n - 1].toFixed(5)
+    return json({
+      user_usage_group_by_session: {
+        credits_float: totals[n - 1],
+        credits_by_source: { trae: c },
+        // v5 commercial input_token is well above stream prompt_tokens, so ownCharge() is false
+        extra_info: { cache_read_token: 0, input_token: 9999 * n, output_token: 40 },
+        usage_group_details: [{ group_key: "default", credits_by_source: { trae: c } }],
+      },
+    })
+  })
+  const u1 = { role: "user", content: "remember ZEBRA-9" }
+  const conversations = [
+    [u1],
+    [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next question 1" }],
+    [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next question 1" }, { role: "assistant", content: "OK" }, { role: "user", content: "next question 2" }],
+  ]
+  const credits = []
+  for (const messages of conversations) {
+    const usage = await usageOf(await ask({ model: "glm-5.3-flash", messages }, { session: "ses_v5_track_delta" }))
+    credits.push(usage.credit)
+  }
+  // all three were continuations on one v5 user_message_id: one commercial record
+  expect(billSessions.length).toBe(3)
+  expect(new Set(billSessions).size).toBe(1)
+  expect(credits[0]).toBeCloseTo(0.05, 6)
+  expect(credits[1]).toBeCloseTo(0.06, 6)
+  expect(credits[2]).toBeCloseTo(0.04, 6)
+  expect(credits.reduce((a, b) => a + b, 0)).toBeCloseTo(0.15, 6)
+})
+
+test("a continuation Trae turns away is billed as the whole request asked in its place", async () => {
+  f = fakeTrae()
+  let asked = 0
+  const billed = []
+  f.route("POST /api/agent/v5/generate", () => {
+    asked++
+    // the first turn's context is gone when the second asks to go on from it
+    if (asked === 2) return json({ code: 4000, message: "context not found" }, 400)
+    return sse([
+      ["context_config", { context_id: "ctx_gone_" + asked }],
+      ["history", { history: { history_id: "hist_gone_" + asked } }],
+      ["output_text_delta", { delta: "OK" }],
+      ["token_usage", { prompt_tokens: 3000, completion_tokens: 20, total_tokens: 3020, cache_read_input_tokens: 0 }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  f.route("POST /api/v1/commercial/get_session_usage", (r) => {
+    billed.push(r.json.session_id)
+    // the first request's record keeps its 0.05; the one asked whole has its own
+    const c = r.json.session_id === billed[0] ? 0.05 : 0.07
+    return json({
+      user_usage_group_by_session: {
+        credits_float: c,
+        credits_by_source: { trae: c.toFixed(5) },
+        extra_info: { cache_read_token: 0, input_token: 9999, output_token: 40 },
+        usage_group_details: [{ group_key: "default", credits_by_source: { trae: c.toFixed(5) } }],
+      },
+    })
+  })
+  const u1 = { role: "user", content: "remember ZEBRA-9" }
+  const credits = []
+  for (const messages of [[u1], [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next question" }]]) {
+    const usage = await usageOf(await ask({ model: "glm-5.3-flash", messages }, { session: "ses_v5_turned_away" }))
+    credits.push(usage.credit)
+  }
+  // the first turn, the continuation turned away, the whole request
+  expect(asked).toBe(3)
+  expect(billed.length).toBe(2)
+  expect(billed[1]).not.toBe(billed[0])
+  expect(credits[0]).toBeCloseTo(0.05, 6)
+  expect(credits[1]).toBeCloseTo(0.07, 6)
+})

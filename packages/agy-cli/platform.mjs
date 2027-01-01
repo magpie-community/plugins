@@ -145,6 +145,38 @@ export function meiTempRoot(base = os.tmpdir()) {
   return path.join(base, MEI_TEMP_ROOT_NAME)
 }
 
+// ownFolder says whether dir is a real folder of this user's that nobody
+// else can write. Linux shares /tmp between its users, and a folder there
+// with a name that can be known ahead may be somebody else's: whoever owns
+// it can swap what agy runs from it. Windows' temp folder is the user's.
+export function ownFolder(dir) {
+  let stat
+  try {
+    stat = fs.lstatSync(dir)
+  } catch {
+    return false
+  }
+  if (!stat.isDirectory()) return false
+  if (process.platform === "win32") return true
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false
+  return (stat.mode & 0o022) === 0
+}
+
+// The folder this user's agys unpack in: agy-rt-tmp, or one with the
+// user's number when that is another user's. null when neither is ours,
+// and agy then makes its own in the temp folder.
+function ownMeiRoot(base) {
+  const root = meiTempRoot(base)
+  const mine = typeof process.getuid === "function" ? [`${root}-${process.getuid()}`] : []
+  for (const dir of [root, ...mine]) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    } catch {}
+    if (ownFolder(dir)) return dir
+  }
+  return null
+}
+
 function hasTempOverride(env) {
   if (!env) return false
   return Object.keys(env).some(key => /^(?:temp|tmp|tmpdir)$/i.test(key) && env[key] !== undefined)
@@ -207,8 +239,8 @@ function registerMeiExitCleanup() {
 
 export function allocateMeiDir(base = os.tmpdir()) {
   try {
-    const root = meiTempRoot(base)
-    fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+    const root = ownMeiRoot(base)
+    if (!root) return null
     if (!meiSwept) {
       meiSwept = true
       sweepStaleMeiDirs(root).catch(() => {})

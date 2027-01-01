@@ -1097,8 +1097,8 @@ function embeddedFrameAncestors() {
   const mp = magpieGatewayPort()
   const origins = [
     "'self'",
-    "wails://localhost",
-    "http://wails.localhost",
+    // on macOS and Linux wails.localhost is any page's a DNS answers for
+    process.platform === "win32" ? "http://wails.localhost" : "wails://localhost",
     `http://127.0.0.1:${mp}`,
     `http://localhost:${mp}`,
   ]

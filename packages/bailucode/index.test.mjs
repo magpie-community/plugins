@@ -417,6 +417,31 @@ test("checkin reports the three items as already taken without calling the serve
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 0)
 })
 
+test("checkin calls a portal that offers nothing today done, not failed", async () => {
+  // The portal answered with a claims list of zero: nothing to claim today.
+  // That is a healthy account with no promo, so it must not read as a
+  // failure the host keeps retrying.
+  const fetch = mockFetch(() => response(dashboardWith([]), 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "done")
+  expectMatch(got.message, /没有可领取/)
+  expectMatch(got.until, /T\d{2}:00:00\.000Z$/) // 00:00 Asia/Shanghai
+  expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 0)
+})
+
+test("checkin still fails when the wallet's claims is no list", async () => {
+  // A wallet whose claims is missing or null means the page changed shape,
+  // which is worth a look: not the same as the portal offering nothing.
+  for (const claims of [undefined, null]) {
+    const html = `<!doctype html><html><body><script>var S = ${JSON.stringify({ ...WALLET, claims })};</script></body></html>`
+    const fetch = mockFetch(() => response(html, 200))
+    const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+    const got = await plugin.auth.checkin(async () => fakeAuth())
+    expectEqual(got.outcome, "failed")
+  }
+})
+
 test("checkin asks the portal when the only way past is a human check", async () => {
   const claims = [{ id: "checkin", title: "白鹿编码签到", reward: 10500000, purpose: "checkin", claimed: false }]
   const fetch = mockFetch((url, init) => {

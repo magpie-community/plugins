@@ -30,6 +30,7 @@ import { openExternal } from "../util/openExternal.js";
 import { detectIde, launchDetached, revealLaunch } from "../util/osOpen.js";
 import { agentShellStatus, refreshAgentShell } from "../util/agentShell.js";
 import { checkBashPath, GIT_FOR_WINDOWS_URL } from "../util/gitBash.js";
+import { winExplorer } from "../util/winSystem.js";
 import { PreviewError, type PreviewProxy } from "../preview/proxy.js";
 import { checkPreviewUrl, MAX_PREVIEW_URL } from "../preview/url.js";
 import { previewHost } from "../preview/host.js";
@@ -282,7 +283,7 @@ export function registerMethods(gw: Gateway, svc: Services): void {
     const proj = await svc.projects.get(p.id);
     if (!proj) throw new ApiError("not_found", tr("err.projectMissing"));
     if (!existsSync(proj.path)) throw new ApiError("bad_path", tr("err.dirMissing"));
-    const cmd = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+    const cmd = process.platform === "win32" ? winExplorer() : process.platform === "darwin" ? "open" : "xdg-open";
     // explorer.exe doesn't understand forward-slash paths (it opens "Documents"); a missing xdg-open must not make the daemon throw either
     const target = process.platform === "win32" ? win32Path.normalize(proj.path) : proj.path;
     execFile(cmd, [target], { windowsHide: true }, () => {}).on("error", () => {});
@@ -718,7 +719,7 @@ export function registerMethods(gw: Gateway, svc: Services): void {
 
 function revealInFileManager(filePath: string): void {
   if (process.platform === "win32") {
-    execFile("explorer.exe", ["/select," + win32Path.normalize(filePath)], { windowsHide: true }, () => {}).on("error", () => {});
+    execFile(winExplorer(), ["/select," + win32Path.normalize(filePath)], { windowsHide: true }, () => {}).on("error", () => {});
     return;
   }
   if (process.platform === "darwin") {

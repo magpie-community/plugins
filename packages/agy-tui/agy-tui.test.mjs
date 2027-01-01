@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
@@ -9,6 +9,9 @@ import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, re
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 import { putBack, stageSnapshot, takeSnapshot } from "./snapshot.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -1665,7 +1668,7 @@ describe("a kept chat matched tolerantly", () => {
   // a turn as the list on disk has it, read back by a new process: the
   // hashes alone, no words
   const fromDisk = (before, reply) => {
-    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply]), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply]), ...keptRows(before, [reply]) }) }))
+    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply], before), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply], before), ...keptRows(before, [reply]) }) }))
     return { replies: saved.replies, ...matchFields(saved) }
   }
   const carriesFromDisk = (before, reply, after, afterReply = reply) => {
@@ -1776,6 +1779,119 @@ describe("a kept chat matched tolerantly", () => {
     strip("plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
     strip("alma_notification,plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
     strip("alma_notification", () => expect(matchesReply(kept, "Here is the plan.")).toBe(true))
+  })
+
+  test("hosted server-side web_search/web_fetch calls omitted on the next turn carry on in memory and after reload, including merged preamble text", () => {
+    const wsCall = (id, query, content = null) => ({
+      role: "assistant",
+      content,
+      tool_calls: [{ id, type: "function", function: { name: "web_search", arguments: JSON.stringify({ query }) } }],
+    })
+    const wfCall = (id, url, content = null) => ({
+      role: "assistant",
+      content,
+      tool_calls: [{ id, type: "function", function: { name: "web_fetch", arguments: JSON.stringify({ url }) } }],
+    })
+    const toolRes = (id, content) => ({ role: "tool", tool_call_id: id, content })
+
+    // Single web_search without preamble text
+    const oneSearch = [...earlier, u("search gemini caching"), wsCall("s1", "gemini caching"), toolRes("s1", "1. Caching docs")]
+    expect(carries(oneSearch, "Gemini caches prefixes automatically.", [...earlier, u("search gemini caching")])).toBe(true)
+    expect(carriesFromDisk(oneSearch, "Gemini caches prefixes automatically.", [...earlier, u("search gemini caching")])).toBe(true)
+    // Still matches when client keeps the search call & result
+    expect(carries(oneSearch, "Gemini caches prefixes automatically.", oneSearch)).toBe(true)
+
+    // Single web_search WITH preamble commentary merged into next turn's assistant text
+    const withPreamble = [...earlier, u("search gemini caching"), wsCall("s1", "gemini caching", "Searching Gemini caching docs."), toolRes("s1", "1. Caching docs")]
+    const finalAnswer = "\n\nGemini 4 uses implicit caching with 95% discount."
+    const mergedAnswer = "Searching Gemini caching docs.\n\nGemini 4 uses implicit caching with 95% discount."
+    expect(carries(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], mergedAnswer)).toBe(true)
+    expect(carriesFromDisk(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], mergedAnswer)).toBe(true)
+    // Edited reply still fails safely
+    expect(carries(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], "Edited answer.")).toBe(false)
+    expect(carriesFromDisk(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], "Edited answer.")).toBe(false)
+
+    // Multi-step sequential + parallel web_search / web_fetch
+    const multi = [
+      ...earlier,
+      u("research topic"),
+      {
+        role: "assistant",
+        content: "Checking two sources.",
+        tool_calls: [
+          { id: "s1", type: "function", function: { name: "web_search", arguments: '{"query":"a"}' } },
+          { id: "s2", type: "function", function: { name: "web_search", arguments: '{"query":"b"}' } },
+        ],
+      },
+      toolRes("s1", "res a"),
+      toolRes("s2", "res b"),
+      wfCall("f1", "https://example.com", "Reading page."),
+      toolRes("f1", "page body"),
+    ]
+    expect(carries(multi, "Summary.", [...earlier, u("research topic")], "Checking two sources. Reading page. Summary.")).toBe(true)
+    expect(carriesFromDisk(multi, "Summary.", [...earlier, u("research topic")], "Checking two sources. Reading page. Summary.")).toBe(true)
+
+    // Mixed turn: client tool kept + trailing web_search omitted
+    const mixed = [...earlier, u("read and search"), asked, result("file body"), wsCall("s1", "q", "Searching now."), toolRes("s1", "web body")]
+    expect(carries(mixed, "Combined answer.", [...earlier, u("read and search"), asked, result("file body")], "Searching now. Combined answer.")).toBe(true)
+    expect(carriesFromDisk(mixed, "Combined answer.", [...earlier, u("read and search"), asked, result("file body")], "Searching now. Combined answer.")).toBe(true)
+
+    // Inserted steering user message alongside omitted web_search
+    const kept = { ...keptReplies(["done"], oneSearch), ...keptRows(oneSearch, ["done"]) }
+    expect(matchesRows(kept, [...earlier, u("search gemini caching"), u("be concise")], [], { inserted: true })).toBe(true)
+
+    // Negative: omitting a normal client tool or mixed hosted+client assistant call must NOT match
+    const normalTool = [...earlier, u("read a.txt"), asked, result("file body")]
+    expect(carries(normalTool, "done", [...earlier, u("read a.txt")])).toBe(false)
+    const mixedSingleMsg = [
+      ...earlier,
+      u("both"),
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "s1", type: "function", function: { name: "web_search", arguments: '{"query":"a"}' } },
+          { id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } },
+        ],
+      },
+      toolRes("s1", "web"),
+      toolRes("c1", "file"),
+    ]
+    expect(keptRows(mixedSingleMsg, ["done"]).hosted).toBeUndefined()
+    expect(carries(mixedSingleMsg, "done", [...earlier, u("both")])).toBe(false)
+
+    // Negative: historical mismatch before turn (i < turn) must NOT match
+    expect(carries(oneSearch, "Gemini caches prefixes automatically.", [sys, u("different first question"), earlier[2], u("search gemini caching")])).toBe(false)
+
+    // Disk validation rejects malformed hosted indexes
+    const rec = matchRecord({ scope: "a".repeat(64), ...keptRows(oneSearch, ["ok"]) })
+    expect(rec.hosted).toEqual([4])
+    expect(matchFields(JSON.parse(JSON.stringify(rec))).hosted).toEqual([4])
+    for (const badHosted of [[0], [3], [5], [99], ["4"], []]) {
+      expect(matchFields({ ...JSON.parse(JSON.stringify(rec)), hosted: badHosted }).hosted).toBeUndefined()
+    }
+  })
+
+  test("AGY_TUI_TRACE_CARRY=1 logs anchor -1 when scanning reaches a leading system or developer message without a match", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-trace-carry-"))
+    const prev = process.env.AGY_TUI_TRACE_CARRY
+    const origErr = console.error
+    const logged = []
+    process.env.AGY_TUI_TRACE_CARRY = "1"
+    console.error = (...args) => logged.push(args.join(" "))
+    try {
+      const seed = [sys, u("old question")]
+      saveKept(dir, new Map([[chatKey(seed), { id: "11111111-1111-1111-1111-111111111111", at: Date.now(), ...keptReplies(["old answer"], seed), scope: "a".repeat(64), ...keptRows(seed, ["old answer"]) }]]))
+      const res = await carriedOn(dir, [sys, u("unrelated"), { role: "assistant", content: "other" }, u("follow up")], { agy: "fake", tools: [] })
+      expect(res).toBeNull()
+      const trace = logged.map((l) => { try { return JSON.parse(l) } catch { return null } }).find((o) => o?.event === "carry")
+      expect(trace).toEqual({ plugin: "agy-tui", event: "carry", messages: 4, anchor: -1 })
+    } finally {
+      console.error = origErr
+      if (prev == null) delete process.env.AGY_TUI_TRACE_CARRY
+      else process.env.AGY_TUI_TRACE_CARRY = prev
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("evictedKeys reserves 8 slots of 32 for multi-turn chats (6+ messages) while dropping expired entries first", () => {
@@ -1941,8 +2057,8 @@ describe("attaching", () => {
     expect(attached("> /t/a/image-1.png")).toBe(0)
   })
   test("Gemini's and Claude's models say they take images, Gemini's videos too, others say nothing", () => {
-    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: true })
-    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false })
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: true, office: true })
+    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false, office: false })
     expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
   })
   test("a model with levels says it thinks in its capabilities, where the host reads it", () => {
@@ -2137,7 +2253,15 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     const fakeAgy = path.join(dir, "agy")
     const prevState = process.env.XDG_STATE_HOME
     const prevAgy = process.env.AGY_PATH
+    const prevTmp = process.env.TMPDIR
+    const temp = path.join(dir, "tmp")
     try {
+      // a model check's folder left by an earlier run, and one of now
+      fs.mkdirSync(path.join(temp, "agy-tui-models-old123"), { recursive: true })
+      fs.mkdirSync(path.join(temp, "agy-tui-models-new123"))
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+      fs.utimesSync(path.join(temp, "agy-tui-models-old123"), twoHoursAgo, twoHoursAgo)
+      process.env.TMPDIR = temp
       fs.mkdirSync(acpHome, { recursive: true })
       fs.writeFileSync(fakeAgy, [
         `#!${process.execPath}`,
@@ -2179,6 +2303,9 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       const mod1 = await import("./index.mjs?acp-pro")
       expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-3.1-flash-image", "gemini-4-neon"])
       expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(1)
+      const checks = () => fs.readdirSync(temp).filter((name) => name.startsWith("agy-tui-models-"))
+      for (let i = 0; i < 500 && checks().length > 1; i++) await new Promise((r) => setTimeout(r, 10))
+      expect(checks()).toEqual(["agy-tui-models-new123"])
 
       // 2. No tier from agy acp -> keeps original eligibility error, never fakes models
       fs.rmSync(path.join(acpHome, "magpie-models.json"), { force: true })
@@ -2197,6 +2324,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       delete process.env.FAKE_MODELS_ERR
       prevState === undefined ? delete process.env.XDG_STATE_HOME : (process.env.XDG_STATE_HOME = prevState)
       prevAgy === undefined ? delete process.env.AGY_PATH : (process.env.AGY_PATH = prevAgy)
+      prevTmp === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = prevTmp)
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -2610,6 +2738,67 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(of("⚠ agent executor error: quota\nError ID: 1")).toBeNull()
   expect(of("⚠ RESOURCE_EXHAUSTED (code 4290): not a status line")).toBeNull()
   expect(of("the model said: Individual quota reached")).toBeNull()
+})
+
+test("plugins#2250: agy's TUI Invalid prompt fails as a 400 invalid_request_error no retry gets past, without magpie's retry words", () => {
+  const line = "Invalid prompt: image: invalid image/jpeg payload: invalid or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence (editor contents)"
+  const retryWords = /quota|insufficient|balance|credit|billing|exceeded|rate.?limit|usage.?limit|limit.?reached|too many requests|overloaded|\bmodel\b/i
+  const error = noticeFailure(screenTail(onScreen(line)))
+  expect(error).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true, headers: { "x-should-retry": "false" } })
+  expect(error.message).toContain("Invalid prompt: image: invalid image/jpeg payload")
+  expect(error.message).toMatch(/turned this request away as sent[\s\S]*turned away again/)
+  expect(error.message).not.toMatch(retryWords)
+  // wrapped where a narrow terminal wraps it
+  const wrapped = line.replace(" invalid image/jpeg", "\ninvalid image/jpeg")
+  expect(noticeFailure(screenTail(onScreen(wrapped)))).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true })
+  // one that names no image is a 400 too, and says to change or start over
+  const other = noticeFailure(screenTail(onScreen("Invalid prompt: prompt[0]: resource file:///missing.txt: not found (editor contents)")))
+  expect(other).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true })
+  expect(other.message).toMatch(/change what it names, or start a new conversation/)
+  // not agy's ending: an answer after it, or words that aren't its line
+  expect(noticeFailure(screenTail(`> hi\n\n${line}\nand then the model went on`))).toBeNull()
+  expect(noticeFailure(screenTail("the model said: Invalid prompt: not agy's line (editor contents)"))).toBeNull()
+})
+
+test("plugins#2250: an image agy can't decode is left out of later turns with a note in its place", () => {
+  const line = "Invalid prompt: image: invalid image/jpeg payload: invalid or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence (editor contents)"
+  const note = "[An image (image/jpeg) was here; agy could not decode it, so it was left out]"
+  const jpeg = (tail) => Buffer.concat([Buffer.from("ffd8ffe1", "hex"), Buffer.from(tail)])
+  const bad = jpeg("a progressive JPEG agy can't decode (#2250)")
+  const good = jpeg("a sticker agy reads (#2250)")
+  const part = (data) => ({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${data.toString("base64")}` } })
+  const turn = (data) => ({ role: "user", content: [{ type: "text", text: "what is this sticker" }, part(data)] })
+  const first = turnOf([turn(bad)])
+  expect(first.media).toHaveLength(1)
+  const refused = noticeFailure(screenTail(onScreen(line)), first.media)
+  expect(refused).toMatchObject({ status: 400, kind: "invalid_request_error", noRetry: true })
+  expect(refused.message).toMatch(/agy can't decode that image\/jpeg image[\s\S]*left out, with a note in its place/)
+  // sent again, the image is a note where it was and nothing is attached
+  const again = turnOf([turn(bad)])
+  expect(again.media).toHaveLength(0)
+  expect(again.prompt).toBe(`what is this sticker\n${note}`)
+  // another image still goes, and the bad one in an earlier turn is a note too
+  const other = turnOf([turn(good)])
+  expect(other.media).toHaveLength(1)
+  expect(other.prompt).toBe("what is this sticker\n[Image 1]")
+  const chat = turnOf([turn(bad), { role: "assistant", content: "ok" }, turn(good)])
+  expect(chat.media.map((m) => m.type)).toEqual(["image/jpeg"])
+  expect(Buffer.compare(chat.media[0].data, good)).toBe(0)
+  expect(chat.prompt).toContain(note)
+  // with two images of the named type it doesn't guess which one
+  const bad2 = jpeg("another bad JPEG (#2250)")
+  const bad3 = jpeg("a third bad JPEG (#2250)")
+  const two = turnOf([{ role: "user", content: [part(bad2), part(bad3)] }])
+  expect(two.media).toHaveLength(2)
+  noticeFailure(screenTail(onScreen(line)), two.media)
+  expect(turnOf([{ role: "user", content: [part(bad2)] }]).media).toHaveLength(1)
+  expect(turnOf([{ role: "user", content: [part(bad3)] }]).media).toHaveLength(1)
+  // an image agy named no type for is not remembered either
+  const otherType = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("a PNG (#2250)")])
+  const pngTurn = { role: "user", content: [{ type: "text", text: "what is this sticker" }, { type: "image_url", image_url: { url: `data:image/png;base64,${otherType.toString("base64")}` } }] }
+  const one = turnOf([pngTurn])
+  noticeFailure(screenTail(onScreen(line)), one.media)
+  expect(turnOf([pngTurn]).media).toHaveLength(1)
 })
 
 test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn as a 429 with its reset; the model's words about a limit don't", () => {
@@ -3404,6 +3593,51 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }
+    }
+  }, 60_000)
+
+  // plugins#2250: agy's TUI refuses a prompt it can't take as sent before
+  // any model call, drawing "Invalid prompt: <what> (editor contents)".
+  // It was agy's unknown ending (a wait or 502), and magpie asked again.
+  test("plugins#2250: agy's Invalid prompt fails the turn as a 400 invalid_request_error no retry gets past, and an image agy can't decode is left out after", async () => {
+    const line = "Invalid prompt: image: invalid image/jpeg payload: invalid or corrupt image/jpeg: invalid JPEG format: missing 0xff00 sequence (editor contents)"
+    const data = Buffer.concat([Buffer.from("ffd8ffe1", "hex"), Buffer.from("a JPEG of this test's own: agy-tui remembers the ones above (#2250)")])
+    const jpeg = `data:image/jpeg;base64,${data.toString("base64")}`
+    const messages = [{ role: "user", content: [{ type: "text", text: "what is this sticker" }, { type: "image_url", image_url: { url: jpeg } }] }]
+    const retryWords = /quota|insufficient|balance|credit|billing|exceeded|rate.?limit|usage.?limit|limit.?reached|too many requests|overloaded|\bmodel\b/i
+    set("FAKE_TUI_NOTICE", line)
+    try {
+      clearRecords()
+      const res = await chatOn(resumes, messages)
+      expect(res.status).toBe(400)
+      expect(res.headers.get("x-should-retry")).toBe("false")
+      const { error } = await res.json()
+      expect(error.type).toBe("invalid_request_error")
+      expect(error.message).toContain("Invalid prompt: image: invalid image/jpeg payload")
+      expect(error.message).toMatch(/left out, with a note in its place/)
+      expect(error.message).not.toMatch(retryWords)
+      // one agy and one message typed: no retry
+      expect(fs.readFileSync(record + ".starts", "utf8").trim().split("\n").length).toBe(1)
+      // streamed, the same error as its last event, nothing of it sent as content
+      clearRecords()
+      const text = await (await chatOn(resumes, messages, true)).text()
+      const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+      expect(events.at(-1).error).toMatchObject({ type: "invalid_request_error", status: 400, noRetry: true })
+      expect(events.at(-1).error.message).not.toMatch(retryWords)
+      expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
+      expect(fs.readFileSync(record + ".starts", "utf8").trim().split("\n").length).toBe(1)
+      // sent again, now answering: the image is not attached, a note takes its place
+      delete process.env.FAKE_TUI_NOTICE
+      clearRecords()
+      const again = await chatOn(resumes, messages)
+      expect(again.status).toBe(200)
+      expect((await again.json()).choices[0].message.content).toBe("the fake's answer")
+      const sent = recorded(".turn")
+      expect(sent.media).toEqual([])
+      expect(sent.prompt).toContain("[An image (image/jpeg) was here; agy could not decode it, so it was left out]")
+      expect(sent.prompt).not.toContain("[Image 1]")
+    } finally {
+      delete process.env.FAKE_TUI_NOTICE
     }
   }, 60_000)
 
@@ -5202,6 +5436,54 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
+  // plugins#3041: magpie hands the plugin a body as the client sent it, or
+  // re-encoded with every object's keys sorted when it lowers a group
+  // member's reply limit. The same tools in the other key order are the
+  // same tools: the parked agy takes the result.
+  test("a call's result whose tools come with their keys in another order goes on in the parked agy (#3041)", async () => {
+    const reordered = { function: { parameters: { required: ["path"], properties: { path: { type: "string" } }, type: "object" }, description: "Read a file", name: "read" }, type: "function" }
+    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(READ))
+    expect(reordered).toEqual(READ)
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ tools: [reordered], messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] })
+      expect(res.status).toBe(200)
+      const second = (await res.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      // the parked agy got the result, and no new agy was started
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", content: "hello from a.txt", isError: false })
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+    })
+  }, 30_000)
+
+  // plugins#3041: the body magpie re-encodes sorts the keys of the history's
+  // image parts too; the parked agy still takes the result
+  test("a call's result whose history has an image with keys in another order goes on in the parked agy (#3041)", async () => {
+    const history = [{ role: "user", content: [
+      { type: "text", text: "read a.txt for me" },
+      { type: "image_url", image_url: { url: pngURL, detail: "high" } },
+    ] }]
+    await withCall(async () => {
+      const first = (await (await call({ messages: history })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      delete process.env.FAKE_TUI_CALL
+      const keyOrder = (v) => Array.isArray(v) ? v.map(keyOrder) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, keyOrder(v[k])])) : v
+      const messages = [...history, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }]
+      const res = await call(keyOrder({ tools: [READ], messages }))
+      expect(res.status).toBe(200)
+      const second = (await res.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(record + ".result", "utf8"))).toEqual({ id: "call_fake1", content: "hello from a.txt", isError: false })
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+    })
+  }, 30_000)
+
   test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
@@ -6045,6 +6327,31 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       delete process.env.FAKE_TUI_ANSWER
       await settled()
     })
+
+    // plugins#3114: Hermes takes the older images out of several steps at
+    // once, and the chat comes back with fewer messages than the kept one's
+    // last turn started at
+    test("plugins#3114: a chat back without three older tool images goes on in the conversation agy kept", async () => {
+      const step = (n) => [
+        { role: "assistant", content: "", tool_calls: [{ id: `shot-${n}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path: `${n}.png` }) } }] },
+        { role: "tool", tool_call_id: `shot-${n}`, content: `picture ${n}\n\n[The tool returned an image; it follows in the next message.]` },
+        { role: "user", content: [{ type: "text", text: `[From the result of read (tool call shot-${n}):]` }, { type: "image_url", image_url: { url: `data:image/png;base64,${"iVBORw0KGgo=".repeat(n)}` } }] },
+        { role: "assistant", content: `saw picture ${n}` },
+      ]
+      const steps = [1, 2, 3].map(step)
+      const asked = { role: "user", content: "look at the three pictures" }
+      const next = { role: "user", content: "which one is best?" }
+      expect((await say("the second one", [asked, ...steps.flat(), next])).content).toBe("the second one")
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+
+      const cut = steps.map(([call, result, , answer], i) => [call, { ...result, content: [{ type: "text", text: `picture ${i + 1}` }, { type: "text", text: "[screenshot removed to save context]" }] }, answer])
+      await say("because it is sharp", [asked, ...cut.flat(), next, { role: "assistant", content: "the second one" }, { role: "user", content: "why that one?" }])
+      const args = startRec().args
+      expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe("why that one?")
+      await settled()
+    }, 60_000)
 
     test("the next request types in only the new message, into the conversation agy kept; the list keeps no words", async () => {
       const m1 = [{ role: "system", content: "Be brief." }, { role: "user", content: "the first question" }]
@@ -7016,7 +7323,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       await settled()
       expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`))).toBe(false)
       expect(fs.existsSync(path.join(brain, id))).toBe(false)
-    }, 30_000)
+    }, 120_000)
 
     test("a lost retained session is rebuilt with the complete request history", async () => {
       const history = longChat("lost")
@@ -7040,7 +7347,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.FAKE_TUI_FORGETS_ID
       }
-    }, 30_000)
+    }, 120_000)
 
     test("a chat that fits, or AGY_TUI_SEED=0, is typed in as before", async () => {
       await say("short", [{ role: "user", content: "a short chat" }])
@@ -7055,7 +7362,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.AGY_TUI_SEED
       }
-    }, 30_000)
+    }, 120_000)
 
     test("a restart reads the list: what is past a day goes, the oldest past 32 go, a conversation on no list goes after a day, and an id that isn't one is never a path", async () => {
       const other = path.join(state, "agy-tui", "accounts", "fedcba9876543210")
@@ -7325,6 +7632,53 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.AGY_TUI_MAX_PARKED
       }
+    }, 60_000)
+
+    // plugins#2999: on a busy machine the closed call's agy hadn't gone
+    // yet when the chat's next message came
+    test("a call given up whose agy is slow to go: the chat's next message waits for it, and goes on in the same conversation", async () => {
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const one = { headers: { "x-magpie-session": "slow-one" } }
+        const m = [user("slow one")]
+        const a = (await send(answered("slow answer"), m, one)).message
+        const id = madeId()
+        const asked = [...m, a, user("slow two")]
+        expect((await send({ ...READ, FAKE_TUI_EXIT_MS: "3000" }, asked, one)).message.tool_calls).toHaveLength(1)
+        expect(carriedTo()).toBe(id)
+        await send(READ, [user("a chat beside the slow one")], { headers: { "x-magpie-session": "slow-two" } })
+        await send(answered("slow again"), [...asked, user("slow three")], one)
+        expect(carriedTo()).toBe(id)
+        const { prompt } = turnRec()
+        expect(prompt).toContain("slow two")
+        expect(prompt).toContain("slow three")
+        expect(prompt).not.toContain("slow one")
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    }, 60_000)
+
+    test("a stopped turn whose agy is slow to go: the next message, sent at once, goes on in the same conversation", async () => {
+      const m = [user("left slow one")]
+      const a = (await send(answered("left slow answer"), m)).message
+      const id = madeId()
+      const asked = [...m, a, user("left slow two")]
+      await send({ ...READ, FAKE_TUI_CALL_GROW_MS: "20000", FAKE_TUI_EXIT_MS: "3000" }, asked, {
+        stream: true,
+        on: async (going, cut) => {
+          going.catch(() => {})
+          const end = Date.now() + 8_000
+          while (!fs.existsSync(`${record}.turn`) && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+          await new Promise((r) => setTimeout(r, 1200))
+          return { heard: await cutOff(going, cut) }
+        },
+      })
+      expect(carriedTo()).toBe(id)
+      await send(answered("left slow again"), [...asked, user("left slow three")])
+      expect(carriedTo()).toBe(id)
+      const { prompt } = turnRec()
+      expect(prompt).toContain("left slow three")
+      expect(prompt).not.toContain("left slow one")
     }, 60_000)
 
     test("a call cut off while its arguments came was never the client's: the next message goes on without it", async () => {

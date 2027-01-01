@@ -116,6 +116,8 @@ export function startPageService({ backend, port, pageDir }) {
         "Content-Type": "text/html; charset=utf-8",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
+        // only magpie's window may frame it, not any website
+        "Content-Security-Policy": `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
       })
       res.end(body)
     }

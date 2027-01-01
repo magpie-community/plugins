@@ -233,6 +233,41 @@ export function undeclaredPortProblems(pkg, files) {
     .map(([port, path]) => `${name} sets port ${port} in ${path} but doesn't declare it: name it in magpie.page.service, or in a magpie.options key ending in "port", so no other package takes it`)
 }
 
+// The value a page's own service sends as its frame-ancestors: magpie's
+// window is wails:// on macOS and Linux and http://wails.localhost on
+// Windows, `magpie web` is loopback, and opened from another computer
+// magpie serves the page itself ('self'). It is written as code: only on
+// Windows is wails.localhost magpie's window. On macOS and Linux it is any
+// page's, since WebKit asks the network's DNS for it (plugins#3210).
+export const FRAMED_BY = "`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === \"win32\" ? \"http://wails.localhost:*\" : \"wails:\"}`"
+
+// One line for a package whose page has a service that any website could
+// put in a frame. The page carries its service's token, so a website that
+// lays it, unseen, over a button of its own has the reader's click change
+// a setting, delete or spend. A service that serves HTML names
+// frame-ancestors, and never *, http: or https:, which every website is,
+// nor http://wails.localhost without asking first whether this is Windows.
+// files is [{path, text}], the package's own source (sourceFiles).
+export function framingProblems(pkg, files) {
+  if (!pkg?.magpie?.page) return []
+  const name = typeof pkg.name === "string" ? pkg.name : "(no name)"
+  // a comment that names the directive isn't one a browser gets
+  const code = files.map((f) => ({ path: f.path, text: f.text.replace(/^\s*(\/\/|\*|\/\*).*$/gm, "") }))
+  const server = (f) => /createServer|Bun\.serve/.test(f.text)
+  const html = (f) => /["'`]text\/html/.test(f.text)
+  if (!code.some(server) || !code.some(html)) return []
+  const serves = code.find((f) => server(f) && html(f)) ?? code.find(server)
+  const lists = code.flatMap((f) => [...f.text.matchAll(/frame-ancestors\s+([^;"`\n]+)/g)].map((m) => ({ path: f.path, sources: m[1].trim().split(/\s+/) })))
+  if (!lists.length) return [`${name} serves its page from ${serves.path} with no frame-ancestors, so any website can put it in a frame and have its buttons clicked: send Content-Security-Policy: ${FRAMED_BY}`]
+  const every = lists
+    .filter((l) => l.sources.some((x) => /^(\*|https?:(\/\/\*(:\*)?)?)$/i.test(x)))
+    .map((l) => `${name} lets any website put its page in a frame (frame-ancestors ${l.sources.join(" ")} in ${l.path}): send ${FRAMED_BY}`)
+  const anywhere = code
+    .filter((f) => /frame-ancestors/.test(f.text) && [...f.text.matchAll(/(=== ?["']win32["']\s*\?\s*["'`])?https?:\/\/wails\.localhost/g)].some((m) => !m[1]))
+    .map((f) => `${name} lets http://wails.localhost put its page in a frame on every system (${f.path}), and on macOS and Linux that name is any page's: send ${FRAMED_BY}`)
+  return [...every, ...anywhere]
+}
+
 // One line for each port two or more packages declare (declaredPorts):
 // with both installed, the server that starts second can't bind it, or
 // its page opens the other package's (plugins#1931, #1925, #1933). pkgs is each

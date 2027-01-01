@@ -390,7 +390,9 @@ describe("access control, configDir isolation, and ephemeral port binding", () =
       expect(fs.existsSync(path.join(dataB, "tools-mcp-token"))).toBe(false);
 
       // UI state reports the bound port and gateway A
-      const html = await (await fetch(`http://127.0.0.1:${started.port}/`)).text();
+      const page = await fetch(`http://127.0.0.1:${started.port}/`);
+      expect(page.headers.get("content-security-policy")).toEndWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
+      const html = await page.text();
       const tokenMatch = html.match(/name="magpie-page-token"\s+content="([a-f0-9]+)"/);
       expect(tokenMatch).not.toBeNull();
       const stateRes = await fetch(`http://127.0.0.1:${started.port}/api/ui/state`, {

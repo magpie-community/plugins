@@ -439,6 +439,20 @@ exit 0
     resetGeminiKeyPool();
   });
 
+  test("a settings patch never reaches the prototype every object shares", () => {
+    const env = makeEnv(path.join(tmpDir, "gem-proto"));
+    const patch = JSON.parse('{"__proto__":{"pageToolsLeak":"yes"},"geminiApi":{"__proto__":{"pageToolsLeak":"yes"},"tools":{"generate":false}},"constructor":{"pageToolsLeak":"yes"}}');
+    try {
+      saveSettings(patch, env.dataDir);
+      expect(({} as any).pageToolsLeak).toBeUndefined();
+      expect((Object as any).pageToolsLeak).toBeUndefined();
+      expect(loadSettings(env.dataDir).geminiApi.tools.generate).toBe(false);
+    } finally {
+      delete (Object.prototype as any).pageToolsLeak;
+      delete (Object as any).pageToolsLeak;
+    }
+  });
+
   test("manual mode with no key configured produces a clean error, not a crash", async () => {
     const configDir = path.join(tmpDir, "gem-nokey");
     const env = makeEnv(configDir);

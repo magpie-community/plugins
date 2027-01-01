@@ -17,6 +17,7 @@ import {
   spawnBin,
 } from "../../daemon/src/util/bin.js";
 import { pickShell, simpleShellArgs } from "../../daemon/src/terminal/service.js";
+import { winPowerShell } from "../../daemon/src/util/winSystem.js";
 import { normPath } from "../../daemon/src/util/paths.js";
 import { augmentPath, pidAlive } from "../../daemon/src/util/proc.js";
 import { moveAcrossDevices } from "../../daemon/src/git/service.js";
@@ -141,7 +142,7 @@ describe("resolveBin (simulated Windows)", () => {
     const exe = await resolveBinWith("codex", { platform: "win32", find: () => ["C:\\x\\codex.exe"] });
     expect(exe).toMatchObject({ ok: true, via: "exe", cmd: "C:\\x\\codex.exe", prefixArgs: [] });
     const ps = await resolveBinWith("agent", { platform: "win32", find: () => ["C:\\x\\agent.ps1"] });
-    expect(ps).toMatchObject({ ok: true, via: "ps1", cmd: "powershell.exe" });
+    expect(ps).toMatchObject({ ok: true, via: "ps1", cmd: winPowerShell() });
     if (ps.ok) expect(ps.prefixArgs.slice(-2)).toEqual(["-File", "C:\\x\\agent.ps1"]);
     const cmd = await resolveBinWith("cursor-agent", {
       platform: "win32",
@@ -231,7 +232,7 @@ describe("default shell", () => {
     expect(pickShell({ platform: "win32", env: {}, find: (n) => (n === "pwsh" ? "C:\\P\\pwsh.exe" : null) })).toBe("C:\\P\\pwsh.exe");
     expect(
       pickShell({ platform: "win32", env: { SystemRoot: "C:\\Windows" }, find: () => null, isExec: () => false, }),
-    ).toBe("cmd.exe");
+    ).toBe("C:\\Windows\\System32\\cmd.exe");
     expect(
       pickShell({ platform: "win32", env: { SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\system32\\cmd.exe" }, find: () => null, isExec: () => false }),
     ).toBe("C:\\Windows\\system32\\cmd.exe");

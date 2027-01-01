@@ -109,6 +109,16 @@ class ZError extends Error {
   }
 }
 
+// unreadWhy says why a read failed by its status and code only, never in the
+// server's words: the read is of ZCode's billing/balance, and magpie takes a
+// 503 that says "balance" or "billing" for an account out of credit and rests
+// all of it for 30 minutes (#3028).
+function unreadWhy(e) {
+  const code = e?.status ? e.envCode || e.code || "" : typeof e?.code === "string" ? e.code : e?.name
+  const said = [e?.status && `status ${e.status}`, /^\w{1,40}$/.test(String(code ?? "")) && String(code) !== "Error" && `code ${code}`].filter(Boolean)
+  return said.join(", ") || "no answer"
+}
+
 // replySays is what a reply that failed says when it has no msg: another
 // message field of its JSON, else the first ~200 characters of a body that
 // isn't JSON (an HTML page's tags dropped, whitespace collapsed). Before, a
@@ -343,8 +353,10 @@ async function plansOf(s) {
     // no plan pay-as-you-go while the free quota sits unspent (bg5eau on
     // X). Any other key account takes the dual route (start stays false,
     // the gift is kept, a minute's ttl), so a gift refusal still replays to
-    // the coding plan rather than blacking out
-    if (r?.start) start = true
+    // the coding plan rather than blacking out. A sign-in kept with no plan
+    // has only its words until a list is read; one that has bought a coding
+    // plan since is what the last read says
+    if (r ? r.start : s.plan === NO_PLAN_YET) start = true
     else {
       try {
         gift = await startPlan(s.jwt, s.device)
@@ -969,15 +981,24 @@ const aloneNames = (s) => {
   const c = aloneSeen.get(s.jwt)
   return c && Date.now() - c.at < 600_000 ? giftNames(c.gift) : []
 }
-async function aloneGift(s) {
-  let gift
-  try {
-    gift = await startPlan(s.jwt, s.device)
-  } catch {
-    return null
-  }
+// readAlone is that read, thrown when it fails: a sign-in with no plan yet
+// (NO_PLAN_YET) tells "no gift" from a balance it couldn't read.
+async function readAlone(s) {
+  const gift = await startPlan(s.jwt, s.device)
   aloneSeen.set(s.jwt, { at: Date.now(), gift })
   return gift
+}
+const aloneGift = (s) => readAlone(s).catch(() => null)
+// noneYet says a sign-in kept with no plan still has none to spend: its
+// balance was read and holds no live gift. That answer is kept a minute, so
+// an agent's retries don't each read it; a gift that ran out has it read
+// again. A read that fails is unknown, and the request goes as any gift-only
+// account's does.
+async function noneYet(s) {
+  const seen = aloneSeen.get(s.jwt)
+  const age = seen ? Date.now() - seen.at : 0
+  if (seen?.gift ? age < seen.gift.ttl : seen && age < 60_000) return !seen.gift
+  return (await readAlone(s).catch(() => undefined)) === null
 }
 
 const unclaimedSeen = new Map()
@@ -1407,10 +1428,11 @@ function cardFailed(card, e, s, key) {
 // for having none to show. The card's header already names the plan, so
 // the windows of one plan keep their own names; with several plans each
 // bucket is named after its plan (see byPlan).
+const NO_PLAN_YET = "No plan yet"
 const NO_START = "this account has no GLM Coding Plan, and ZCode's Start Plan has ended or was never started"
 async function startUsage(s) {
   const g = await giftOf(s)
-  if (!g) return { error: NO_START }
+  if (!g) return s.plan === NO_PLAN_YET ? { plan: "ZCode", windows: [{ name: "Plan", used: 0, aside: true, display: "No plan" }] } : { error: NO_START }
   const best = bestBuckets(g.windows)
   const label = byPlan(g.windows)
   g.windows = countedFirst(g.windows.map(({ _plan, _spent, ...w }, i) => {
@@ -1800,6 +1822,7 @@ async function signedIn(site, token, jwt, device, onTeam = false, login = site) 
   if (err && berr) throw new Error(`${err.message}; ZCode's Start Plan: ${berr.message}`)
   if (err) throw err
   if (berr) throw new Error(`this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's Start Plan could not be read: ${berr.message}`)
+  if (jwt && s) return { ...s, jwt, plan: NO_PLAN_YET }
   throw new Error(
     `this ${name} account has no GLM Coding Plan, of its own or a team's, and ZCode's Start Plan has ended or was never started — subscribe at ${SITES[site].subscribe}, then sign in again`,
   )
@@ -4154,7 +4177,12 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
         const s = await located(stateOf(auth))
         if (!s) return provider.models
         const { start, gift: known } = await plansOf(s).catch(() => ({ start: false, gift: null }))
-        const gift = start ? await aloneGift(s) : known
+        // a sign-in with no plan yet lists nothing while its balance holds no
+        // gift. A balance that can't be read throws, and magpie keeps the
+        // list it had: a gift that landed since isn't taken off for it
+        const bare = start && s.plan === NO_PLAN_YET
+        const gift = bare ? await readAlone(s) : start ? await aloneGift(s) : known
+        if (bare && !gift) return {}
         const base = start ? START_BASE : s.base
         const cfg = await zcodeConfig().catch(() => null)
         let ms = modelsOf(cfg, planID(base))
@@ -4261,6 +4289,10 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             let url = input instanceof Request ? input.url : String(input)
             const opts = input instanceof Request ? { method: input.method, headers: input.headers, body: input.body, signal: input.signal, duplex: "half", ...init } : { ...init }
             const { start: alone, gift: known } = await plansOf(s)
+            if (alone && s.plan === NO_PLAN_YET) {
+              if (jwtExpired(s.jwt)) throw new Error(EXPIRED)
+              if (await noneYet(s)) return kept(Response.json({ type: "error", error: { type: "invalid_request_error", message: NO_PLAN_YET } }, { status: 403 }))
+            }
             // the vendor refused this key 1113 lately (noPlan): answered as
             // it was, and not sent
             const held = alone || s.jwt ? 0 : noPlanHeld(noPlanKeyOf(s))
@@ -4300,10 +4332,29 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               let m = modelOf(orig)
               asked = m
               if (m.toLowerCase().endsWith("-trial")) {
-                gift ??= await startPlan(s.jwt, s.device).catch(() => null)
+                let why = ""
+                // a balance read that failed is unknown, not "no quota"
+                // (#3028): told as one, it rested an account for 15 minutes
+                // with 66% of its pack left. An account with no ZCode
+                // sign-in has no gifts to read, and is told so below.
+                if (!gift && s.jwt) {
+                  try {
+                    gift = await startPlan(s.jwt, s.device)
+                  } catch (e) {
+                    why = e?.message === EXPIRED ? EXPIRED : unreadWhy(e)
+                  }
+                }
                 const raw = giftModel(gift, m)
                 const available = raw && giftUsable(s, gift, raw)
                 if (!available) {
+                  if (why) {
+                    // an expired sign-in says so (401, asks to sign in
+                    // again); a read that failed is asked again (503), so
+                    // neither is taken for a quota that ran out
+                    const gone = jwtExpired(s.jwt) || why === EXPIRED
+                    const error = { type: gone ? "invalid_request_error" : "server_error", message: gone ? EXPIRED : `ZCode could not read this account's gifts (${why}), so whether ${m} has any left is unknown` }
+                    return kept(new Response(JSON.stringify({ type: "error", error }), { status: gone ? 401 : 503, headers: { "content-type": "application/json" } }))
+                  }
                   const held = raw ? [] : await unclaimed(s)
                   const error = { type: raw ? "rate_limit_error" : "invalid_request_error", message: raw ? `${giftRested(s, raw) ? `ZCode said the last request for ${raw} was over its quota, so it is not asked again for a minute: ` : ""}ZCode's limited quota for ${raw} is exhausted or temporarily unavailable` : `ZCode has no active limited quota for ${m}${held.length ? `. ZCode holds ${held.join(", ")} for this account unclaimed: claim it in the ZCode app (its claim needs the app's security check), and ${m} spends it` : ""}` }
                   return kept(new Response(JSON.stringify({ type: "error", error }), { status: raw ? 429 : 400, headers: { "content-type": "application/json" } }))
@@ -4657,6 +4708,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
           // so a plan bought, a gift claimed or a plan lapsed reaches the
           // requests when the card shows it, not ten minutes later (#379)
           routes.delete(s.key + "\0" + s.jwt)
+          if (s.plan === NO_PLAN_YET) aloneSeen.delete(s.jwt)
           const { start, gift } = await plansOf(s)
           let card
           if (isTeam(s)) {

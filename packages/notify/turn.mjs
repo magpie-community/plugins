@@ -237,18 +237,28 @@ const INTERIM = [
 const lastUser = (body) => Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
 const resultTexts = (c) => Array.isArray(c) ? c.flatMap((p) => isObj(p) && p.type === "tool_result" ? texts(p.content) : []) : []
 
+// upToLast is t up to its last end tag. Past it no block closes, and each
+// open tag there would be read to the end of the text for nothing.
+export const upToLast = (t, end) => t.slice(0, t.lastIndexOf(end) + end.length)
+
 // notificationOnly: the newest user message is Claude Code's notification
 // that a background task stopped, with nothing the user typed. Other
 // <system-reminder> blocks may ride along (a captured one carries
 // <tools-used-before-summary> as a text part of its own).
-const REMINDER_ONLY = /^\s*(?:<system-reminder>[\s\S]*?<\/system-reminder>\s*)+$/
+// A pattern that repeats a whole block tries every way to split the text into
+// blocks when it doesn't end in one, so only the two ends are looked at.
+const [REMINDER_OPENS, REMINDER_ENDS] = ["<system-reminder>", "</system-reminder>"]
+export function reminderOnly(x) {
+  const t = x.trim()
+  return t.length >= REMINDER_OPENS.length + REMINDER_ENDS.length && t.startsWith(REMINDER_OPENS) && t.endsWith(REMINDER_ENDS)
+}
 const isNotification = (x) => x.includes(NOTIFICATION) || x.trimStart().startsWith("<task-notification>")
 export function notificationOnly(body, protocol) {
   if (protocol !== "anthropic") return false
   const last = lastUser(body)
   if (!isObj(last) || last.role !== "user") return false
   const t = texts(last.content)
-  return t.some(isNotification) && !resultTexts(last.content).length && t.every((x) => isNotification(x) || REMINDER_ONLY.test(x))
+  return t.some(isNotification) && !resultTexts(last.content).length && t.every((x) => isNotification(x) || reminderOnly(x))
 }
 
 // background: the background agents the newest user message launched (the
@@ -284,7 +294,7 @@ export function background(body, protocol) {
     if (agent) agents[p.tool_use_id] = agent
   }
   const stopped = [], interim = []
-  for (const t of [...texts(last.content), ...resultTexts(last.content)]) for (const m of t.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+  for (const t of [...texts(last.content), ...resultTexts(last.content)]) for (const m of upToLast(t, "</task-notification>").matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
     const status = m[1].match(/<status>\s*(\w+)\s*<\/status>/)?.[1]
     if (!status || status === "running") continue
     const id = m[1].match(/<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/)?.[1] ?? m[1].match(/<task-id>\s*([^<\s]+)\s*<\/task-id>/)?.[1]

@@ -3,7 +3,7 @@
 `@magpie-community/opencode-mistral-vibe-auth` runs Mistral's own Vibe
 (`vibe-acp`, from [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe),
 Apache-2.0) and doesn't contain any of it. Where no `vibe-acp` is installed,
-signing in downloads Mistral's release build of it (v3.2.0), checked against
+signing in downloads Mistral's release build of it (v3.2.9), checked against
 its pinned SHA-256, into the plugin's own folder.
 
 The protocol shapes (Agent Client Protocol messages, Vibe's error codes, its

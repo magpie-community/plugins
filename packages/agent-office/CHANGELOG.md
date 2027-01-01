@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.27 · 2026-12-31
+
+### Fixes
+
+- **A conversation with thousands of blanks in a request no longer holds the page's readers for seconds.** The pattern that takes the request's text out of its tags went over the blanks again and again.
+
+## 0.3.26 · 2026-12-30
+
+### Performance
+
+- **A long Antigravity history no longer costs a CPU core every five minutes.** Each full walk listed every folder of every conversation to find the one transcript inside. Antigravity, Cursor and Claude Code's subagents keep their files under a folder of a known name, so the walk now goes straight to it. With nobody watching the page, the five-minute look keeps the listings it has instead of walking everything again; the first look after the page opens walks in full, so an old conversation that went on still shows at once ([#3131](https://github.com/magpie-community/plugins/issues/3131)).
+
+### Fixes
+
+- **On Windows the reading positions are kept in the user's own `.cache\agent-office`.** With no HOME set they landed in a `.cache` folder wherever the plugin host was started. The first start after the update reads the last two days once more; the old folder can be deleted.
+
+## 0.3.24 · 2026-12-30
+
+### Fixes
+
+- **The page loads live.js from one address, not a new one every second.** A page kept visible for hours stopped refreshing, and WebView2 had a compiled code-cache entry for every script URL it had run: 30,040 of them in 8 h 22 min, about 60 a minute ([#3032](https://github.com/magpie-community/plugins/issues/3032)). The look every second still happens, with the address `live.js`; both hosts answer it with `no-cache` (magpie revalidates by Last-Modified) or `no-store` (the CLI server), so a changed file is still read within the second, and the code cache holds one entry instead of one a second.
+
 ## 0.3.22 · 2026-12-21
 
 ### Performance

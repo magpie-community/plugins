@@ -102,13 +102,17 @@ function cors(req) {
     "access-control-allow-methods": "POST, OPTIONS", vary: "Origin",
   } : {}
 }
+// The page carries the token, so a click in it counts. Only magpie's window
+// may frame it (wails: on macOS and Linux, http://wails.localhost on Windows,
+// loopback for `magpie web`): any website could lay it over its own otherwise.
+const FRAMED_BY = `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`
 async function handle(req) {
   if (!hostOK(req)) return new Response("Forbidden", { status: 403 })
   const url = new URL(req.url)
   const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }
   if (url.pathname === "/test" && req.method === "GET") {
     if ([...url.searchParams.keys()].some(key => !["lang", "auto", "reauth"].includes(key)) || (url.searchParams.has('auto') && url.searchParams.get('auto') !== '1')) return new Response("Invalid request", { status: 400, headers })
-    return new Response(page(url.searchParams.get("lang"), url.searchParams.get('auto') === '1'), { headers: { ...headers, "content-type": "text/html; charset=utf-8" } })
+    return new Response(page(url.searchParams.get("lang"), url.searchParams.get('auto') === '1'), { headers: { ...headers, "content-type": "text/html; charset=utf-8", "content-security-policy": FRAMED_BY } })
   }
   if (url.pathname === "/api/test" && ["POST", "OPTIONS"].includes(req.method)) {
     if (!originOK(req) || (req.method === "POST" && !tokenOK(req))) return new Response("Forbidden", { status: 403, headers })

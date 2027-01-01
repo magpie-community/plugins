@@ -1945,8 +1945,11 @@ function build(chat, uid, key, opts = {}) {
   // answers "an internal error occurred" to some agents' tools as they
   // describe themselves, and the same words in a message go through
   const room = foldRoom()
+  // under a tool_choice naming one tool only that one is offered: Devin
+  // takes no tool_choice, and would call any other it was given
+  const one = typeof chat.tool_choice === "object" ? chat.tool_choice?.function?.name : ""
   let tools = (chat.tools ?? [])
-    .filter((t) => (!t?.type || t.type === "function") && t.function?.name)
+    .filter((t) => (!t?.type || t.type === "function") && t.function?.name && (!one || t.function.name === one))
     .map((t) => describedTool({ name: t.function.name, description: t.function.description ?? "", schema: objectRoot(t.function.parameters, room) }))
   if (chat.tool_choice === "none") tools = []
   if (/gemini/i.test(uid)) tools = tools.map((t) => ({ ...t, schema: geminiSchema(t.schema) }))
@@ -2791,8 +2794,9 @@ function buildMessages(req, uid, key, opts = {}) {
   const format = f?.type === "json_schema" ? formatText({ type: "json_schema", schema: f.schema }) : ""
   if (format) system.push({ role: USER, text: format })
   const room = foldRoom()
+  const one = req.tool_choice?.type === "tool" ? req.tool_choice.name : ""
   let tools = (req.tools ?? [])
-    .filter((t) => (!t?.type || t.type === "custom") && t.name)
+    .filter((t) => (!t?.type || t.type === "custom") && t.name && (!one || t.name === one))
     .map((t) => describedTool({ name: t.name, description: t.description ?? "", schema: objectRoot(t.input_schema, room) }))
   if (req.tool_choice?.type === "none") tools = []
   const described = toolDescriptions(tools)
@@ -3318,6 +3322,7 @@ function v2Chat(options, modelID) {
       .filter((t) => t?.type === "function" && t.name)
       .map((t) => ({ type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema } })),
     ...(options.toolChoice?.type === "none" ? { tool_choice: "none" } : {}),
+    ...(options.toolChoice?.type === "tool" ? { tool_choice: { type: "function", function: { name: options.toolChoice.toolName } } } : {}),
   }
 }
 

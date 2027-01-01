@@ -3,7 +3,8 @@
 // Google's and xAI's — asked through cloud.zed.dev, as the Zed editor asks
 // them. Ported from magpie's built-in Zed account (internal/zed,
 // internal/provider/zed*.go, internal/gateway/zed.go), which was read from
-// Zed's source (github.com/zed-industries/zed, 1.23.0):
+// Zed's source (github.com/zed-industries/zed, 1.23.0; the requests' headers
+// checked again against 1.33.0):
 //
 //   - Sign-in: an RSA-2048 key is made, a port of 127.0.0.1 listened on, and
 //     zed.dev/native_app_signin opened with the port and the key's public
@@ -33,7 +34,7 @@ const PROVIDER = "zed"
 const SITE = "https://zed.dev"
 const CLOUD = "https://cloud.zed.dev"
 // the Zed release the requests say they come from
-const VERSION = "1.23.0"
+const VERSION = "1.33.0"
 const SUCCEEDED = SITE + "/native_app_signin_succeeded"
 // the base URL the AI SDK is given; the fetch sends every request to
 // CLOUD/completions, whatever path the SDK adds

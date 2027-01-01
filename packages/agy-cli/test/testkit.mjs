@@ -310,6 +310,8 @@ class FakeAgy {
   preloadSessionMcp(method) {
     if (!this.logFile) return
     const open = this.kit.sessionMcpOpens++
+    const drops = this.kit.dropsTools?.({ spawn: this.spawnIndex, method, open })
+    if (drops) setImmediate(() => this.dropTools(drops))
     const plan = typeof this.kit.sessionMcp === "function"
       ? this.kit.sessionMcp({ spawn: this.spawnIndex, method, open })
       : this.kit.sessionMcp
@@ -495,18 +497,36 @@ class FakeAgy {
 
   // As mcp-server.mjs does: list the tools, and keep a watch open that
   // lists them again on each tools_changed the bridge pushes.
-  listAndWatch() {
-    this.list()
+  listAndWatch({ listed = false } = {}) {
+    this.toolsDropped = false
+    if (!listed) this.list()
     if (this.watchSocket || this.kit.watchTools === false) return
     const socket = new FakeSocket()
     socket.write = (data) => {
       socket.written += data
-      if (String(data).includes("tools_changed") && !this.child.closed) setImmediate(() => this.list())
+      if (String(data).includes("tools_changed") && !this.child.closed && !this.toolsDropped) setImmediate(() => this.list())
       return true
     }
     this.watchSocket = socket
     this.kit.connectControl(socket, this.env)
     socket.emit("data", JSON.stringify({ token: this.token, kind: "watch" }) + "\n")
+  }
+
+  // What agy 1.6.1 does now and then once the account is signed in, with
+  // nothing in its log: the new MCP session it begins has no ide-tools
+  // server, and the old one is closed (kit.dropsTools({ spawn, method,
+  // open }), GoldenLoaf12h on X). "deaf": its watch stays open a while, and
+  // agy lists nothing on its word. "restarts": it starts the server anew,
+  // which lists the tools and opens its watch a moment later.
+  dropTools(how = true) {
+    this.toolsDropped = true
+    if (how === "deaf") return
+    this.watchSocket?.close()
+    this.watchSocket = null
+    if (how !== "restarts") return
+    this.toolsDropped = false
+    this.list()
+    setTimeout(() => this.listAndWatch({ listed: true }), 1000)
   }
 
   // kit.listings records, per agy, the tool names each tools/list returned.
@@ -667,6 +687,8 @@ export async function createBridgeKit(options = {}) {
     children: new Set(),
     modelsSpawns: [],
     acpSpawns: [],
+    // the fake agy of each spawn, in the same order
+    agents: [],
     otherSpawns: [],
     helpSpawns: [],
     topHelpSpawns: [],
@@ -701,6 +723,7 @@ export async function createBridgeKit(options = {}) {
     appendable: options.appendable ?? false,
     listTools: options.listTools ?? true,
     watchTools: options.watchTools ?? true,
+    dropsTools: options.dropsTools ?? null,
     ideTools: options.ideTools ?? null,
     listings: [],
     agentVersion: options.agentVersion ?? "1.5.19",
@@ -777,7 +800,7 @@ export async function createBridgeKit(options = {}) {
     if (args[0] === "acp") {
       const child = new FakeChild(kit, file, args)
       kit.acpSpawns.push({ file, args, env: opts.env, cwd: opts.cwd, child })
-      new FakeAgy(kit, child, opts)
+      kit.agents.push(new FakeAgy(kit, child, opts))
       return child
     }
     kit.otherSpawns.push({ file, args, opts })
@@ -936,6 +959,10 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./history-gc.mjs") module = sourceModule(HISTORY_GC_FILE, "", pathToFileURL(HISTORY_GC_FILE).href)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    }
+    else if (key === "./tempdirs.mjs") {
+      const file = path.join(REPO_DIR, "tempdirs.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
     }
     else if (key === "./unc.mjs") {

@@ -1418,8 +1418,10 @@ function cleanBranchName(rawBranch, prefix) {
 }
 
 function stripMarkdownFence(text) {
-  const m = /^\s*```(?:json|xml|text)?\s*\n?([\s\S]*?)\n?\s*```\s*$/.exec(text)
-  return m ? m[1] : text
+  const t = text.trim()
+  const open = /^```(?:json|xml|text)?/.exec(t)?.[0].length
+  if (!open || t.length < open + 3 || !t.endsWith("```")) return text
+  return t.slice(open, -3).trim()
 }
 
 function sanitizeOutputText(text, meta) {

@@ -19,6 +19,7 @@
 // nobody reads live.js the files are read once in five minutes only
 // (lib/watch.mjs).
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
@@ -121,13 +122,13 @@ function fromFiles(s, text) {
   }
 }
 
-export function snapshot(now = Date.now()) {
+export function snapshot(now = Date.now(), idle = false) {
   const text = options.text !== false
   const sessions = []
   const seen = new Set()
   const fileAgents = new Set()
   if (scanner) {
-    for (const s of scanner.scan(now)) {
+    for (const s of scanner.scan(now, { idle })) {
       fileAgents.add(s.agent)
       if (seen.has(s.key)) continue
       seen.add(s.key)
@@ -152,10 +153,11 @@ export function snapshot(now = Date.now()) {
 export function write(now = Date.now(), read = false) {
   timer = null
   checkJumpOption()
-  if (!due(now, scannedAt, read || reading(now), IDLE_EVERY)) return
+  const open = read || reading(now)
+  if (!due(now, scannedAt, open, IDLE_EVERY)) return
   scannedAt = now
   let body
-  try { body = JSON.stringify(snapshot(now)) } catch { return }
+  try { body = JSON.stringify(snapshot(now, !open)) } catch { return }
   // only a change is written; the time alone is no change
   const same = body.replace(/"written":\d+,/, "")
   if (same === last) return
@@ -240,7 +242,7 @@ function matchSpec(spec) {
   const pathLike = raw.startsWith("/") || raw.startsWith(".") || raw.startsWith("~") || raw.startsWith("file:")
   if (pathLike) {
     let p = raw.replace(/^file:\/\//, "").replace(/^file:/, "")
-    if (p === "~" || p.startsWith("~/")) p = join(process.env.HOME || "", p === "~" ? "" : p.slice(2))
+    if (p === "~" || p.startsWith("~/")) p = join(userHome(), p === "~" ? "" : p.slice(2))
     try { return realpathSync(resolve(p)) === ownDir } catch { return false }
   }
   // an npm spec keeps a tag or version after its last @; a scheme's @ is
@@ -262,7 +264,7 @@ const RACY_MS = 2500
 let optionsRead = null // { file, sig, value }
 
 function readOptions() {
-  const cfg = process.env.XDG_CONFIG_HOME || join(process.env.HOME || "", ".config")
+  const cfg = process.env.XDG_CONFIG_HOME || join(userHome(), ".config")
   // magpie starts the host in its config folder, which covers portable and
   // overridden installs; the XDG path stays as the fallback
   for (const file of [join(process.cwd(), "plugins.json"), join(cfg, "magpie", "plugins.json")]) {
@@ -282,8 +284,14 @@ function readOptions() {
   return null
 }
 
-function cacheDir() {
-  const cache = process.env.XDG_CACHE_HOME || join(process.env.HOME || "", ".cache")
+// Windows sets no HOME: joined to nothing, ".cache" landed in whatever
+// folder the host was started in (#3131)
+function userHome() {
+  return process.env.HOME || homedir()
+}
+
+export function cacheDir() {
+  const cache = process.env.XDG_CACHE_HOME || join(userHome(), ".cache")
   return join(cache, "agent-office")
 }
 

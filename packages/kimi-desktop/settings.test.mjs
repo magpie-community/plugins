@@ -63,6 +63,7 @@ test('the opaque page receives its own token and concrete proxy CSP, without HTM
     expect(page.status).toBe(200);
     expect(page.headers['access-control-allow-origin']).toBeUndefined();
     expect(page.headers['content-security-policy']).toContain(`connect-src http://127.0.0.1:${f.port} http://localhost:${f.port} https://magpie.example:444;`);
+    expect(page.headers['content-security-policy']).toEndWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
     expect(page.text).toContain('data-theme="dark"');
     expect(page.text).toContain(`'${TOKEN_HEADER}': token`);
     expect(page.text).not.toContain('__KIMI_SETTINGS_');

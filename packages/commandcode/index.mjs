@@ -10,7 +10,7 @@
 // Responses at /provider/v1, Anthropic's Messages at /provider/v1/messages,
 // the key in Authorization and x-api-key. Go's key has no Provider API: it
 // is only taken where the CLI itself asks, POST /v1/generate, in the
-// CLI's own format (command-code 1.96.1), which the fetch here writes from
+// CLI's own format (command-code 1.100.3), which the fetch here writes from
 // the chat completion OpenCode sends and turns back into one.
 //
 // Zero Data Retention (commandcode.ai/docs/resources/zdr) is asked for as
@@ -30,14 +30,14 @@ const ID = "commandcode-plan"
 const API = "https://api.commandcode.ai"
 const STUDIO = "https://commandcode.ai"
 const BASE = API + "/provider/v1"
-const CLI_VERSION = "1.96.1"
+const CLI_VERSION = "1.100.3"
 const MAX_TOKENS = 64000 // the CLI's max_tokens when none is asked
 // MAX_OUTPUT is the most max_tokens Command Code takes at /v1/generate,
 // for any model: more is refused, the whole request with it ("Too big:
 // expected number to be <=200000 at params.max_tokens") — magpie's
 // CommandCodeMaxOutput
 const MAX_OUTPUT = 200_000
-// TypeSafe's System One, as the CLI asks it (command-code 1.96.1:
+// TypeSafe's System One, as the CLI asks it (command-code 1.100.3:
 // SYSTEM_ONE_ROUTE "/provider/v1/systemone", SYSTEM_ONE_MODELS
 // ["typesafe/jev"]): a decision model, which answers typed questions
 // ({state, questions}) with probabilities and holds no conversation. Its
@@ -45,7 +45,7 @@ const MAX_OUTPUT = 200_000
 // whose request this is, sent as its x-command-code-version.
 const JEV = "typesafe/jev"
 const SYSTEM_ONE = BASE + "/systemone"
-const SYSTEM_ONE_CLI = "1.96.1"
+const SYSTEM_ONE_CLI = "1.100.3"
 // the CLI's resolveSystemOneModel table
 const JEV_NAMES = { jev: JEV, "jev-latest": JEV, [JEV]: JEV, "typesafe-ai/jev": JEV }
 const JEV_MODEL = { id: JEV, name: "Jev", context: 0, decides: true }
@@ -966,7 +966,7 @@ async function liveKey(auth) {
 // CommandCode-Session-Id (commandcode.ai/docs/provider#session-id); from
 // 2026-12-23 a GOAT, Pro or Max request with none is refused (400
 // session_id_required). The CLI sends its session's id as x-session-id
-// on /v1/generate (command-code 1.100.0's buildCommandAuthHeaders).
+// on /v1/generate (command-code 1.100.3's buildCommandAuthHeaders).
 const SESSION_ID = "commandcode-session-id"
 // CONVERSATION carries the conversation OpenCode or magpie names a request
 // by (chat.headers' sessionID: magpie's X-Magpie-Conversation) from the
@@ -1747,6 +1747,124 @@ async function generate(key, chat, signal, place, zdr = false, noted = true) {
   return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
 }
 
+// webpAsPng is a DeepSeek model's request with each WebP image sent inline
+// written as a PNG instead. Command Code's Provider API refuses a WebP
+// image to a DeepSeek model with 400 invalid_request_error, whatever type
+// the data URL declares, while the same image as PNG or JPEG passes
+// (plugins#3059, liu1cun, on deepseek/deepseek-v4.1-flash). DeepSeek
+// Harness sends pictures with transparency as WebP, so such a turn failed.
+// The image is known by its bytes (RIFF....WEBP), not by the declared
+// type. PNG keeps transparency. Other models, PNG and JPEG images, images
+// given by URL, and a host without Bun.Image or an image it can't read go
+// as they came. The same object when nothing changes.
+//
+// An image may come from a page or a tool the agent read, and every turn
+// sends it again: 34 bytes of WebP can say 16383x16383, which took 2 GB
+// and 17 s of the one process all plugins share. So one over WEBP.pixels
+// (~4 bytes each once decoded, a 200 MB ceiling) is refused by its header,
+// unread, and a request's images together get WEBP.ms and WEBP.chars of
+// PNG. What is past a limit, or left when the agent has gone, goes as it
+// came.
+const DEEPSEEK_MODEL = /(^|\/)deepseek[-/]/i
+const WEBP = { pixels: 50_000_000, ms: 60_000, chars: 128 * 1024 * 1024 }
+
+function webpBytes(url) {
+  if (typeof url !== "string") return null
+  const m = /^data:[^,]*;base64,(.*)$/is.exec(url)
+  if (!m) return null
+  // the first 12 bytes tell; the rest is decoded for a WebP only, as every
+  // turn sends the conversation's pictures again
+  const b = Buffer.from(m[1].slice(0, 16), "base64")
+  if (b.length < 12 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WEBP") return null
+  return Buffer.from(m[1], "base64")
+}
+
+// work is one request's: the images done, and what is left of its limits
+async function pngDataUrl(bytes, work) {
+  const key = bytes.toString("base64")
+  if (work.done.has(key)) return work.done.get(key)
+  let out = null
+  const I = globalThis.Bun?.Image
+  if (typeof I === "function" && !work.signal?.aborted && Date.now() < work.until) {
+    try {
+      const png = await new I(bytes, { maxPixels: WEBP.pixels }).png().bytes()
+      const chars = Math.ceil(png.length / 3) * 4
+      if (chars <= work.chars) {
+        work.chars -= chars
+        out = "data:image/png;base64," + Buffer.from(png).toString("base64")
+      }
+    } catch {
+      out = null
+    }
+  }
+  work.done.set(key, out)
+  return out
+}
+
+// imageUrlGone is an image part's URL as PNG when it is a WebP sent
+// inline, else the URL as it came. url is a string or {url}.
+async function imageUrlGone(url, work) {
+  const s = typeof url === "string" ? url : url?.url
+  const bytes = webpBytes(s)
+  if (!bytes) return url
+  const png = await pngDataUrl(bytes, work)
+  if (!png) return url
+  return typeof url === "string" ? png : { ...url, url: png }
+}
+
+async function partsGone(parts, work) {
+  if (!Array.isArray(parts)) return parts
+  let changed = false
+  const out = []
+  for (const p of parts) {
+    if ((p?.type === "image_url" || p?.type === "input_image") && p.image_url !== undefined) {
+      const u = await imageUrlGone(p.image_url, work)
+      if (u !== p.image_url) {
+        changed = true
+        out.push({ ...p, image_url: u })
+        continue
+      }
+    }
+    out.push(p)
+  }
+  return changed ? out : parts
+}
+
+async function webpAsPng(body, signal) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !DEEPSEEK_MODEL.test(String(body.model ?? ""))) return body
+  const work = { done: new Map(), until: Date.now() + WEBP.ms, chars: WEBP.chars, signal }
+  let out = body
+  if (Array.isArray(body.messages)) {
+    let changed = false
+    const messages = []
+    for (const m of body.messages) {
+      const c = await partsGone(m?.content, work)
+      if (c !== m?.content) {
+        changed = true
+        messages.push({ ...m, content: c })
+      } else messages.push(m)
+    }
+    if (changed) out = { ...out, messages }
+  }
+  if (Array.isArray(body.input)) {
+    let changed = false
+    const input = []
+    for (const item of body.input) {
+      let next = item
+      if (item && typeof item === "object") {
+        const c = await partsGone(item.content, work)
+        if (c !== item.content) next = { ...next, content: c }
+        const o = await partsGone(item.output, work)
+        if (o !== item.output) next = { ...next, output: o }
+      }
+      if (next !== item) changed = true
+      input.push(next)
+    }
+    if (changed) out = { ...out, input }
+  }
+  return out
+}
+
 // providerBody is the chat completion chat as the Provider API is sent it,
 // or undefined when it goes as it came: off, magpie's none or a client's
 // "off", is "off" for a model that turns thinking off (THINK_OFF), and
@@ -1817,7 +1935,7 @@ async function systemOne(key, init, input, place, zdr) {
 // headers (buildCommandAuthHeaders, x-cmd-zdr: 1 under ZDR) and {query,
 // numResults, allowedDomains?, blockedDomains?}, numResults 1 to 10, 5
 // when none is asked (createWebSearchTool and clampNumResults, the same in
-// command-code 1.96.1). It answers {results: [{title, url,
+// command-code 1.100.3). It answers {results: [{title, url,
 // snippet}]}; the CLI lists those and nothing else, and so does this.
 const WEB_SEARCH = API + "/v1/web-search"
 const SEARCH_MIN_QUERY = 2
@@ -2036,13 +2154,13 @@ async function billingLineGone(input, init = {}) {
     return undefined
   }
   let bare = withoutBillingLine(body)
-  if (responding) bare = responsesBody(withoutMuseNoneTools(bare))
+  if (responding) bare = await webpAsPng(responsesBody(withoutMuseNoneTools(bare)), init.signal ?? req?.signal)
   return bare === body ? undefined : JSON.stringify(bare)
 }
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, googleRoom, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { WEBP, sessionOf, uuidOf, fallbacks, googleSchema, googleRoom, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -2108,6 +2226,8 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               // Go's /v1/generate alike (withoutBillingLine)
               const sent = chat
               chat = withoutBillingLine(chat)
+              // a WebP image a DeepSeek model refuses goes as a PNG (webpAsPng)
+              chat = await webpAsPng(chat, init.signal ?? (input instanceof Request ? input.signal : undefined))
               stripped = chat !== sent
               if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }

@@ -33,13 +33,23 @@ function refreshAt(v) {
 }
 
 // creditWindow is the balance as magpie's window. The vendor gives what is
-// left, not what was spent or the plan's size, so `used` stays 0 (a
-// difference of balances would be made up). With the refresh time known it
+// left, not what was spent or the plan's size: a positive balance is a
+// wallet (balance, no made-up used percentage). Writing used: 0 would read
+// as "0% used / 100% remaining", so a zero or negative balance says used: 100
+// explicitly (cards and routing then show 0% left), and a value that is not
+// a number is text only, with no used at all. With the refresh time known it
 // is the window's reset, and Smart routing spends the account whose credits
 // refresh first (plugins#867); without it the window stays aside, as
 // nothing about it can rank the account.
 function creditWindow(credit, nextRefreshTime) {
-  const w = { name: "可用积分", used: 0, display: `${credit} credit` }
+  const said = String(credit).replace(/,/g, "").trim()
+  const n = said ? Number(said) : NaN // Number("") is 0, and a blank isn't an empty account
+  const text = `${credit} credit`
+  const w = Number.isFinite(n)
+    ? n <= 0
+      ? { name: "可用积分", used: 100, display: text }
+      : { name: "可用积分", balance: n, balanceText: text, display: text, unit: "credit" }
+    : { name: "可用积分", display: text }
   const at = refreshAt(nextRefreshTime)
   return at ? { ...w, resetsAt: at.toISOString() } : { ...w, aside: true }
 }
@@ -156,6 +166,10 @@ async function liveListFor(token, signal) {
     return hit?.models ?? null
   }
 }
+
+// the models that spend no credits, by the account's list; with it unread,
+// the table's, whose names say so ("限时免费")
+const freeIDs = (live) => Object.entries(live ?? MODELS).filter(([, m]) => m.free || m.name.includes("免费")).map(([id]) => id)
 
 // a model by id: the table first (no request), then the account's list
 async function specOf(token, id, signal) {
@@ -1495,8 +1509,9 @@ function splitReply(text, tools, toolChoice) {
   if (!Array.isArray(tools) || tools.length === 0) return none
   const whole = raw.trim()
   if (!whole) return none
-  const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  const own = callsOfBody(fenced ? fenced[1].trim() : whole, tools, toolChoice)
+  const fence = whole.match(/^```(?:json)?/i)?.[0].length
+  const fenced = fence && whole.length >= fence + 3 && whole.endsWith("```")
+  const own = callsOfBody(fenced ? whole.slice(fence, -3).trim() : whole, tools, toolChoice)
   if (own.calls.length) return { calls: own.calls, prose: "", broken: null }
   const among = callsAmongProse(raw, tools, toolChoice)
   return among.calls.length ? among : { ...among, broken: own.broken ?? among.broken }
@@ -2541,6 +2556,13 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         const credit = data.availableCredits ?? data.credit ?? data.balance ?? data.available
         const plan = data.userPlan ?? {}
         if (credit == null) return { error: `余额接口没有返回积分数额（${JSON.stringify(data).slice(0, 120)}）`, signIn: "kept" }
+        const window = creditWindow(credit, plan.nextRefreshTime)
+        if (window.used === 100) {
+          // no credits left: the models that cost none still go to this
+          // account (notModels: the window doesn't count them)
+          const free = freeIDs(await liveListFor(token))
+          if (free.length) window.notModels = free
+        }
         // no `signIn` on a clean read: magpie reads that as "the sign-in is
         // fine" and takes the expired mark back off the account. Saying
         // "kept" here instead would leave a lapse — this read's or an
@@ -2548,7 +2570,7 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         return {
           plan: plan.planName || (plan.pro ? "妙手 CatPaw Pro" : NAME),
           user: a?.type === "oauth" && a.source !== "desktop" ? a.name || a.accountId || "妙手网页登录" : authAccount(),
-          windows: [creditWindow(credit, plan.nextRefreshTime)],
+          windows: [window],
         }
       },
       // CatPaw has no check-in (confirmed: no such activity in its client)
@@ -2736,4 +2758,4 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, freeIDs, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }

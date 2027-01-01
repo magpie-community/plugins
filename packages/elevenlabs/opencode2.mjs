@@ -10,10 +10,10 @@
 //   config()         → the provider, its package, base URL and models
 //   provider.models  → the signed-in account's own model list
 //   auth.loader      → each request's base URL, key, headers and fetch
+//   chat.headers     → each request's own headers (the session's id)
 //
-// What 2.x has no place for is left out: chat.headers and chat.params
-// (2.x's sdk hook doesn't carry the session), magpie's usage and checkin,
-// tools and events.
+// What 2.x has no place for is left out: chat.params, magpie's usage and
+// checkin, tools and events.
 //
 // scripts/opencode2.mjs is the one copy that is edited. Every package that
 // has it carries the same bytes as packages/<name>/opencode2.mjs, and
@@ -38,6 +38,19 @@ export function packageOf(npm) {
   if (name === "@ai-sdk/openai-compatible") return "aisdk:@ai-sdk/openai-compatible@2.0.41"
   if (/^@ai-sdk\/[^/@]+$/.test(name)) return `aisdk:${name}@ai-v6`
   return `aisdk:${name}`
+}
+
+// withSettings is an SDK's language model that reads a request's settings (a
+// variant's reasoningEffort, say) under key. 2.x files them under the SDK
+// package's name, which with the version packageOf gives it
+// (openai-compatible@2.0.41) is a key no SDK reads, so they were dropped.
+function withSettings(language, key) {
+  const keyed = (o) => {
+    if (!o.providerOptions) return o
+    const entries = Object.entries(o.providerOptions).map(([k, v]) => [k.includes("@") ? key : k, v])
+    return { ...o, providerOptions: Object.fromEntries(entries) }
+  }
+  return Object.assign(Object.create(language), { doStream: (o) => language.doStream(keyed(o)) })
 }
 
 // The plugins a 1.x module exports, as magpie's host and OpenCode 1.x read
@@ -500,6 +513,49 @@ async function setupPlugin(ctx, fn, live) {
       { providerID: id },
     )
   }
+
+  // chat.headers: a request's own headers, the session's id among them.
+  // They go in 2.x's model.request hook, which runs before the SDK is
+  // called, so wrapFetch hands them to the plugin's fetch as 1.x does. The
+  // http.request hook sits below that fetch: a plugin with a fetch of its
+  // own never reaches it. The hook's headers are a plain object, so a name
+  // already there in another case goes first.
+  if (typeof hooks["chat.headers"] === "function" && typeof ctx.session?.hook === "function")
+    for (const id of new Set([...listed, ...own]))
+      await ctx.session.hook(
+        "model.request",
+        async (evt) => {
+          const output = { headers: {} }
+          await hooks["chat.headers"](
+            {
+              sessionID: evt.sessionID,
+              agent: evt.agent,
+              model: { ...(evt.model ?? {}), providerID: evt.model?.providerID ?? id },
+              provider: { info: { id } },
+            },
+            output,
+          )
+          for (const [k, v] of Object.entries(strings(output.headers))) {
+            for (const old of Object.keys(evt.headers)) if (old.toLowerCase() === k.toLowerCase()) delete evt.headers[old]
+            evt.headers[k] = v
+          }
+        },
+        { providerID: id },
+      )
+
+  // each model whose SDK package has a version: its settings under the key
+  // the SDK reads, openai-compatible's own being the provider's name
+  for (const id of listed)
+    await ctx.aisdk.hook(
+      "language",
+      (evt) => {
+        const sdk = /@ai-sdk\/([^/@]+)@/.exec(evt.model.package)?.[1]
+        if (!sdk) return
+        const language = evt.language ?? evt.sdk.languageModel(evt.model.modelID ?? evt.model.id)
+        evt.language = withSettings(language, sdk === "openai-compatible" ? language.providerOptionsName : sdk)
+      },
+      { providerID: id },
+    )
 
   // refresh reads the account's own list after a sign-in or a switch
   const listID = hooks.provider?.id ? String(hooks.provider.id) : undefined

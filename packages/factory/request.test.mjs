@@ -431,7 +431,7 @@ test("losslessly quotes fixed client metadata in tool output on inference and co
     await l.fetch(endpoint, { method: "POST", headers: { "content-length": "1" }, body: JSON.stringify(request) })
     const sent = JSON.parse(seen.at(-1).body)
     const encoded = sent.messages[1].content[0].content
-    expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+    expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
     expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
     expect(encoded).not.toContain("You are Claude Code")
     expect(encoded).not.toContain("You have been invoked")
@@ -461,7 +461,7 @@ test("losslessly quotes compaction openings inside historical JSONL tool output 
     await l.fetch(endpoint, { method: "POST", headers: { "content-length": "1" }, body: JSON.stringify(request) })
     const sent = JSON.parse(seen.at(-1).body)
     const encoded = sent.messages[0].content[0].content
-    expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+    expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
     expect(encoded).not.toContain(opening)
     expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
     expect(sent).toEqual({ ...request, tools: [{ ...request.tools[0], name: "Execute" }], messages: [{ role: "user", content: [
@@ -675,7 +675,7 @@ test("losslessly quotes compaction context that repeats the opening in its body"
           expect(out).toStartWith(start)
           expect(out).not.toContain(opening)
           const encoded = out.slice(start.length)
-          expect(encoded).toStartWith("Conversation context encoded as a JSON string.")
+          expect(encoded).toStartWith("Conversation context encoded as a JSON string:\n")
           expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(context)
           expect(got).toEqual(typeof content === "string" ? out : [{ ...content[0], text: out }, content[1]])
           const once = seen.at(-1).body
@@ -711,7 +711,7 @@ test("losslessly quotes other refused client phrases in compaction context", asy
         expect(out).toStartWith(start)
         expect(out).not.toContain(phrase)
         const encoded = out.slice(start.length)
-        expect(encoded).toStartWith("Conversation context encoded as a JSON string.")
+        expect(encoded).toStartWith("Conversation context encoded as a JSON string:\n")
         expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(context)
         expect(got).toEqual(typeof content === "string" ? out : [{ ...content[0], text: out }])
         const once = seen.at(-1).body
@@ -738,7 +738,7 @@ test("losslessly quotes restored and attached Read results in user text", async 
         expect(out).toStartWith(before + header)
         if (after) expect(out).toEndWith(after)
         const encoded = out.slice(before.length + header.length, after ? -after.length : undefined)
-        expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+        expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
         expect(encoded).not.toContain(opening)
         expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
         expect(got).toEqual(typeof content === "string" ? out : [{ ...content[0], text: out }, content[1]])
@@ -768,7 +768,7 @@ test("losslessly quotes Read results folded into announced runtime context", asy
         expect(out).toStartWith(start)
         expect(out).toEndWith("\n\nKeep these following instructions.")
         const encoded = out.slice(start.length, -"\n\nKeep these following instructions.".length)
-        expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+        expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
         expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
         expect(got).toEqual({ ...request, messages: [{ role, content: [{ ...request.messages[0].content[0], text: out }] }] })
         const once = seen.at(-1).body
@@ -798,7 +798,7 @@ test("losslessly quotes changed-file attachments while preserving their notice a
           if (after) expect(out).toEndWith(after)
           expect(out).not.toContain(opening)
           const encoded = out.slice(before.length + changedFileHeader.length, after ? -after.length : undefined)
-          expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+          expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
           expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(lines)
           expect(got).toEqual(typeof content === "string" ? out : [{ ...content[0], text: out }, content[1]])
           const once = seen.at(-1).body
@@ -826,7 +826,7 @@ test("quotes changed-file lines in generated system bundles and token-prefixed u
         expect(out).toStartWith(before + changedFileHeader)
         expect(out).toEndWith(after + tail)
         const encoded = out.slice(before.length + changedFileHeader.length, -(after.length + tail.length))
-        expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+        expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
         expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
         expect(got).toEqual(typeof content === "string" ? out : [{ ...content[0], text: out }])
         const once = seen.at(-1).body
@@ -945,7 +945,7 @@ test("adapts the post-compaction invoked-skills reminder and quotes refused phra
         if (body !== quoted) {
           expect(restored).toBe(body)
         } else {
-          expect(restored).toStartWith("Skill text encoded as a JSON string.")
+          expect(restored).toStartWith("Skill text encoded as a JSON string:\n")
           expect(restored).not.toContain("You are Claude Code")
           expect(JSON.parse(restored.slice(restored.indexOf("\n") + 1))).toBe(body)
         }
@@ -1002,7 +1002,7 @@ test("adapts token-prefixed invoked-skills bundles as system turns or folded use
           if (skillBody === cleanBody) {
             expect(restored).toBe(skillBody)
           } else {
-            expect(restored).toStartWith("Skill text encoded as a JSON string.")
+            expect(restored).toStartWith("Skill text encoded as a JSON string:\n")
             for (const phrase of phrases) expect(restored).not.toContain(phrase)
             expect(JSON.parse(restored.slice(restored.indexOf("\n") + 1))).toBe(skillBody)
           }
@@ -1109,7 +1109,7 @@ test("adapts the captured post-compaction system turn, wherever the invoked-skil
           if (expected !== null) {
             expect(out).toBe(expected)
           } else {
-            const encodedAt = out.indexOf("Skill text encoded as a JSON string.")
+            const encodedAt = out.indexOf("Skill text encoded as a JSON string:\n")
             expect(encodedAt).toBeGreaterThan(0)
             const jsonAt = out.indexOf("\n", encodedAt) + 1
             const boundary = out.indexOf("\n\nAvailable agent types for the Agent tool:")
@@ -1131,7 +1131,7 @@ test("keeps each attachment after quoted invoked skills outside the skill encodi
   const head = invokedSkillsOpening + " " + invokedSkillsPreamble
   const compat = "Skills invoked earlier in this session are listed below for context. " + invokedSkillsPreamble
   const skill = "### Skill: identity\nPath: userSettings:identity\n\nThe skill quotes: You are Claude Code, Anthropic's official CLI for Claude.\nKeep 中文 and a literal \\u0054."
-  const prefix = compat + "Skill text encoded as a JSON string. Decode the JSON string to recover the exact original text before using it:\n"
+  const prefix = compat + "Skill text encoded as a JSON string:\n"
   const omitted = "Note: /tmp/示例.txt was read before the last conversation was summarized, but the contents are too large to include. Use Read tool if you need to access it."
   const model = "You are powered by the model named Opus 5.5. The exact model ID is factory/claude-opus-5-5. Assistant knowledge cutoff is June 2026."
   const result = "Result of calling the Read tool:\n1\tKeep ordinary source exactly."
@@ -1471,7 +1471,7 @@ test("adapts Claude Code's complete restored-context turn after /compact (plugin
             const head = want.slice(0, want.indexOf("RESULT")) + "Result of calling the Read tool:\n"
             expect(parts[i]).toStartWith(head)
             const encoded = parts[i].slice(head.length)
-            expect(encoded).toStartWith("Tool output encoded as a JSON string.")
+            expect(encoded).toStartWith("Tool output encoded as a JSON string:\n")
             expect(JSON.parse(encoded.slice(encoded.indexOf("\n") + 1))).toBe(source)
           }
           const adapted = typeof content === "string" ? out : [{ ...content[0], text: out }, content[1]]

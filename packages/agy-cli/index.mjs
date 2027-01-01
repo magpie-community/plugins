@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, childSpawn, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, childSpawn, ownAgyPath, ownFolder, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -20,6 +20,7 @@ import { documentRefusal, documentText } from "./documents.mjs"
 import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { expandToolSchema } from "./tool-schema.mjs"
 import { processExists } from "./proc.mjs"
+import { removeTempDir, sweepTempDirs } from "./tempdirs.mjs"
 import { strangersPath } from "./unc.mjs"
 import { fitTools } from "./tool-budget.mjs"
 import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing, restoreSlashCommands, turnsAway } from "./cloak.mjs"
@@ -100,7 +101,8 @@ function maxIdle() {
 function detachedEvictMs() {
   return positiveTimeout(process.env.AGY_BRIDGE_DETACHED_EVICT_MS, 30_000)
 }
-const MAX_PARKED = 256
+// Zero would keep every entry on disk (slice(-0)) and none in memory.
+const MAX_PARKED = coerceNonNegativeInt(process.env.AGY_BRIDGE_MAX_PARKED) || 256
 const DEFAULT_PROC_START_TIMEOUT_MS = 60_000
 const TURN_TIMEOUT_MS = positiveTimeout(process.env.AGY_BRIDGE_TURN_TIMEOUT_MS, 5 * 60 * 1000)
 const TOOL_RESULT_TIMEOUT_MS = positiveTimeout(process.env.AGY_BRIDGE_TOOL_TIMEOUT_MS, 30 * 60 * 1000)
@@ -153,7 +155,18 @@ const SESSION_MCP_PRELOAD = /Preloading \d+ MCP servers of the session/
 const SESSION_MCP_FAILED = "Failed to preload the session's MCP servers"
 const SESSION_MCP_MS = positiveTimeout(process.env.AGY_BRIDGE_SESSION_MCP_MS, 6_000)
 const SESSION_MCP_POLL_MS = 50
+// what a server's watch is sent to make agy list the tools again
+const TOOLS_CHANGED = JSON.stringify({ event: "tools_changed" }) + "\n"
 const SESSION_MCP_RETRIES = 2
+// agy can also drop the ide-tools MCP server without a word: it starts the
+// server and lists its tools before the account is signed in, begins a new
+// MCP session once it is, and leaves the server out of that one when it
+// can't fetch the account's admin controls (GoldenLoaf12h on X: 20 of 864
+// new agy processes, 9 of 65 when six started at once; agy 1.6.1). So a
+// session that declares tools is asked to list them again before its first
+// prompt: an agy that has the server does in some 10ms, one that dropped it
+// never does, and its session opens again in another agy, as above.
+const TOOL_PROBE_MS = positiveTimeout(process.env.AGY_BRIDGE_TOOL_PROBE_MS, 5_000)
 // agy 1.6 starts the ide-tools MCP server once, when a process's first
 // session/new boots its backend ("launcher.go:332] Preloading the ide-tools
 // MCP server on port N"), gives it 15s, and on a miss says
@@ -1398,7 +1411,18 @@ function killQuietly(child) {
   }
 }
 
+// The folders one-off agy left here before (a model check's, a search's, a
+// usage read's), under today's names and those they had before 0.1.258.
+const ONE_OFF_DIRS = ["agy-models-", "agy-search-", "agy-usage-"].flatMap((name) => [name, `magpie-${name}`])
+let oneOffsSwept = false
+function sweepOneOffs() {
+  if (oneOffsSwept) return
+  oneOffsSwept = true
+  sweepTempDirs(os.tmpdir(), ONE_OFF_DIRS).catch(() => {})
+}
+
 async function askOffer(agyPath) {
+  sweepOneOffs()
   const state = ms()
   const home = currentHome()
   const gen = state.offeredGen
@@ -1459,7 +1483,7 @@ async function askOffer(agyPath) {
     clearTimeout(timer)
     conn?.close(new Error("probe done"))
     if (child) killQuietly(child)
-    if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
+    removeTempDir(workspace, child)
   }
 }
 
@@ -1778,7 +1802,7 @@ async function searchAsAccount(query, count, email, abort) {
     abort?.removeEventListener?.("abort", stop)
     conn?.close(new Error("search done"))
     if (child) killQuietly(child)
-    if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
+    removeTempDir(workspace, child)
   }
 }
 
@@ -2533,6 +2557,28 @@ function degradedSessionError(model) {
   return error
 }
 
+// This session's own offer names the model, or the one model whose level the
+// ID adds (gemini-4-neon for gemini-4-neon-high). An offer that only has
+// other levels of it (gemini-4-neon-low) doesn't count: that level may well
+// not be the account's.
+function offersModel(offeredHere, model) {
+  return Array.isArray(offeredHere) && (offeredHere.includes(model) || offeredHere.includes(offeredFamily(model)))
+}
+
+// The session lists the model and still answered session/set_model with
+// Unknown model ID, as one whose thinking levels haven't come does
+// (plugins#3137). The model is the account's, so this is no 400: it is the
+// session, closed like one with no catalog.
+function partialSessionError(model) {
+  const error = new Error(
+    `agy bridge: agy lists ${offeredFamily(model)} in this session but did not take ${model}; the session was closed, send the request again`
+  )
+  error.statusCode = 502
+  error.httpStatus = 502
+  error.code = "degraded_session"
+  return error
+}
+
 class BusyError extends Error {
   constructor(message) {
     super(message)
@@ -2564,14 +2610,19 @@ function toolsUnlistedError(count, diagnosis = "", gaveUp = false) {
 }
 
 // agy said it couldn't load the session's MCP servers, the bridge's
-// ide-tools among them, in time (plugins#2297): every prompt of the session
-// would go without the client's tools. The session opens again in another
-// agy; this is what's left when none of them could.
-function sessionMcpMissingError(count) {
+// ide-tools among them, in time (plugins#2297), or dropped them without a
+// word (lost, TOOL_PROBE_MS): every prompt of the session would go without
+// the client's tools. The session opens again in another agy; this is
+// what's left when none of them could.
+function sessionMcpMissingError(count, lost = false) {
+  const why = lost
+    ? `it dropped the bridge's MCP server and didn't list its tools again within ${TOOL_PROBE_MS / 1000}s`
+    : `"${SESSION_MCP_FAILED}" in its log`
   const error = new Error(`agy bridge: agy couldn't load the request's ${count} tool${count === 1 ? "" : "s"} into its session ` +
-    `("${SESSION_MCP_FAILED}" in its log), in ${SESSION_MCP_RETRIES + 1} agy processes. The model would have seen none of them`)
+    `(${why}), in ${SESSION_MCP_RETRIES + 1} agy processes. The model would have seen none of them`)
   error.statusCode = 502
   error.code = "session_mcp_missing"
+  error.lost = lost
   return error
 }
 
@@ -4357,7 +4408,13 @@ class Proc {
     this.ideToolsFailed = false
     this.ideToolsRead = 0
     this.listWaiters = []
+    // the newest catalog agy itself said it read: unlike listedVersion,
+    // never one it is only taken to have after TOOL_LIST_READ_MS
+    this.ackedVersion = 0
+    this.probe = null
     this.watchers = new Set()
+    // whether an ide-tools server of this agy ever kept a watch open
+    this.watcherSeen = false
     this.deniedPermissions = 0
     this.deniedHooks = 0
     // How long each step of starting agy took, in ms, for the session row
@@ -4723,7 +4780,7 @@ class Proc {
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
     this.phases.set_model_ms = Date.now() - configured
     if (this.tools.length) await this.#waitForToolList(this.toolsVersion)
-    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""), this.ideToolsFailed)
+    if (!this.#catalogListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""), this.ideToolsFailed)
     // agy loads the session's MCP servers seconds after it opened the
     // session; a prompt sent to one that failed to goes without the
     // client's tools (plugins#2297)
@@ -4732,6 +4789,9 @@ class Proc {
       this.phases.session_mcp = await this.#waitForSessionMcp()
       this.phases.session_mcp_ms = Date.now() - waited
       if (this.phases.session_mcp === "failed") throw sessionMcpMissingError(this.tools.length)
+      const probed = Date.now()
+      if (!(await this.#probeTools())) throw sessionMcpMissingError(this.tools.length, true)
+      this.phases.tools_probe_ms = Date.now() - probed
     }
   }
 
@@ -4859,6 +4919,7 @@ class Proc {
       if (this.catalogDegraded && !this.configMethodUnsupported && isUnknownModelError(error)) {
         throw degradedSessionError(model)
       }
+      if (isUnknownModelError(error) && offersModel(this.offeredHere, model)) throw partialSessionError(model)
       const wrapped = new Error(`agy bridge: model ${model} is unavailable to this agy account: ${error.message}`)
       wrapped.statusCode = 400
       throw wrapped
@@ -4943,13 +5004,48 @@ class Proc {
     this.listWaiters = this.listWaiters.filter((item) => item.version > this.listedVersion)
   }
 
+  // agy said it read the catalog of that version, or, for a server that
+  // doesn't say (`acks`), asked for it.
+  toolsAcked(version) {
+    this.ackedVersion = Math.max(this.ackedVersion, version)
+    this.toolsRead(version)
+    if (this.probe && this.ackedVersion >= this.probe.version) this.probe.done(true)
+  }
+
+  // Whether agy still has the ide-tools server in its session: it is asked
+  // to list the tools again and has TOOL_PROBE_MS to. A server agy starts
+  // meanwhile lists them by itself. True for a server that never kept a
+  // watch open, which can't be asked.
+  async #probeTools() {
+    if (!this.watcherSeen) return true
+    const version = ++this.toolsVersion
+    return await new Promise((resolve) => {
+      const done = (alive) => {
+        if (this.probe !== probe) return
+        this.probe = null
+        clearTimeout(timer)
+        resolve(alive)
+      }
+      const probe = { version, done }
+      const timer = setTimeout(done, TOOL_PROBE_MS, false)
+      this.probe = probe
+      this.#pushToolsChanged()
+    })
+  }
+
+  #pushToolsChanged() {
+    for (const socket of this.watchers) {
+      try { socket.write(TOOLS_CHANGED) } catch {}
+    }
+  }
+
   // The catalog agy asks for. A server that `acks` says when agy has read it
   // (toolsRead), and is taken to have after TOOL_LIST_READ_MS without a word;
   // for one that doesn't, asking is all there is to go by.
   listTools(acks = false) {
     const version = this.toolsVersion
     if (acks) setTimeout(() => this.toolsRead(version), TOOL_LIST_READ_MS).unref?.()
-    else this.toolsRead(version)
+    else this.toolsAcked(version)
     // agy loads an MCP tool on demand, out of the model's function list, unless
     // the server marks it always loaded; tools with larger schemas were left out
     // and the model could not reach them (#989). Every client-declared tool is
@@ -4968,15 +5064,24 @@ class Proc {
 
   addWatcher(socket) {
     this.watchers.add(socket)
+    this.watcherSeen = true
     socket.once("close", () => this.watchers.delete(socket))
+    // one that listed just before a probe began missed its event
+    if (this.probe) try { socket.write(TOOLS_CHANGED) } catch {}
   }
 
   // Whether agy has listed the catalog the client declares now. agy reads
   // the tools from the ide-tools MCP server it starts through `nc`; when that
   // never runs or never answers, the model sees only agy's own manage_task
   // (plugins#1239).
-  toolsListed() {
+  #catalogListed() {
     return !this.tools.length || this.listedVersion >= this.toolsVersion
+  }
+
+  // The same, and the server it listed them from is still there: agy closes
+  // the server it drops, and its watch with it.
+  toolsListed() {
+    return !this.tools.length || (this.#catalogListed() && (!this.watcherSeen || this.watchers.size > 0))
   }
 
   // Whether the client now declares a tool agy has not listed. agy checks a
@@ -5009,9 +5114,7 @@ class Proc {
   async #announceTools() {
     const version = ++this.toolsVersion
     if (!this.watchers.size) return
-    for (const socket of this.watchers) {
-      try { socket.write(JSON.stringify({ event: "tools_changed" }) + "\n") } catch {}
-    }
+    this.#pushToolsChanged()
     await this.#waitForToolList(version)
   }
 
@@ -6300,6 +6403,7 @@ class Proc {
       clearTimeout(waiter.timer)
       waiter.resolve()
     }
+    this.probe?.done(false)
     if (this.turn && !this.turn.done && !this.stopping) this.turn.fail(error)
   }
 
@@ -6423,9 +6527,13 @@ async function claimWorkspace(workspace, owner) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const claimed = withStateLock(sessionStateFile(), () => {
       fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+      // Removed since (a cleaned /tmp) and made again by another user of
+      // this computer, who could swap the hooks agy runs from it.
+      if (!ownFolder(workspace)) return "not ours"
       fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
       return true
     })
+    if (claimed === "not ours") return false
     if (claimed) return true
     if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
   }
@@ -8111,6 +8219,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   // first, so a resumed session is never held by two (plugins#2297). So
   // is one that never listed them (toolsUnlistedError's freshAgy).
   let sessionMcpRetries = 0
+  let toolsLost = 0
   for (;;) {
     try {
       if (proc === spare) await spare.adopt(key, { ...opts, resume })
@@ -8120,6 +8229,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       await proc.stop().catch(() => {})
       if (!toolsRetryable(error) || sessionMcpRetries >= SESSION_MCP_RETRIES) throw error
       sessionMcpRetries++
+      if (error.lost) toolsLost++
       proc = new Proc(agyPath, key, { ...opts, resume })
     }
   }
@@ -8144,6 +8254,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     ...foldFull ? { fold_full: foldFull } : {},
     ...foldLoop ? { fold_loop: true } : {},
     ...sessionMcpRetries ? { session_mcp_retries: sessionMcpRetries } : {},
+    ...toolsLost ? { tools_lost: toolsLost } : {},
     ...proc.phases,
   })
   return { proc, history: proc.resumedStep || proc.resumedRebase ? resume.expectedMessages : opts.history }
@@ -10221,15 +10332,58 @@ const MAGPIE_IMAGE_PLACEHOLDERS = new Set([
   "[An earlier image was omitted here to keep this request within the model's image limit.]",
   "[This image is omitted here; the same image appears again later in this conversation.]",
 ])
+// Hermes Agent takes the images out of older tool results once a chat has many
+// (agent/compaction/media.py _strip_images_from_tool_msg). An image in a list
+// becomes this text. A result of its own multimodal kind (vision_analyze)
+// becomes one string whole, its texts gone with the image: HERMES_FLATTENED
+// and up to 200 characters of the tool's summary (plugins#3108).
+const HERMES_IMAGE_REMOVED = "[screenshot removed to save context]"
+const HERMES_FLATTENED = "[screenshot removed] "
+const HERMES_SUMMARY_MAX = 200
 
 function isImagePlaceholder(text) {
   if (typeof text !== "string") return false
   const trimmed = text.trim()
-  return IMAGE_SLIM_RE.test(trimmed) || MAGPIE_IMAGE_PLACEHOLDERS.has(trimmed)
+  return IMAGE_SLIM_RE.test(trimmed) || MAGPIE_IMAGE_PLACEHOLDERS.has(trimmed) || trimmed === HERMES_IMAGE_REMOVED
 }
 
 function isImageSlot(block) {
   return block?.type === "image" || (block?.type === "text" && isImagePlaceholder(block.text))
+}
+
+// Whether a tool result is what Hermes leaves of one with an image, as one
+// string or as the one text block a gateway makes of it.
+function isHermesFlattened(block) {
+  const content = block?.content
+  const text = Array.isArray(content) && content.length === 1 && content[0]?.type === "text" ? content[0].text : content
+  return typeof text === "string" && text.startsWith(HERMES_FLATTENED) &&
+    [...text.slice(HERMES_FLATTENED.length)].length <= HERMES_SUMMARY_MAX
+}
+
+// The two histories with each tool result Hermes flattened left empty on both
+// sides, or as they are when there is none. Only a result that had an image,
+// or its placeholder, is taken for flattened; everything else in its message
+// is still compared.
+function withoutHermesFlattened(expected, actual) {
+  const results = (message) => Array.isArray(message?.content) ? message.content.filter((block) => block?.type === "tool_result") : []
+  const gone = new Set()
+  actual.forEach((message, i) => {
+    const theirs = results(message)
+    if (!theirs.some(isHermesFlattened)) return
+    const mine = results(expected[i])
+    if (mine.length !== theirs.length) return
+    theirs.forEach((block, k) => {
+      if (!isHermesFlattened(block) || !Array.isArray(mine[k].content) || !mine[k].content.some(isImageSlot)) return
+      gone.add(block)
+      gone.add(mine[k])
+    })
+  })
+  if (!gone.size) return [expected, actual]
+  const emptied = (messages) => messages.map((message) => !Array.isArray(message?.content) ? message : {
+    ...message,
+    content: message.content.map((block) => gone.has(block) ? { ...block, content: [] } : block),
+  })
+  return [emptied(expected), emptied(actual)]
 }
 
 // How many images a message has where they were, each counted as an image or
@@ -10266,6 +10420,7 @@ function withoutImages(messages) {
 // taken out of an earlier message is still a changed history.
 function sameHistoryUpToImages(expected, actual) {
   if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) return false
+  ;[expected, actual] = withoutHermesFlattened(expected, actual)
   if (expected.some((message, i) => imageSlots(message) !== imageSlots(actual[i]))) return false
   const a = withoutImages(expected)
   const b = withoutImages(actual)
@@ -12676,13 +12831,23 @@ const CONTEXT_NOTICE_RE = new RegExp(
   `<(${NOTICE_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1>|(?:\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\][^<]*)?<task-notification>[\\s\\S]*?<\\/task-notification>`,
   "g",
 )
-const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^>]*)?>/g
+const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^<>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^<>]*)?>/g
 const PROTOCOL_NOTICE_START_RE = new RegExp(
   `^(?:<(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)|\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\])`,
 )
 const UNCLOSED_NOTICE_RE = new RegExp(
   `<\\/?(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)`,
 )
+
+// wrappedReminder is the text inside a <system-reminder> that is all of s, or
+// null. Only the two ends are matched: blanks on both sides of a lazy match
+// take cubic time when the end tag isn't there.
+function wrappedReminder(s) {
+  const open = /^<system-reminder(?:\s[^>]*)?>/.exec(s)?.[0]
+  const close = "</system-reminder>"
+  if (open === undefined || !s.endsWith(close) || s.length < open.length + close.length) return null
+  return s.slice(open.length, -close.length).trim()
+}
 
 // Forward complete protocol-generated context notices, Claude Code hook outputs,
 // and tool-companion blocks without turning arbitrary inline user instructions
@@ -12803,14 +12968,14 @@ function inspectToolTurn(results, body) {
         // message that quotes <system-reminder>, a user typing one, a hook's
         // context) is routed by who wrote it, never refused and never dropped.
         // A notice that opens and is cut short is still turned away.
-        const wrapped = /^<system-reminder(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/system-reminder>$/.exec(trimmed)
-        if (!wrapped && PROTOCOL_NOTICE_START_RE.test(rest)) {
+        const wrapped = wrappedReminder(trimmed)
+        if (wrapped === null && PROTOCOL_NOTICE_START_RE.test(rest)) {
           // a protocol notice that starts and is cut short: not a mention
           throw new UnsupportedContent("text beside a live tool_result; send it after the tool response completes")
         }
-        if (wrapped || message.role === "system" || message.role === "developer") {
+        if (wrapped !== null || message.role === "system" || message.role === "developer") {
           // the gateway's wrapper for a developer message, or a system one
-          const inner = wrapped ? wrapped[1] : rest
+          const inner = wrapped ?? rest
           if (extractQueuedPrompt(inner) !== null || userInterruption.test(inner)) userSteered = true
           else if (!isNoise(inner)) notices.push(outgoing(inner))
         } else if (message.role === "user") {
@@ -13049,7 +13214,7 @@ function handleControlConnection(socket) {
       }
       if (message.kind === "listed") {
         // never one the bridge hasn't made
-        if (Number.isInteger(message.version)) proc.toolsRead(Math.min(message.version, proc.toolsVersion))
+        if (Number.isInteger(message.version)) proc.toolsAcked(Math.min(message.version, proc.toolsVersion))
         socket.end(JSON.stringify({ result: {} }) + "\n")
         return
       }
