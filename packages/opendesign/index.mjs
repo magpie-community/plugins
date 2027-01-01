@@ -1974,7 +1974,11 @@ export const OpenDesignAuthPlugin = async (input) => {
           api(MEDIA, "/models", { key, workspace }).catch(() => ({ ok: false, status: 0, body: null })),
         ])
         if (r.status === 401 || r.status === 403) {
-          throw Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
+          const refused = Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
+          // 2.x drops a models() error and falls back to the seed list: say it
+          // in its log, or the missing models have no reason shown (#2997)
+          console.error(`Open Design: ${refused.message}`)
+          throw refused
         }
         const listed = r.ok ? videoModels(r.body) : {}
         const imageListed = r.ok ? imageModels({ data: (r.body?.data ?? []).filter((row) => isImageRow(row)) }) : {}
