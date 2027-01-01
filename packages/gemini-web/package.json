@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-gemini-web-auth",
-  "version": "0.2.24",
+  "version": "0.2.25",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
@@ -33,7 +33,13 @@
     "url": "git+https://github.com/magpie-community/plugins.git",
     "directory": "packages/gemini-web"
   },
-  "keywords": ["magpie", "magpie-plugin", "opencode-plugin", "gemini", "gemini-web"],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode-plugin",
+    "gemini",
+    "gemini-web"
+  ],
   "license": "MIT",
   "exports": {
     ".": "./opencode2.mjs"
