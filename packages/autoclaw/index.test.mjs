@@ -998,6 +998,39 @@ test("refreshTokens tries the oversea host first and marks a dead token expired"
   }
 })
 
+// plugins#3177: a dead refresh token is answered HTTP 200, code 400000 "用户未登录，
+// 请重新登录" by both hosts. It is a sign-in to renew, not a failure to try
+// again every half hour. A host that didn't answer, or a 400000 about
+// something else, says nothing about the sign-in.
+for (const [name, home, away, want] of [
+  ["both hosts say the user isn't signed in", "用户未登录，请重新登录", "用户未登录，请重新登录", "expired"],
+  ["its own host didn't answer", null, "用户未登录，请重新登录", undefined],
+  ["the other host didn't answer", "用户未登录，请重新登录", null, undefined],
+  ["its own host's 400000 is about something else", "系统繁忙，请稍后再试", "用户未登录，请重新登录", undefined],
+  ["both 400000 are about something else", "系统繁忙，请稍后再试", "系统繁忙，请稍后再试", undefined],
+]) {
+  test(`refreshTokens, code 400000: ${name}`, async () => {
+    const realFetch = globalThis.fetch
+    const asked = []
+    globalThis.fetch = async (input) => {
+      const { origin } = new URL(String(input))
+      asked.push(origin)
+      const msg = origin === "https://autoglm-api.zhipuai.cn" ? home : away
+      if (msg === null) throw new Error("socket closed")
+      return Response.json({ code: 400000, msg })
+    }
+    try {
+      let threw
+      try { await refreshTokens(jwt({ source_id: "agent", device_id: "d", n: name }), []) } catch (e) { threw = e }
+      expect(threw).toBeInstanceOf(Error)
+      expect(threw.signIn).toBe(want)
+      expect(asked).toEqual(["https://autoglm-api.zhipuai.cn", "https://autoglm-api.autoglm.ai"])
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+}
+
 // A 401 whose body isn't an envelope (a gateway's plain text) must still tell
 // the host the sign-in is dead, or the user isn't offered to sign in again.
 test("refreshTokens marks a non-envelope 401 as expired too", async () => {

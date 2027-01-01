@@ -104,6 +104,31 @@ for (const how of ["stop", "exit"]) {
   })
 }
 
+// /tmp is cleaned and shared with the computer's other users on Linux: a
+// parked session's folder can be gone and made again by one of them, who
+// could then change the hooks agy runs there.
+test("a session isn't resumed in a folder others can write", { skip: process.platform === "win32" }, async () => {
+  await twoHosts(async ({ old, fresh, file }) => {
+    old.prompts.push(async (agent) => {
+      await agent.tool("Read", { path: "/a" })
+      await agent.text("never reached")
+      return { stopReason: "end_turn" }
+    })
+    let body = baseBody()
+    const parsed = await readSse(await old.request(body))
+    assert.equal(parsed.stopReason, "tool_use")
+    const entry = stateEntries(file).find((item) => item.midTurn)
+    fs.rmSync(entry.workspace, { recursive: true, force: true })
+    fs.mkdirSync(entry.workspace)
+    fs.chmodSync(entry.workspace, 0o777)
+
+    body = continueWithToolResults(body, parsed)
+    assert.equal((await readSse(await fresh.request(body))).stopReason, "end_turn")
+    assert.notEqual(fresh.acpSpawns[0].cwd, entry.workspace, "agy ran in another user's folder")
+    assert.deepEqual(fs.readdirSync(entry.workspace), [])
+  })
+})
+
 for (const how of ["stop", "exit"]) {
   test("the old host still removes a folder no other host took (" + how + ")", async () => {
     await twoHosts(async ({ old }) => {

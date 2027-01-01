@@ -12,6 +12,7 @@
 
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { compactToolsOn, createConnectorTools } from "./connector-tools.mjs"
 import { createWebTools } from "./web-tools.mjs"
@@ -493,14 +494,17 @@ class SignInExpired extends Error {
 
 // signed is a request of MiniMax Code's account API, signed as mcode signs
 // one: yy over the path and query, the body ("{}" for a GET) and the time;
-// x-signature over the time (and the body of a POST).
-function signed(site, path, { access, userID, body, origin = site.agent, query, now = Date.now(), tz = new Date().getTimezoneOffset() * -60, platform = process.platform } = {}) {
+// x-signature over the time (and the body of a POST). as replaces what the
+// request says it is asked from (WEB_CLIENT), and token sends the sign-in
+// in the header of that name too, as the web client does.
+function signed(site, path, { access, userID, body, origin = site.agent, query, as, token, now = Date.now(), tz = new Date().getTimezoneOffset() * -60, platform = process.platform } = {}) {
   const url = new URL(path, origin)
   url.search = new URLSearchParams({
     device_platform: "mcode", biz_id: "3", app_id: "3001", version_code: "22201",
     ...query,
     unix: String(now), timezone_offset: String(tz), sys_language: site.lang, lang: site.lang,
     device_id: "0", os_name: platform, browser_name: "mcode", user_id: String(userID ?? "").trim() || "0", client: "mcode",
+    ...as,
   }).toString()
   const at = url.pathname + url.search
   const ts = Math.floor(now / 1000)
@@ -510,6 +514,7 @@ function signed(site, path, { access, userID, body, origin = site.agent, query, 
     "Content-Type": "application/json",
     "User-Agent": "MiniMaxCode",
     Authorization: "Bearer " + access,
+    ...(token ? { token: access } : {}),
     yy: json === undefined ? md5(`${encodeURIComponent(at)}_{}${md5(String(now))}ooui`) : md5(`${encodeURIComponent(at)}_${json}${md5(String(now))}ooui`),
     "x-timestamp": String(ts),
     "x-signature": json === undefined ? md5(`${ts}${SIGN_SECRET}`) : md5(`${ts}${SIGN_SECRET}${json}`),
@@ -1111,10 +1116,24 @@ function usageOf(m, windows = []) {
 // token minimax-cloud turned away still chatted (Magic_zero on Discord).
 const CHECKIN_QUERY = { device_platform: "web", is_desktop: "1", desktop_version: "0.6.12" }
 
+// webClient is what MiniMax Code's web page says it is asked from. On the
+// China site a claim that says the desktop client (CHECKIN_QUERY) is
+// answered claim_result 1 with a claim_id and changes nothing since
+// 2027-01-01: the panel still has the day claimable and no credits come.
+// The same claim asked as the web page asks it was paid at once (MyHubleft,
+// plugins#3195): these are the values measured there, on Windows, sent from
+// every system. device_id is one number for this computer, as a browser
+// keeps one for every account signed in on it.
+const webClient = () => ({
+  device_platform: "web", sys_language: "zh", lang: "zh-CN",
+  device_id: String(10_000_000 + (parseInt(md5("magpie minimax web " + hostname()).slice(0, 12), 16) % 90_000_000)),
+  os_name: "Windows", browser_name: "Chrome", client: "web",
+})
+
 // Each call names itself in its errors (check-in status, check-in claim),
 // so a failed check-in says which of the two MiniMax answered so.
 async function checkinCall(site, access, userID, path, body, what) {
-  const opts = { access, userID, origin: site.agent, query: CHECKIN_QUERY }
+  const opts = { access, userID, origin: site.agent, ...(site.id === "minimax-code" ? { as: webClient(), token: true } : { query: CHECKIN_QUERY }) }
   if (body !== undefined) opts.body = body
   return accountCall(site, path, opts, what)
 }
@@ -1150,12 +1169,49 @@ async function hasPaidPlan(site, access) {
   }
 }
 
+// panelOf is the week's seven days in a check-in status reply, in order; a
+// panel that isn't one throws.
+function panelOf(panel, what) {
+  const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
+  if (!days?.length) throw new Error(`${what}: no panel in the reply`)
+  const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
+  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error(`${what}: malformed panel`)
+  const todays = sorted.filter((d) => d?.is_today)
+  const claimable = sorted.filter((d) => d?.status === 2)
+  if (todays.length > 1 || claimable.length > 1) throw new Error(`${what}: malformed panel`)
+  return { sorted, today: todays[0] }
+}
+
+// PANEL_MS are the waits before the panel is read again after a claim, for
+// one MiniMax shows a moment later.
+const PANEL_MS = [0, 1000, 3000]
+
+// UNPAID is a claim MiniMax answered as made while its panel keeps the day
+// claimable: no credits came (plugins#3195).
+const UNPAID = "MiniMax answered the check-in as made, but its own panel still shows today as not checked in, so no credits came: check in yourself in MiniMax Code"
+
+// applied says whether the claim of day changed the panel. A panel that
+// can't be read, or has turned to another day, throws: whether the credits
+// came isn't known, and the next check-in reads it afresh.
+async function applied(site, access, userID, day) {
+  const what = "check-in status after the claim"
+  for (const ms of PANEL_MS) {
+    if (ms) await sleep(ms)
+    const { today } = panelOf(await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, what), what)
+    if (today?.day_no !== day) throw new Error(`${what}: the day turned`)
+    if (today.status === 3) return true
+  }
+  return false
+}
+
 // checkinOf reads the panel and claims today: claimed (checked in now,
 // credit = the points it paid), done (already today), inactive (the day
 // hasn't started, or the panel has none), ineligible (the day isn't
 // available); a throw is failed. streak counts the claimed days up to and
-// including today.
-async function checkinOf(site, access, userID) {
+// including today. On the China site a claim counts once the panel shows
+// it. One it doesn't show waits for the user (action_required, where the
+// host knows it), so MiniMax isn't asked for it every half hour.
+async function checkinOf(site, access, userID, acts = false) {
   if (!String(userID ?? "").trim()) userID = (await identity(site, access)).realUserID
   let panel
   try {
@@ -1171,14 +1227,7 @@ async function checkinOf(site, access, userID) {
     }
     throw e
   }
-  const days = Array.isArray(panel?.data?.days) ? panel.data.days : null
-  if (!days?.length) throw new Error("check-in status: no panel in the reply")
-  const sorted = [...days].sort((a, b) => (a?.day_no ?? 0) - (b?.day_no ?? 0))
-  if (sorted.length !== 7 || sorted.some((d, i) => d?.day_no !== i + 1)) throw new Error("check-in status: malformed panel")
-  const todays = sorted.filter((d) => d?.is_today)
-  const claimable = sorted.filter((d) => d?.status === 2)
-  if (todays.length > 1 || claimable.length > 1) throw new Error("check-in status: malformed panel")
-  const today = todays[0]
+  const { sorted, today } = panelOf(panel, "check-in status")
   if (!today) return { outcome: "inactive" }
   const streakFrom = (i) => {
     let n = 0
@@ -1194,9 +1243,11 @@ async function checkinOf(site, access, userID) {
     const r = pos(claim?.data, "claim_result")
     const credit = pos(claim?.data, "points")
     const got = { ...(credit ? { credit } : {}), streak: streakFrom(sorted.indexOf(today) - 1) + 1 }
-    if (r === 1) return { outcome: "claimed", ...got }
-    if (r === 2) return { outcome: "done", ...got }
-    throw new Error(`check-in claim: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
+    if (r !== 1 && r !== 2) throw new Error(`check-in claim: unknown claim_result ${JSON.stringify(claim?.data?.claim_result)}`)
+    if (site.id === "minimax-code" && !(await applied(site, access, userID, today.day_no))) {
+      return { outcome: acts ? "action_required" : "failed", message: UNPAID }
+    }
+    return { outcome: r === 1 ? "claimed" : "done", ...got }
   }
   if (today.status === 4) return { outcome: "ineligible" }
   return { outcome: "inactive" } // 1: the day hasn't started
@@ -1728,7 +1779,7 @@ function makePlugin(site) {
           }
           const failed = (e) => ({ outcome: "failed", message: e?.message ?? String(e), ...(e?.signIn ? { signIn: e.signIn } : {}) })
           try {
-            return await checkinOf(site, a.access, a.realUserID)
+            return await checkinOf(site, a.access, a.realUserID, magpie?.checkinActionRequired === true)
           } catch (e) {
             if (!(e instanceof AccountRefused && e.status === 401)) return failed(e)
             // MiniMax Code's /checkin on a 401: renewed, and asked once more
@@ -1738,7 +1789,7 @@ function makePlugin(site) {
               return e2 instanceof SignInExpired ? failed(e2) : failed(e)
             }
             try {
-              return await checkinOf(site, a.access, undefined)
+              return await checkinOf(site, a.access, undefined, magpie?.checkinActionRequired === true)
             } catch (e2) {
               return failed(e2)
             }
@@ -1986,4 +2037,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, saidIn, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { settleMs: SETTLE_MS, panelMs: PANEL_MS, saidIn, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, onCredits, requestModel, namingModel, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }

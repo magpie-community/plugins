@@ -891,11 +891,11 @@ async function handleRequest(req, res, url) {
       // 除 'self' 外显式列出本机回环地址——WebKit 的沙盒 frame（opaque origin）会把
       // 'self' 解析成 opaque：同源 fetch 被拦，echarts.min.js 也被 script-src 拦掉、整页
       // 空白（#1500）。脚本、样式、图片、字体与 connect 都列，显式地址实测可行。
-      // frame-ancestors：看板本来就是被 magpie 的框架嵌入的（桌面/webview/web 的宿主
-      // origin 不固定，收不了紧）——显式写 * 表明「被宿主嵌入是设计意图」，而不是遗漏。
-      // 但 * 只匹配 http(s) 等网络 scheme：macOS/Linux 桌面窗口是 wails://localhost，系统 WebKit
-      // 拿 * 比它对不上，整个框架被拦、侧边栏里一片空白（服务只收到对 / 的请求），所以再写上 wails:。
-      'Content-Security-Policy': `default-src 'self' data:; script-src 'self' 'unsafe-inline' ${loop}; style-src 'self' 'unsafe-inline' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors * wails:`,
+      // frame-ancestors：看板是被 magpie 的框架嵌入的，但只该被 magpie 嵌入。macOS/Linux 桌面
+      // 窗口是 wails://localhost（写 * 也匹配不上它，得单独写 wails:），Windows 是
+      // http://wails.localhost，浏览器里是回环地址；从别的机器打开 magpie web 时由 magpie 转发，
+      // 'self' 就是它的地址。写 * 的话任何网站都能把看板透明地盖在自己页面上骗人点击。
+      'Content-Security-Policy': `default-src 'self' data:; script-src 'self' 'unsafe-inline' ${loop}; style-src 'self' 'unsafe-inline' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
     });
     return res.end(html);
   }

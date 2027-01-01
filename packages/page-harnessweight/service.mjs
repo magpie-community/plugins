@@ -65,6 +65,8 @@ export function createHandler(options = {}) {
     res.setHeader("Cache-Control", "no-store")
     res.setHeader("X-Content-Type-Options", "nosniff")
     res.setHeader("Referrer-Policy", "no-referrer")
+    // only magpie's window may put the page in a frame, not any website
+    res.setHeader("Content-Security-Policy", `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
     if (!hostOK(req) || !originOK(req)) return text(res, 403, "HarnessWeight only serves its own page in magpie")
     // after the sandboxed frame navigates here its origin is opaque ("null"), so
     // even its own module script is cross-origin: allow that, nothing else

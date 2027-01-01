@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.27 · 2026-12-31
+
+### Fixes
+
+- **A conversation with thousands of blanks in a request no longer holds the page's readers for seconds.** The pattern that takes the request's text out of its tags went over the blanks again and again.
+
 ## 0.3.26 · 2026-12-30
 
 ### Performance

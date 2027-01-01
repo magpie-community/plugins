@@ -2529,7 +2529,10 @@ function parseCall(v, tools = []) {
   const name = m[1].trim()
   const props = propsOf(tools, name)
   const args = {}
-  for (const pm of m[2].matchAll(PARAM)) {
+  // up to the last end tag: an open one past it would be read to the end of
+  // the text for nothing, each of them again
+  const params = m[2].slice(0, m[2].lastIndexOf("\x3c/parameter\x3e") + 12)
+  for (const pm of params.matchAll(PARAM)) {
     const key = pm[1].trim()
     if (!key) continue
     args[key] = valueOf(pm[2].trim(), props[key])
@@ -2562,7 +2565,7 @@ const XML_HOLD = /<(?:antml:)?(?:invoke\s[^<>]{0,300}|function=[^<>]{0,300})$/
 const XML_STARTS = ["<invoke ", "<antml:invoke ", "<function="]
 const XML_MARKS = ["<function_calls>", "<antml:function_calls>", ...XML_STARTS]
 const XML_NEXT = /<(?:antml:)?invoke\s+name\s*=|<function=/
-const XML_PARAM = /<(?:antml:)?parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s>]+))\s*>/g
+const XML_PARAM = /<(?:antml:)?parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s<>]+))\s*>/g
 const XML_CLOSES = ["</function_calls>", "</antml:function_calls>", "</invoke>", "</antml:invoke>", "</function>"]
 const XML_LEFT = /^(?:\s+|<\/(?:antml:)?(?:function_calls|invoke|function)>)+/
 

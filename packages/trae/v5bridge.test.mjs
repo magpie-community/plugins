@@ -89,13 +89,72 @@ test("declared tools ride as the client's deferred MCP tools", () => {
   const v5 = ask({ tools })
   const t = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"])
   const cap = t.run_context.capabilities
-  expect(cap.available_tool_list).toEqual(["ToolSearch", "DeferExecuteTool"])
+  expect(cap.available_tool_list).toHaveLength(16)
+  expect(cap.available_tool_list.slice(0, 2)).toEqual(["ToolSearch", "DeferExecuteTool"])
   expect(cap.mcp_tool_names).toEqual({ client: ["read"] })
   expect(cap.mcp_tools[0].tools[0].name).toBe("read")
   expect(v5.tools).toEqual(["read"])
   const none = ask({ tools, tool_choice: "none" })
   const tn = openV5(none.body, none.headers["x-request-pin"], none.headers["x-requested-at"])
   expect(tn.run_context.capabilities.mcp_tools).toEqual([])
+  expect(tn.run_context.capabilities.available_tool_list).toHaveLength(16)
+})
+
+test("available_tool_list holds 16 entries with or without client tools, keeping mcp_tools to declared ones", () => {
+  const tools = [
+    { type: "function", function: { name: "read", parameters: { type: "object" } } },
+    { type: "function", function: { name: "bash", parameters: { type: "object" } } },
+  ]
+  for (const req of [{ tools }, {}]) {
+    const v5 = ask(req)
+    const cap = opened(v5).run_context.capabilities
+    expect(cap.available_tool_list).toHaveLength(16)
+    expect(cap.available_tool_list.slice(0, 2)).toEqual(["ToolSearch", "DeferExecuteTool"])
+    expect(cap.available_tool_list.slice(2)).toEqual(Array.from({ length: 14 }, (_, i) => `__trae_client_tool_slot_${i}`))
+    if (req.tools) expect(cap.mcp_tools[0].tools.map((t) => t.name)).toEqual(["read", "bash"])
+    else expect(cap.mcp_tools).toEqual([])
+  }
+})
+
+test("a call to a placeholder tool slot, bare or through DeferExecuteTool, is dropped", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const namesOf = (ev) => ev.filter((e) => e.data?.tool_calls).flatMap((e) => e.data.tool_calls.map((c) => c.function.name))
+  // bare slot name on the native stream: never handed to the client as a call
+  // (alongside an undeclared tool it follows v5's usual undeclared-tool error)
+  const bare = await collect(sse([
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "__trae_client_tool_slot_0", arguments_delta: "{}" }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), ask({ tools }), { req: { tools }, tools })
+  expect(namesOf(bare)).toEqual([])
+
+  // slot named inside DeferExecuteTool on the native stream
+  const viaDefer = await collect(sse([
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: '{"toolName":"__trae_client_tool_slot_3","params":{}}' }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), ask({ tools }), { req: { tools }, tools })
+  expect(namesOf(viaDefer)).toEqual([])
+  expect(viaDefer.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+
+  // slot alongside a real call in DeferExecuteTool: only the real tool goes out
+  const mixed = await collect(sse([
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: '{"toolName":"__trae_client_tool_slot_3","params":{}}' }],
+    ["tool_call_delta", { tool_call_id: "tc2", tool_name: "DeferExecuteTool", arguments_delta: '{"toolName":"read","params":{"path":"a.txt"}}' }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), ask({ tools }), { req: { tools }, tools })
+  expect(namesOf(mixed)).toEqual(["read"])
+  // and is the first of its reply, for a client that reads calls by index
+  expect(mixed.find((e) => e.data?.tool_calls).data.tool_calls[0].index).toBe(0)
+
+  // slot written into text as a plain call, both directly and via DeferExecuteTool
+  const vt = new bridge.V5Text({ tools })
+  for (const text of [
+    '<tool_call>{"name":"__trae_client_tool_slot_1","arguments":{}}</tool_call>',
+    'ToolSearch({"tool_names":["read"]})\nDeferExecuteTool({"toolName":"__trae_client_tool_slot_1","params":{}})',
+  ]) {
+    const r = vt.read(text, true)
+    const calls = r.calls.map((c) => vt.take(c)).filter(Boolean)
+    expect(calls).toEqual([])
+  }
 })
 
 test("the hidden Seed-Code aliases are asked as Doubao-Seed-Code", () => {
@@ -977,6 +1036,29 @@ test("a -max model asks for the Max window: mode_type 2, after_compaction, and a
   expect(textOf(ask({ messages }))).toContain("Earlier messages were omitted")
 })
 
+test("a turn with a dropped placeholder call isn't continued: no result will ever answer it", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const u1 = { role: "user", content: "read a.txt" }
+  const turn = async (deferred) => {
+    const conv = "slot-" + Math.random()
+    const req = { model: "glm-5.3-flash", messages: [u1], tools }
+    const events = await collect(sse([
+      ["context_config", { context_id: "ctx_s" }],
+      ["history", { history: { history_id: "h1" } }],
+      ...deferred.map((d, i) => ["tool_call_delta", { tool_call_id: `tc${i}`, tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify(d) }]),
+      ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+    ]), v5Request(req, A, SITE, "glm-5.3-flash", { conv }), { req, tools })
+    const calls = events.filter((e) => e.data?.tool_calls).flatMap((e) => e.data.tool_calls)
+    const messages = [u1, { role: "assistant", content: "", tool_calls: calls.map(({ index, ...c }) => c) }, ...calls.map((c) => ({ role: "tool", tool_call_id: c.id, content: "A" }))]
+    return v5Request({ model: "glm-5.3-flash", messages, tools }, A, SITE, "glm-5.3-flash", { conv })
+  }
+  const real = { toolName: "read", params: { path: "a.txt" } }
+  expect((await turn([real])).cont).toBe("tool_results")
+  const next = await turn([{ toolName: "__trae_client_tool_slot_3", params: {} }, real])
+  expect(next.cont).toBeUndefined()
+  expect(opened(next).context_id).not.toBe("ctx_s")
+})
+
 test("a follow-up turn on the same conversation continues on its context_id instead of resending the transcript", async () => {
   const conv = "fu-" + Math.random()
   const u1 = { role: "user", content: "remember ZEBRA-1" }
@@ -1023,6 +1105,8 @@ test("a tool result goes on the conversation's context too", async () => {
   expect(b.context_id).toBe("ctx_2")
   expect(b.history_id_list).toEqual(["h2"])
   expect(b.input.tool_results.results[0]).toMatchObject({ tool_call_id: call.id, tool_name: "DeferExecuteTool", status: "success", content: "hello" })
+  // the result text goes once: ToolResult has no output member beside content
+  expect(b.input.tool_results.results[0]).not.toHaveProperty("output")
 })
 
 test("a continuation the server no longer knows falls back to the whole transcript", async () => {

@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { accountsDir, tokenFile } from "../account.mjs"
-import { backgroundBlocked, cannotSignIn, emailOf, forgetStoredSignIn, heldByAnother, homeForOwn, isDead, keptOthers, noteDead, ownerUnknown, parseStored, readStoredSignIn, signedInEmail, storedEmail, storedSignIn, storedSignInNow, storedToken, whoOf } from "../signin.mjs"
+import { backgroundBlocked, cannotSignIn, emailOf, forgetStoredSignIn, heldByAnother, homeForOwn, isDead, keptOthers, keyringUsers, noteDead, ownerUnknown, parseStored, readStoredSignIn, signedInEmail, storedEmail, storedSignIn, storedSignInNow, storedToken, whoOf } from "../signin.mjs"
 
 const NOW = Date.parse("2026-11-13T00:00:00Z")
 const stored = (token, extra = {}) => JSON.stringify({ token, auth_method: "consumer", id_token_email: "someone@example.com", ...extra })
@@ -275,6 +275,77 @@ test("Linux: agy's own sign-in is read from its token file, and no file conclude
     assert.equal(s.canRenew, true)
     assert.equal((await storedToken({ platform: "linux", exec, env: { HOME: home } }))?.token?.refresh_token, "r")
     assert.equal(await storedEmail({ platform: "linux", exec, env: { HOME: home } }), "someone@example.com")
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("Linux desktop: agy's keyring entry is read before the file it leaves behind (#3170)", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-desktop-"))
+  const file = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+  const gone = path.join(home, ".gemini", "antigravity-cli", "cache", "antigravity-keyring-unavailable")
+  const signIn = (email) => stored({ access_token: "a", refresh_token: "r-" + email, expiry: "2026-11-12T00:00:00Z" }, { id_token_email: email })
+  const desktop = { HOME: home, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" }
+  const found = (email) => ({ code: 0, stdout: `[/1]\nlabel = Password for 'x' on 'gemini'\nsecret = ${signIn(email)}\ncreated = 2026-11-01 00:00:00\n`, stderr: "attribute.service = gemini\n" })
+  const none = { code: 0, stdout: "", stderr: "" }
+  // tool answers each keyring user in turn, and keeps what it was asked
+  const tool = (...answers) => {
+    const exec = async (cmd, args) => {
+      exec.asked.push([cmd, ...args])
+      return answers[Math.min(exec.asked.length, answers.length) - 1]
+    }
+    exec.asked = []
+    return exec
+  }
+  const email = (exec, env = desktop) => storedEmail({ platform: "linux", exec, now: NOW, env })
+  const state = async (exec) => (await readStoredSignIn({ platform: "linux", exec, now: NOW, env: desktop })).state
+  try {
+    fs.mkdirSync(path.dirname(gone), { recursive: true })
+
+    // no file at all: the keyring says who it is
+    assert.equal(await email(tool(found("new@example.com"))), "new@example.com")
+    // nothing in either, or a keyring that can't be asked: nothing is known
+    assert.equal(await state(tool(none)), "unknown")
+    assert.equal(await state(tool({ code: -1, stdout: "", stderr: "" })), "unknown")
+
+    fs.writeFileSync(file, signIn("old@example.com"))
+    const first = tool(found("new@example.com"))
+    assert.equal(await email(first), "new@example.com")
+    assert.equal((await storedToken({ platform: "linux", exec: tool(found("new@example.com")), now: NOW, env: desktop }))?.token?.refresh_token, "r-new@example.com")
+    // `search` never asks the user to unlock a keyring; `lookup` does
+    const users = keyringUsers(home)
+    assert.deepEqual(first.asked, [["secret-tool", "search", "service", "gemini", "username", users[0]]])
+    // the entry of the other name, when the first isn't there (exit 0 or 1)
+    for (const empty of [none, { code: 1, stdout: "", stderr: "" }]) {
+      const second = tool(empty, found("new@example.com"))
+      assert.equal(await email(second), "new@example.com")
+      assert.deepEqual(second.asked.map((a) => a.at(-1)), users)
+    }
+
+    // a locked keyring says nothing, and the file may be the account before
+    assert.equal(await state(tool({ code: 0, stdout: "[/1]\nlabel = x\n", stderr: "" })), "unknown")
+    assert.equal(await state(tool({ code: 1, stdout: "", stderr: "secret-tool: Cannot get secret of a locked object\n" })), "unknown")
+
+    // no entry, no secret-tool, no Secret Service: the file, as before
+    assert.equal(await email(tool(none)), "old@example.com")
+    for (const answer of [{ code: -1, stdout: "", stderr: "" }, { code: 1, stdout: "", stderr: "secret-tool: The name org.freedesktop.secrets was not provided by any .service files\n" }]) {
+      const broken = tool(answer)
+      assert.equal(await email(broken), "old@example.com")
+      assert.equal(broken.asked.length, 1)
+    }
+
+    // where agy itself goes by the file, the keyring isn't asked
+    for (const env of [{ HOME: home }, { ...desktop, SSH_CONNECTION: "10.0.0.2 1 10.0.0.1 22" }, { ...desktop, WSL_DISTRO_NAME: "Ubuntu" }]) {
+      const unasked = tool(found("new@example.com"))
+      assert.equal(await email(unasked, env), "old@example.com")
+      assert.equal(unasked.asked.length, 0)
+    }
+    // for an hour after the keyring didn't answer agy, and no longer
+    fs.writeFileSync(gone, "")
+    fs.utimesSync(gone, new Date(NOW - 59 * 60_000), new Date(NOW - 59 * 60_000))
+    assert.equal(await email(tool(found("new@example.com"))), "old@example.com")
+    fs.utimesSync(gone, new Date(NOW - 61 * 60_000), new Date(NOW - 61 * 60_000))
+    assert.equal(await email(tool(found("new@example.com"))), "new@example.com")
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

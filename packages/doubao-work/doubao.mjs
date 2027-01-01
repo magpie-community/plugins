@@ -1674,6 +1674,11 @@ export class DoubaoError extends Error {
   }
 }
 
+// actedError is the answer when Doubao's agent did something itself (what)
+// instead of only writing.
+export const actedError = (what) =>
+  new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
+
 // Doubao drives the app. One request runs at a time: there is one window.
 // queryWait is how long a check-in waits for the app's own first call after a
 // window that has only just opened: a cold launch here took 6.4s from the
@@ -2149,7 +2154,7 @@ export class Doubao {
       if (r.acts?.length || left) {
         if (drawing && r.images?.length) return r
         const what = r.acts?.length ? r.acts.join("、") : `切到了${local(r.mode) ? r.mode : "本地电脑"}`
-        throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
+        throw actedError(what)
       }
       if (!sent) {
         if (r.sends > 0) sent = true

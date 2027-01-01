@@ -1089,7 +1089,7 @@ test("static HEAD responses have GET content lengths and services expose hardene
     assert.match(get.headers.get("permissions-policy"), /camera=\(\)/);
     assert.match(get.headers.get("content-security-policy"), /object-src 'none'/);
     assert.match(get.headers.get("content-security-policy"), /frame-src 'none'/);
-    assert.match(get.headers.get("content-security-policy"), /frame-ancestors 'self' http:\/\/wails\.localhost/);
+    assert.ok(get.headers.get("content-security-policy").endsWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`));
     assert.equal(service.server.requestTimeout, 20000);
     assert.equal(service.server.headersTimeout, 8000);
     assert.equal(service.server.keepAliveTimeout, 4000);

@@ -497,7 +497,7 @@ afterwards. Pixel sizes and ratios are mapped to the aspect ratios agy takes.
 
 ## Platforms
 
-- **macOS and Linux**: supported.
+- **macOS and Linux**: supported. On a Linux desktop agy keeps its sign-in in the system keyring, and the plugin reads it with `secret-tool` (package `libsecret-tools` or `libsecret`). Without it the plugin can only read the sign-in file agy leaves behind, which may still be the account before.
 - **Native Windows**: supported for `.exe`, `.cmd` and `.bat` lookup and launch,
   silent background update checks, and `magpie quota`. So far only the command
   construction has unit tests; end-to-end runs on real Windows hardware are still

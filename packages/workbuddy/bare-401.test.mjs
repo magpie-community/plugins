@@ -131,6 +131,48 @@ for (const { id, plugin, url } of CASES) {
     expect(invalid[_internal.invalidKey(auth)]).toBeUndefined()
   })
 
+  // plugins#2156, #3100: only a page and the billing API's codeless 401 were
+  // known as bare; a chat's own in any other shape spent the refresh token
+  for (const [what, body, type] of [
+    ["JSON that names no code", JSON.stringify({ message: "Unauthorized" }), "application/json"],
+    ["plain text", "Authorization Required", "text/plain"],
+    ["an empty reply", "", ""],
+  ]) {
+    test(`${id}: a chat 401 without invalid_token or a code (${what}) spends nothing and keeps the account`, async () => {
+      const auth = signedIn(`${id}-codeless-chat`)
+      const calls = serve({ chat: () => new Response(body, { status: 401, headers: type ? { "content-type": type } : {} }) })
+      const logs = []
+      const hooks = await plugin()({ client: { auth: { set: async () => {} }, app: { log: async ({ body }) => logs.push(body.message) } } })
+      const opts = await hooks.auth.loader(async () => auth)
+      const res = await opts.fetch(url, { method: "POST", body: JSON.stringify({ messages: [] }) })
+      expect(of(calls, REFRESH)).toHaveLength(0)
+      expect(res.status).toBe(401)
+      expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+      expect(of(calls, CHAT_PATH)).toHaveLength(1)
+      expect(logs).toHaveLength(1)
+      expect(logs[0]).toContain("no refresh token was spent (a chat was answered 401 without invalid_token;")
+    })
+  }
+
+  test(`${id}: a chat 401 with a WorkBuddy code still renews, and the log names the code`, async () => {
+    const auth = signedIn(`${id}-coded-chat`)
+    let first = true
+    const calls = serve({
+      chat: () => {
+        if (!first) return new Response(STREAM)
+        first = false
+        return new Response(JSON.stringify({ code: 11140, msg: "token expired" }), { status: 401 })
+      },
+    })
+    const logs = []
+    const hooks = await plugin()({ client: { auth: { set: async () => {} }, app: { log: async ({ body }) => logs.push(body.message) } } })
+    const opts = await hooks.auth.loader(async () => auth)
+    const res = await opts.fetch(url, { method: "POST", body: JSON.stringify({ messages: [] }) })
+    expect(res.status).toBe(200)
+    expect(of(calls, REFRESH)).toHaveLength(1)
+    expect(logs.join("\n")).toContain("(a chat was refused (401) with code 11140;")
+  })
+
   test(`${id}: a chat invalid_token 401 still spends one refresh and retries once`, async () => {
     const auth = signedIn(`${id}-token-chat`)
     const calls = serve({ good: ["access-" + auth.uid + "-renewed", "new"] })

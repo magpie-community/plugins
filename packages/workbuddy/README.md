@@ -78,7 +78,11 @@ end`, `magpie's own renewal`), how old the access token was, and `sign-in
 1a2b3c4d`: a hash of the account, the same on every line of that account,
 which names nobody. Since 0.2.100 a 401 that didn't refuse the access token
 has a line as well (`a chat was answered 401 without invalid_token`), with
-nothing spent. Since 0.2.88 the line of a refused sign-in also says when
+nothing spent. Up to 0.2.103 that held for a chat's own 401 only when it was
+an HTML page; since 0.2.104 it holds for any that has neither `invalid_token`
+nor a WorkBuddy code, and the line of one that did refuse the sign-in says
+which of the two it had (`a chat was refused (401) with invalid_token`,
+`… with code 12153`). Since 0.2.88 the line of a refused sign-in also says when
 the account last had a good answer and to what, and how many other accounts
 were refused in the ten minutes before it: a time and a count, kept in memory
 and naming no account. Sign-ins renewed for being a day old go one at a time,

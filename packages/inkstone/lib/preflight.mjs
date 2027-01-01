@@ -27,7 +27,7 @@ export const IMAGE_LIMITS = {
 // 平台收的图片格式（image_url 的 data: 前缀或 URL 的扩展名都算）。
 const TAKEN_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"])
 
-const DATA_URL = /^data:([^;,]+)\s*(;base64)?\s*,/i
+const DATA_URL = /^data:([^;,]+)(?:(;base64)\s*)?,/i
 
 /** base64 长度反推的原图字节（4/3 膨胀的逆）。 */
 export function decodedBytes(b64) {

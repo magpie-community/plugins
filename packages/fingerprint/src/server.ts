@@ -936,7 +936,10 @@ export async function startServer(input: Options = {}) {
                 // Opaque sandbox origins cannot reliably match 'self'. The
                 // launcher supplies the HTTP(S) origin of Magpie's proxy;
                 // it affects this document's CSP only, never API admission.
-                'content-security-policy': `default-src 'self' ${ownSources}; connect-src 'self' ${ownSources}; script-src 'self' ${ownSources} 'nonce-${nonce}'; style-src 'self' ${ownSources} 'unsafe-inline'; img-src 'self' ${ownSources} data:; object-src 'none'; base-uri 'none'; form-action 'none'`,
+                // Only magpie's window may frame the page: it carries the
+                // token, so a website that laid it over its own could have
+                // a sampling job started by a click.
+                'content-security-policy': `default-src 'self' ${ownSources}; connect-src 'self' ${ownSources}; script-src 'self' ${ownSources} 'nonce-${nonce}'; style-src 'self' ${ownSources} 'unsafe-inline'; img-src 'self' ${ownSources} data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
               },
             });
           }

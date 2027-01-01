@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, childSpawn, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, childSpawn, ownAgyPath, ownFolder, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -6527,9 +6527,13 @@ async function claimWorkspace(workspace, owner) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const claimed = withStateLock(sessionStateFile(), () => {
       fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+      // Removed since (a cleaned /tmp) and made again by another user of
+      // this computer, who could swap the hooks agy runs from it.
+      if (!ownFolder(workspace)) return "not ours"
       fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
       return true
     })
+    if (claimed === "not ours") return false
     if (claimed) return true
     if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
   }
@@ -12827,13 +12831,23 @@ const CONTEXT_NOTICE_RE = new RegExp(
   `<(${NOTICE_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1>|(?:\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\][^<]*)?<task-notification>[\\s\\S]*?<\\/task-notification>`,
   "g",
 )
-const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^>]*)?>/g
+const SYSTEM_REMINDER_RE = /<system-reminder(?:\s[^<>]*)?>([\s\S]*?)<\/system-reminder(?:\s[^<>]*)?>/g
 const PROTOCOL_NOTICE_START_RE = new RegExp(
   `^(?:<(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)|\\[(?:SYSTEM NOTIFICATION|MESSAGE FROM NON-USER SOURCE) - NOT USER INPUT\\])`,
 )
 const UNCLOSED_NOTICE_RE = new RegExp(
   `<\\/?(?:${NOTICE_TAG_NAMES}|task-notification|system-reminder)(?=\\s|\\/?>|$)`,
 )
+
+// wrappedReminder is the text inside a <system-reminder> that is all of s, or
+// null. Only the two ends are matched: blanks on both sides of a lazy match
+// take cubic time when the end tag isn't there.
+function wrappedReminder(s) {
+  const open = /^<system-reminder(?:\s[^>]*)?>/.exec(s)?.[0]
+  const close = "</system-reminder>"
+  if (open === undefined || !s.endsWith(close) || s.length < open.length + close.length) return null
+  return s.slice(open.length, -close.length).trim()
+}
 
 // Forward complete protocol-generated context notices, Claude Code hook outputs,
 // and tool-companion blocks without turning arbitrary inline user instructions
@@ -12954,14 +12968,14 @@ function inspectToolTurn(results, body) {
         // message that quotes <system-reminder>, a user typing one, a hook's
         // context) is routed by who wrote it, never refused and never dropped.
         // A notice that opens and is cut short is still turned away.
-        const wrapped = /^<system-reminder(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/system-reminder>$/.exec(trimmed)
-        if (!wrapped && PROTOCOL_NOTICE_START_RE.test(rest)) {
+        const wrapped = wrappedReminder(trimmed)
+        if (wrapped === null && PROTOCOL_NOTICE_START_RE.test(rest)) {
           // a protocol notice that starts and is cut short: not a mention
           throw new UnsupportedContent("text beside a live tool_result; send it after the tool response completes")
         }
-        if (wrapped || message.role === "system" || message.role === "developer") {
+        if (wrapped !== null || message.role === "system" || message.role === "developer") {
           // the gateway's wrapper for a developer message, or a system one
-          const inner = wrapped ? wrapped[1] : rest
+          const inner = wrapped ?? rest
           if (extractQueuedPrompt(inner) !== null || userInterruption.test(inner)) userSteered = true
           else if (!isNoise(inner)) notices.push(outgoing(inner))
         } else if (message.role === "user") {

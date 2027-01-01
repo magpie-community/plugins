@@ -2,13 +2,13 @@
 // and refuses image blocks on a connection that said no). Agent Console starts it with a --patch naming the conversation's route.
 // fixtures/fake-dsh.mjs behaves like dsh 0.2.1-rc.5 here (checked against the real dsh, see README "Images").
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createAcpProvider } from "../../daemon/src/providers/acp/provider.js";
 import { acpConfigForEntry } from "../../daemon/src/providers/acp/specs.js";
 import { dshProbeModels } from "../../daemon/src/providers/acp/probe.js";
-import { dshAcpArgs, dshDefaultModel, dshRoute, dshRoutePatch } from "../../daemon/src/providers/acp/dsh.js";
+import { dshAcpArgs, dshDefaultModel, dshRoute, dshRoutePatch, keepDshPatchesIn } from "../../daemon/src/providers/acp/dsh.js";
 import { forgetPromptCaps, knownPromptCaps } from "../../daemon/src/providers/acp/promptCaps.js";
 import { catalogById } from "../../daemon/src/providers/catalog.js";
 import type { ProviderSession } from "../../daemon/src/providers/types.js";
@@ -78,6 +78,21 @@ describe("dsh route", () => {
     expect(args.slice(0, 3)).toEqual(["--profile", "acp", "--patch"]);
     expect(readFileSync(args[3], "utf8")).toContain('provider: "magpie"\n    model: "vis"');
     expect(await dshAcpArgs(null, dir)).toEqual(["--profile", "acp"]);
+  });
+  // Linux shares /tmp between its users: whoever makes a folder of a known name there first can swap what dsh runs
+  it("keeps its patches out of a folder of a known name in the shared temp folder", async () => {
+    const taken = join(tmpdir(), "agent-console-dsh");
+    const loose = (await dshAcpArgs(VIS))[3];
+    try {
+      expect(dirname(loose)).not.toBe(taken);
+      if (process.platform !== "win32") expect(statSync(dirname(loose)).mode & 0o777).toBe(0o700);
+      expect(dirname((await dshAcpArgs(TXT))[3])).toBe(dirname(loose));
+      const data = join(dir, "data", "dsh");
+      keepDshPatchesIn(data);
+      expect(dirname((await dshAcpArgs(VIS))[3])).toBe(data);
+    } finally {
+      if (dirname(loose) !== taken) rmSync(dirname(loose), { recursive: true, force: true });
+    }
   });
   it("a new conversation starts on a Magpie route first", () => {
     expect(dshDefaultModel([{ id: '["deepseek-official","deepseek-flash"]' }, { id: VIS }], '["deepseek-official","deepseek-v4-flash"]')).toBe(VIS);

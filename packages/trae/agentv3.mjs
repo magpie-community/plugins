@@ -227,6 +227,23 @@ const uploaded = new Map()
 const UPLOADED_KEPT = 60 * 60 * 1000
 const UPLOADED_MOST = 500
 
+// uploadBase is the host that takes an image's upload for the account a:
+// the billing host for a consumer sign-in, the enterprise console for a seat
+// signed in there (a.host names the console, as isEnterprise in index.mjs
+// reads it). The console's token is turned away by the billing host (401,
+// code 1001), and the console answers the same upload calls, so an
+// enterprise account's images go to the console instead of failing there
+// (and leaving the model told it can't see them).
+export function uploadBase(a, site) {
+  const consoleHost = String(site?.consoleHost ?? "").toLowerCase()
+  let named = ""
+  try {
+    named = new URL(String(a?.host ?? "")).hostname.toLowerCase()
+  } catch {}
+  if (consoleHost && named === consoleHost && site?.hosts?.console) return site.hosts.console
+  return site.hosts.billing
+}
+
 // uploadImage puts one of flatten's images in Trae's store as the account a
 // and gives the id the task names it by. The store's own host takes the
 // picture with the key Trae gave for it, never the account's token. Telling
@@ -235,8 +252,9 @@ export async function uploadImage(a, site, { data, mime }, { signal, now = Date.
   const key = `${a.uid || a.token}|${createHash("sha256").update(data).digest("hex")}`
   const had = uploaded.get(key)
   if (had && now - had.at < UPLOADED_KEPT) return had.id
+  const base = uploadBase(a, site)
   const ask = async (path, body) => {
-    const res = await fetch(site.hosts.billing + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
+    const res = await fetch(base + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
     const text = await res.text()
     if (!res.ok) throw new Error(`${path} answered ${res.status} ${text.slice(0, 200)}`)
     const d = JSON.parse(text)
@@ -337,7 +355,7 @@ export function toolsOf(req) {
 // placeholders the model must not call; v3Parts drops a call to one.
 const AGENT_TASK_MIN_TOOLS = 16
 const SLOT = "__trae_client_tool_slot_"
-const SLOT_CALL = new RegExp(`^(?:client_)?${SLOT}\\d+$`)
+export const SLOT_CALL = new RegExp(`^(?:client_)?${SLOT}\\d+$`)
 
 // fillTaskTools pads the task's tool declarations up to AGENT_TASK_MIN_TOOLS
 // and returns available_tool_list: every name as client_<name> (its MCP
@@ -412,9 +430,6 @@ function variablesOf(a, model, prompt, system, now, raw = prompt) {
 // read to their end. So a task over it carries the end of the prompt in
 // user_input (shortOf) and the whole of it in variables.input.
 export const V3_INPUT_MAX = 256 * 1024
-// V3_PROMPT_SEEN is the longest prompt the task is known to answer, in
-// characters. Where it stops isn't known.
-export const V3_PROMPT_SEEN = 600_000
 // shortOf is the end of the prompt, never from the middle of a character
 const shortOf = (prompt) => prompt.slice(-1000).replace(/^[\udc00-\udfff]/, "")
 // v3InputSize is how much of that a task's user_input takes
@@ -573,6 +588,12 @@ const STARTS_AGENT = /(?:^|__)(?:task|(?:(?:spawn|run|start|launch)[_-]?)?(?:sub
 // and the words that say the agent carries the conversation along
 const CARRIES = /(?<!\b(?:not|never|without) |n't )(?:\bfork|\binherit|\balready sees)/i
 
+// omitsFork says a sentence says to omit something and then names a fork
+function omitsFork(sentence) {
+  const at = sentence.search(/\bomit/i)
+  return at >= 0 && /\bfork/i.test(sentence.slice(at + 3))
+}
+
 // startsFresh says whether a declared tool starts an agent that knows only
 // its prompt, as Trae's Task does: not a fork (DeepSeek Harness's
 // subagent_fork), nor a tool that can fork by an argument (fork_turns) or
@@ -582,7 +603,7 @@ function startsFresh(fn) {
   const { prompt } = props
   if (!STARTS_AGENT.test(fn.name) || !prompt || !takes({ type: prompt.type }, "") || Object.keys(props).some((k) => /fork/i.test(k))) return false
   const about = String(fn.description ?? "")
-  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !/\bomit[^.\n]*\bfork/i.test(about)
+  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !about.split(/[.\n]/).some(omitsFork)
 }
 
 // the agents Trae's Task starts, which are no other agent's

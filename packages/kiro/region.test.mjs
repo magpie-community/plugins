@@ -152,7 +152,7 @@ test("each region's credits are shown, and their sum is the account's", async ()
 test("both regions' months used up with a bonus left: the sum goes on on credits", async () => {
   const promo = (over = {}) => ({ bonusCode: "PROMO#0", bonusType: null, displayName: "Kiro re:Invent bonus credits",
     description: "Usage credits granted via a promotion", status: "ACTIVE", currentUsage: 320, usageLimit: 10000,
-    expiresAt: RESET + 31 * 86400, redeemedAt: RESET - 30 * 86400, ...over })
+    expiresAt: Math.trunc(Date.now() / 1000) + 31 * 86400, redeemedAt: RESET - 30 * 86400, ...over })
   const spent = (bonus) => {
     const l = limits(2000, { overage: false })
     l.usageBreakdownList[0].bonuses = [bonus]

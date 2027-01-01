@@ -226,7 +226,9 @@ describe("page-contributors server", () => {
       expect(failed).toBeUndefined();
       await new Promise((r) => { holder.close(r); holder.closeAllConnections(); });
       expect(await svc.ready).toBe(port);
-      expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+      const page = await fetch(`http://127.0.0.1:${port}/`);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
     } finally {
       await svc.close();
       holder.close();

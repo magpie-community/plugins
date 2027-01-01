@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { findOnPath } from "../../../lib/pathscan.mjs";
 import { argvFor, type ResolveResult } from "./bin.js";
+import { winCmd, winExplorer } from "./winSystem.js";
 
 export type IdeSpec = {
   /** shown in the toast / returned as `ide` */
@@ -126,7 +127,7 @@ export function ideLaunchFor(spec: IdeSpec, dir: string, deps: OsDeps = {}): Lau
       if (exe) return { cmd: exe, args: [dir] };
       // no GUI exe beside it: cmd.exe /d /s /c with every argument quoted and ^-escaped (bin.ts argvFor)
       const r: ResolveResult & { ok: true } = {
-        ok: true, cmd: deps.comspec ?? envGet(env, "ComSpec") ?? "cmd.exe", prefixArgs: [], display: hit, via: "cmd-shim", shim: hit,
+        ok: true, cmd: deps.comspec ?? winCmd(env), prefixArgs: [], display: hit, via: "cmd-shim", shim: hit,
       };
       return { ...argvFor(r, [dir]), hide: true };
     }
@@ -180,7 +181,7 @@ export function revealLaunch(platform: NodeJS.Platform, target: string, isDir: b
     const p = path.win32.normalize(target);
     // explorer.exe parses /select,"<path>" itself (Node would quote the whole "/select,<path>" token); a Windows
     // path can't contain a double quote, so the quoting can't be broken out of
-    return isDir ? { cmd: "explorer.exe", args: [p] } : { cmd: "explorer.exe", args: [`/select,"${p}"`], windowsVerbatimArguments: true };
+    return isDir ? { cmd: winExplorer(), args: [p] } : { cmd: winExplorer(), args: [`/select,"${p}"`], windowsVerbatimArguments: true };
   }
   if (platform === "darwin") return isDir ? { cmd: "open", args: [target] } : { cmd: "open", args: ["-R", target] };
   return { cmd: "xdg-open", args: [isDir ? target : path.posix.dirname(target)] };

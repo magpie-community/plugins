@@ -5,6 +5,7 @@
 // Protocol stdout (JSON-RPC / stream-json) is always strict UTF-8 and doesn't go through here. node-pty / ConPTY already
 // hands out UTF-8, so the PTY terminal doesn't either.
 import { spawnSync } from "node:child_process";
+import { winProgram } from "./winSystem.js";
 
 /** Windows code page → WHATWG encoding label (Node's TextDecoder with full ICU, the default build since Node 13) */
 const CP: Record<number, string> = {
@@ -44,7 +45,7 @@ export function systemLegacyEncoding(platform: NodeJS.Platform = process.platfor
   if (platform !== "win32") return null;
   let cp: number | null = null;
   try {
-    const r = spawnSync("reg", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage", "/v", "ACP"], { encoding: "latin1", timeout: 2000, windowsHide: true });
+    const r = spawnSync(winProgram(process.env, "System32", "reg.exe"), ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage", "/v", "ACP"], { encoding: "latin1", timeout: 2000, windowsHide: true });
     cp = parseCodePage(String(r.stdout ?? ""));
   } catch {}
   if (cp === 65001) return (systemLabel = null); // "Beta: use UTF-8 worldwide": everything is UTF-8 already

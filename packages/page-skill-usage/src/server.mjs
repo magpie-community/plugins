@@ -80,7 +80,7 @@ async function renderPage(response, assets, snapshot, directories, token, origin
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy':
-      `default-src 'none'; script-src ${hash(script)}; style-src ${hash(css)}; connect-src 'self' ${origin}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' wails: http://wails.localhost https://wails.localhost`,
+      `default-src 'none'; script-src ${hash(script)}; style-src ${hash(css)}; connect-src 'self' ${origin}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
   }).end(document);
 }
 
