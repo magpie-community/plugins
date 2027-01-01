@@ -99,13 +99,22 @@ function sameOrigin(a, b) {
   } catch { return false }
 }
 
-async function post(url, body, headers = {}, form = false, method = "POST", codes, redirects = 0) {
+// One deadline per channel send: the first hop (redirects === 0) makes the
+// total-timeout signal and every same-origin 307/308 hop reuses it, so a
+// redirect chain shares one TIMEOUT budget instead of taking a fresh 10s on
+// each hop (three redirects could otherwise stretch one send to ~40s).
+// `redirect: "manual"`, cross-origin refusal and the same method/body on a
+// 307/308 are unchanged; an already-aborted signal stops the chain before the
+// next request is issued.
+async function post(url, body, headers = {}, form = false, method = "POST", codes, redirects = 0, signal) {
   const hdrs = { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", ...headers }
+  const budget = signal ?? AbortSignal.timeout(TIMEOUT)
+  if (budget.aborted) return { ok: false, status: 0, error: "timed out" }
   const res = await fetch(url, {
     method,
     headers: hdrs,
     body: form ? new URLSearchParams(body).toString() : JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT),
+    signal: budget,
     redirect: "manual",
   })
   if (res.status >= 300 && res.status < 400) {
@@ -115,7 +124,8 @@ async function post(url, body, headers = {}, form = false, method = "POST", code
     try { target = new URL(loc, url).toString() } catch { return { ok: false, status: res.status, error: "refused redirect" } }
     if (!sameOrigin(url, target)) return { ok: false, status: res.status, error: "refused cross-origin redirect" }
     if ((res.status === 307 || res.status === 308) && redirects < 3) {
-      return post(target, body, headers, form, method, codes, redirects + 1)
+      if (budget.aborted) return { ok: false, status: 0, error: "timed out" }
+      return post(target, body, headers, form, method, codes, redirects + 1, budget)
     }
     return { ok: false, status: res.status, error: "refused redirect" }
   }
@@ -333,36 +343,107 @@ export function usable(c) {
 }
 
 // SMTP: a plain RFC822 message over ssl/starttls/none, with AUTH LOGIN.
-function safeMailbox(value, what, utf8 = false) {
+//
+// A mailbox is an RFC 5322 name-addr ("display <addr-spec>") or a bare
+// addr-spec. The two halves are parsed, validated and serialized apart, so a
+// display name can never bend what the address half means: an unquoted comma
+// is a list separator and is refused inside one mailbox ("Doe, John
+// <a@example.com>"), while the quoted form ("\"Doe, John\" <a@example.com>")
+// is a legal phrase. Angle brackets must pair and close the mailbox, a quoted
+// string must terminate with legal quoted-pairs, and the addr-spec is a plain
+// dot-atom — no spaces, no quotes, no second "@". Non-ASCII in the addr-spec
+// requires the SMTPUTF8 option; the server's EHLO is still checked in sendSmtp.
+// RFC 5322 atext (the specials a bare atom may hold); the backtick is kept out
+// of the template-literal escaping problem by joining it in.
+const ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+// one phrase word: an atom of atext, a run of non-ASCII (RFC 2047 encoded), or
+// a quoted string. qtext is every printable ASCII except the closing " and the
+// backslash, plus non-ASCII; the only escape is RFC 5322's quoted-pair
+// ("\" + a printable ASCII character), so a backslash before a control or a
+// dangling backslash that would eat the closing quote is refused.
+const QUOTED = '"(?:["\\x20-\\x21\\x23-\\x5b\\x5d-\\x7e\\u00a0-\\u{10ffff}]|\\\\[\\x20-\\x7e])*"'
+const WORD = `(?:${ATOM}|[\\u00a0-\\u{10ffff}]+|${QUOTED})`
+// the observed display-name of RFC 5322 carries dots between words ("Dr. Who");
+// a dot is harmless. The separator class deliberately excludes the comma: an
+// unquoted comma ("Doe, John") reads as a list separator and must not pass as
+// one display name — that is the ambiguity the strict split refuses.
+const PHRASE = new RegExp(`^${WORD}(?:[ .]+${WORD})*$`, "u")
+// A bare addr-spec is ASCII dot-atom (RFC 5322); with SMTPUTF8's non-ASCII
+// allowance, non-ASCII chars are legal in both the local part and the domain.
+const LOCAL_CHAR = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~]/
+
+// dot-atom-text: one or more atoms joined by single dots — never a leading,
+// trailing or doubled dot, which is what keeps "a..b@c.com" and "a@.com" out.
+function dotAtom(text, label) {
+  if (!text || text.startsWith(".") || text.endsWith(".") || text.includes("..")) return false
+  return text.split(".").every(label)
+}
+
+// A bare addr-spec is dot-atom (RFC 5322 atext, or non-ASCII for SMTPUTF8
+// addresses; sendSmtp checks the server's EHLO before sending any non-ASCII).
+// It must never carry whitespace, quotes or angle/route syntax, so MAIL FROM
+// and RCPT TO get exactly the address parsed here, with no injection surface.
+const NONASCII = /[\u00a0-\u{10ffff}]/u
+const SAFE_ASCII = /[\x21-\x7e]/
+
+function safeAddrSpec(value) {
+  const at = value.lastIndexOf("@")
+  if (at < 1 || at === value.length - 1) throw new Error("bad address")
+  const labelOk = (p) => [...p].every((ch) => LOCAL_CHAR.test(ch) || NONASCII.test(ch))
+  if (!dotAtom(value.slice(0, at), labelOk)) throw new Error("bad address")
+  // the domain uses RFC 1035 labels (ASCII alnum and hyphen, plus non-ASCII
+  // letters under SMTPUTF8), and needs at least one dot for MAIL FROM
+  const domain = value.slice(at + 1)
+  const domOk = (p) => [...p].length > 0 && !p.startsWith("-") && !p.endsWith("-")
+    && [...p].every((ch) => SAFE_ASCII.test(ch) || NONASCII.test(ch))
+    && /^[A-Za-z0-9\u00a0-\u{10ffff}-]+$/u.test(p)
+  if (!domain.includes(".") || !dotAtom(domain, domOk)) throw new Error("bad address")
+  return value
+}
+
+function safeMailbox(value, what) {
   const v = String(value).trim()
   if (!v || /[\r\n\0-\x1f\x7f]/.test(v)) throw new Error(`bad ${what}`)
-  const m = /^(?:(.+?)\s*)?<([^<>\r\n]+@[^<>\r\n]+)>$/.exec(v) || /^([^<>\r\n]+@[^<>\r\n]+)$/.exec(v)
-  if (!m) throw new Error(`bad ${what}`)
-  const envelope = m[2] ?? m[1]
-  if (utf8) {
-    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(envelope) || envelope.includes('"')) throw new Error(`bad ${what}`)
-  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(envelope)) throw new Error(`bad ${what}`)
-  // the display name as written (quoted form kept); the envelope is the addr-spec
-  return { display: m[2] != null ? (m[1] ?? "").trim() : "", envelope }
+  const open = v.indexOf("<"), close = v.lastIndexOf(">")
+  if (open >= 0 || close >= 0) {
+    // exactly one angle pair, the first < before the last >, nothing after it:
+    // a stray bracket, a second angle address ("a@b.com>, <x@y.com") or text
+    // past the closing > is a malformed mailbox, not something to guess at
+    if (open < 0 || close < open || close !== v.length - 1 || v.indexOf(">", open + 1) !== close
+      || v.lastIndexOf("<", close) !== open) throw new Error(`bad ${what}`)
+    const display = v.slice(0, open).trim()
+    // an angle-addr may be bare; a display half must be one RFC 5322 phrase
+    if (display && !PHRASE.test(display)) throw new Error(`bad ${what}`)
+    return { display, envelope: safeAddrSpec(v.slice(open + 1, close)) }
+  }
+  // bare addr-spec: it must be an address on its own, never a phrase
+  return { display: "", envelope: safeAddrSpec(v) }
 }
 
 // Split a recipient list on commas and semicolons that sit outside quoted
 // display names and outside <angle-addr> — `"Foo, Bar" <a@b.com>, c@d.com` is
-// two mailboxes, not three. An empty segment is a malformed list, refused.
-function safeRecipients(value, utf8 = false) {
+// two mailboxes, not three. The walk is escape-aware (a quoted `\"` does not
+// open and close the string) and an unterminated quote or angle is refused.
+// Every segment goes through safeMailbox: an illegal mailbox fails the whole
+// list instead of being dropped on its way to RCPT TO.
+function safeRecipients(value) {
   const parts = []
-  let cur = "", quote = false, angle = 0
+  let cur = "", quote = false, escaped = false, angle = 0
   for (const ch of String(value)) {
+    if (escaped) { escaped = false; cur += ch; continue }
+    if (quote && ch === "\\") { escaped = true; cur += ch; continue }
     if (ch === '"' && angle === 0) quote = !quote
     else if (ch === "<" && !quote) angle++
     else if (ch === ">" && !quote) angle--
+    if (angle < 0) throw new Error("bad to address list")
     if (!quote && angle === 0 && (ch === "," || ch === ";")) { parts.push(cur); cur = "" }
     else cur += ch
   }
+  if (quote || angle !== 0) throw new Error("bad to address list")
   parts.push(cur)
   const out = parts.map((s) => s.trim())
   if (!out.length || out.some((s) => s === "")) throw new Error("bad to address list")
-  return out.map((s) => safeMailbox(s, "to address", utf8))
+  return out.map((s) => safeMailbox(s, "to address"))
 }
 
 function wrapBase64(s) {
@@ -429,11 +510,13 @@ export function buildSmtp(c, m) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("bad smtp port")
   const sec = c.secure == null || String(c.secure).trim() === "" ? "ssl" : String(c.secure).trim()
   if (!["ssl", "starttls", "none"].includes(sec)) throw new Error("bad smtp secure: use ssl, starttls or none")
-  // RFC 6531 SMTPUTF8 allows non-ASCII local parts and domains; without it
-  // the envelope must stay ASCII, or an SMTP server rejects MAIL FROM/RCPT TO.
+  // RFC 6531 SMTPUTF8 is decided by the server's EHLO in sendSmtp, which
+  // refuses non-ASCII envelope addresses if SMTPUTF8 was not advertised; a
+  // non-ASCII display name is always RFC 2047-encoded in the header, with the
+  // addr-spec left literal.
   const utf8 = c.utf8 === true || c.utf8 === "true" || c.smtputf8 === true || c.smtputf8 === "true"
-  const from = safeMailbox(c.from, "from address", utf8)
-  const to = safeRecipients(c.to, utf8)
+  const from = safeMailbox(c.from, "from address")
+  const to = safeRecipients(c.to)
   const user = c.user == null ? "" : String(c.user)
   const pass = c.pass == null ? "" : String(c.pass)
   // half an AUTH LOGIN pair would either send an empty secret or silently

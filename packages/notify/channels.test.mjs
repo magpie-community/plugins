@@ -283,6 +283,80 @@ test("SMTP recipients accept quoted display names with commas, and refuse an emp
   expect(() => smtpPlan({ to: "a@b.com," })).toThrow()
 })
 
+// The display name and the addr-spec are parsed and validated apart, so the
+// display half can never change what the envelope half means. An unquoted comma
+// is a list separator and is refused inside one mailbox ("Doe, John <a@b.com>"
+// is not one display name); the quoted form stays legal. Everything below runs
+// against buildSmtp's grammar — no socket, no server.
+test("SMTP mailbox grammar: accepts the legal forms, refuses the ambiguous ones", () => {
+  const plan = (o) => buildSmtp({ host: "h", port: 465, from: "a@b.com", to: "c@d.com", ...o }, m)
+  // accepts: a plain display name, a bare address, a quoted name with a comma,
+  // a name with a dot ("Dr. Who"), a non-ASCII name, and a legal quoted-pair
+  expect(plan({ from: "Notify <a@example.com>" }).from).toBe("a@example.com")
+  expect(plan({ from: "张三 <a@example.com>" }).from).toBe("a@example.com")
+  expect(plan({ from: "a@example.com" }).from).toBe("a@example.com")
+  expect(plan({ from: '"Doe, John" <a@example.com>' }).from).toBe("a@example.com")
+  expect(plan({ from: "Dr. Who <a@example.com>" }).from).toBe("a@example.com")
+  expect(plan({ from: '"John \\"JD\\" Doe" <a@example.com>' }).from).toBe("a@example.com")
+  expect(plan({ utf8: true, from: "通知 <发件人@例子.中国>" }).from).toBe("发件人@例子.中国")
+
+  // refuses: an unquoted comma (list separator), a stray or double bracket, a
+  // second angle address, an unterminated quote, a bad escape, a control char,
+  // and a malformed addr-spec
+  const rejects = [
+    { from: "Doe, John <a@example.com>" },
+    { from: '"Doe, John <a@example.com>' },
+    { from: '"bad\\" <a@b.com>' },
+    { from: "A <a@b.com>>" },
+    { from: "A <<a@b.com>" },
+    { from: "A <a@b.com> <c@d.com>" },
+    { from: "a@b.com>, <x@y.com" },
+    { from: "Sales: Team <a@example.com>" },
+    { from: "a@example.com\r\nBcc: x@y.com" },
+    { from: "A\r\nBcc: x@y.com <a@b.com>" },
+    { from: ".a@b.com" },
+    { from: "a..b@example.com" },
+    { from: "a@example.com." },
+    { from: "a@example" },
+    { from: "a@b@c.com" },
+    { to: "a@b.com,,c@d.com" },
+    { to: '"A <a@b.com>' },
+    { to: "A <a@b.com> <c@d.com>" },
+  ]
+  for (const o of rejects) expect(() => plan(o), JSON.stringify(o)).toThrow()
+})
+
+// The addr-spec is serialized outside the RFC 2047 encoded-word: the display name
+// is encoded, the address is not, and SMTP envelopes match the parsed addr-spec.
+test("SMTP envelope address equals the parsed addr-spec, outside the RFC 2047 word", () => {
+  const p = buildSmtp({ host: "h", port: 465, utf8: true, from: "张三 <sender@example.com>", to: '"李, 四" <a@example.com>, plain@example.com' }, m)
+  expect(p.from).toBe("sender@example.com")
+  expect(p.to).toEqual(["a@example.com", "plain@example.com"])
+  const h = decodeHeaderHeaders(p.data)
+  // parse each mailbox structurally: a display name (possibly RFC 2047 words,
+  // possibly a quoted string with a comma) and either an <addr-spec> or a bare
+  // addr-spec. Assert the decoded display name AND the exact addr-spec.
+  const parseMailboxes = (v) => v.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((s) => {
+    const angle = /^(.*?)\s*<([^<>]+)>$/.exec(s.trim())
+    const raw = angle ? angle[1] : ""
+    const addr = angle ? angle[2] : s.trim()
+    return { display: decodeWords(raw), addr }
+  })
+  expect(parseMailboxes(h.from)).toEqual([{ display: "张三", addr: "sender@example.com" }])
+  expect(parseMailboxes(h.to)).toEqual([
+    { display: "李, 四", addr: "a@example.com" },
+    { display: "", addr: "plain@example.com" },
+  ])
+  // no encoded word ever wraps an addr-spec
+  const words = (h.from + h.to).match(/=\?[^?]+\?[BQ]\?[^?]*\?=/gi) ?? []
+  expect(words.length).toBeGreaterThan(0)
+  expect(words.every((w) => !w.includes("@"))).toBe(true)
+  // decode the display name and the address back
+  expect(decodeWords(h.from)).toBe("张三 <sender@example.com>")
+  expect(decodeWords(h.to)).toBe("李, 四 <a@example.com>, plain@example.com")
+})
+
+
 test("SMTP plan refuses half an AUTH pair, an unknown secure mode and a bad port", () => {
   expect(() => smtpPlan({ user: "u" })).toThrow(/user and pass/)
   expect(() => smtpPlan({ pass: "p" })).toThrow(/user and pass/)
@@ -1051,6 +1125,73 @@ test("a same-origin redirect chain longer than three hops fails instead of loopi
     globalThis.fetch = realFetch
   }
 }, 15000)
+
+// --- one redirect chain shares a single total-timeout budget, not a fresh 10s -
+//
+// The bug: post() ran `AbortSignal.timeout(TIMEOUT)` inside its own body, so a
+// same-origin 307/308 hop got a brand-new 10s every time and a four-request chain
+// could stretch a single send to ~40s. The fix makes the signal on the first hop
+// and threads it through the recursion, so the whole chain spends one 10s window.
+// These tests prove the accumulated budget without waiting the real 10s:
+//  1) every hop runs under the identical AbortSignal object (reused, not re-made),
+//     AND AbortSignal.timeout is called exactly once for the whole chain — one
+//     absolute deadline, which is what makes it cumulative rather than per-hop;
+//  2) once that signal is aborted, the next hop is never requested at all.
+test("a redirect chain spends one total-timeout budget, not a fresh 10s per hop", async () => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+  const hopSignals = []
+  let timeoutMade = 0
+  AbortSignal.timeout = (ms) => { timeoutMade++; return realTimeout(ms) }
+  let hop = 0
+  globalThis.fetch = async (url, init = {}) => {
+    hopSignals.push(init.signal)
+    hop++
+    // two same-origin 307s, then success — three requests under one signal
+    if (hop <= 2) return new Response(null, { status: 307, headers: { location: "/hop" } })
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  try {
+    const r = await send({ type: "webhook", url: "http://127.0.0.1:9/start" }, m)
+    expect(r.ok).toBe(true)
+    expect(hopSignals.length).toBe(3)
+    // the same object threaded through every hop: not a fresh signal per redirect
+    expect(hopSignals[0]).toBe(hopSignals[1])
+    expect(hopSignals[1]).toBe(hopSignals[2])
+    expect(new Set(hopSignals).size).toBe(1)
+    // exactly one 10s window was opened for the three-hop chain; a per-hop reset
+    // would make this 3, which is the regression this guards
+    expect(timeoutMade).toBe(1)
+  } finally {
+    globalThis.fetch = realFetch
+    AbortSignal.timeout = realTimeout
+  }
+}, 15000)
+
+test("an aborted total budget stops the redirect chain before the next hop", async () => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+  // post() asks AbortSignal.timeout for its budget; give it a controller we can
+  // abort by hand so the test is deterministic and needs no wall-clock wait.
+  const ctrl = new AbortController()
+  AbortSignal.timeout = () => ctrl.signal
+  let requests = 0
+  globalThis.fetch = async () => {
+    requests++
+    // the first hop answers a same-origin 307, then the shared budget dies; the
+    // second hop must not be issued once the signal is aborted
+    ctrl.abort()
+    return new Response(null, { status: 307, headers: { location: "/hop" } })
+  }
+  try {
+    const r = await send({ type: "webhook", url: "http://127.0.0.1:9/start" }, m)
+    expect(r.ok).toBe(false)
+    expect(String(r.error)).toContain("timed out")
+    expect(requests).toBe(1)
+  } finally {
+    globalThis.fetch = realFetch
+    AbortSignal.timeout = realTimeout
+  }
+}, 15000)
+
 
 test("a redirect without a Location header, and 301/302, are failures, not success", async () => {
   const { createServer } = await import("node:http")

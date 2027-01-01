@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/gateway-notify",
-  "version": "0.1.8",
+  "version": "0.1.10",
   "description": "A push to your phone or team chat when an agent's turn is done or an account is signed out: 21 channels including ntfy, Bark, Gotify, Server酱, Feishu, DingTalk, WeCom, Telegram, Slack, Discord, Pushover and SMTP",
   "type": "module",
   "files": ["notify.hooks.mjs", "turn.mjs", "channels.mjs", "page/*.html", "page/*.js", "page/*.css", "README.md"],
