@@ -360,9 +360,11 @@ same signed account API, asked as MiniMax Code's own `/checkin` asks them:
 as the account (its MiniMax user id, looked up first when the sign-in
 didn't keep it), on MiniMax Code's own hosts (agent.minimax.io,
 agent.minimaxi.com). The international site is asked as the desktop client
-asks. The China site is asked as MiniMax Code's web page asks, and the panel
-is read again after the claim: since 2027-01-01 that site answers a desktop
-client's claim as made and pays nothing (#3195). A claim the panel doesn't
+asks. The China site is asked as MiniMax Code's web page asks, its query and
+its browser request headers (User-Agent, Origin, Referer, Accept-Language),
+and the panel is read again after the claim: since 2027-01-01 that site
+answers a desktop client's claim as made and pays nothing (#3195), and a
+web query with the desktop client's headers pays nothing either. A claim the panel doesn't
 show is never reported as claimed: it says to check in in MiniMax Code
 yourself. A check-in turned away with 401 is renewed and asked once more,
 with the user id read again, as MiniMax Code does. magpie can run it once a day per account, when its
