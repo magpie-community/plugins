@@ -37,6 +37,9 @@ import {
   originOf,
   readAuth,
   readCappedResponseText,
+  redactDiagnosticBody,
+  redactDiagnosticHeaders,
+  redactDiagnosticURL,
   redactText,
   trustedServiceURL,
   upstreamMessage,
@@ -260,6 +263,7 @@ export async function AtomCodePlugin(input = {}, options = {}) {
       category: failure.category,
       message: failure.message,
       status: failure.status,
+      ...(context.details ?? {}),
       at: Date.now(),
     });
     return failure;
@@ -346,17 +350,22 @@ export async function AtomCodePlugin(input = {}, options = {}) {
 
   async function classifyGatewayResponse(response) {
     const base = { status: response?.status, message: "" };
-    if (response?.status !== 403) return classifyError(base);
+    const status = response?.status;
+    if (![401, 403, 429].includes(status) && !(status >= 500)) {
+      return classifyError(base);
+    }
+    let responseBody = "";
     try {
       const text = await readCappedResponseText(response.clone(), {
         maxBytes: 16 << 10,
         label: "gateway error",
       });
-      base.message = upstreamMessage(text);
+      responseBody = redactDiagnosticBody(text, 1200);
+      if (status === 403) base.message = upstreamMessage(text);
     } catch {
       /* A non-JSON or oversized error body stays a plain 403. */
     }
-    return classifyError(base);
+    return { ...classifyError(base), responseBody };
   }
 
   /**
@@ -1096,6 +1105,7 @@ export async function AtomCodePlugin(input = {}, options = {}) {
               headers.delete("content-length");
             }
 
+            let lastRequest;
             const dispatch = async (current, bodyInfo) => {
               const requestHeaders = new Headers(headers);
               const method = init?.method ?? (isRequest ? input.method : "GET");
@@ -1120,6 +1130,12 @@ export async function AtomCodePlugin(input = {}, options = {}) {
               if (!requestHeaders.has("x-atomcode-session-id")) {
                 requestHeaders.set("x-atomcode-session-id", sessionIdFor(current.uid));
               }
+              lastRequest = {
+                url: redactDiagnosticURL(targetString),
+                method,
+                requestHeaders: redactDiagnosticHeaders(requestHeaders),
+                requestBody: redactDiagnosticBody(bodyInfo.signBody ?? bodyInfo.body),
+              };
 
               const forwarded = {
                 ...(isRequest
@@ -1149,7 +1165,10 @@ export async function AtomCodePlugin(input = {}, options = {}) {
             try {
               response = await dispatch(credentials, normalized);
             } catch (error) {
-              rememberFailure(credentials.uid, error, { stage: "gateway" });
+              rememberFailure(credentials.uid, error, {
+                stage: "gateway",
+                details: lastRequest,
+              });
               throw annotateError(error, { stage: "gateway" });
             }
             let failure = await classifyGatewayResponse(response);
@@ -1180,11 +1199,21 @@ export async function AtomCodePlugin(input = {}, options = {}) {
             ) {
               rememberFailure(
                 credentials.uid,
-                Object.assign(new Error(failure.message || `HTTP ${response.status}`), {
-                  status: response.status,
-                  category: failure.category,
-                }),
-                { stage: "gateway" },
+                Object.assign(
+                  new Error(failure.message || failure.responseBody || `HTTP ${response.status}`),
+                  {
+                    status: response.status,
+                    category: failure.category,
+                  },
+                ),
+                {
+                  stage: "gateway",
+                  details: {
+                    ...lastRequest,
+                    status: response.status,
+                    responseBody: failure.responseBody,
+                  },
+                },
               );
             }
             return keptResponseHeaders(response, failure);

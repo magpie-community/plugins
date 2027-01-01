@@ -1708,3 +1708,53 @@ test("usage：额度类 403 不把账号标记为 expired", async () => {
     stub.restore();
   }
 });
+
+test("loader：403 把脱敏后的请求 URL、请求头、请求体、状态码和响应体写入诊断状态", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "atomcode-error-detail-"));
+  const stub = stubFetch({
+    statusBody: VALID_STATUS,
+    chatResponses: [
+      { status: 403, body: "Forbidden: access disabled by request policy" },
+    ],
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      { directory },
+      { locale: "en", autoVersion: false },
+    );
+    const { fetch: patched } = await plugin.auth.loader(async () => AUTH);
+    const response = await patched(`${GATEWAY}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-atomcode-session-id": "session-42",
+      },
+      body: JSON.stringify({
+        model: "glm5.3-flash",
+        stream: true,
+        messages: [{ role: "user", content: "private prompt" }],
+      }),
+    });
+    assert.equal(response.status, 403);
+    // 错误记录是异步落盘的；同一次 usage 会经同一个串行写队列刷盘。
+    await plugin.auth.usage(async () => AUTH);
+
+    const state = JSON.parse(
+      await readFile(join(directory, "atomcode-state.json"), "utf8"),
+    );
+    const error = Object.values(state.accounts)[0].lastError;
+    assert.equal(error.status, 403);
+    assert.equal(error.url, `${GATEWAY}/chat/completions`);
+    assert.equal(error.method, "POST");
+    assert.match(error.requestHeaders, /user-agent: atomcode\/5\.2\.3/);
+    assert.match(error.requestHeaders, /x-atomcode-session-id: session-42/);
+    assert.match(error.requestHeaders, /authorization: xxxxx/);
+    assert.match(error.requestHeaders, /x-atomcode-sig: xxxxx/);
+    assert.equal(JSON.parse(error.requestBody).model, "glm5.3-flash");
+    assert.equal(JSON.parse(error.requestBody).messages[0].content, "[redacted-prompt]");
+    assert.match(error.responseBody, /access disabled by request policy/);
+    assert.doesNotMatch(JSON.stringify(state), /Bearer tok|private prompt|"uid"/);
+  } finally {
+    stub.restore();
+  }
+});

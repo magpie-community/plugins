@@ -116,11 +116,22 @@ function sanitizeError(error) {
   const category = text(error.category, 64);
   if (!category) return undefined;
   const status = finite(error.status, 100, 599);
+  const detail = (value, max) => text(value, max);
+  const url = detail(error.url, 500);
+  const method = detail(error.method, 16);
+  const requestHeaders = detail(error.requestHeaders, 2000);
+  const requestBody = detail(error.requestBody, 2000);
+  const responseBody = detail(error.responseBody, 2000);
   return {
     category,
     message: redactText(error.message ?? "", 240),
     at: iso(error.at) ?? new Date().toISOString(),
     ...(status === undefined ? {} : { status }),
+    ...(url ? { url } : {}),
+    ...(method ? { method } : {}),
+    ...(requestHeaders ? { requestHeaders } : {}),
+    ...(requestBody ? { requestBody } : {}),
+    ...(responseBody ? { responseBody } : {}),
   };
 }
 

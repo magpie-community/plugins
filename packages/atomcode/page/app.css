@@ -532,6 +532,43 @@ summary:focus-visible {
 }
 .result-block time { margin-top: 6px; font-variant-numeric: tabular-nums; }
 
+.error-details {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.error-details > div {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.error-details dt {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 720;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.error-details dd {
+  min-width: 0;
+  margin-top: 4px;
+  color: var(--fg-2);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.error-details pre {
+  max-height: 180px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  font: 10.5px/1.45 var(--code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
 .checks {
   flex-wrap: wrap;
   gap: 6px;

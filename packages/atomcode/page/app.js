@@ -68,6 +68,17 @@
       redacted: "Redacted record",
       noError: "No recorded error",
       noErrorHint: "This only reflects the last locally recorded failure.",
+      errorUrl: "Request URL",
+      errorRequestHeaders: "Request headers",
+      errorRequestBody: "Request body",
+      errorStatus: "Status code",
+      errorResponseBody: "Response body",
+      reportErrorUrl: "Request URL",
+      reportErrorRequestHeaders: "Request headers",
+      reportErrorRequestBody: "Request body",
+      reportErrorStatus: "Status code",
+      reportErrorResponseBody: "Response body",
+      notRecorded: "Not recorded",
       technicalKicker: "TECHNICAL DETAILS",
       technicalTitle: "Runtime and snapshot metadata",
       generated: "Generated",
@@ -80,7 +91,7 @@
       autoClaim: "Auto claim",
       autoVersion: "Auto version",
       readOnly: "Read only",
-      privacy: "Read-only. No request is sent to AtomGit from this page. Tokens, emails, prompts and raw responses are never included.",
+      privacy: "Read-only. No request is sent to AtomGit from this page. Only redacted request URL, headers, body, status and response body are shown; tokens, signatures, emails and prompts are never included.",
       copy: "Copy redacted report",
       copied: "Report copied",
       copyFailed: "Could not copy the report.",
@@ -181,6 +192,17 @@
       redacted: "已脱敏记录",
       noError: "尚未记录错误",
       noErrorHint: "这里只反映最近一次写入本机的失败记录。",
+      errorUrl: "请求 URL",
+      errorRequestHeaders: "请求头",
+      errorRequestBody: "请求体",
+      errorStatus: "状态码",
+      errorResponseBody: "响应体",
+      reportErrorUrl: "请求 URL",
+      reportErrorRequestHeaders: "请求头",
+      reportErrorRequestBody: "请求体",
+      reportErrorStatus: "状态码",
+      reportErrorResponseBody: "响应体",
+      notRecorded: "未记录",
       technicalKicker: "技术详情",
       technicalTitle: "运行时与快照元数据",
       generated: "生成时间",
@@ -193,7 +215,7 @@
       autoClaim: "自动领取",
       autoVersion: "自动追版本",
       readOnly: "只读模式",
-      privacy: "只读页面。不会从这里请求 AtomGit。页面不包含令牌、邮箱、提示词或原始响应。",
+      privacy: "只读页面。不会从这里请求 AtomGit。仅展示脱敏后的请求 URL、请求头、请求体、状态码与响应体，不包含令牌、签名、邮箱或提示词。",
       copy: "复制脱敏报告",
       copied: "报告已复制",
       copyFailed: "复制报告失败。",
@@ -573,6 +595,7 @@
 
   function renderLastError(error) {
     const block = element("last-error-card");
+    const details = element("last-error-details");
     const time = element("last-error-time");
     time.textContent = "";
     time.removeAttribute("datetime");
@@ -580,6 +603,7 @@
       block.dataset.tone = "idle";
       setText("last-error-title", text.noError);
       setText("last-error-message", text.noErrorHint);
+      details.hidden = true;
       return;
     }
     block.dataset.tone = "error";
@@ -593,6 +617,18 @@
       time.dateTime = String(error.at);
       time.textContent = formatDate(error.at);
     }
+    setText(
+      "last-error-url",
+      [error.method, error.url].filter(Boolean).join(" ") || text.notRecorded,
+    );
+    setText("last-error-request-headers", error.requestHeaders || text.notRecorded);
+    setText("last-error-request-body", error.requestBody || text.notRecorded);
+    setText(
+      "last-error-status",
+      error.status ? "HTTP " + error.status : text.notRecorded,
+    );
+    setText("last-error-response-body", error.responseBody || text.notRecorded);
+    details.hidden = false;
   }
 
   function updateHealth(data) {
@@ -747,6 +783,20 @@
     }
   }
 
+  function reportDetail(lines, label, value) {
+    if (!value) return;
+    const normalized = String(value).trim();
+    if (!normalized) return;
+    if (normalized.includes("\n")) {
+      lines.push("  - " + label + ":");
+      lines.push("    ```");
+      for (const line of normalized.split("\n")) lines.push("    " + line);
+      lines.push("    ```");
+    } else {
+      lines.push("  - " + label + ": " + normalized);
+    }
+  }
+
   function reportFor(data) {
     const lines = ["# " + text.reportTitle, ""];
     lines.push("- " + text.generated + ": " + formatDate(data.generatedAt));
@@ -802,6 +852,19 @@
           formatDate(data.lastError.at),
         ].filter(Boolean).join(" · "),
       );
+      reportDetail(
+        lines,
+        text.reportErrorUrl,
+        [data.lastError.method, data.lastError.url].filter(Boolean).join(" "),
+      );
+      reportDetail(lines, text.reportErrorRequestHeaders, data.lastError.requestHeaders);
+      reportDetail(lines, text.reportErrorRequestBody, data.lastError.requestBody);
+      reportDetail(
+        lines,
+        text.reportErrorStatus,
+        data.lastError.status ? "HTTP " + data.lastError.status : "",
+      );
+      reportDetail(lines, text.reportErrorResponseBody, data.lastError.responseBody);
     } else {
       lines.push("- " + text.reportLastError + ": " + text.noError);
     }

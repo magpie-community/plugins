@@ -93,7 +93,7 @@ test("claim masks short credentials in attempts and the final error", async () =
     status: 400, body: JSON.stringify({ success: false, [field]: error }),
   })));
   const result = await claimCodingPlan("https://gitcode.example", token, { fetchImpl, clientVersion: "5.2.3" });
-  const masked = "bad [redacted] Bearer [redacted] [redacted]";
+  const masked = "bad xxxxx Bearer xxxxx xxxxx";
   assert.deepEqual(result.attempts.map((a) => a.message), [masked, "HTTP 400: " + masked, "HTTP 400: " + masked]);
   assert.equal(result.message, "HTTP 400: " + masked);
 });
