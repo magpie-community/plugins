@@ -224,10 +224,10 @@ test('the page CSP lists the loopback explicitly and no third-party hosts', asyn
     const dir = csp.split(';').map((x) => x.trim()).find((x) => x.startsWith(kind + ' ')) || '';
     assert.ok(dir.includes(`http://127.0.0.1:${port}`) && dir.includes(`http://localhost:${port}`), `${kind}: ${dir}`);
   }
-  // frame-ancestors 显式声明（* = 被宿主嵌入是设计意图；宿主 origin 桌面/web 不固定）
+  // frame-ancestors 只放行 magpie 自己的窗口：写 * 的话任何网站都能把看板盖在自己页面上骗人点击
   // macOS/Linux 的桌面窗口是 wails://localhost，* 不匹配它：少了 wails: 侧边栏里整页空白
   const ancestors = csp.split(';').map((x) => x.trim()).find((x) => x.startsWith('frame-ancestors ')) || '';
-  assert.deepEqual(ancestors.split(/\s+/), ['frame-ancestors', '*', 'wails:']);
+  assert.deepEqual(ancestors.split(/\s+/), ['frame-ancestors', "'self'", 'http://127.0.0.1:*', 'http://localhost:*', process.platform === 'win32' ? 'http://wails.localhost:*' : 'wails:']);
   assert.doesNotMatch(csp, /cloudflareinsights/);
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
 });

@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-model-pricing",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Browse Magpie model rates, capabilities, exposure status and route groups. Detect newly added or removed models and hide models locally within this page.",
   "type": "module",
   "main": "./index.js",

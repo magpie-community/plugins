@@ -22,7 +22,7 @@ export const KEY_NAME_LIMIT = 20
 // Vendor text goes into logs and the account card, so it must not carry a
 // credential. Only token-shaped runs are masked; the diagnostic words stay.
 const SECRETISH =
-  /(eyJ[A-Za-z0-9_-]{10,}(?:\.|%2[eE])[A-Za-z0-9._-]{10,}[A-Za-z0-9._%-]*|Bearer(?:\s+|%20)+(?:\*\*\*|[A-Za-z0-9._~+%/-]{12,}=*)|(?:uaa[-_]?token|refresh[-_]?token|access[-_]?token|id[-_]?token)\s*(?:[=:]|%3[dDaA])\s*(?:\*\*\*|[A-Za-z0-9._~+%/-]{12,}=*)|sk-[A-Za-z0-9-]{8,})/gi
+  /(eyJ[A-Za-z0-9_-]{10,}(?:\.|%2[eE])[A-Za-z0-9._-]{10,}[A-Za-z0-9._%-]*|Bearer(?:\s|%20)+(?:\*\*\*|[A-Za-z0-9._~+%/-]{12,}=*)|(?:uaa[-_]?token|refresh[-_]?token|access[-_]?token|id[-_]?token)\s*(?:[=:]|%3[dDaA])\s*(?:\*\*\*|[A-Za-z0-9._~+%/-]{12,}=*)|sk-[A-Za-z0-9-]{8,})/gi
 
 const HTML_ENTITIES = {
   amp: "&",

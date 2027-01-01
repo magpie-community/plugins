@@ -53,6 +53,12 @@ record, never the app's or cursor-agent's own sign-in. A browser
 sign-in's token lasts about two months. Cursor gives the CLI no way to
 renew it, so after that you sign in again.
 
+Once a sign-in's token has run out with nothing to renew it, magpie's
+Providers row says the account is signed out, and other accounts are asked
+first. The next usage reading or request that goes through takes the mark
+off, so running `cursor-agent login` or opening the Cursor app is enough.
+A refusal from Cursor itself never marks an account.
+
 ## Requests
 
 OpenCode speaks chat completions (`@ai-sdk/openai-compatible`); the
@@ -390,6 +396,15 @@ Each window that resets at the billing cycle's end says the cycle's length
 (its start to its end) as its span when Cursor sends the start, so magpie's
 Usage table puts it in the column for that length, and routing reads it as
 a budget of a day or more rather than a rate cap (0.2.49).
+
+The plan's billing-cycle end (`GetPlanInfo`'s `billingCycleEnd`, epoch ms)
+is shown as the card's `until` date (0.2.92): it is when the current
+billing cycle ends, usually the next renewal. That is not the weekly
+included-usage reset, which is `includedUsageResetsAt` (and
+`GetCurrentPeriodUsage`'s own `billingCycleEnd`). Cursor's CLI API does not
+say whether the plan auto-renews at that date, so the card shows `Until`
+rather than `Renews` or `Expires`. A Free or Hobby plan shows no date.
+
 A plan of Cursor's merged billing (`GetPlanInfo`'s `isMerged`, the newer
 plans) has no Other Models pool: its included usage is one allowance every
 model draws on, as the dashboard's "Weekly usage limit" shows it. magpie

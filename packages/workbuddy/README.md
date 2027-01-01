@@ -45,7 +45,11 @@ The package exports `WorkBuddyAuthPlugin` (`workbuddy`) and
   renewed with WorkBuddy before it is added, as a browser sign-in is, so
   the app or tool the file came from is signed out of that account. An
   encrypted file (WorkBuddy 5.6 and later) and the other build's sign-in
-  are refused with why.
+  are refused with why. When a file contains a provider map keyed by
+  `workbuddy` and `workbuddy-ai`, import reads only the selected build's
+  entries, including numbered copies such as `workbuddy-1`. A sign-in that
+  names its own domain goes by that instead, and one of the other build is
+  refused before renewal.
 
 A browser sign-in is kept as an OpenCode `oauth` auth: the access and
 refresh tokens, their expiry, the user id and the domain; desktop's as a
@@ -72,7 +76,13 @@ that a refused request led to. Each says what asked for it (`a chat was
 refused (401)`, `a usage read was refused (401)`, `a day old`, `near its
 end`, `magpie's own renewal`), how old the access token was, and `sign-in
 1a2b3c4d`: a hash of the account, the same on every line of that account,
-which names nobody. Since 0.2.88 the line of a refused sign-in also says when
+which names nobody. Since 0.2.100 a 401 that didn't refuse the access token
+has a line as well (`a chat was answered 401 without invalid_token`), with
+nothing spent. Up to 0.2.103 that held for a chat's own 401 only when it was
+an HTML page; since 0.2.104 it holds for any that has neither `invalid_token`
+nor a WorkBuddy code, and the line of one that did refuse the sign-in says
+which of the two it had (`a chat was refused (401) with invalid_token`,
+`… with code 12153`). Since 0.2.88 the line of a refused sign-in also says when
 the account last had a good answer and to what, and how many other accounts
 were refused in the ten minutes before it: a time and a count, kept in memory
 and naming no account. Sign-ins renewed for being a day old go one at a time,
@@ -133,6 +143,15 @@ WorkBuddy's `product.ioa.json`. Before 0.2.32 every account was sent to
 the build's own endpoint. A self-hosted enterprise's host isn't known to
 the plugin and isn't routed.
 
+Such an enterprise's account signs in with **WorkBuddy enterprise account
+(browser)**, which asks for the enterprise's address
+(`acme.sso.copilot.tencent.com`) and then signs in there; the usual browser
+sign-in goes to WorkBuddy's public site, which has no place to name it. The
+account is named by its `displayName`, as WorkBuddy's client names one,
+since the nickname may be a login name such as `admin`. Its credits are
+read from `/billing/meter/get-enterprise-user-usage` where the enterprise
+answers 404 to the personal summary.
+
 An enterprise's own models (`custom:<name>|<name>`) are listed after the
 plan's, as WorkBuddy's own client lists them, with their context, output,
 images and efforts; the id goes to WorkBuddy as it is. The client reads
@@ -174,8 +193,11 @@ that the sign-in is gone: the refresh token refused as `invalid_grant`,
 or the access token refused (`WWW-Authenticate: … error="invalid_token"`)
 with no refresh token left to renew it with or just after renewing. A
 failed renewal for another reason, or a bare 401 without `invalid_token`,
-leaves the account as it is; a desktop sign-in is never marked. A 401
-after a renewal takes a mark off (`renewed`).
+leaves the account as it is (and a bare HTML 401, or a card read's 401
+without `invalid_token` or a WorkBuddy code, never spends a refresh token
+on it: only an already-saved token of another process is tried once);
+a desktop sign-in is never marked. A 401 after a renewal takes a mark
+off (`renewed`).
 
 Since 0.2.72 a refresh WorkBuddy says is gone (its words: 0.2.89 below) marks
 the account and keeps the mark in `state.json`: its requests are answered 401
@@ -302,9 +324,9 @@ Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
   `WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0` on the China build and
-  `WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0` on WorkBuddy AI, each
+  `WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0` on WorkBuddy AI, each
   build's current app (the China build's 5.13.2 from its update feed on
-  2026-12-20, the AI build's from its 5.12.5 installers on 2026-12-19);
+  2026-12-20, the AI build's from its 5.13.4 installers on 2026-12-29);
   `X-IDE-Version` is the app's version. A User-Agent not starting
   `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
   requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
@@ -369,7 +391,7 @@ for a step that ends it. They carry the chat's ids, model, token counts and
 finish reason, and the client's common fields: the account's id and name,
 WorkBuddy's version, the desktop the CLI runs in (`extName:
 "workbuddy-desktop"`, `extVersion` the app's version), its build's
-`commit` and `releaseDate` (5.12.5's product.json, for this computer's
+`commit` and `releaseDate` (5.13.4's product.json, for this computer's
 platform), this computer's OS, CPU and memory, and a machine id that is a
 hash of the host's and user's names. Only the user's own chats
 are reported, never a message of the plugin's own; a reply cut off, a
@@ -629,7 +651,8 @@ Since 0.2.43 each site also lists two models that don't chat (#1617):
 | Model | Route | WorkBuddy's API |
 |---|---|---|
 | `workbuddy-tts` | `/v1/audio/speech` | `POST /agenttool/v1/tts`, `{"text"}`, answered as SSE `audio` events of base64 16 kHz mono PCM16 |
-| `workbuddy-transcribe` | `/v1/audio/transcriptions` | `POST /agenttool/v1/asr`, multipart `audio`, answered `{code, msg, text}` |
+| `workbuddy-transcribe`, WorkBuddy | `/v1/audio/transcriptions` | `POST /agenttool/v1/asr`, multipart `audio`, answered `{code, msg, text}` |
+| `workbuddy-transcribe`, WorkBuddy AI | `/v1/audio/transcriptions` | WebSocket `/v2/audio/asr?model=cloud-asr-3`, 16 kHz mono PCM16, answered in `asr.result` and `asr.done` messages |
 
 Both are the APIs WorkBuddy's own app calls for read-aloud and voice
 input (`workbuddy-server`'s tts and asr services), with the same headers,
@@ -641,8 +664,15 @@ voice is all there is, and `voice` and `speed` are ignored.
   is `wav` (16 kHz) for every format but `pcm`, which is raw 24 kHz PCM16 as
   OpenAI's. Asking for `mp3`, `opus`, `aac` or `flac` gets WAV too, with
   its own Content-Type.
-- Transcription: the file goes as sent; the app sends 16 kHz mono WAV.
-  `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
+- Transcription on WorkBuddy: the file goes as sent; the app sends 16 kHz
+  mono WAV.
+- Transcription on WorkBuddy AI: its server fails every file posted to the
+  route above (502, code 15053; #3152), so the recording goes over the
+  WebSocket its app opens. It takes PCM only: a PCM WAV of 4 kHz or more, up
+  to two hours long, is converted whatever its channels, and any other file
+  is refused unsent with a message asking for WAV. It is sent at ten times
+  the speed it was spoken, since 40 seconds sent at once lost the connection.
+- On both, `response_format` is `json` or `text`; `verbose_json`, `srt` and `vtt`
   are refused, since WorkBuddy gives no timings. `/v1/audio/translations`
   is refused.
 - With "Free models only" on, neither is listed and their requests are
@@ -739,6 +769,12 @@ What is measured, and what is easy to read wrongly:
 - **The window is fixed, not sliding.** It runs 24 hours (kimi's 5, below) from the first
   request answered after the previous window ended, not from the reset
   instant; a gap between the two means the new window starts later.
+- **An ended window reads 0.** Until the next request opens a new one, the
+  card stays with nothing spent and no reset, for an account that asked the
+  model in the last day. magpie's *Free quota by expiry* then still knows of
+  the free tokens and spends them before the credits. Before 0.2.93 the card
+  went away until a request opened a window. After a day without a request it
+  still does.
 - **`deepseek-v4.1-flash-sg` shares the window.** It is the paid id of the
   same model (`ModelRateLimitCap` in the product config), not a second
   allowance — switching to it continues the same window, at `x0.03`.
@@ -820,6 +856,22 @@ card: the sum is shown and set aside, and a refusal still wins, as above.
 
 Only `kimi-k3.2-flash` was measured; `kimi-k3.2-flash-paid` (`x0.10`) was
 not, and nothing says it shares this window.
+
+#### Counting them yourself (since 0.2.103, off by default)
+
+WorkBuddy AI has a switch in its provider's editor, **Count free models'
+token windows** (`ai_flash_estimate`, plugins#3096), the AI build's
+counterpart of the China one above (`cn_flash_estimate`). It is for accounts
+used **only through this magpie**, for the same reason: the ledger holds
+this machine's spending alone.
+
+With it on, both cards are routed, not set aside: magpie counts them as the
+account's allowance, so a window can be capped ("cap at 90%"), a window
+about to reset can be spent first, and a routing group sees which of several
+Free-plan accounts has the most of a window left. Their names, sizes and
+lengths do not change — `(est.)` already says they are estimates — and a
+vendor's refusal still wins, as it does with the switch off. With it off
+(the default), both are shown and set aside exactly as above.
 
 ### The China build's windows (measured, shown only when refused)
 
@@ -938,8 +990,8 @@ Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
 (2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
 and the plugin does too (#2538). From 5.12.0 its desktop sends both
 check-in calls with its Electron app's own user agent (`Mozilla/5.0 (…)
-AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5
-workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3
+AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.13.4
+workbuddy-ai/5.13.4 Chrome/138.0.7204.251 Electron/37.10.3
 Safari/537.36`, the Mac's or Windows' platform text), and its credit reads
 (the summary and the paid and free package lists) with `Accept-Language:
 en`; the plugin does the same on WorkBuddy AI (#2732). Its desktop's

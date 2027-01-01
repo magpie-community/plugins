@@ -453,6 +453,11 @@ test("the request is a temporary chat with the prompt inline", () => {
   expect([r[79], r[80]]).toEqual([null, null])
   const h = JSON.parse(modelHeader(MODELS["gemini-3.1-pro"]))
   expect([h[4], h[14]]).toEqual(["9d8ca3786ebdfbea", 3])
+  // explicit model.think overrides default 1 in both inner[80] and header index 15
+  const med = innerRequest("x", { hex: "e6fa609c3fa255c0", mode: 3, think: 4 })
+  expect(med[80]).toBe(4)
+  const mh = JSON.parse(modelHeader({ hex: "e6fa609c3fa255c0", mode: 3, think: 4 }))
+  expect(mh[15]).toBe(4)
 })
 
 test("Session.ask sends the page's tokens, cookies and the picked model, and reads /app once", async () => {
@@ -878,6 +883,76 @@ test("parseModels skips null entries in slot 15", () => {
   payload[15] = [null, ["fbb127bbb056c959", "Flash"]]
   const raw = `)]}'\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(payload)]])}\n`
   expect(parseModels(raw)).toEqual({ "gemini-flash": { name: "Flash", hex: "fbb127bbb056c959", mode: 1 } })
+})
+
+test("parseModels reads otAQ7b b[24][1] thinking levels and models() exposes variants only when >1 level exists", () => {
+  const payload = new Array(25).fill(null)
+  payload[15] = [
+    ["1111111111111111", "Helium", ...new Array(15).fill(null), 3],
+    ["2222222222222222", "Auto", ...new Array(15).fill(null), 6],
+    ["3333333333333333", "Single", ...new Array(15).fill(null), 1],
+  ]
+  payload[24] = [
+    "policy",
+    [
+      [[null, 3, null, null, "Helium"], [[1, "Low"], [4, "Medium"], [2, "High"]]],
+      [[null, 6, null, null, "Auto"], null],
+      [[null, 1, null, null, "Single"], [[1, "Low"]]],
+    ],
+  ]
+  const raw = `)]}'\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(payload)]])}\n`
+  const parsed = parseModels(raw)
+  expect(parsed).toEqual({
+    "gemini-helium": { name: "Helium", hex: "1111111111111111", mode: 3, thinking: { levels: { 1: "Low", 4: "Medium", 2: "High" } } },
+    "gemini-auto": { name: "Auto", hex: "2222222222222222", mode: 6 },
+    "gemini-single": { name: "Single", hex: "3333333333333333", mode: 1 },
+  })
+  const listed = I.models(parsed)
+  expect(listed["gemini-helium"].reasoning).toBe(true)
+  expect(listed["gemini-helium"].variants).toEqual({ low: {}, medium: {}, high: {} })
+  expect(listed["gemini-auto"].reasoning).toBe(false)
+  expect(listed["gemini-auto"].variants).toBeUndefined()
+})
+
+test("reasoning effort fields map to otAQ7b thinking wire codes in inner[80] and header index 15", async () => {
+  const payload = new Array(25).fill(null)
+  payload[15] = [
+    ["1111111111111111", "Helium", ...new Array(15).fill(null), 3],
+    ["2222222222222222", "Partial", ...new Array(15).fill(null), 3],
+  ]
+  payload[24] = [
+    "policy",
+    [
+      [[null, 3, null, null, "Helium"], [[1, "Low"], [4, "Medium"], [2, "High"]]],
+      [[null, 3, null, null, "Partial"], [[1, "Low"], [2, "High"]]],
+    ],
+  ]
+  const rawModels = `)]}'\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(payload)]])}\n`
+  const g = fakeGoogle({ models: rawModels, generate: () => [modelFrame("Helium", "ok")] })
+  const { ask } = await load(g, SIGNED_IN)
+  const cases = [
+    [{ model: "gemini-helium" }, 1],
+    [{ model: "gemini-helium", reasoning_effort: "low" }, 1],
+    [{ model: "gemini-helium", reasoning_effort: "none" }, 1],
+    [{ model: "gemini-helium", reasoning_effort: "minimal" }, 1],
+    [{ model: "gemini-helium", reasoning_effort: "medium" }, 4],
+    [{ model: "gemini-helium", reasoning_effort: "high" }, 2],
+    [{ model: "gemini-helium", reasoning_effort: "xhigh" }, 2],
+    [{ model: "gemini-helium", reasoning_effort: "max" }, 2],
+    [{ model: "gemini-helium", reasoning: { effort: "medium" } }, 4],
+    [{ model: "gemini-helium", thinking_level: "high" }, 2],
+    [{ model: "gemini-helium", thinkingLevel: "medium" }, 4],
+    [{ model: "gemini-partial", reasoning_effort: "medium" }, 1],
+  ]
+  for (const [extra, expected] of cases) {
+    const res = await ask({ messages: [{ role: "user", content: "hi" }], ...extra })
+    expect(res.status).toBe(200)
+    const gen = g.generates().at(-1)
+    const inner = JSON.parse(JSON.parse(gen.body["f.req"])[1])
+    const hdr = JSON.parse(gen.headers["x-goog-ext-525001261-jspb"])
+    expect(inner[80]).toBe(expected)
+    expect(hdr[15]).toBe(expected)
+  }
 })
 
 // ---- the plugin ----
@@ -1604,6 +1679,41 @@ test.skipIf(!runRealBrowser)("real Chromium CDP isolates two accounts, switches 
     expect(closed.forced).toBe(false)
   }
 }, 60_000)
+
+test("external CDP renewal retries past five seconds only when configured, then gives up", async () => {
+  const saved = process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS, realFetch = globalThis.fetch
+  const configure = (value) => {
+    if (value === undefined) delete process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS
+    else process.env.GEMINI_WEB_CDP_CONNECT_TIMEOUT_MS = value
+  }
+  const retryWindow = async (value) => {
+    configure(value)
+    let first, last
+    globalThis.fetch = async () => {
+      first ??= Date.now()
+      last = Date.now()
+      throw new Error("Chromium is still starting")
+    }
+    const attempt = () => renew("", { cdpURL: "http://127.0.0.1:9222", browserContextId: "previous" })
+    await expect(withBackoff(attempt)).rejects.toMatchObject({ code: "cdp_unreachable" })
+    return last - first
+  }
+  try {
+    // withBackoff advances the clock in three-second steps.
+    const normal = await retryWindow(undefined)
+    expect(normal).toBeGreaterThanOrEqual(5000)
+    expect(normal).toBeLessThan(8000)
+    for (const bad of ["499", "60001", "18000ms", "1234.5"]) expect(await retryWindow(bad)).toBe(normal)
+    for (const ms of [500, 18_000, 60_000]) {
+      const elapsed = await retryWindow(String(ms))
+      expect(elapsed).toBeGreaterThanOrEqual(ms)
+      expect(elapsed).toBeLessThan(ms + 3000)
+    }
+  } finally {
+    globalThis.fetch = realFetch
+    configure(saved)
+  }
+})
 
 test("shared CDP URL validation rejects invalid schemes and embedded credentials", async () => {
   for (const bad of ["ftp://127.0.0.1:9222", "http://user:pass@127.0.0.1:9222", "not-a-url"]) {

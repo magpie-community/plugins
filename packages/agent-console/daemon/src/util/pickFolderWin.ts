@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { winPowerShell } from "./winSystem.js";
 
 /** Parse PowerShell stdout into a folder path (handles Base64 and CP936 consoles) */
 export function decodePickFolderStdout(stdout: string | Buffer): string | null {
@@ -32,7 +33,7 @@ export function pickFolderWindows(initial?: string): Promise<{ available: boolea
       "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.SelectedPath)) " +
       "}";
     execFile(
-      "powershell.exe",
+      winPowerShell(),
       ["-NoProfile", "-STA", "-NonInteractive", "-Command", script],
       { timeout: 120000, windowsHide: false, encoding: "buffer" },
       (e, stdout) => {

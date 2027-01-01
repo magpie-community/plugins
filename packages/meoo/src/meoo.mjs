@@ -7,7 +7,8 @@
 //   GET  /api/v1/cli/auth/session/<id>             → { status, apiKey, userId, username }
 //                                                    status: pending / approved / denied / expired
 //   GET  /open/v1/cli-compat/account/identity      → 账号身份（Bearer 个人 AK）
-//   GET  /open/v1/cli-compat/account/points        → { data.account.availableBalance }
+//   GET  /open/v1/cli-compat/account/points        → { data.account.availableBalance, totalGranted,
+//                                                    totalConsumed, frozenBalance }
 //   GET  /meoo-ai/compatible-mode/v1/models        → 模型目录（项目 AK，api.meoo.host）
 //
 // 签到是网页侧的「每日登录积分」，**设备授权不返回网页 Cookie**（meoo2api 实测），
@@ -145,7 +146,7 @@ function maskSaid(text, secrets = [], { max = 200, stripHtml = false } = {}) {
   for (const form of secretForms(secrets)) said = said.replaceAll(form, "…");
   said = said
     .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
-    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …");
+    .replace(/\b(bearer)(?:\s|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …");
   return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said;
 }
 
@@ -245,7 +246,7 @@ export async function identity(ak, { cookie = "" } = {}, fetchImpl = fetch) {
   return body?.data ?? body ?? {};
 }
 
-// 积分余额（个人 AK）。
+// 积分账户（个人 AK）：余额与官方账本总量。
 export async function points(ak, fetchImpl = fetch) {
   const res = await fetchImpl(`${ORIGIN}/open/v1/cli-compat/account/points`, {
     headers: bearer(ak),
@@ -253,8 +254,17 @@ export async function points(ak, fetchImpl = fetch) {
   });
   const body = await readJson(res, [ak]);
   assertOk(res, body, "积分查询");
-  const value = Number(body?.data?.account?.availableBalance);
-  return Number.isFinite(value) ? value : null;
+  const account = body?.data?.account;
+  const available = Number(account?.availableBalance);
+  if (!Number.isFinite(available)) return null;
+  // 累计发放/已消耗是官方账本，用它算「已用百分比」才真实
+  // （实测：发放 7500、已消耗 7595 → 101.27%，余额 -95）。
+  return {
+    available,
+    totalGranted: Number(account?.totalGranted),
+    totalConsumed: Number(account?.totalConsumed),
+    frozen: Number(account?.frozenBalance),
+  };
 }
 
 // 上游给的是**北京时间无时区**字符串（`2026-12-15T00:00:00`）。必须显式按 +08:00

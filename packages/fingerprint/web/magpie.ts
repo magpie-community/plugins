@@ -43,7 +43,7 @@ let bridgeWired = false;
 let bridgeWiring = false;
 let latestTheme: MagpieTheme | null = null;
 const bridgeLoaded =
-  typeof window !== 'undefined' && typeof document !== 'undefined'
+  embedded && typeof document !== 'undefined'
     ? import('./vendor/magpie-bridge.js').catch(() => undefined)
     : Promise.resolve(undefined);
 

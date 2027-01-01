@@ -185,8 +185,9 @@ function requireAuth(req, res) {
 
 function buildCspHeader(boundPort) {
   const loop = boundPort ? `http://127.0.0.1:${boundPort} http://localhost:${boundPort}` : "";
-  // 不写 frame-ancestors：macOS Magpie 桌面端(WKWebView)运行在 wails://localhost，
-  // frame-ancestors * 在 CSP3 中仅匹配 http/https/ws/wss，会拦截 wails:// 嵌入。
+  // frame-ancestors 只放行 magpie 自己的窗口：macOS / Linux 桌面端运行在 wails://localhost
+  // （* 只匹配 http/https/ws/wss，拦得住它，所以单独写 wails:），Windows 是
+  // http://wails.localhost，浏览器里是回环地址。别的网站不能把账本页套进自己的框架里骗人点击。
   return [
     `default-src 'self' data: blob: ${loop}`,
     `script-src 'self' 'unsafe-inline' ${loop}`,
@@ -196,6 +197,7 @@ function buildCspHeader(boundPort) {
     `font-src 'self' data: ${loop}`,
     "object-src 'none'",
     "base-uri 'none'",
+    `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
   ]
     .map((s) => s.trim())
     .join("; ");

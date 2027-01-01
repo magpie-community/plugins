@@ -125,6 +125,19 @@ export function renderMessage(m) {
   return out.join("\n")
 }
 
+// lines a client sends beside tool results that say nothing to the model:
+// a hook's bare success line and token or budget counts (agy-cli's isNoise)
+const NOISE = /^(?:[A-Za-z][A-Za-z0-9_.-]*(?::\S+)? hook success:\s*(?:Success)?|<total_tokens>[^<]*<\/total_tokens>|Token usage: \S+; \S+ remaining|USD budget: \$\S+; \$\S+ remaining|Output tokens \u2014 turn: .+)\s*$/
+const noise = (text) => String(text ?? "").replace(/<\/?system-reminder>/g, "").split("\n").every((l) => !l.trim() || NOISE.test(l.trim()))
+
+// sideOf is what a user message holds beside its tool results, as a user
+// message of its own, or null when that says nothing
+export function sideOf(m) {
+  const content = blocksOf(m?.content).filter((b) => b.type !== "tool_result")
+  const said = content.some((b) => b.type === "image" || b.type === "document" || (b.type === "text" && !noise(b.text)))
+  return said ? { role: "user", content } : null
+}
+
 // imagesOf renders a message's images, including tool results, as ACP blocks.
 export function imagesOf(m) {
   const out = []
@@ -145,13 +158,18 @@ export function guardSlash(text) {
 
 // safeToolName is a tool's name as Vibe can call it from a program: Vibe
 // turns every character other than a letter, digit, _ or $ into _, so the
-// bridge names each tool that way itself and keeps the client's name.
+// bridge names each tool that way itself and keeps the client's name. Vibe
+// takes no tool_choice: under none it is given no tool, and under one that
+// names a tool only that tool.
 export function toolsOf(body) {
+  const choice = body.tool_choice
+  const one = choice?.type === "tool" ? choice.name : ""
   const list = []
   const toSafe = new Map()
   const fromSafe = new Map()
   for (const t of Array.isArray(body.tools) ? body.tools : []) {
     if (!t || typeof t.name !== "string" || !t.name) continue
+    if (choice?.type === "none" || (one && t.name !== one)) continue
     if (t.type && t.type !== "custom" && !t.input_schema) continue // a server tool
     let safe = t.name.replace(/[^A-Za-z0-9_$]/g, "_")
     if (/^[0-9]/.test(safe)) safe = "_" + safe
@@ -165,23 +183,68 @@ export function toolsOf(body) {
   return { list, toSafe, fromSafe, fingerprint: list.length ? hash(JSON.stringify(list)) : "" }
 }
 
-const VIBE_BLOCKED_BUILTINS = new Set(["bash", "read_file", "write_file", "edit", "search_replace"])
+// Vibe's own tools for files and commands. Vibe 3.2 always puts the first
+// four in the model's function list (no setting takes them out) and refuses
+// every call, since only the client's tools are enabled. `client` is what
+// clients call their tool for the same job.
+export const VIBE_BUILTINS = [
+  { name: "bash", tool: "file_system.bash", client: /^(bash|shell|run_command|execute_command|run_shell_command|exec_command|run_terminal_cmd|terminal)$/i },
+  { name: "read_file", tool: "file_system.read_file", client: /^(read|read_file|readfile|view|view_file)$/i },
+  { name: "write_file", tool: "file_system.write_file", client: /^(write|write_file|writefile|write_to_file|create_file)$/i },
+  { name: "edit", tool: "file_system.edit", client: /^(edit|edit_file|str_replace|search_replace|replace|replace_in_file|multiedit|apply_patch|patch)$/i },
+  { name: "process_start", tool: "process.start", client: /^(bash|shell|run_command|execute_command|run_shell_command|exec_command|run_terminal_cmd|terminal)$/i },
+]
+
+// clientToolFor is the client's tool that does a built-in's job, if it has one.
+function clientToolFor(builtin, tools) {
+  return tools.list.find((t) => t.name.toLowerCase() === builtin.name) ?? tools.list.find((t) => builtin.client.test(t.name))
+}
+
+const short = (text, n) => {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim()
+  // a character of two halves is never cut in two
+  return s.length > n ? s.slice(0, n - 1).replace(/[\ud800-\udbff]$/, "").trimEnd() + "…" : s
+}
+
+// refusal is what a call of Vibe's own tool gives the model: which of the
+// client's tools does that job and what arguments it takes. Vibe itself says
+// only "Tool execution denied by approval policy", and a model that lost the
+// opening instructions to a compaction tried again and again (Fei on Discord).
+// `about` false leaves the arguments' descriptions out.
+export function refusal(builtin, tools, host = "host", about = true) {
+  const namespace = "tools.mcp_" + host
+  const head = `\`${builtin.name}\` is turned off in this conversation and was not run; calling it again gives this same answer.`
+  if (!tools?.list.length) return head + " This conversation has no tools: answer in text."
+  const t = clientToolFor(builtin, tools)
+  if (!t) {
+    const names = tools.list.slice(0, 40).map((x) => x.name).join(", ")
+    return head + ` Your tools are the functions under \`${namespace}\`, called from run_typescript: ${names}${tools.list.length > 40 ? ", …" : ""}.`
+  }
+  const props = t.inputSchema?.properties && typeof t.inputSchema.properties === "object" ? Object.entries(t.inputSchema.properties) : []
+  const required = new Set(Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : [])
+  const args = props.slice(0, 20).map(([name, v]) => {
+    const kind = [typeof v?.type === "string" ? v.type : "", required.has(name) ? "required" : ""].filter(Boolean).join(", ")
+    return `- \`${name}\`${kind ? ` (${kind})` : ""}${about && v?.description ? ": " + short(v.description, 160) : ""}`
+  })
+  return head + ` Call \`${namespace}.${t.name}\` from run_typescript instead: \`return await ${namespace}.${t.name}({ /* arguments */ })\`.` +
+    (args.length ? ` Its arguments, which are not the built-in's:\n${args.join("\n")}` : "")
+}
 
 export function toolsDoc(tools, host = "host") {
   const namespace = "tools.mcp_" + host
   if (!tools.list.length) return ""
   const shellTool = tools.list.find((t) => /^(bash|shell|run_command|execute_command|terminal)$/i.test(t.name))
   const example = shellTool ?? tools.list[0]
-  const shadowed = tools.list.filter((t) => VIBE_BLOCKED_BUILTINS.has(t.name.toLowerCase()))
+  const shadowed = VIBE_BUILTINS.filter((b) => b.name !== "process_start").map((b) => [b.name, clientToolFor(b, tools)]).filter(([, t]) => t)
   const lines = [
     "Your tools for this conversation are the functions under `" + namespace + "` in run_typescript. Call one by running a short program that awaits it and returns what it gives, for example:",
     "```ts",
     `return await ${namespace}.${example.name}({ /* arguments */ })`,
     "```",
     "Calls that don't depend on each other can go together in one program with Promise.all. Return each result as it is.",
-    "Never call Vibe's own top-level built-in tools (`bash`, `read_file`, `write_file`, `edit`) directly — they are blocked by this runtime's permission policy and will be rejected even when the user granted full access. Always act through `" + namespace + ".*` inside `run_typescript`" +
+    "Never call Vibe's own top-level built-in tools (`bash`, `read_file`, `write_file`, `edit`): they are still in your function list, but every call of one is refused, even when the user granted full access. `tools.file_system.*` and `tools.process.*` are refused the same way. Always act through `" + namespace + ".*` inside `run_typescript`" +
       (shadowed.length
-        ? ` (for example, call ${shadowed.map((t) => `\`${namespace}.${t.name}\``).join(", ")} instead of the built-in tool of the same name).`
+        ? `: ${shadowed.map(([name, t]) => `\`${namespace}.${t.name}\` instead of \`${name}\``).join(", ")}. Their arguments are the ones listed below, not the built-in tools'.`
         : "."),
     "They run on the user's computer, as the instructions above describe it, which can be another system than the one bash's description names: give them that computer's paths, commands and shell.",
     "",
@@ -302,6 +365,11 @@ export class Writer {
     const block = this.#block("text", { type: "text", text: "" })
     block.text += t
     this.#send("content_block_delta", { type: "content_block_delta", index: this.index, delta: { type: "text_delta", text: t } })
+  }
+
+  // split starts the next text in a block of its own
+  split() {
+    if (!this.finished) this.#close()
   }
 
   thinking(t) {

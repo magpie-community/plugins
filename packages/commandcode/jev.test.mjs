@@ -1,5 +1,5 @@
 // Command Code's Jev (typesafe/jev), TypeSafe's System One: a decision
-// model, which the CLI (command-code 1.96.1) asks at POST
+// model, which the CLI (command-code 1.100.3) asks at POST
 // /provider/v1/systemone with {model, state, questions} and its usual
 // headers, and which /provider/v1/models doesn't list (joeliu96872540 on
 // X: magpie couldn't get it). The plugin says the provider decides, lists
@@ -104,7 +104,7 @@ test("a question goes to /provider/v1/systemone as the CLI asks it, and its answ
   expect(Object.fromEntries(s.headers)).toEqual({
     "content-type": "application/json",
     "user-agent": "cli",
-    "x-command-code-version": "1.96.1",
+    "x-command-code-version": "1.100.3",
     "x-cli-environment": "production",
     "x-cli-surface": "cli",
     "x-project-slug": "shop",

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -16,6 +16,9 @@ import { isAllowedImagePermission, isImageUnavailableReply, pickAspectRatio, pic
 import { newSubagentIds, pickConfigDriver, pickLegacyDriver } from "./oneshot-acp.mjs"
 import { windowsTreeKill } from "./platform.mjs"
 import { TOOL_GATE_PATH } from "./default-agent.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 function runGate(args, payload) {
   const res = spawnSync(process.execPath, [TOOL_GATE_PATH, ...args], {
@@ -362,6 +365,53 @@ test("isAllowedImagePermission enforces strict working-dir and subagent boundari
   expect(isAllowedImagePermission({ name: "generate_image", rawInput: { ImagePaths: [123] } }, wd)).toBe(false)
   expect(isAllowedImagePermission({ name: "generate_image", rawInput: { image_paths: [outside] } }, wd)).toBe(false)
   expect(isAllowedImagePermission({ name: "run_command", rawInput: { CommandLine: "id" } }, wd)).toBe(false)
+})
+
+// "//./" + a real path is one Windows would send elsewhere and this system
+// finds: said to be inside, it was looked at
+test("a path on a stranger's computer is not looked at on Windows", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-unc-")))
+  const was = Object.getOwnPropertyDescriptor(process, "platform")
+  try {
+    const file = path.join(dir, "ref_1.png")
+    fs.writeFileSync(file, PNG_BYTES)
+    const away = "//./" + file.replace(/^[A-Za-z]:/, "").replace(/^[\\/]+/, "")
+    const real = fs.realpathSync
+    const looked = []
+    Object.defineProperty(process, "platform", { ...was, value: "win32" })
+    fs.realpathSync = (p, ...rest) => { looked.push(p); return real(p, ...rest) }
+    try {
+      for (const p of [away, "\\\\evil.example\\share\\ref_1.png", "//evil.example/share/ref_1.png"]) {
+        expect(isAllowedImagePermission({ name: "read_file", rawInput: { Path: p } }, dir), p).toBe(false)
+        expect(looked.filter((l) => l !== dir), p).toEqual([])
+      }
+    } finally {
+      fs.realpathSync = real
+      Object.defineProperty(process, "platform", was)
+    }
+    // the gate as it is on Windows, writing down each path it looks at
+    const fake = path.join(dir, "win.mjs")
+    const log = path.join(dir, "looked.txt")
+    fs.writeFileSync(fake, `import fs from "node:fs"
+import path from "node:path"
+Object.defineProperty(process, "platform", { value: "win32" })
+path.isAbsolute = path.win32.isAbsolute
+for (const k of ["lstatSync", "statSync", "realpathSync"]) {
+  const was = fs[k]
+  fs[k] = (p, ...rest) => { fs.appendFileSync(${JSON.stringify(log)}, p + "\\n"); return was(p, ...rest) }
+}
+`)
+    const gate = (p) => {
+      fs.writeFileSync(log, "")
+      const { stdout } = spawnSync(process.execPath, ["--preload", fake, TOOL_GATE_PATH, `--image-dir=${dir}`],
+        { input: JSON.stringify({ toolCall: { name: "read_file", args: { Path: p } } }), encoding: "utf8" })
+      return [JSON.parse(stdout).decision, fs.readFileSync(log, "utf8").split("\n").filter((l) => /evil|gone/.test(l))]
+    }
+    expect(gate("C:\\gone\\ref_1.png")).toEqual(["deny", ["C:\\gone\\ref_1.png"]])
+    for (const p of ["\\\\evil.example\\share\\ref_1.png", "//evil.example/share/ref_1.png", "file:////evil.example/share/ref_1.png"]) expect(gate(p), p).toEqual(["deny", []])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("tool-gate.mjs --image-dir enforces path, symlink and subagent isolation at PreToolUse layer", () => {

@@ -1798,6 +1798,16 @@ function formatSchema(f) {
   return s && typeof s === "object" && !Array.isArray(s) ? s : undefined
 }
 
+// callable is the caller's tools the model may call: none under tool_choice
+// none, the one named when one is. Qoder takes no tool_choice, and would
+// call any other tool it was given.
+function callable(chat) {
+  const choice = chat.tool_choice
+  if (choice === "none") return []
+  const one = typeof choice === "object" ? choice?.function?.name : ""
+  return (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name && (!one || t.function.name === one))
+}
+
 // formatted is the chat as it is asked of Qoder: one whose response_format
 // is a json_schema of an object and that has no tools of its own gets
 // FORMAT_TOOL as its one tool, required; any other chat is itself.
@@ -1806,7 +1816,7 @@ function formatted(chat) {
   if (f?.type !== "json_schema" || chat[FORMAT]) return chat
   const schema = formatSchema(f)
   if (schema?.type !== "object") return chat
-  const own = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
+  const own = callable(chat)
   if (own.length) return chat
   const said = String(f.json_schema?.description ?? f.description ?? "").trim()
   const description = "Return the answer as this tool's arguments. You MUST call this tool exactly once." + (said ? " " + said : "")
@@ -1875,10 +1885,10 @@ async function* formatAnswer(it, first) {
 function qoderBody(chat, m, named = "", task, site) {
   const given = (chat.messages ?? []).filter((x) => x.role === "system" || x.role === "developer").map((x) => textOf(x.content)).filter(Boolean).join("\n\n")
   const system = nameAlone(harnessComma(asAgentSDK(neutralKimi(given))))
-  const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
+  const tools = callable(chat)
   const baseSystem = site?.systemPrompt ?? QODER_SYS
   let sysText = system ? baseSystem + "\n\n" + system : baseSystem
-  if (chat.tool_choice === "required" && tools.length) sysText += "\nYou must call an available function in this response."
+  if ((chat.tool_choice === "required" || chat.tool_choice?.function?.name) && tools.length) sysText += "\nYou must call an available function in this response."
   const format = formatLine(chat)
   if (format) sysText += "\n\n" + format
   const sys = { type: "text", text: sysText }
@@ -1991,6 +2001,19 @@ const BUSY_WAIT = 30
 // model fails the same way, and magpie tells that one apart by its size
 // (tooLongUnsaid), at 502 as at 400.
 const UPSTREAM_FAILED = /\berror in upstream response\b/i
+// CONTEXT_LENGTH is a model's refusal of a request past its context
+// window, in the vendor's words: "This model's maximum context length is
+// 1048576 tokens. However, you requested 1050184 tokens (921784 in the
+// messages, 128400 in the completion). Please reduce the length of the
+// messages or completion." Qoder can send it behind "Error in upstream
+// response", which read as the vendor failing was a 502, and magpie asks a
+// 502 again: a manual /compact on qoder/dfmodel met 6 such 502s with the
+// same counts, and the compaction never finished (plugins#3034). The
+// request is too long on every account, so it is a 400 with the vendor's
+// counts kept, which the client can compact on. magpie's own guess at an
+// overflow that says nothing (tooLongUnsaid) reads Qoder's 400, not its
+// 502.
+const CONTEXT_LENGTH = /\bmaximum context length is \d[\d,]* tokens\b/i
 // ALLOWANCE_USED is Qoder saying, with a 401/403, that a plan's allowance
 // is used up, in words and with no code of its own. "Daily allowance
 // exhausted. Confirm to continue at 0.8 times the normal model price using
@@ -2096,6 +2119,9 @@ function failure(status, text) {
   // none, with the ceiling for ask to send again at (plugins#822)
   const range = MAX_TOKENS_RANGE.exec(msg)
   if (range) return { status: 400, message: `Qoder refused the request's max_tokens: ${msg}`, signIn: "", maxTokens: Number(range[2]) }
+  // a request past the model's context, said behind "Error in upstream
+  // response" or on its own: the request's 400, the vendor's counts kept
+  if (CONTEXT_LENGTH.test(msg)) return { status: 400, message: msg, signIn: "" }
   if (UPSTREAM_FAILED.test(msg)) return { status: 502, message: msg, signIn: "" }
   // a refused chat is the built-in's 401, which never marked the account
   // lapsed: only a refused refresh did (errorResponse says kept). Qoder's
@@ -2513,7 +2539,10 @@ function parseCall(v, tools = []) {
   const name = m[1].trim()
   const props = propsOf(tools, name)
   const args = {}
-  for (const pm of m[2].matchAll(PARAM)) {
+  // up to the last end tag: an open one past it would be read to the end of
+  // the text for nothing, each of them again
+  const params = m[2].slice(0, m[2].lastIndexOf("\x3c/parameter\x3e") + 12)
+  for (const pm of params.matchAll(PARAM)) {
     const key = pm[1].trim()
     if (!key) continue
     args[key] = valueOf(pm[2].trim(), props[key])
@@ -2546,7 +2575,7 @@ const XML_HOLD = /<(?:antml:)?(?:invoke\s[^<>]{0,300}|function=[^<>]{0,300})$/
 const XML_STARTS = ["<invoke ", "<antml:invoke ", "<function="]
 const XML_MARKS = ["<function_calls>", "<antml:function_calls>", ...XML_STARTS]
 const XML_NEXT = /<(?:antml:)?invoke\s+name\s*=|<function=/
-const XML_PARAM = /<(?:antml:)?parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s>]+))\s*>/g
+const XML_PARAM = /<(?:antml:)?parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s<>]+))\s*>/g
 const XML_CLOSES = ["</function_calls>", "</antml:function_calls>", "</invoke>", "</antml:invoke>", "</function>"]
 const XML_LEFT = /^(?:\s+|<\/(?:antml:)?(?:function_calls|invoke|function)>)+/
 
@@ -5026,7 +5055,7 @@ const makePlugin = (site) => async (input) => {
           if (res.ok)
             open = await opened(
               res,
-              chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : [],
+              callable(chat),
               (reader) => {
                 pendingRead = reader
               },
@@ -5159,7 +5188,7 @@ const makePlugin = (site) => async (input) => {
     if (!want) return errorResponse({ status: 400, message: `unknown model "${chat.model}"; this dedicated domain serves ${list.map((x) => x.key).join(", ")}` })
     const order = [want, ...list.filter((x) => x !== want)]
     const task = taskOf(sessionOf(chat, named), chat)
-    const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : []
+    const tools = callable(chat)
     let relogged = false
     let reclamped = false
     let mended = 0

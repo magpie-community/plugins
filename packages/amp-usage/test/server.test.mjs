@@ -51,6 +51,7 @@ test("loopback service protects every API and accepts authenticated sandbox requ
   assert.equal((await page("cors")).status, 403);
   const root = await page("navigate");
   assert.equal(root.headers["access-control-allow-origin"], undefined);
+  assert.ok(root.headers["content-security-policy"].endsWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`));
   const token = root.body.match(
     /name="service-token" content="([a-f0-9]+)"/,
   )[1];

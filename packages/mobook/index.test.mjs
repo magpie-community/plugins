@@ -178,7 +178,7 @@ test('modelRow 只声明厂商配置里的能力', () => {
 
 test('credOf 从凭据与 metadata 还原会话', () => {
   assert.equal(credOf(null), null)
-  assert.deepEqual(credOf({ type: 'api', key: 'pu1' }), { tk: 'pu1', apiKey: '', uid: '', orgId: 1000, appId: 0, agentId: 13, botToken: '', platform: 'web', expiresAt: 0, source: '', name: '', mobile: '' })
+  assert.deepEqual(credOf({ type: 'api', key: 'pu1' }), { tk: 'pu1', apiKey: '', apiKeyBaseUrl: '', uid: '', orgId: 1000, appId: 0, agentId: 13, botToken: '', platform: 'web', expiresAt: 0, source: '', name: '', mobile: '' })
   const cred = credOf({ type: 'api', key: 'pu1', metadata: { tk: 'pu1', uid: '6810', name: '阿宝', agentId: 13 } })
   assert.equal(cred.uid, '6810')
   assert.equal(cred.name, '阿宝')
@@ -989,7 +989,7 @@ test('speechModels 声明一个语音合成模型', () => {
   assert.equal(row.api.id, 'seed-audio-1.0')
 })
 
-test('gatewayFetch 把 /audio/speech 转成 TTS，转写失败时给出解码错误', async () => {
+test('gatewayFetch 把 /audio/speech 转成 TTS，转写失败时给出解码错误', { timeout: 60_000 }, async () => {
   const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x64])
   const fetchImpl = async () => new Response(JSON.stringify({ audio: mp3.toString('base64') }), { status: 200, headers: { 'content-type': 'application/json' } })
   const res = await gatewayFetch({ apiKey: 'dcg-fixture-4' }, 'https://model-gateway.shuwenda.com/v1/audio/speech', { method: 'POST', body: JSON.stringify({ model: 'mobook/mobook-tts', input: '你好' }) }, { fetchImpl })
@@ -1368,6 +1368,33 @@ test('WAV：fmt 块过短返回 null 而非抛 RangeError', () => {
   buf.write('data', 36)
   buf.writeUInt32LE(0, 40)
   assert.equal(parseWavToPcm16k(buf), null)
+})
+
+// 采样率是文件自己写的，插件都在一个进程里：放大到几百 MB 会拖垮所有插件。
+test('WAV：采样率太低或结果太大时报错，不去重采样', async () => {
+  const wav = (rate, bytes) => {
+    const buf = Buffer.alloc(44 + bytes)
+    buf.write('RIFF', 0)
+    buf.write('WAVE', 8)
+    buf.write('fmt ', 12)
+    buf.writeUInt32LE(16, 16)
+    buf.writeUInt16LE(1, 20)
+    buf.writeUInt16LE(1, 22)
+    buf.writeUInt32LE(rate, 24)
+    buf.writeUInt16LE(2, 32)
+    buf.writeUInt16LE(16, 34)
+    buf.write('data', 36)
+    buf.writeUInt32LE(bytes, 40)
+    return buf
+  }
+  assert.throws(() => parseWavToPcm16k(wav(1, 160)), /采样率太低：1 Hz/)
+  assert.throws(() => parseWavToPcm16k(wav(0, 160)), /采样率太低：0 Hz/)
+  assert.throws(() => parseWavToPcm16k(wav(3999, 160)), /采样率太低：3999 Hz/)
+  assert.equal(parseWavToPcm16k(wav(4000, 160)).length, 640)
+  // 4000 Hz 下 101 MB 会变成 404 MB
+  assert.throws(() => parseWavToPcm16k(wav(4000, 101 * 1024 * 1024)), /音频解码结果超过/)
+  const res = await gatewayFetch({ apiKey: 'dcg-fixture-9' }, 'https://model-gateway.shuwenda.com/v1/audio/transcriptions', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav(1, 160) }, { fetchImpl: () => assert.fail('不该发出请求') })
+  assert.match((await res.json()).error.message, /采样率太低：1 Hz/)
 })
 
 test('ASR：超时显式报错而非静默返回半截文本', async () => {

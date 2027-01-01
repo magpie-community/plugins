@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/agent-freefall",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Choose the Freefall screen agent's planner on Magpie's Agents page",
   "type": "module",
   "files": ["freefall.agent.js", "README.md"],

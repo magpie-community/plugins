@@ -271,8 +271,10 @@ function eventStream(body, aliases) {
     if (!restore(event, aliases)) return raw
     // the event's data lines become one; its other fields and ending stay
     const eol = /\r\n|\n|\r/.exec(raw)?.[0] ?? "\n"
-    const ending = /(?:\r\n|\n|\r)+$/.exec(raw)?.[0] ?? ""
-    const body = raw.slice(0, raw.length - ending.length).split(/\r\n|\n|\r/)
+    let end = raw.length
+    while (end > 0 && (raw[end - 1] === "\n" || raw[end - 1] === "\r")) end--
+    const ending = raw.slice(end)
+    const body = raw.slice(0, end).split(/\r\n|\n|\r/)
     let first = true
     const out = []
     for (const l of body) {

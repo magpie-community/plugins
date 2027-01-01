@@ -513,7 +513,12 @@ export function parseMultipartAudio(contentType, body) {
   throw new MoBookError('转写请求里没有音频文件')
 }
 
-// parseWavToPcm16k 解 WAV（PCM16）并重采样到 16k 单声道。
+// 3 小时 16k/16bit/单声道 PCM ≈ 346MB，上限盖住平台上限。
+export const MAX_DECODED_PCM_BYTES = 384 * 1024 * 1024
+// 采样率是文件自己写的：写成 1 Hz，几 KB 重采样到 16k 就是几百 MB。电话音质是 8000 Hz。
+const MIN_WAV_RATE = 4000
+
+// parseWavToPcm16k 解 WAV（PCM16）并重采样到 16k 单声道；采样率太低、结果太大的直接报错。
 export function parseWavToPcm16k(bytes) {
   const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (buffer.length < 44 || buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
@@ -542,13 +547,15 @@ export function parseWavToPcm16k(bytes) {
   if (!format || !data || format.audioFormat !== 1 || format.bitsPerSample !== 16) return null
   const channels = Math.max(1, format.channels)
   const frames = Math.floor(data.length / (2 * channels))
+  const rate = format.sampleRate
+  if (rate < MIN_WAV_RATE) throw new MoBookError('WAV 采样率太低：' + rate + ' Hz，至少要 ' + MIN_WAV_RATE + ' Hz')
+  if ((frames / rate) * 32000 > MAX_DECODED_PCM_BYTES) throw new MoBookError('音频解码结果超过 ' + MAX_DECODED_PCM_BYTES + ' 字节')
   const mono = new Int16Array(frames)
   for (let i = 0; i < frames; i += 1) {
     let sum = 0
     for (let c = 0; c < channels; c += 1) sum += data.readInt16LE((i * channels + c) * 2)
     mono[i] = Math.round(sum / channels)
   }
-  const rate = format.sampleRate
   if (rate === 16000) return Buffer.from(mono.buffer, mono.byteOffset, mono.byteLength)
   const ratio = rate / 16000
   const outFrames = Math.max(1, Math.floor(frames / ratio))

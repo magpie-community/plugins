@@ -296,7 +296,7 @@ function looksWrappedBase64(text, minTotal) {
   var sum = 0;
   var limit = lines.length < 400 ? lines.length : 400;
   for (var i = 0; i < limit; i++) {
-    var line = lines[i].replace(/^\s+|\s+$/g, "");
+    var line = lines[i].trim();
     if (line.length >= 32 && B64_LINE_RE.test(line) && /[^0-9A-Fa-f]/.test(line)) {
       hits++;
       sum += line.length;
@@ -314,7 +314,7 @@ function looksHexDump(text, minChars) {
   var alpha = 0;
   var limit = lines.length < 400 ? lines.length : 400;
   for (var i = 0; i < limit; i++) {
-    var tokens = lines[i].replace(/^\s+|\s+$/g, "").split(/\s+/);
+    var tokens = lines[i].trim().split(/\s+/);
     var even = 0;
     var lineChars = 0;
     for (var t = 0; t < tokens.length; t++) {

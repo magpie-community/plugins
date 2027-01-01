@@ -159,7 +159,9 @@ recovered token. Any failure disposes the new context and falls back to the
 refresh token. A local browser sign-in saves the same platform cookies; when
 the platform revokes the refresh token, the next renewal re-authorizes
 silently in a headless browser carrying that session, and the new tokens are
-used only after identity and quota checks pass.
+used only after identity and quota checks pass. A renewal the network never
+carried (a proxy that is down, DNS, a network switch) spends no token and
+starts no browser: it reports that route and keeps the sign-in as it is.
 
 Browser-created keys are named `magpie-<host>-<account-hash>-…`. Another machine's
 or another SenseNova account's keys are never reused or pruned; two saved sign-ins of

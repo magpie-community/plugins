@@ -3,6 +3,7 @@
 
 import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { findOnPath, findNode as findNodeOnPath, isNodeExecutable } from "../../../lib/pathscan.mjs";
+import { winCmd, winPowerShell, winTaskkill } from "./winSystem.js";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -67,7 +68,7 @@ let exitHookInstalled = false;
 function reapOnExit(): void {
   for (const pid of liveTrees) {
     try {
-      if (IS_WIN) execFileSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 3000 });
+      if (IS_WIN) execFileSync(winTaskkill(), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 3000 });
       else process.kill(-pid, "SIGKILL");
     } catch {}
   }
@@ -144,7 +145,8 @@ export function shimTarget(
 // Which node to use when the shim points at a .js: the daemon itself runs on node, so prefer that one; otherwise node from PATH
 function findNode(): string {
   if (isNodeExecutable(process.execPath)) return process.execPath;
-  return findNodeOnPath() ?? "node";
+  // never a bare "node": it would be started in the project's folder, where Windows looks first
+  return findNodeOnPath() ?? process.execPath;
 }
 
 export async function resolveBin(name: string): Promise<ResolveResult> {
@@ -203,7 +205,7 @@ export async function resolveBinWith(name: string, deps: ResolveDeps = {}): Prom
   if (ext === ".ps1") {
     return {
       ok: true,
-      cmd: "powershell.exe",
+      cmd: winPowerShell(),
       prefixArgs: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", first],
       display: first,
       via: "ps1",
@@ -227,7 +229,7 @@ export async function resolveBinWith(name: string, deps: ResolveDeps = {}): Prom
     return { ok: true, cmd: target, prefixArgs: [], display: target, via: "shim-exe" };
   }
   // PowerShell / other .cmd wrappers: start through cmd.exe (e.g. cursor-agent); escaping happens in argvFor
-  const comspec = deps.comspec ?? (process.env.ComSpec || "cmd.exe");
+  const comspec = deps.comspec ?? winCmd();
   return { ok: true, cmd: comspec, prefixArgs: [], display: first, via: "cmd-shim", shim: first };
 }
 
@@ -237,7 +239,7 @@ export function killTree(child: ChildProcess | null | undefined, { graceMs = 300
   const pid = child.pid;
   if (IS_WIN) {
     return new Promise((resolvePromise) => {
-      const tk = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+      const tk = spawn(winTaskkill(), ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
       tk.on("error", () => {
         try {
           child.kill();

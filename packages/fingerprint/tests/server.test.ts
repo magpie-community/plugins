@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/server';
 import { Store } from '../src/store';
 import { version, magpie } from '../package.json';
 import { demoHistory } from '../src/demo';
+import type { Job } from '../src/types';
 let dir: string, base: string, token: string, service: Awaited<ReturnType<typeof startServer>>;
 const api = (path: string, init: RequestInit = {}) =>
   fetch(`${base}/api/${path}`, {
@@ -28,7 +29,12 @@ beforeAll(async () => {
   await writeFile(join(dir, 'outside.txt'), 'not served');
   service = await startServer({ port: 0, dataDir: dir, uiDir: join(dir, 'ui'), demo: true });
   base = `http://127.0.0.1:${service.port}`;
-  const html = await (await fetch(base)).text();
+  const page = await fetch(base);
+  // only magpie's window may put the page, token and all, in a frame
+  expect(page.headers.get('content-security-policy')).toEndWith(
+    `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
+  );
+  const html = await page.text();
   token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
 });
 afterAll(async () => {
@@ -162,6 +168,10 @@ test('creates one batch, streams snapshots, cancels, exports and deletes it', as
   expect(created.status).toBe(202);
   const job = await created.json();
   expect((await api('jobs', { method: 'POST', body: JSON.stringify(config) })).status).toBe(409);
+  const ids = (await (await api('jobs')).json()).map((j: Job) => j.id);
+  expect((await api('jobs/clear', { method: 'POST', body: JSON.stringify({ ids }) })).status).toBe(
+    409,
+  );
   const events = await api(`jobs/${job.id}/events`);
   expect(events.headers.get('content-type')).toContain('text/event-stream');
   const reader = events.body!.getReader();
@@ -181,6 +191,54 @@ test('creates one batch, streams snapshots, cancels, exports and deletes it', as
   expect(exported.demo).toBe(true);
   expect((await api(`jobs/${job.id}`, { method: 'DELETE' })).status).toBe(200);
   expect((await api(`jobs/${job.id}`)).status).toBe(404);
+});
+test('full history stays intact until the exact list is cleared, then accepts a new batch', async () => {
+  const dataDir = join(dir, 'full');
+  const jobs = join(dataDir, 'demo-jobs');
+  await mkdir(jobs, { recursive: true });
+  const seed = demoHistory();
+  const ids = Array.from({ length: 200 }, () => crypto.randomUUID());
+  await Promise.all(
+    ids.map((id) => writeFile(join(jobs, id + '.json'), JSON.stringify({ ...seed, id }))),
+  );
+  await writeFile(join(jobs, 'damaged.json'), '{');
+  const full = await startServer({ port: 0, dataDir, uiDir: join(dir, 'ui'), demo: true });
+  try {
+    const url = `http://127.0.0.1:${full.port}`;
+    const html = await (await fetch(url)).text();
+    const auth = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
+    const post = (path: string, body: unknown) =>
+      fetch(url + '/api/' + path, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + auth, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const blocked = await post('jobs', seed.config);
+    expect(blocked.status).toBe(409);
+    expect((await blocked.json()).code).toBe('history_full');
+    expect((await fetch(url + '/api/jobs/clear', { method: 'POST' })).status).toBe(401);
+    expect((await post('jobs/clear', {})).status).toBe(400);
+    expect((await post('jobs/clear', { ids: ids.slice(1) })).status).toBe(409);
+    expect((await post('jobs/clear', { ids: [...ids.slice(1), ids[1]] })).status).toBe(409);
+    expect((await post('jobs/clear', { ids: [...ids.slice(1), 'unseen'] })).status).toBe(409);
+    expect(await readdir(jobs)).toHaveLength(201);
+    // A file that cannot be removed stays visible for retry.
+    const path = join(jobs, ids[0] + '.json');
+    await rename(path, path + '.bak');
+    await mkdir(path);
+    const partial = await (await post('jobs/clear', { ids })).json();
+    expect(partial.failed).toBe(1);
+    expect(partial.jobs.map((j: Job) => j.id)).toEqual([ids[0]]);
+    await rm(path, { recursive: true });
+    await rename(path + '.bak', path);
+    const cleared = await post('jobs/clear', { ids: [ids[0]] });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toEqual({ jobs: [], failed: 0 });
+    expect(await readdir(jobs)).toEqual(['damaged.json']);
+    expect((await post('jobs', seed.config)).status).toBe(202);
+  } finally {
+    await full.close();
+  }
 });
 test('restart marks unfinished persisted tasks as interrupted and preserves original evidence', async () => {
   const storeDir = join(dir, 'interrupted');

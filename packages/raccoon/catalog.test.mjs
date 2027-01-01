@@ -61,6 +61,9 @@ beforeEach(() => {
   _internal.catalogPending.clear()
   _internal.catalogWarm.clear()
   _internal.kinds.clear()
+  _internal.renewed.clear()
+  _internal.renewing.clear()
+  _internal.unsaved.clear()
   _internal.kindsWait.ms = 60
 })
 
@@ -72,6 +75,9 @@ afterEach(() => {
   _internal.catalogPending.clear()
   _internal.catalogWarm.clear()
   _internal.kinds.clear()
+  _internal.renewed.clear()
+  _internal.renewing.clear()
+  _internal.unsaved.clear()
   _internal.kindsWait.ms = 150
 })
 

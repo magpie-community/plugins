@@ -33,6 +33,7 @@ import {
   appIdForApi,
   parseMultipartAudio,
   parseWavToPcm16k,
+  MAX_DECODED_PCM_BYTES,
   speak,
   transcribePcm16k,
   claimCheckin,
@@ -105,6 +106,7 @@ export function credOf(auth) {
   return {
     tk,
     apiKey,
+    apiKeyBaseUrl: moBookBaseUrl(meta.apiKeyBaseUrl),
     uid,
     orgId: Number(meta.orgId) || ORG_ID,
     appId,
@@ -146,20 +148,21 @@ export function chatFetch(cred, input, init = {}, deps = {}) {
         return errResponse('墨宝的画图 / 语音能力需要账号级 API Key（dcg-…）：插件已尝试自动补取但仍未取到，请重新登录墨宝一次')
       }
       cred.apiKey = keyed.apiKey
+      if (keyed.apiKeyBaseUrl) cred.apiKeyBaseUrl = keyed.apiKeyBaseUrl
       return gatewayFetch(cred, input, init, deps)
     })()
   }
   return chatResponse(cred, input, request, init, deps)
 }
 
-// gatewayUrlForChat 把网页网关上的对话地址换成 model-gateway 上的同名路径：
-// https://api-gateway…/modelgw/v1/chat/completions → https://model-gateway…/v1/chat/completions。
+// gatewayUrlForChat 把网页网关上的对话地址换成原生网关上的同名路径：
+// https://api-gateway…/modelgw/v1/chat/completions → <base>/chat/completions。
 // 只有「懒补到 API Key 之后要把会话请求改走原生网关」这条路径会用到它。
-function gatewayUrlForChat(url) {
+function gatewayUrlForChat(url, base = MODEL_GATEWAY) {
   const path = String(url ?? '').replace(/^[a-z]+:\/\/[^/]+/i, '')
   const at = path.indexOf('/v1/')
   const tail = at >= 0 ? path.slice(at + 4) : path
-  return String(MODEL_GATEWAY).replace(/\/+$/, '') + (tail.startsWith('/') ? tail : '/' + tail)
+  return String(base).replace(/\/+$/, '') + (tail.startsWith('/') ? tail : '/' + tail)
 }
 
 // gatewayFetch 是走客户端 API Key 时的 fetch：请求本身由 AI SDK 发到 model-gateway，
@@ -346,8 +349,6 @@ async function requestAudioBytes(request, init) {
   return { bytes: Buffer.from(body), contentType: headerCT, filename: '' }
 }
 
-// 3 小时 16k/16bit/单声道 PCM ≈ 346MB，上限盖住平台上限。
-const MAX_DECODED_PCM_BYTES = 384 * 1024 * 1024
 const FFMPEG_TIMEOUT_MS = 10 * 60 * 1000
 
 async function decodeAudioToPcm16k(bytes, contentType) {
@@ -505,9 +506,10 @@ async function chatResponse(cred, input, request, init, deps) {
       return errResponse('图片输入需要账号级 API Key（dcg-…）：插件已尝试自动补取但仍未取到，请重新登录墨宝一次；或去掉图片改用网页会话通道')
     }
     cred.apiKey = keyed.apiKey
-    // 这里的 input 指向网页网关（本函数的 baseURL），原生对话在 model-gateway 上，
+    if (keyed.apiKeyBaseUrl) cred.apiKeyBaseUrl = keyed.apiKeyBaseUrl
+    // 这里的 input 指向网页网关（本函数的 baseURL），原生对话在账号的原生网关上，
     // 先把路径换过去再重试；否则会把 /modelgw/v1/... 发错主机。
-    return gatewayFetch(cred, gatewayUrlForChat(requestUrl), { ...init, method: 'POST', body: JSON.stringify(body) }, deps)
+    return gatewayFetch(cred, gatewayUrlForChat(requestUrl, cred.apiKeyBaseUrl || MODEL_GATEWAY), { ...init, method: 'POST', body: JSON.stringify(body) }, deps)
   }
   const prompt = promptFromMessages(body?.messages)
   if (!prompt.trim()) return errResponse('messages 里没有可发送的文本')
@@ -674,25 +676,47 @@ export function speechModels() {
 
 export const SHOW_ALL_MODELS = 'show_all_models'
 
+// moBookBaseUrl 只认墨宝自己的 https 端点（mobook.me / shuwenda.com 及其子域），
+// 去掉结尾的斜杠；其它一律返回空串——API Key 配置里的 baseUrl 不能把请求引到别处去。
+export function moBookBaseUrl(value) {
+  const text = String(value ?? '').trim()
+  if (!text) return ''
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    return ''
+  }
+  if (url.protocol !== 'https:') return ''
+  const host = url.hostname.toLowerCase()
+  if (host !== 'mobook.me' && !host.endsWith('.mobook.me') && host !== 'shuwenda.com' && !host.endsWith('.shuwenda.com')) return ''
+  if (url.search || url.hash) return ''
+  return (url.origin + url.pathname).replace(/\/+$/, '')
+}
+
 // 老凭据/登录时没拿到 key 的账号：首次用到时按桌面作用域自动补取一次，放内存里缓存 10 分钟。
+// 0.9.8 之前登录的账号存了 Key 却没存它的 baseUrl，也在这里补：不必重新登录。
 // 取不到也记一笔（60 秒内不再重试）：宁可当次失败，也不要每个请求都去撞一次接口。
 const lazyKeys = new Map()
 const lazyKeyMisses = new Map()
 const LAZY_KEY_TTL = 10 * 60 * 1000
 const LAZY_KEY_MISS_TTL = 60 * 1000
 async function ensureApiKey(cred, deps = {}) {
-  if (cred?.apiKey) return cred
+  if (cred?.apiKey && cred.apiKeyBaseUrl) return cred
   const id = String(cred?.uid ?? '') || 'anonymous'
+  // 已存的 Key 不换，只补缺的那一项。
+  const filled = (key, baseUrl) => ({ ...cred, apiKey: cred.apiKey || key, ...(baseUrl ? { apiKeyBaseUrl: baseUrl } : {}) })
   const hit = lazyKeys.get(id)
-  if (hit && Date.now() - hit.at < LAZY_KEY_TTL) return { ...cred, apiKey: hit.key }
+  if (hit && Date.now() - hit.at < LAZY_KEY_TTL) return filled(hit.key, hit.baseUrl)
   const miss = lazyKeyMisses.get(id)
   if (miss && Date.now() - miss < LAZY_KEY_MISS_TTL) return cred
   try {
     const cfg = await fetchApiKeyConfig(cred, deps)
     if (cfg?.apiKey) {
-      lazyKeys.set(id, { key: cfg.apiKey, at: Date.now() })
+      const baseUrl = moBookBaseUrl(cfg.baseUrl)
+      lazyKeys.set(id, { key: cfg.apiKey, baseUrl, at: Date.now() })
       lazyKeyMisses.delete(id)
-      return { ...cred, apiKey: cfg.apiKey }
+      return filled(cfg.apiKey, baseUrl)
     }
   } catch {}
   lazyKeyMisses.set(id, Date.now())
@@ -793,9 +817,14 @@ async function authorizeFromLocalClient() {
   const user = await fetchUser(cred).catch(() => null)
   const uid = String(user?.id ?? state.uid ?? '')
   const name = accountNameOf(user, uid)
-  const apiKeyConfig = state.apiKey
+  let apiKeyConfig = state.apiKey
     ? { apiKey: state.apiKey }
     : await fetchApiKeyConfig(cred).catch(() => null)
+  // 本机客户端的凭据里只有 Key：补读一次配置拿 baseUrl（客户端内置 DSH 用的就是它）。
+  if (apiKeyConfig?.apiKey && !apiKeyConfig.baseUrl) {
+    const cfg = await fetchApiKeyConfig(cred).catch(() => null)
+    if (cfg?.baseUrl) apiKeyConfig = { ...apiKeyConfig, baseUrl: cfg.baseUrl }
+  }
   const bot = await ensureBot(cred).catch(() => null)
   return {
     type: 'success',
@@ -1096,7 +1125,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         // 有桌面客户端的 API Key 就走原生 OpenAI 网关：真流式、有 token 用量。
         if (cred.apiKey) {
           return {
-            baseURL: MODEL_GATEWAY,
+            baseURL: cred.apiKeyBaseUrl || MODEL_GATEWAY,
             apiKey: cred.apiKey,
             fetch: (input, init) => gatewayFetch(cred, input, init),
           }

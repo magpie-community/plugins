@@ -154,8 +154,10 @@ export async function startSettingsServer({ port = SETTINGS_PORT, readSettings, 
           .replaceAll('__KIMI_SETTINGS_NONCE__', nonce).replaceAll('__KIMI_SETTINGS_THEME__', theme)
           .replaceAll('__KIMI_SETTINGS_HEADER__', TOKEN_HEADER);
         const connect = [...new Set([...origins, ...(connectOrigin ? [connectOrigin] : [])])].join(' ');
+        // only magpie's window may frame it: the page carries the token, and a
+        // website could lay it over its own and have a click change a setting
         send(200, html, { html: true, extra: {
-          'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src ${connect}; base-uri 'none'; form-action 'none'`,
+          'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src ${connect}; base-uri 'none'; form-action 'none'; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
         } });
       } catch { send(400, { error: 'invalid_ui_origin' }); }
       return;

@@ -401,6 +401,8 @@ function mergePatchInto(existing: ToolsConfig, patch: unknown): ToolsConfig {
 
   const applyObj = (target: Record<string, any>, src: Record<string, any>, prefix: string) => {
     for (const [k, v] of Object.entries(src)) {
+      // JSON.parse makes "__proto__" a key of its own, and target["__proto__"] is every object's prototype
+      if (k in target && !Object.hasOwn(target, k)) continue;
       const fp = prefix ? `${prefix}.${k}` : k;
       if (v === undefined) continue;
       if (fp === "geminiApi.nativeProvider") {

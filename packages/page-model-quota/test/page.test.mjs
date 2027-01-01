@@ -45,3 +45,10 @@ test("the declared port is the one the page falls back to", () => {
   assert.equal(pkg.magpie.options.port, declared);
   assert.match(boot, new RegExp(`const DEFAULT_PORT = ${declared}`));
 });
+
+test("a table wider than the window scrolls inside its box", () => {
+  const css = read(join(dir, "ui"), "style.css");
+  const wrap = css.match(/\.table-wrap \{([^}]*)\}/)[1];
+  assert.match(wrap, /overflow-x: auto;/);
+  assert.doesNotMatch(wrap, /overflow: hidden/);
+});

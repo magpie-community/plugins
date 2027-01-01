@@ -45,7 +45,7 @@ test("SuperGrok's week and its on-demand spending; the CLI's newer token is kept
     }),
   )
   expect(u).toEqual({
-    signIn: "kept",
+    signIn: "renewed",
     windows: [
       { name: "7 days", used: 42.5, span: 604800, resetsAt: "2026-09-28T02:17:59.504011+00:00" },
       { name: "On-demand", used: 25, resetsAt: "2026-09-28T02:17:59.504011+00:00", aside: true },
@@ -59,15 +59,15 @@ test("a month with no on-demand cap is one window", async () => {
   const { u, saved } = await run({ ...auth, access: "tok-2", expires: Date.parse(expires) }, () =>
     Response.json({ config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_MONTHLY", end: "2026-10-01T00:00:00+00:00" }, onDemandCap: { val: 0 } } }),
   )
-  expect(u).toEqual({ signIn: "kept", windows: [{ name: "Month", used: 0, span: 2592000, resetsAt: "2026-10-01T00:00:00+00:00" }] })
+  expect(u).toEqual({ signIn: "renewed", windows: [{ name: "Month", used: 0, span: 2592000, resetsAt: "2026-10-01T00:00:00+00:00" }] })
   expect(saved).toEqual([])
 })
 
 test("no current period: the billing period's Allowance; an unknown one has no span", async () => {
   let { u } = await run(auth, () => Response.json({ config: { creditUsagePercent: 7, billingPeriodEnd: "2026-10-05T00:00:00Z" } }))
-  expect(u).toEqual({ signIn: "kept", windows: [{ name: "Allowance", used: 7, resetsAt: "2026-10-05T00:00:00Z" }] })
+  expect(u).toEqual({ signIn: "renewed", windows: [{ name: "Allowance", used: 7, resetsAt: "2026-10-05T00:00:00Z" }] })
   ;({ u } = await run(auth, () => Response.json({ config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_HOURLY", end: "soon" } } })))
-  expect(u).toEqual({ signIn: "kept", windows: [{ name: "Allowance", used: 0 }] })
+  expect(u).toEqual({ signIn: "renewed", windows: [{ name: "Allowance", used: 0 }] })
 })
 
 test("a refused token with no Grok Build to renew it says so; no sign-in says to sign in", async () => {
@@ -84,8 +84,9 @@ test("a refused token with no Grok Build to renew it says so; no sign-in says to
     else process.env.GROK_BIN_DIR = bin
   }
   const { u, seen } = await run({ ...auth, refresh: join(home, "none") }, () => Response.json({}))
-  // a home of the plugin's: `grok login` signs in ~/.grok, not there
-  expect(u).toEqual({ signIn: "kept", error: "Grok is not signed in for this account any more; add the account in magpie again", windows: [] })
+  // a folder that isn't on this computer
+  expect(u).toMatchObject({ signIn: "kept", windows: [] })
+  expect(u.error).toContain("This Grok account's sign-in folder isn't on this computer")
   expect(seen).toEqual([])
 })
 

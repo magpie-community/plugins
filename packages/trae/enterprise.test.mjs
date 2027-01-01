@@ -445,6 +445,21 @@ for (const [how, over] of [
   })
 }
 
+// Measured 12-29 on a real tenant whose seat sat still while its requests
+// burned the pay-as-you-go account: under the sentinel the console still
+// names a real PayAsYouGoUsed, and that spend is the row.
+test("a sentinel pay-as-you-go pool that is being spent is a row of the spend alone", async () => {
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 100 }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([55.9025]))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: 268.35780476, ResetTime: 1798646400000 }))
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+  expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage", "Pay-as-you-go", "Credits"])
+  expect(u.windows[1]).toEqual({ name: "Pay-as-you-go", used: null, display: "¥268.36 used", amount: 268.36, unit: "CNY", resetsAt: new Date(1798646400000).toISOString() })
+})
+
 // #1989 (shufenl): a token-metered enterprise seat. The console's personal
 // page counts such a tenant's seat pool in tokens, not yuan: which one is
 // the tenant's product (GetUserInfo's Data.TenantInfoBase.ProductType;

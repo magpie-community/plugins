@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-tools",
-  "version": "0.3.0",
+  "version": "0.3.3",
   "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 3-tier priority web search, image generation via Magpie's enabled image models, the official gemini-api CLI routed through Magpie's native Google gateway, and hot-reloading SEP-2640 skills distribution.",
   "type": "module",
   "main": "./index.mjs",

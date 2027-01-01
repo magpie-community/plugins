@@ -105,10 +105,17 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   const prompt = "rules\n\nUser: hi"
   expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: prompt } }])
   expect(b.user_input.messages).toEqual([{ type: "text", text_content: prompt }])
-  // a map: a list here is a 400
-  expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
+  // a map: a list here is a 400. Fewer than 10 entries are refused with 4011,
+  // so the declarations are padded to 16: the client's own tools, then
+  // placeholder slots (fillTaskTools), every name in available_tool_list as
+  // client_<name>.
+  expect(b.mcp_tool_name.client[0]).toBe("weather")
+  expect(b.mcp_tool_name.client).toHaveLength(16)
+  expect(b.mcp_tool_name.client.slice(1)).toEqual(Array.from({ length: 15 }, (_, i) => `__trae_client_tool_slot_${i}`))
+  expect(b.available_tool_list).toEqual(b.mcp_tool_name.client.map((n) => `client_${n}`))
   expect(b.mcp_tool_list[0].server_name).toBe("client")
   expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
+  expect(b.mcp_tool_list[0].tools[1]).toEqual({ name: "__trae_client_tool_slot_0", full_label: "client___trae_client_tool_slot_0", description: "预留槽位，仅供协议对齐，不提供任何功能，禁止调用。", input_schema: '{"type":"object","properties":{}}' })
   expect(b.raw_rules).toEqual([])
   expect(b.reasoning_effort_level).toBe("high")
   const vars = JSON.parse(b.render_context.variables)
@@ -125,7 +132,7 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   // rules) is past Trae's raw_rules size limit: it goes in the prompt itself
   const long = "r".repeat(150000)
   const big = v3Body({ model: "glm-5", messages: [{ role: "system", content: long }, { role: "user", content: "hi" }] }, { uid: "u" }, "glm-5")
-  expect(JSON.parse(big.query)[0].data.content).toBe(`${long}\n\nUser: hi`)
+  expect(JSON.parse(big.render_context.variables).input).toBe(`${long}\n\nUser: hi`)
   expect(big.raw_rules).toEqual([])
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").reasoning_effort_level).toBeUndefined()
 })
@@ -278,6 +285,27 @@ test("v3Parts: a sub-agent's own run, a call Trae's cloud runs, and Trae's loop 
   expect(out.at(-1)).toEqual({ finish: "stop" })
 })
 
+test("v3Parts: a call to one of fillTaskTools' placeholders is dropped, and the turn doesn't end on a call (#3140)", async () => {
+  const slot = "__trae_client_tool_slot_3"
+  const said = ["thought", { thought: "hello" }]
+  const end = ["turn_completion", { finish_reason: "tool_use" }]
+  const call = (id, tool_name, args = {}) => ["tool_call", { toolcall_id: id, tool_name, arguments: args }]
+  const ways = [call("a", slot), call("a", "client_" + slot), call("a", "run_mcp", { server_name: "client", tool_name: "client_" + slot, args: {} })]
+  for (const tools of [[], WEATHER])
+    for (const way of ways) {
+      const out = await read([said, way, end], tools)
+      expect(out.map((p) => p.text ?? "").join("")).toBe("hello")
+      expect(out.filter((p) => p.call)).toEqual([])
+      expect(out.at(-1)).toEqual({ finish: "stop" })
+    }
+  // the client's own call beside it goes on
+  const both = await read([said, ways[1], call("b", "weather", { city: "Paris" }), end], WEATHER)
+  expect(both.filter((p) => !p.text)).toEqual([{ call: { id: "b", name: "weather", arguments: '{"city":"Paris"}' } }, { finish: "tool_calls" }])
+  // a tool the client did declare by such a name is its own
+  const own = { type: "function", function: { name: slot, parameters: { type: "object", properties: {} } } }
+  expect((await read([said, ways[0], end], [own])).some((p) => p.call?.name === slot)).toBe(true)
+})
+
 test("toolsOf: a declared tool keeps its name; only one colliding with Trae's dispatch names is labelled client_", async () => {
   const AGENT = { type: "function", function: { name: "Agent", description: "claude code's agent", parameters: { type: "object", properties: { prompt: { type: "string" } } } } }
   const NEW = { type: "function", function: { name: "new_context", description: "codex's", parameters: { type: "object", properties: {} } } }
@@ -326,8 +354,8 @@ test("v3Parts: the task's error, an empty turn and a stream cut before its end a
 })
 
 // the plugin: llm_utils_chat answers 4011 on every device, the task answers
-async function plugin(auth = signedIn()) {
-  const hooks = await TraeCNAuthPlugin({ client: {} })
+async function plugin(auth = signedIn(), magpie) {
+  const hooks = await TraeCNAuthPlugin({ client: {}, ...(magpie ? { magpie } : {}) })
   const opts = await hooks.auth.loader(async () => auth)
   return (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
 }
@@ -360,6 +388,29 @@ test("a 4011 on llm_utils_chat is asked of the agent task, which then goes first
   expect(await again.text()).toContain("hi from v3")
   expect(f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length).toBe(chats)
   expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(2)
+})
+
+test("the two channels are Plugin options (agent_v3 / agent_v5), both on, and each can be turned off", async () => {
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  expect(hooks.auth.options.map((o) => [o.key, o.default])).toEqual([["agent_v3", true], ["agent_v5", true]])
+  expect(hooks.auth.options.map((o) => o.labels?.zh)).toEqual(["对话被拒时改走智能体通道", "先走 v5 通道"])
+  expect(hooks.auth.options.every((o) => o.placement === undefined && o.descriptions?.zh)).toBe(true)
+  // both off: llm_utils_chat's 4011 is the answer; neither v5 nor the task is asked
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  const send = await plugin(signedIn(), { option: () => false })
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(429)
+  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+  expect(f.seen.some((r) => r.path.includes("/agent/v5/"))).toBe(false)
+  f.close()
+  // agent_v3 off, agent_v5 on (the fake has no v5 route, so the chat is asked): no task either
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  const send2 = await plugin(signedIn(), { option: (_p, key) => key !== "agent_v3" })
+  const res2 = await send2({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res2.status).toBe(429)
+  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
 })
 
 test("a -max model is asked of the task as its base model", async () => {
@@ -440,6 +491,157 @@ test("the task refusing the request, not the account: its own refusal goes out, 
   const after = chats()
   expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
   expect(chats()).toBe(after)
+})
+
+// the task as measured: a user_input over 256 KiB gets the 4011 it has for an
+// account it turns away, whatever the prompt's length elsewhere (#3142)
+const measured = () => (r) => {
+  const b = opened(r)
+  return Buffer.byteLength(JSON.stringify(b.user_input)) > 262144
+    ? json({ code: 4011, message: "access_rejected [U002]" }, 403)
+    : sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]])
+}
+
+test("a conversation over what the task takes as user_input is asked with the whole of it in variables.input (#3142)", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, measured())
+  const send = await plugin()
+  const ask = (content) => send({ model: "glm-5", messages: [{ role: "system", content: "RULES" }, { role: "user", content }] })
+  const last = () => opened(f.seen.filter((r) => "POST " + r.path === TASK).at(-1))
+  const sizeOf = (b) => Buffer.byteLength(JSON.stringify(b.user_input))
+  const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
+
+  // one that fits says it in all four places, up to the last byte
+  expect((await ask("x".repeat(10))).status).toBe(200)
+  const room = 262144 - (sizeOf(last()) - 20)
+  const after = chats()
+  expect((await ask("x".repeat(room / 2))).status).toBe(200)
+  expect(sizeOf(last())).toBe(262144)
+  expect(last().user_input.messages[0].text_content).toBe(JSON.parse(last().render_context.variables).input)
+
+  // one byte more, and a long one: short there, whole where the model reads
+  for (const n of [room / 2 + 1, 600_000]) {
+    const said = "x".repeat(n - 12) + "SECRET_CODE!"
+    expect((await ask(said)).status).toBe(200)
+    const b = last()
+    const vars = JSON.parse(b.render_context.variables)
+    expect(vars.input).toContain("RULES")
+    expect(vars.input.endsWith(said)).toBe(true)
+    expect(sizeOf(b)).toBeLessThan(4096)
+    for (const short of [b.user_input.messages[0].text_content, JSON.parse(b.query)[0].data.content, JSON.parse(b.user_input.query)[0].data.content, vars.raw_input]) {
+      expect(short.length).toBe(1000)
+      expect(short.endsWith("SECRET_CODE!")).toBe(true)
+    }
+  }
+  // the account stayed with the task throughout
+  expect(chats()).toBe(after)
+})
+
+test("a long task keeps its images, and its short text starts at a whole character", () => {
+  const messages = [{ role: "user", content: [{ type: "text", text: "\u{1f600}".repeat(80_000) + "z" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] }]
+  const b = v3Body({ model: "glm-5", messages }, { uid: "u" }, "glm-5", { imageIds: ["img-1"] })
+  expect(b.user_input.messages[1]).toEqual({ type: "image", image_id: "img-1" })
+  expect(JSON.parse(b.query)[1]).toEqual({ type: "image", data: { image_id: "img-1" } })
+  const short = b.user_input.messages[0].text_content
+  expect(short.length).toBeLessThan(1001)
+  expect(short.isWellFormed()).toBe(true)
+  expect(JSON.parse(b.render_context.variables).input.length).toBeGreaterThan(160_000)
+})
+
+// the task's refusals of a prompt too long: the 4026 as measured, in the
+// stream of a 200, the same as a JSON body, and the 4011 others report (#3168)
+const OVER = "We're sorry, your context length has exceeded the maximum limit."
+for (const [name, refusal] of [
+  ["a 4026 in the stream", () => sse([["error", { code: 4026, message: OVER }]])],
+  ["a 4026 as text in the stream", () => sse([["error", { code: "4026", message: OVER }]])],
+  ["a 4026 as a body", () => json({ code: 4026, message: OVER }, 400)],
+  ["the words with no known code", () => sse([["error", { code: 5000, message: OVER }]])],
+  ["a 4011 [U001]", () => json({ code: 4011, message: "access_rejected [U001]" }, 403)],
+]) {
+  test(`${name} from the task is told as too long, and the task stays first (#3168)`, async () => {
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    let over = true
+    f.route(TASK, (r) => (over ? refusal(r) : measured()(r)))
+    const send = await plugin()
+    const ask = (stream) => send({ model: "glm-5", stream, messages: [{ role: "user", content: "x".repeat(20_000) }] })
+    // from an account not yet known to go through the task, and from one that is
+    for (const known of [false, true])
+      for (const stream of [false, true]) {
+        over = false
+        if (known) expect((await ask(false)).status).toBe(200)
+        over = true
+        const res = await ask(stream)
+        expect(res.status).toBe(400)
+        expect(res.headers.get("retry-after")).toBeNull()
+        const { error } = await res.json()
+        expect(error.type).toBe("invalid_request_error")
+        expect(error.code).toBe("context_length_exceeded")
+        expect(error.message).toContain("prompt is too long")
+        expect(error.message).toContain("agent task")
+      }
+    const chats = () => f.seen.filter((r) => "POST " + r.path === CHAT).length
+    over = false
+    const after = chats()
+    expect((await ask(false)).status).toBe(200)
+    expect(chats()).toBe(after)
+  })
+}
+
+test("llm_utils_chat's own 4026 is told as too long", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4026, message: OVER }]]))
+  const send = await plugin()
+  for (const stream of [false, true]) {
+    const res = await send({ model: "glm-5", stream, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.code).toBe("context_length_exceeded")
+  }
+})
+
+test("a 4011 [U002] is the account's however long the prompt is: 650,000 characters are a prompt the task answers (#3168)", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, measured())
+  const send = await plugin()
+  const ask = () => send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(650_000) }] })
+  expect((await ask()).status).toBe(200)
+  f.route(TASK, () => json({ code: 4011, message: "access_rejected [U002]" }, 403))
+  const res = await ask()
+  expect(res.status).toBe(429)
+  const { error } = await res.json()
+  expect(error.type).toBe("rate_limit_error")
+  expect(error.message).toContain("limited (code 4011)")
+})
+
+test("a refusal of the request that is not its length stays what it was: a 4023 is a 502", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["error", { code: 4023, message: "model config not found" }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(502)
+  expect((await res.json()).error.message).toContain("(code 4023)")
+})
+
+test("a 4011 to a long prompt is still the account's", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => json({ code: 4011, message: "access_rejected [U002]" }, 403))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(300_000) }] })
+  expect(res.status).toBe(429)
+  expect((await res.json()).error.message).toContain("limited (code 4011)")
+})
+
+test("a conversation over what the task takes is still answered by llm_utils_chat where that answers", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["output", { response: "ok" }], ["done", { finish_reason: "stop" }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "x".repeat(200_000) }] })
+  expect(res.status).toBe(200)
+  expect(f.seen.some((r) => "POST " + r.path === TASK)).toBe(false)
 })
 
 test("the task's 4011 or a server error is not taken for a refusal of the request: the 4011 goes out as before", async () => {
@@ -660,4 +862,19 @@ test("the agent task's multi-call turn waits for settlement and shares cached_to
   // 1800 of the 2210 both calls sent, at the first one's 1000
   expect(body.usage.prompt_tokens_details.cached_tokens).toBe(814)
   expect(body.usage.magpie_cache_unknown).toBeUndefined()
+})
+
+test("a loop tool of Trae's written as text isn't the client's call; the tool a DeferExecuteTool names is", async () => {
+  const time = { type: "function", function: { name: "get_time", description: "", parameters: { type: "object", properties: {} } } }
+  const wrote = (name, args) => ["thought", { thought: `<tool_call>\n${JSON.stringify({ name, arguments: args })}\n</tool_call>\n` }]
+  const end = ["turn_completion", { task_completion: true, finish_reason: "stop" }]
+  const calls = (parts) => parts.filter((p) => p.call).map((p) => [p.call.name, p.call.arguments])
+  const search = wrote("ToolSearch", { tool_names: ["get_time"] })
+  expect(calls(await read([search, wrote("DeferExecuteTool", { toolName: "get_time", params: { zone: "UTC" } }), end, ["done", {}]], [time]))).toEqual([["get_time", '{"zone":"UTC"}']])
+  const alone = await read([search, end, ["done", {}]], [time])
+  expect(calls(alone)).toEqual([])
+  expect(alone.some((p) => p.error)).toBe(true)
+  // one the client declares is its own
+  const own = { type: "function", function: { name: "ToolSearch", description: "", parameters: { type: "object", properties: { query: { type: "string" } } } } }
+  expect(calls(await read([wrote("ToolSearch", { query: "time" }), end, ["done", {}]], [time, own]))).toEqual([["ToolSearch", '{"query":"time"}']])
 })

@@ -21,6 +21,14 @@ WebKitGTK, magpie's Linux window, matches nothing to it there, so a policy of
 `'self'` alone loads no script and the page stays blank. The launcher origin changes
 only the document policy; the API bearer token and Host/Origin checks still apply.
 
+When the bridge supplies no service, the launcher automatically falls back to
+loopback only in a Wails desktop URL: the `wails:` scheme
+(`wails://localhost` on macOS and Linux) or the reserved
+`wails.localhost` host (Windows/WebView2). Plain HTTP(S) launchers are treated
+as remote even when their host is `localhost`, `127.0.0.1` or `::1`, because
+that can also be `magpie web` reached through SSH port forwarding. The choice
+uses the browser-provided scheme and host rather than a query-string hint.
+
 On Windows, a TCP port can be in an excluded range. Check
 `netsh interface ipv4 show excludedportrange protocol=tcp` and the Magpie
 plugin host log if the service cannot bind. Bun can report a Windows exclusion
@@ -34,12 +42,15 @@ didn't answer" message instead means the page did not complete the initial
 host handshake; inspect the host log and
 page loading errors to identify its cause.
 
-If the launcher scripts cannot load at all, static HTML attempts to open the
-default loopback service after six seconds and also shows a manual recovery
-link. This path cannot read plugin options: change `3488` in the link if you
-configured another port. When `boot.js` does load, it cancels this static
-navigation before waiting for the bridge, so a slow handshake cannot override
-a custom port or Magpie's remote service URL.
+If the launcher scripts cannot load at all, static HTML shows a clearly
+desktop-only manual loopback link and tells remote-browser users to reload the
+page or reopen Fingerprint from Magpie. It never navigates automatically. This
+path cannot read plugin options: change `3488` in the link if you configured
+another port. On an older Wails WebView2 host where both
+`_magpie/bridge.js` and `boot.js` are disabled, recovery now takes one manual
+click instead of automatic navigation after six seconds. Stock Magpie serves
+the same static HTML to desktop and remote browsers, so retaining automatic
+no-JS navigation only on desktop would require a host-side distinction.
 
 ## UI integration
 
@@ -61,8 +72,21 @@ upstream revision is documented in `THIRD_PARTY_NOTICES.md`.
 
 ## Gateway reads
 
-The service reads `GET /v1/models` for the text model catalog and
-`GET /v1/magpie/quotas?kept=1` for cached subscription account labels. The
+The service reads `GET /v1/models` with `X-Magpie-Drawers: 1` for Magpie's
+provider-qualified catalog, including when its client-facing list uses bare IDs
+only. It asks under its own name, as it sends the samples, so the picker offers
+the models the samples may use. Fingerprint uses the returned IDs for sampling
+and filters out routing groups and image-only models. It validates batch targets
+against a fresh catalog before sampling.
+
+Magpie tells a caller with a gateway key, or on another computer, neither which
+rows are routing groups nor which APIs a model is native to. The service then
+reads the list a second time as a peer (`User-Agent: magpie`) and adds those
+details by ID; it offers no model from the second list alone. A model only the
+plugin may use has no details: its **Auto** protocol is Chat Completions, and an
+`auto/…` or `…/group/…` ID counts as a routing group.
+
+It reads `GET /v1/magpie/quotas?kept=1` for cached subscription account labels. The
 `kept=1` form does not ask vendors for a fresh quota reading. Account rows are
 projected to provider, user id, and display name (the account's alias, else
 its user) only; upstream credentials, balances, and raw quota records are never
@@ -76,6 +100,18 @@ Magpie and is never forwarded upstream. A header value is ASCII, so a user that
 isn't (`北冥`) is sent percent-encoded (`encodeURIComponent`), which Magpie
 v0.1.2658 and later read back; an ASCII user is sent as it is.
 
+Every request the plugin makes — the model catalog, the account read and each
+sample — carries `User-Agent: page-fingerprint/<version>`. Magpie otherwise
+names a request that carries no User-Agent after the gateway key, and a provider
+kept to some agents (**Advanced → Allowed agents**) refuses that name: its models
+never reach the picker and every sample comes back 403. Add `page-fingerprint` to
+the provider's Allowed agents to let the plugin read the catalog and send the
+samples. A custom header, a client preset or the provider's own Magpie
+User-Agent setting still replaces this name where it applies.
+
+Since 0.2.18 the plugin no longer goes by the name of its gateway key: a provider
+that allowed that name needs `page-fingerprint` instead.
+
 ## Custom request headers
 
 Under **Run settings → Advanced settings**, enter one `Name: value` per line.
@@ -87,7 +123,9 @@ X-Client-Name: fingerprint
 ```
 
 These headers apply to every sample in that batch, across Chat Completions,
-Responses and Messages. They are not sent to the model catalog, account reads,
+Responses and Messages, and replace the plugin's own `page-fingerprint/<version>`
+name where they name the same header. They are not sent to the model catalog,
+account reads,
 route metadata or reference downloads. Only header names are recorded in job
 history and exports; values remain in memory for the run and are not saved by
 the page. A later batch without custom headers uses the normal defaults.
@@ -179,7 +217,10 @@ The detector reports model-family evidence, not identity authentication.
 
 ## Options and persistence
 
-Plugin options accept `port`, `gateway`, `apiKey`, `dataDir`, `bankSource` and `autoCheckBank`.
+Plugin options accept `port`, `gateway`, `apiKey`, `dataDir`, `bankSource`, `autoCheckBank`
+and `maxSampleBytes`. `maxSampleBytes` (or `MAGPIE_FINGERPRINT_MAX_SAMPLE_BYTES`) is
+how many raw reply bytes one sample may take, streamed reasoning included: 33554432
+(32 MiB) by default, 1 MiB to 1 GiB.
 Keep the API key in the service environment when possible. `MAGPIE_FINGERPRINT_DATA_DIR`
 overrides persistence; `MAGPIE_FINGERPRINT_BANK_SOURCE` can point to a local bank
 directory for fully offline scoring. Each batch retains its loaded detector instance.
@@ -210,14 +251,22 @@ checks and detector replacement use one coordinated path.
 
 Jobs are stored as atomic JSON files with owner-only permissions. The current limit
 is 200 batches, 24 targets per batch, three concurrent targets and three concurrent
-samples per target. The batch deadline is 10–900 seconds. Restarted unfinished jobs
+samples per target. The deadline is 10–900 seconds for each target, counted from when
+that target starts; waiting for its turn isn't counted. A target that runs out of
+time fails, and the rest of the batch goes on. Restarted unfinished jobs
 become `interrupted`; already received raw replies remain available.
+
+A sample's `error` is the first reason it ended. When this service ended it, `failure`
+is `over_limit` (raw bytes over `maxSampleBytes`, over 100,000 characters of text, or
+one SSE frame over 4 MiB) or `deadline`. With `strict` on, a target is scored only
+when all three samples are complete, and its `error` quotes the first that isn't.
+With it off, the samples that can be used are scored.
 
 The SDK's `requestSample` does not accept a transport or external abort signal.
 A second loopback-only listener provides one-shot, authenticated, job-bound sample
 URLs. It forwards only the prescribed model/protocol to the configured gateway,
 adds session/account headers, records provenance, and binds upstream fetches to
-the job controller. It cannot be reached through the page service proxy.
+the job and to its target's deadline. It cannot be reached through the page service proxy.
 
 The page's relative asset/API URLs also work under Magpie's remote proxy prefix.
 Exports provide JSON text and clipboard/manual-copy fallback because Magpie's

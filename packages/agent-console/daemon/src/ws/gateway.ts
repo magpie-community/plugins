@@ -11,6 +11,12 @@ import { setAppLocale } from "../util/i18n.js";
 export type MethodHandler = (params: unknown, ctx: ConnCtx) => Promise<unknown> | unknown;
 export type ConnCtx = { connId: string; conn: Conn };
 
+// The longest message taken from the page: far over any prompt or terminal paste (files go through /api/upload).
+export const MAX_FRAME = 16 * 1024 * 1024;
+// What a connection may send in all before its hello is accepted. Any website can open one (a sandboxed frame's Origin
+// is null, see security.ts), and without a token it has nothing to say but the hello.
+export const MAX_BEFORE_HELLO = 64 * 1024;
+
 type ClientMsg =
   | { t: "hello"; token: string; v?: number; lang?: string }
   | { t: "req"; id: number; m: string; p?: unknown }
@@ -66,7 +72,7 @@ export class Gateway {
   onConnectionClosed?: (left: number) => void;
 
   constructor(private cfg: Config) {
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
   }
 
   method(name: string, fn: MethodHandler): void {
@@ -89,18 +95,35 @@ export class Gateway {
       socket.destroy();
       return;
     }
-    const url = new URL(req.url ?? "/", `http://127.0.0.1:${this.cfg.port}`);
-    if (url.pathname !== "/ws") {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url ?? "/", `http://127.0.0.1:${this.cfg.port}`).pathname;
+    } catch {} // "//" is no URL: thrown from here, the socket would stay open for good
+    if (pathname !== "/ws") {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
       return;
     }
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConn(ws));
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConn(ws, socket));
   }
 
-  private onConn(ws: WebSocket): void {
+  private onConn(ws: WebSocket, socket: Socket): void {
     const conn = new Conn(ws);
     this.conns.set(conn.id, conn);
+    // Bytes on the wire, so an unfinished message counts too. ws reads each chunk first: the one with the hello has been judged by now
+    let unknown = 0;
+    const count = (chunk: Buffer) => {
+      if (conn.authed) {
+        socket.off("data", count);
+        return;
+      }
+      unknown += chunk.length;
+      if (unknown > MAX_BEFORE_HELLO) {
+        socket.off("data", count);
+        ws.terminate();
+      }
+    };
+    socket.on("data", count);
     // The first frame must be hello within 5 seconds
     const timer = setTimeout(() => {
       if (!conn.authed) ws.close(4401, "auth_timeout");
@@ -110,12 +133,13 @@ export class Gateway {
     ws.on("message", (data: Buffer | string, isBinary: boolean) => {
       conn.lastMsg = Date.now();
       if (isBinary) {
-        this.onBinary(conn, data as Buffer);
+        if (conn.authed) this.onBinary(conn, data as Buffer);
         return;
       }
       let msg: ClientMsg;
       try {
         msg = JSON.parse(String(data));
+        if (msg === null) throw new Error("null"); // JSON, but no message: reading its fields would throw past here
       } catch {
         conn.send({ t: "res", id: 0, ok: false, e: { code: "bad_json", message: "消息不是合法 JSON" } });
         return;

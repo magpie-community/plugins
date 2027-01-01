@@ -408,7 +408,21 @@ const IMAGE_OMISSIONS = new Set([
   "[An earlier image was left out here to keep this request under its size limit.]",
   "[An earlier image was omitted here to keep this request within the model's image limit.]",
   "[This image is omitted here; the same image appears again later in this conversation.]",
+  // Hermes Agent, for an image it took out of an older tool result
+  // (agent/compaction/media.py, plugins#3108)
+  "[screenshot removed to save context]",
 ])
+
+// A tool result with an image that Hermes Agent made one string of, its texts
+// gone with the image: this and up to 200 characters of the tool's summary.
+const HERMES_FLATTENED = "[screenshot removed] "
+const HERMES_SUMMARY_MAX = 200
+
+function isHermesFlattened(blocks) {
+  const text = blocks.length === 1 && blocks[0].type === "text" ? blocks[0].text : null
+  return typeof text === "string" && text.startsWith(HERMES_FLATTENED) &&
+    [...text.slice(HERMES_FLATTENED.length)].length <= HERMES_SUMMARY_MAX
+}
 
 function isImagePlaceholder(block) {
   return block.type === "text" && typeof block.text === "string" &&
@@ -431,6 +445,12 @@ function sameHistoryUpToImagesRows(left, right) {
         continue
       }
       if (x.type === "tool_result" && y.type === "tool_result") {
+        if (isHermesFlattened(y.blocks) && x.blocks.some((block) => block.type === "image" || isImagePlaceholder(block))) {
+          hasPlaceholder = true
+          next[0].push({ ...x, blocks: [] })
+          next[1].push({ ...y, blocks: [] })
+          continue
+        }
         const children = pair(x.blocks, y.blocks)
         if (!children) return null
         next[0].push({ ...x, blocks: children[0] })

@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-fingerprint",
-  "version": "0.2.10",
+  "version": "0.2.21",
   "description": "Check for suspected model substitution with numeric response fingerprints in Magpie, powered by lm-detector.",
   "type": "module",
   "license": "MIT",
@@ -59,7 +59,8 @@
     ],
     "options": {
       "port": 3488,
-      "autoCheckBank": false
+      "autoCheckBank": false,
+      "maxSampleBytes": 33554432
     },
     "permissions": []
   },

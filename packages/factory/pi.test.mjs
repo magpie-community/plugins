@@ -181,7 +181,7 @@ test("the compaction sentence is escaped wherever it appears, a fragment kept", 
 // in the whole summary. Epi's model snapshot (`scripts/model-snapshot.mjs`)
 // prints the system prompt into a tool result, after which every turn of the
 // conversation was 403 "Factory: Forbidden" on Messages and Responses alike.
-const QUOTED_PREFIX = "Tool output encoded as a JSON string. Decode the JSON string to recover the exact original text before using it:\n"
+const QUOTED_PREFIX = "Tool output encoded as a JSON string:\n"
 const SNAPSHOT = '{\n  "piVersion": "1.1.0",\n  "systemPrompt": "' + OPENING + REST + '"\n}'
 const RECORD = '{"role":"user","content":"' + PI_COMPACTION + '"}'
 

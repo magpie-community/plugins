@@ -924,7 +924,10 @@ describe("usage", () => {
     expect(w.aside).toBeUndefined()
     expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
     expect(new Date(w.resetsAt).getTime()).toBe(1796054400000)
-    expect(w.used).toBe(0) // the vendor gives no total: nothing to count spent against
+    expect(w.used).toBeUndefined() // the vendor gives no total: no percentage to report
+    expect(w.balance).toBe(1134.67)
+    expect(w.balanceText).toBe("1134.67 credit")
+    expect(w.unit).toBe("credit")
     expect(w.limit).toBeUndefined()
     expect(w.display).toBe("1134.67 credit")
   })
@@ -934,6 +937,72 @@ describe("usage", () => {
     const usage = await plugin.auth.usage(getAuth)
     expect(usage.windows[0].resetsAt).toBe("2026-11-30T16:00:00.000Z")
     expect(usage.windows[0].aside).toBeUndefined()
+  })
+
+  test("a positive balance is a wallet, with thousands separators read as a number", async () => {
+    fake.state.balanceCredits = "1,134.67"
+    fake.state.balancePlan = { nextRefreshTime: "1796054400000" }
+    const usage = await plugin.auth.usage(getAuth)
+    const w = usage.windows[0]
+    expect(w.used).toBeUndefined()
+    expect(w.balance).toBe(1134.67)
+    expect(w.balanceText).toBe("1,134.67 credit")
+    expect(w.unit).toBe("credit")
+    expect(w.display).toBe("1,134.67 credit")
+    expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
+  })
+
+  // 0 used would be drawn as "100% remaining", so a depleted balance says
+  // used: 100 explicitly (the card and routing show 0% left).
+  for (const credit of ["0.00", "0", "-2.50"]) {
+    test(`a balance of ${credit} is reported as used: 100`, async () => {
+      fake.state.balanceCredits = credit
+      fake.state.balancePlan = { nextRefreshTime: "1796054400000" }
+      const usage = await plugin.auth.usage(getAuth)
+      const w = usage.windows[0]
+      expect(w.used).toBe(100)
+      expect(w.balance).toBeUndefined()
+      expect(w.balanceText).toBeUndefined()
+      expect(w.display).toBe(`${credit} credit`)
+      expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
+      expect(w.aside).toBeUndefined()
+    })
+  }
+
+  // CatPaw's free models cost no credits, so an empty account still has them
+  test("with no credits left the free models aren't counted, by the account's list", async () => {
+    fake.state.balanceCredits = "0"
+    const live = _internal.freeIDs({ paid: { name: "Paid" }, zero: { name: "Zero", free: true } })
+    expect(live).toEqual(["zero"])
+    expect(_internal.freeIDs(null)).toEqual(["longcat-2.0"]) // the list unread: the table's
+    const [w] = (await plugin.auth.usage(getAuth)).windows
+    expect(w.used).toBe(100)
+    expect(w.notModels).toContain("longcat-2.0")
+    expect(w.notModels).not.toContain("glm-5.3")
+    fake.state.balanceCredits = "12"
+    expect((await plugin.auth.usage(getAuth)).windows[0].notModels).toBeUndefined()
+  })
+
+  test("a blank balance isn't an empty account", async () => {
+    for (const credit of ["", "  "]) {
+      fake.state.balanceCredits = credit
+      const [w] = (await plugin.auth.usage(getAuth)).windows
+      expect(w.used).toBeUndefined()
+      expect(w.balance).toBeUndefined()
+    }
+  })
+
+  test("a non-numeric balance is text only, with no used", async () => {
+    fake.state.balanceCredits = "unknown"
+    fake.state.balancePlan = { nextRefreshTime: "1796054400000" }
+    const usage = await plugin.auth.usage(getAuth)
+    const w = usage.windows[0]
+    expect(w.display).toBe("unknown credit")
+    expect(w.used).toBeUndefined()
+    expect(w.balance).toBeUndefined()
+    expect(w.unit).toBeUndefined()
+    expect(w.aside).toBeUndefined()
+    expect(w.resetsAt).toBe("2026-11-30T16:00:00.000Z")
   })
 
   // a refresh time that can't be read is not known: the window stays aside,

@@ -20,7 +20,7 @@ Installed with the plugin (`dependencies`, and `node-pty` as an `optionalDepende
 | @agentclientprotocol/sdk | 2.1.0 | Apache-2.0 |
 | ignore | 7.0.14 | MIT |
 | node-pty (optional) | 1.2.0-beta.15 | MIT |
-| ws | 8.22.0 | MIT |
+| ws | 8.23.4 | MIT |
 | zod | 4.6.7 | MIT |
 
 Bundled into `app/app.js` (`devDependencies`: not installed for users, but their code ships inside the bundle):

@@ -62,6 +62,7 @@ function fakeContext() {
     },
     model: { reload: async () => void reloads.model++ },
     aisdk: { hook: async (name, fn, filter) => hooks.push({ name, fn, filter }) },
+    session: { hook: async (name, fn, filter) => hooks.push({ name, fn, filter }) },
     storage: { get: async (k) => storage.get(k), set: async (k, v) => void storage.set(k, v) },
     event: {
       async *subscribe() {
@@ -291,6 +292,38 @@ test("wrapFetch preserves Request.method and Request.signal when init.body overr
   expect(seen[1].body).toBe("b")
 })
 
+// 2.x names a request's settings by the SDK package, version and all
+// (openai-compatible@2.0.41), a key no SDK reads: every effort of Cursor's
+// Opus 5.6 ran at its default, high
+test("a variant's settings reach the SDK under the key it reads", async () => {
+  const { setup } = await import(join(packages, "cursor", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx, {
+    P: async () => ({
+      config: async (cfg) => {
+        cfg.provider.acme = { npm: "@ai-sdk/openai-compatible", models: { m: {}, claude: { provider: { npm: "@ai-sdk/anthropic" } } } }
+      },
+    }),
+  })
+  const { info, models } = f.providers()[0]
+  const hook = f.hooks.find((h) => h.name === "language" && h.filter.providerID === "acme")
+  const asked = async (id, providerOptions) => {
+    const model = { package: info.package, ...models.find((m) => m.id === id) }
+    const seen = []
+    const evt = { model, options: {}, sdk: { languageModel: (modelId) => ({ modelId, providerOptionsName: "acme", doStream: async (o) => seen.push(o) }) } }
+    await hook.fn(evt)
+    expect(evt.language.modelId).toBe(id)
+    await evt.language.doStream({ prompt: [], providerOptions })
+    return seen[0]
+  }
+  expect(await asked("m", { "openai-compatible@2.0.41": { reasoningEffort: "medium" } })).toEqual({ prompt: [], providerOptions: { acme: { reasoningEffort: "medium" } } })
+  expect((await asked("claude", { "anthropic@ai-v6": { effort: "low" } })).providerOptions).toEqual({ anthropic: { effort: "low" } })
+  // a key that is right already, and a request with no settings, stay
+  expect((await asked("m", { acme: { reasoningEffort: "low" } })).providerOptions).toEqual({ acme: { reasoningEffort: "low" } })
+  expect((await asked("m", undefined)).providerOptions).toBeUndefined()
+  stop()
+})
+
 test("a 1.x code sign-in is a 2.x code sign-in", async () => {
   const { setup } = await import(join(packages, "trae", "opencode2.mjs"))
   const f = fakeContext()
@@ -446,5 +479,35 @@ test("an account whose list was never read gets the bundled list when its read f
   f.emit({ type: "credential.switched", data: { integrationID: "ws", credentialID: "cred_c" } })
   await until(() => f.reloads.model === 2)
   expect(f.providers()[0].models.map((m) => m.name)).toEqual(["M1", "M2", "M3"])
+  stop()
+})
+
+test("chat.headers go in before the SDK is called, where the plugin's own fetch gets them", async () => {
+  const { setup } = await import(join(packages, "cursor", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx)
+  // 2.x's http.request hook runs below the plugin's fetch, which never
+  // calls it
+  expect(f.hooks.some((h) => h.name === "http.request")).toBe(false)
+  const hook = f.hooks.find((h) => h.name === "model.request" && h.filter?.providerID === "cursor")
+  expect(hook).toBeDefined()
+  const evt = { sessionID: "ses_abc123", agent: "build", kind: "primary", model: { id: "auto-smart-intelligence", providerID: "cursor" }, headers: { "User-Agent": "opencode" } }
+  await hook.fn(evt)
+  expect(evt.headers).toEqual({ "User-Agent": "opencode", "x-magpie-cursor-session": "ses_abc123" })
+  stop()
+})
+
+test("a chat.headers name replaces the same header in another case", async () => {
+  const { setup } = await import(join(packages, "bailucode", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx)
+  const hook = f.hooks.find((h) => h.name === "model.request")
+  expect(hook).toBeDefined()
+  const evt = { sessionID: "ses_abc123", agent: "build", kind: "primary", model: { id: "m", providerID: hook.filter.providerID }, headers: { "User-Agent": "opencode", "x-opencode-client": "cli" } }
+  await hook.fn(evt)
+  const names = Object.keys(evt.headers).filter((k) => k.toLowerCase() === "user-agent")
+  expect(names).toEqual(["user-agent"])
+  expect(evt.headers["user-agent"]).toStartWith("magpie-bailucode/")
+  expect(evt.headers["x-opencode-client"]).toBe("cli")
   stop()
 })

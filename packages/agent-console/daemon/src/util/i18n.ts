@@ -140,6 +140,12 @@ const dict: Record<AppLocale, Record<string, string>> = {
     "fs.unreadable": "无法读取",
     "git.missing": "找不到 git（请先安装 git 并加入 PATH）",
     "git.binary": "二进制或无法读取",
+    "git.badConfig": "读不出这个项目的 git 配置：{why}",
+    "git.oddProgram": "这个项目的 git 配置里写了要运行的程序（{name}），而且关不掉，所以没有在这里运行 git",
+    "git.manyPrograms": "这个项目的 git 配置里写了 {n} 个要运行的程序，所以没有在这里运行 git",
+    "git.away": "这个项目的 git 配置指向另一台电脑（{where}），所以没有在这里运行 git",
+    "git.spread": "这个项目的 git 配置或对象分散在太多地方，所以没有在这里运行 git",
+    "git.filterOff": "这个文件要由项目自带 git 配置里写的程序（{name}）还原，这里不会运行它。信任这个项目的话，请在终端里还原",
   },
   en: {
     "thread.defaultTitle": "New chat",
@@ -258,6 +264,12 @@ const dict: Record<AppLocale, Record<string, string>> = {
     "fs.unreadable": "Can't read the file",
     "git.missing": "git was not found (install git and add it to PATH)",
     "git.binary": "Binary or unreadable",
+    "git.badConfig": "Can't read this project's git config: {why}",
+    "git.oddProgram": "This project's git config names a program to run ({name}) that can't be turned off, so git isn't run here",
+    "git.manyPrograms": "This project's git config names {n} programs to run, so git isn't run here",
+    "git.away": "This project's git config leads to another computer ({where}), so git isn't run here",
+    "git.spread": "This project's git config or objects are spread over too many places, so git isn't run here",
+    "git.filterOff": "This file is restored by a program that the project's own git config names ({name}), which isn't run here. If you trust the project, restore it in the terminal",
   },
 };
 

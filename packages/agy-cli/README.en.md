@@ -133,8 +133,9 @@ channel: Antigravity's models over ACP. The differences:
   cancelled before the model answers it, up to the model's window
   (`AGY_BRIDGE_MAX_REPLAY_BYTES`); the model is told when older history had
   to be left out. When magpie's image-slim swaps an earlier image for its
-  placeholder (on Codex, a whole view_image output for one line of text), or
-  magpie leaves one out to fit a size or image limit, the session holds.
+  placeholder (on Codex, a whole view_image output for one line of text),
+  magpie leaves one out to fit a size or image limit, or Hermes swaps the image
+  in an older tool result for a line of text, the session holds.
   So does a client that cuts its earlier history down while a tool call is
   pending (folds steps into a summary of its own, takes older steps out, or
   clears old tool results): the calls agy still holds from the same model
@@ -496,7 +497,7 @@ afterwards. Pixel sizes and ratios are mapped to the aspect ratios agy takes.
 
 ## Platforms
 
-- **macOS and Linux**: supported.
+- **macOS and Linux**: supported. On a Linux desktop agy keeps its sign-in in the system keyring, and the plugin reads it with `secret-tool` (package `libsecret-tools` or `libsecret`). Without it the plugin can only read the sign-in file agy leaves behind, which may still be the account before.
 - **Native Windows**: supported for `.exe`, `.cmd` and `.bat` lookup and launch,
   silent background update checks, and `magpie quota`. So far only the command
   construction has unit tests; end-to-end runs on real Windows hardware are still
@@ -633,12 +634,14 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_SHIM` | auto | On Windows agy reaches the bridge through an `nc.exe` this plugin builds; set to `cmd` to use `nc.cmd` and never build it, when an antivirus quarantines it as Netcat. One removed right after its build stops the build for 7 days by itself (noted in `%TEMP%\agy-bridge-ncheld`; delete it to try again at once) |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
+| `AGY_BRIDGE_MAX_PARKED` | 256 | Maximum number of session records kept for resuming. Each save keeps the newest records. Set a positive integer. Zero or an invalid value uses the default |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | How long after its last use a session the plugin opened is removed from agy's folder, `conversations/` and `brain/` (48 hours, at least twice the resume time; `0` turns it off; or `magpie plugin options agy-cli '{"history_ttl_ms":0}'`). Only sessions the plugin wrote down in `made-sessions.json` go: never your own agy conversations, a session in use or still resumable, or one written to since (0.1.220, #2024) |
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/agy-bridge/sessions.json` | Where resumable session records are kept |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | After this long, a still-running client tool gets a "still running" reply |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 s / 5 min / 30 min | Limits for process startup, agy silence, and waiting on a client tool result |
 | `AGY_BRIDGE_SESSION_MCP_MS` | 6000 | agy loads a session's MCP servers, the client's tools among them, seconds after the session opens, and gives them 5s. If they miss it, its log says `Failed to preload the session's MCP servers`, and every prompt of that session goes without the client's tools (#2297). A session that declares tools waits, before its first prompt, for agy to log `Preloading N MCP servers of the session`, then this long with no failure. A failed session opens again in a new agy, twice at most, and then the request fails with a 502. If the preload line doesn't come within this time, the session goes on, and that agy isn't waited for again. Neither is an agy whose earlier session had them |
+| `AGY_BRIDGE_TOOL_PROBE_MS` | 5000 | agy can also drop a session's MCP servers without a word in its log: it starts them and lists their tools before the account is signed in, begins a new MCP session after, and leaves them out of it when it can't fetch the account's admin controls. A session that declares tools asks agy to list them again before its first prompt and gives it this long. One that doesn't opens again in a new agy, counted with the failures of `AGY_BRIDGE_SESSION_MCP_MS`, and then the request fails with a 502 |
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | How long a suspended tool turn whose client disconnected may keep its pool slot |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688 (112 KiB) | Byte budget for one prompt (agy cuts a prompt at 128 KiB) |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | the model's window less its output and 32K tokens, at 2 bytes a token (384 KiB for a model the plugin doesn't know) | Byte budget for history replayed into a new session, over as many prompts as it takes (agy 1.5.17+); history past it is left out and the model is told |

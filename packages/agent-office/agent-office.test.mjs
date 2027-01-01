@@ -61,6 +61,10 @@ test("a page magpie serves, with a host part and no reads", () => {
   for (const f of ["page/icons", "lib", "office.hooks.mjs", "page/scene3d.js", "page/three.min.js", "bin", "SKILL.md"]) expect(pkg.files).toContain(f)
   expect(html).toMatch(/<script src="three\.min\.js\?v=[a-f0-9]+"><\/script>/)
   expect(html).toMatch(/<script src="scene3d\.js\?v=[a-f0-9]+"><\/script>/)
+  // each ?v= names its file as it is now
+  const stamps = Bun.spawnSync([process.execPath, join(dir, "scripts/stamp-page.mjs"), "--check"], { env: { ...process.env, BUN_BE_BUN: "1" } })
+  expect(stamps.stderr.toString()).toBe("")
+  expect(stamps.exitCode).toBe(0)
   // screenshots are linked from GitHub: an install needs none of them
   expect(pkg.files).not.toContain("docs")
   expect(new Set(pkg.files).size).toBe(pkg.files.length)

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { IDES, type Launch } from "../../daemon/src/util/osOpen.js";
+import { winExplorer } from "../../daemon/src/util/winSystem.js";
 
 const launched: Launch[] = [];
 let ideFound = true;
@@ -84,8 +85,8 @@ describe("IDE detection (osOpen.ts)", () => {
 
 describe("reveal commands (osOpen.ts)", () => {
   it("Windows selects a file with /select,\"…\" and opens a folder", () => {
-    expect(real.revealLaunch("win32", "D:/proj/src/a b.ts", false)).toEqual({ cmd: "explorer.exe", args: ['/select,"D:\\proj\\src\\a b.ts"'], windowsVerbatimArguments: true });
-    expect(real.revealLaunch("win32", "D:\\proj\\src", true)).toEqual({ cmd: "explorer.exe", args: ["D:\\proj\\src"] });
+    expect(real.revealLaunch("win32", "D:/proj/src/a b.ts", false)).toEqual({ cmd: winExplorer(), args: ['/select,"D:\\proj\\src\\a b.ts"'], windowsVerbatimArguments: true });
+    expect(real.revealLaunch("win32", "D:\\proj\\src", true)).toEqual({ cmd: winExplorer(), args: ["D:\\proj\\src"] });
   });
   it("macOS open -R a file, open a folder; Linux xdg-open the folder", () => {
     expect(real.revealLaunch("darwin", "/p/a.ts", false)).toEqual({ cmd: "open", args: ["-R", "/p/a.ts"] });
