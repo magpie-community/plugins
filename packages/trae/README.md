@@ -376,9 +376,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     sometimes goes on writing it: a line
     `[Assistant called tool name (call_id=…) with arguments: {…}]`, then a
     tool result and a user's turn it made up (#3176). Such a line, for a tool
-    the request has, is read as the call; what follows it, or a made-up
-    `Tool result (call_id=…):`, is dropped. In code it stays text, and one
-    cut short is an error as above.
+    the request has, is read as the call; what follows it is dropped. After
+    a made-up `Tool result (call_id=…):` with no call before it, the reply is
+    read on (#3233): a call that follows goes to the client and the made-up
+    text is dropped; a reply that goes on to a `User:` line ends before the
+    result; with neither, the text is sent at the end of the turn. In code
+    such lines stay text, and a call cut short is an error as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or

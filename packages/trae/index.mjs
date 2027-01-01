@@ -3210,9 +3210,11 @@ class TextTools {
     this.mark = 0 // where in sent the text after the last call starts
     this.copied = false // a call in flatten's own words was read (plugins#3176)
     this.over = false // the rest is the model's made-up conversation
+    this.made = null // what follows a result the model made up with no call before it (plugins#3233)
   }
   push(s, end = false) {
     if (this.over) return { text: "", calls: [], reasoning: "" }
+    if (this.made) return this.afterMade(s, end)
     this.buf += s
     let text = ""
     let reasoning = ""
@@ -3263,6 +3265,16 @@ class TextTools {
           text += at[0]
           this.buf = at.slice(1)
           continue
+        }
+        if (!b.call && !b.error && !this.copied) {
+          // a result with no call before it: what follows may still hold the
+          // turn's answer or its call, so it is read on, not dropped
+          const line = at.match(COPIED_RESULT)[0]
+          this.buf = ""
+          this.sent += text
+          this.made = { reader: new TextTools(this.tools), text: line, called: false }
+          const r = this.afterMade(at.slice(line.length), end)
+          return { ...r, text: text + r.text, calls: [...calls, ...r.calls], reasoning: reasoning + r.reasoning }
         }
         if (!b.call) {
           this.buf = ""
@@ -3493,6 +3505,40 @@ class TextTools {
     return { text, calls, reasoning }
   }
 
+  // afterMade reads on behind a result the model made up with no call before
+  // it (plugins#3233). Its calls go to the client at once. Its text is held:
+  // dropped when a call came, or when the model went on to a user's turn, so
+  // it made up a conversation (plugins#3176); given out at the end of a turn
+  // that had neither, as it may be the answer. Read a line at a time, so the
+  // outcome is the same however the stream was cut.
+  afterMade(s, end) {
+    const m = this.made
+    const calls = []
+    let reasoning = ""
+    const lines = s.match(/[^\n]*\n|[^\n]+/g) ?? []
+    if (end) lines.push("")
+    for (const [k, line] of lines.entries()) {
+      const r = m.reader.push(line, end && k === lines.length - 1)
+      m.text += r.text
+      reasoning += r.reasoning
+      if (m.reader.over || MADE_USER.test(m.text)) {
+        // a call read with the line that ended it stands before that line
+        if (m.reader.over) calls.push(...r.calls)
+        this.over = true
+        return { text: "", calls, reasoning, ...(r.error ? { error: r.error } : {}) }
+      }
+      if (r.calls.length) {
+        calls.push(...r.calls)
+        m.called = true
+        m.text = ""
+      }
+      if (r.error) return { text: "", calls, reasoning, error: r.error }
+    }
+    if (!end || m.called) return { text: "", calls, reasoning }
+    this.sent += m.text
+    return { text: m.text, calls, reasoning }
+  }
+
   // copiedCall reads one line of the conversation as flatten writes it, s
   // starting at it: {call, rest} for a call to a tool the request declared,
   // {over} for a result, which only the client can have, {wait} while the
@@ -3669,6 +3715,8 @@ const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n")
 // made up, and no call for the client (plugins#3176).
 const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
 const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):)/g
+const COPIED_RESULT = /^Tool result \(call_id=[^)\n]*\):/
+const MADE_USER = /(^|\n)[ \t]*User:/
 const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
 
 // copiedStart says line may still grow into one
