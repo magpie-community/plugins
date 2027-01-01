@@ -395,6 +395,7 @@ select {
   white-space: nowrap;
 }
 .config-panel > label,
+.config-panel > .account-picker,
 .config-panel > .two-col,
 .config-panel > .switch-row,
 .config-panel > .advanced {
@@ -417,6 +418,53 @@ select {
 .config-panel label > .app-menu .app-menu-trigger {
   min-height: 28px;
   font-size: 12px;
+}
+.account-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.account-list {
+  max-height: 154px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.config-panel label.account-option {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  min-height: 30px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.account-option:hover {
+  background: var(--card-2);
+}
+.account-option:has(input:checked) {
+  background: var(--sel);
+}
+.config-panel .account-option > input {
+  flex: none;
+  width: auto;
+  height: auto;
+  margin: 0;
+}
+.account-option small {
+  display: block;
+  color: var(--muted);
+}
+.account-picker > .muted-line {
+  margin: 4px 0 0;
+}
+.config-panel > .target-limit {
+  margin: 0 12px 10px;
+  color: var(--red);
 }
 .two-col,
 .three-col {
@@ -669,7 +717,11 @@ summary {
   font: 500 12px/1.4 var(--font);
   overflow-wrap: anywhere;
 }
+.result-account {
+  overflow-wrap: anywhere;
+}
 .result-model small,
+.result-account,
 .result-label small {
   display: block;
   font-size: 10.5px;

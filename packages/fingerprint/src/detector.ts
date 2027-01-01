@@ -15,6 +15,7 @@ import type {
   Target,
   TargetResult,
 } from './types.js';
+import { MAX_TARGETS } from './limits.js';
 import { SampleFailure } from './sample-failure.js';
 
 const APIS: Api[] = ['responses', 'chat_completions', 'messages'];
@@ -47,8 +48,12 @@ function fail(message: string): never {
 }
 
 function validate(config: RunConfig, models: Model[]): void {
-  if (!Array.isArray(config.targets) || config.targets.length < 1 || config.targets.length > 24)
-    fail('targets must contain 1 to 24 items');
+  if (
+    !Array.isArray(config.targets) ||
+    config.targets.length < 1 ||
+    config.targets.length > MAX_TARGETS
+  )
+    fail(`targets must contain 1 to ${MAX_TARGETS} items`);
   const keys = config.targets.map((target) => `${target.model}\0${target.account ?? ''}`);
   if (new Set(keys).size !== keys.length) fail('duplicate targets are not allowed');
   if (
