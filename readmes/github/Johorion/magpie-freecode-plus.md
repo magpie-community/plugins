@@ -1,4 +1,4 @@
-> **本仓库补丁（0.4.2-nas.2）**：基于 freecode-bridge 0.4.2，补上服务端 rc.2045 新门要求的 `x-freecode-resumable: 1`、`x-freecode-attention: watching`、ember 头与 `accept-encoding: identity`，修复 403 `desktop_client_required`；`DESKTOP_VERSION` 对齐 `0.1.0-rc.2045`；容器缺少 `/etc/machine-id` 时用 `~/.config/freecode/machine-id` 持久化兜底。
+> **本仓库补丁（0.4.2-nas.3）**：对齐 freecode 桌面端 `0.1.0-rc.2049`：推理 body 前置 `system: "You are Freecode, a coding assistant."`、`tools` 必含 `gravity_index`（占位注入）；`x-freecode-conversation` 默认复用已登记的桌面端会话 `ses_freecode_chat_d21e748821b540cb859f3d9a7ee705f0`（随机新会话会被 403，可用 options `conversationId`/`conversationCreatedAt` 覆盖）；设备头改为 `x-freecode-device-label: Freecode desktop`。修复 403 `desktop_client_required`。
 
 <p align="center">
   <img src="page/icon.png" width="96" height="96" alt="freecode-bridge">
@@ -94,7 +94,7 @@ magpie quota freecode
 先运行 `magpie provider test freecode free`，再用 `magpie quota refresh freecode` 单独检查额度。两项使用不同的接口，额度可查时，模型请求仍可能被拒绝。
 
 - `cloudflare_blocked` 或 `cloudflare_challenge` 表示模型接口返回了拦截页或验证页。插件会停止重试。请记录报错时间、时区和 Ray ID（如有），通过 [Freecode 官方支持](https://freecode.sh/contact) 确认访问权限。请勿发送登录凭据或完整配置。
-- `desktop_client_required` 表示 Freecode 要求使用最新版官方桌面端。请在桌面端登录并使用模型。
+- `desktop_client_required` 表示 Freecode 要求请求像官方桌面端引擎：`system` 以 `You are Freecode` 开头、`tools` 含 `gravity_index`、`x-freecode-conversation` 用已登记的桌面端会话 ID。0.4.2-nas.3 自动补齐；若你的账号需要自己的会话，可用 options `conversationId` / `conversationCreatedAt` 覆盖。
 - 若 Magpie 测试成功而 TRAE 仍失败，再核对 TRAE 的网关地址和模型 ID。
 
 ### 多个任务同时运行时

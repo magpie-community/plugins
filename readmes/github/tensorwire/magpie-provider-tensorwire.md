@@ -16,21 +16,21 @@ Connects **Magpie** and **OpenCode** to [Tensorwire](https://tensorwire.ai), an 
 1. Run:
 
 ```bash
-magpie plugin add opencode-tensorwire-auth
+magpie plugin add @tensorwire/opencode-auth
 magpie plugin login tensorwire
 ```
 
-Or open **Plugins → Discover** and search for `opencode-tensorwire-auth` or `Tensorwire` (or install from `https://github.com/tensorwire/magpie-provider-tensorwire`).
+Or open **Plugins → Discover** and search for `@tensorwire/opencode-auth` or `Tensorwire` (or install from `https://github.com/tensorwire/magpie-provider-tensorwire`).
 
 2. Create a key at <https://tensorwire.ai/dashboard#apikeys> and enter your `tw_live_...` API key.
 
 ### In OpenCode
 
-Add `"opencode-tensorwire-auth"` to `"plugin"` in `opencode.json` (leave `"provider.tensorwire"` unset so the plugin seeds all routes cleanly):
+Add `"@tensorwire/opencode-auth"` to `"plugin"` in `opencode.json` (leave `"provider.tensorwire"` unset so the plugin seeds all routes cleanly):
 
 ```json
 {
-  "plugin": ["opencode-tensorwire-auth"]
+  "plugin": ["@tensorwire/opencode-auth"]
 }
 ```
 

@@ -1,6 +1,45 @@
-# GPTFree Account Manager
+# GPTFree Account Pool for Magpie
 
-GPTFree Account Manager is a Magpie plugin for organizing account records and reviewing usage statistics on your computer. It keeps a separate, encrypted registry. **Changes to the registry never affect the source account pool or the accounts themselves.**
+GPTFree Account Pool combines an encrypted account dashboard with a native Magpie provider. Manage authorized account credentials, discover available Codex models, and send Responses requests directly from Magpie. Background maintenance is optional. **Source pool files are never modified.** Provider requests and enabled maintenance contact the account service; token refresh can rotate credentials.
+
+## 1.13.1 — route existing-token queries through the upstream transport
+
+- **仅查已有会话** now uses the same `curl_cffi` transport and `conversation/init` protocol as bulk login for existing access tokens. Previously this button still used the older Node HTTP path. Session-cookie-only imports retain their existing session exchange.
+- This action never submits passwords, performs OAuth refresh, or replaces credentials. Python dependencies are prepared only when an eligible access token needs querying, not for password-only or session-cookie-only records.
+- Network queries remain bounded and concurrent; vault read/modify/write operations within each maintenance instance are queued to avoid self-contention during large batches. Cross-process revision checks and locks remain in place.
+- A local production-path batch check processed 100 stored accounts: one existing token returned **5 remaining images**, while 99 accounts without logged-in sessions were skipped. No passwords or refresh tokens were attempted and credentials were unchanged. This verifies one real account, not all 100 accounts; official verification still blocks password-only login in the tested environment.
+
+## 1.13.0 — explicit bulk web login and image quota
+
+- Password/2FA imports can request bulk login without Codex OAuth: open **查生图额度**, then explicitly click **批量登录并查额度**. It uses the platform web-login and `conversation/init` quota endpoints verified in all three requested upstream projects. Accounts accepted by official login no longer need individual session imports; official verification can still prevent login.
+- Python 3.10+ is required for token-based quota checks and explicit bulk login. The first eligible run prepares a private environment with pinned `curl_cffi`; no application installer is generated. Existing-token checks remain available as **仅查已有会话** and never attempt password login. Bulk password login never starts from scheduled maintenance.
+- Web tokens are encrypted and saved before quota requests, separately from Codex credentials. At most two accounts run concurrently; progress, cancellation, cooldowns, `Retry-After` and safe per-account failures are supported. Quota-only actions never delete accounts or reset Codex authorization.
+- Official verification, email codes and unsupported regions are reported honestly, not bypassed. Common region/proxy failures stop further bulk logins; unreported balances remain unknown rather than zero. A passing simulated protocol test is not proof of a real account balance.
+- [Pinned upstream evidence, runtime configuration and validation limits](docs/upstream-bulk-quota.md).
+
+## 1.12.4 — connect official web sessions without Codex OAuth
+
+- **Saved passwords and 2FA secrets are not logged-in sessions.** Such records cannot query an authenticated quota endpoint until the user completes official web login. A login in a separate browser is not automatically shared with this plugin.
+- Use **网页登录会话**, sign in to the intended account at `https://chatgpt.com/`, then open `https://chatgpt.com/api/auth/session` in the same browser. Paste the complete JSON into the local import dialog. Do not send it to chat, logs or issues. Empty, mismatched or invalid session records are rejected; expired sessions require a new official login. Multiple sessions can be imported as a JSON array or JSONL.
+- Official session JSON is mapped to separately encrypted web credentials, keyed by its user email. Updating web credentials preserves existing passwords, 2FA and Codex credentials. Web credentials permit quota checks only, not Codex provider access, and are never sent to the OAuth token endpoint. Quota checks still validate the token's account identity.
+- The quota panel now explains missing web-login credentials and links directly to the web-session import workflow. It does not attempt password automation, capture unrelated browser cookies or bypass official verification.
+
+## 1.12.3 — query quota without Codex OAuth
+
+- ChatGPT web image-quota queries do **not** require Codex OAuth authorization. The Codex authorization badge only describes provider access, not whether web quota can be queried.
+- When an existing authorized web session returns a matching user email, query its image quota directly without requiring the separate `/backend-api/me` endpoint. Sessions without a user email still use the identity check; mismatched accounts and expired sessions remain rejected.
+- Quota rows now describe the available web-session or access-token query path instead of claiming that missing Codex authorization prevents quota checks. A saved password or an unrelated browser login alone is not a usable web credential; import the account's valid authorized session or access token through credential import, never through chat or issues.
+- Completed quota tasks refresh the account list immediately, including while the maintenance dialog remains open.
+
+## 1.12.2 — image quota fixes
+
+- Click **查生图额度** to query once without enabling automatic maintenance. **仅查额度** never rotates OAuth refresh tokens, removes, quarantines, or resumes accounts. Queries honor cooldowns and `Retry-After`; repeated clicks share the active task.
+- Existing imported `sessionToken` credentials can obtain a temporary web access token through `https://chatgpt.com/api/auth/session`. The cookie is sent only to that endpoint, redirects are rejected, the account identity is checked before reading quota, and temporary credentials are not saved. This does not automatically grant Codex provider access.
+- Workspace context is included in quota requests. Safe integer numeric strings and ISO/Unix reset times are supported. Missing, malformed, conflicting, denied, or unavailable balances remain **unknown**, not zero. Permission and verification diagnostics are shown separately.
+- Manual quota checks use at most two in-flight account checks and avoid rereading the entire encrypted registry before every request. Progress includes known and unknown quota counts. Automatic maintenance remains sequential.
+- Run `npm run bench:quota` for a reproducible **simulated**, network-free serial-versus-manual comparison. It is not a live upstream throughput or memory guarantee.
+
+**Limit:** Codex device authorization does not guarantee access to ChatGPT's web image quota. With no valid authorized web session and no permission to the quota endpoint, this application cannot manufacture an image balance or bypass official verification. Complete required steps on the official website or supply a valid authorized session through the existing credential import. Do not paste credentials into chat or issues.
 
 ## Install in Magpie
 
@@ -10,7 +49,54 @@ Open **Plugins > Discover** in Magpie, paste the repository URL below, and insta
 https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool
 ```
 
-Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese.
+Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese. The installed-plugin card, sidebar page, and native provider each declare their own icon in the format Magpie expects. Both SVG and PNG assets are included.
+
+### Start from the management page
+
+1. Choose **Add / reauthorize account**, then **Get official device code** (button names are translated here from the Chinese interface). The page displays the code and opens only `https://auth.openai.com/codex/device` when you click **Open official authorization page**. In Magpie, opening the browser uses the host's external-link bridge; no popup permission is required. If the browser does not open, type that exact address into your browser manually.
+2. Complete authorization in the official browser page. Keep the management page open. It polls only its local authorization status; the existing OAuth flow performs the token exchange and encrypted save. No tokens or passwords are returned to the management page. Closing the dialog does not cancel the attempt: reopen it from the same page to check the result, or explicitly cancel it. Complete or cancel the attempt before reloading the entire page or updating the plugin.
+3. The list refreshes automatically after successful authorization and requests native provider synchronization. Use **Provider status** to check the model catalog, then select a returned model in Magpie. Authorization preserves manually paused accounts; resume those records yourself when appropriate.
+
+The readiness banner distinguishes stored records from accounts that meet local calling requirements. Importing email/password records alone does not create Codex authorization. The provider still needs a successful upstream model check; a local eligible count is not a guarantee of service availability. A transient list-read failure preserves the last visible results as read-only until a successful refresh instead of replacing them with an empty pool.
+
+Management-page authorization is owned by the page that started it. Another page cannot read its device code or cancel it; it must wait for the active attempt to finish. Service shutdown cancels pending attempts. This is separate from the native sign-in flow below; avoid starting both at once.
+
+### Connect the pool as a provider
+
+1. In Magpie's provider sign-in options for the GPTFree account pool, choose the first option: **official device-code sign-in**. Open the displayed `https://auth.openai.com/codex/device` link, enter the device code shown by Magpie, and authorize your own account. Magpie waits for completion; no token copying or password submission to this plugin is required. If the official service asks you to enable device-code sign-in in your account's security settings, do that yourself before retrying. An account's available features and organization policy still apply.
+2. When loaded inside Magpie, the plugin automatically synchronizes one local pool provider at startup and after relevant account changes. Accounts stay inside that pool instead of creating a provider for every email. No API key needs to be copied.
+3. Open the dashboard's provider connection dialog. It distinguishes saved records, accounts eligible for a model check, local connection synchronization, and upstream model discovery. Use **Reconnect and check models** to restore a manually disconnected provider and request a fresh catalog. This does not send a generation request or guarantee a subsequent generation will succeed.
+4. In **Settings > Providers**, refresh the pool's model list, then select a returned model in a conversation. The provider ID is `gptfree-manager-pool`. If the provider is missing after an upgrade, reload the plugin or restart Magpie.
+
+The official authorization result is saved directly to the encrypted registry under the email returned by the token endpoint. It updates a matching account's authorization without losing its group, tags, or notes; a different identity creates a separate record rather than replacing another account. Existing pauses are preserved: resume the account manually before using it. Canceling before persistence, a rejected or expired authorization, an invalid token response, or a full registry does not import partial credentials. Authorization attempts expire locally after fifteen minutes; the official service may expire a device code sooner. Only one authorization attempt per plugin instance stays active; starting another cancels the previous attempt. Repeat the sign-in to add another account.
+
+For accounts you have already authorized, importing a valid **Codex OAuth access token or refresh token** remains available. The separate connect-only option only connects existing eligible records; it is not a sign-in flow and cannot authorize email/password records.
+
+### Sequential official authorization
+
+Select active records on the current page and choose **依次官方授权** to prepare a queue. Creating the queue makes no upstream sign-in request. The dialog shows the masked target and its short identifier, position, completion count, and skipped count. Paused records must be resumed explicitly before queuing. The API validates the selected IDs and registry revision; it accepts at most 500 distinct records, while the dashboard retains its visible-page-only selection rule.
+
+For each target, request a device code, open the official page, and complete the official sign-in and approval there. The returned email must match the selected record before anything is saved. A different identity is rejected without changing the registry, and an account removed during authorization is not recreated. Existing metadata and manual pauses are preserved. Successful authorization saves encrypted credentials and requests provider synchronization, then waits for you to choose the next target. You can retry, cancel, or skip an unfinished target without restarting the queue. A skipped attempt may already have been approved upstream; refresh the account list if approval and cancellation occurred at the same time.
+
+Queue state is held only in memory for the originating page session. Closing and reopening its dialog retains progress, but reloading the whole page requires preparing a new queue. This feature coordinates individual official approvals; it does not submit imported passwords or 2FA secrets, automate bulk account sign-in, bypass verification, or guarantee upstream availability.
+
+Maintenance reports password/2FA-only records as awaiting authorization, separately from failed checks. Once classified, their dashboard quota is unknown rather than a historical value or zero. They are not quarantined or removed for lacking authorization. Supplying an OAuth token makes them eligible for the next scheduled maintenance check; a successful quota response restores the measured display.
+
+The dashboard and provider share the same encrypted registry. There is no second credential store in Magpie: its provider entry stores only a local connection marker and an account-count label, not account tokens or email addresses. Synchronization failures leave imports intact, report a warning, and retry with bounded backoff. While the plugin host is running, a lightweight local reconciliation every minute also detects background credential updates and accounts leaving cooldown, without an open dashboard or upstream requests. Unchanged credentials do not trigger repeated authorization writes. A standalone dashboard cannot write a Magpie provider connection; open it through the loaded plugin instead. Provider initialization and requests do not depend on the dashboard's HTTP port, so a management-page port conflict does not remove the provider. Restarting the plugin or changing eligible accounts may reconnect this plugin-owned provider after a manual disconnect.
+
+**Supported transport:** authorized Codex OAuth at the fixed `https://chatgpt.com/backend-api/codex` endpoint, with Responses streaming, non-streaming aggregation, tool calls, and image input where declared by the model catalog. Only visible models actually returned by the upstream Codex catalog are listed; a catalog model is not discarded solely because it is unavailable through a different API. Catalog entries are cached for 60 seconds, invalidated by credential or eligibility changes, and rechecked per account before generation. The explicit connection check bypasses that catalog cache. A request may check up to three accounts' model permissions before sending a generation.
+
+**If import succeeds but the provider is unusable:** inspect the per-account provider status and the connection dialog. An address-only record, missing Codex authorization, an expired access token without refresh, a pause, an identity mismatch, or a cooldown does not become usable just because it was saved. Choose the official device-code sign-in above when authorization is missing; the connect-only option deliberately does not sign in. Local eligibility means only that a model check can be attempted, not that upstream authorization has been verified. Model-discovery failures are shown separately from connection-sync failures. Do not repeatedly re-import a password or copy secrets into tags or notes. Having a model catalog is not a live conversation test.
+
+**Not supported:** password/TOTP sign-in automation, web-session-only credentials, a ChatGPT web-image bridge, CAPTCHA or verification bypass, and server-stored conversation references. Importing an email/password record does not turn it into a callable Codex authorization. Supply a valid authorization obtained through the account owner's supported sign-in flow; send complete message history rather than `previous_response_id` or item references. The plugin does not promise access to models or features that the account is not entitled to use.
+
+The provider admits at most two simultaneous requests per plugin host, with at most one active request per account. Eligible accounts are selected in least-recently-used order; paused, removed, explicitly invalid, identity-mismatched, expired-without-refresh, and cooling accounts are excluded. Pausing or removing a record prevents new requests but cannot revoke one already sent. The plugin does not automatically replay failed generations, including 401/403/429 responses or interrupted streams. Upstream failures are sanitized; rate-limit cooldowns respect `Retry-After`. Magpie may have its own retry/fallback policy, which must be configured separately.
+
+Before a request, expiring tokens may be refreshed if the **refresh tokens** setting is enabled, even when the background schedule is disabled. Refresh and background maintenance share an inter-process lease, re-read the latest credentials, and persist rotated tokens before using them. Safe, read-only model discovery may retry once after a 401-triggered refresh; generation is never replayed. The OAuth client ID must match the authorization that issued the refresh token. Revoked authorization or an interactive verification requirement needs the account owner's action, not a password retry loop.
+
+Do not run another token-renewing application against the same copied refresh token. A rotation can invalidate the old token stored elsewhere, even though this plugin never edits the other application's files.
+
+Native provider call counters are kept separately in `provider-stats.json` using hashed account identifiers and no prompts, responses, emails, or tokens. They are combined with existing local usage statistics in the dashboard, do not change the account-edit revision, and are best-effort rather than billing records. Removing an account does not immediately erase its old counters; obsolete entries are pruned on a later statistics write. Delete this file separately if you need to erase those usage metadata.
 
 ### Updates and port conflicts
 
@@ -33,7 +119,7 @@ Open `http://127.0.0.1:37991/ui` in your browser. The server listens only on the
 
 ## Manage account records
 
-- **Add records.** Drop a file onto the dashboard to preview it, or open batch import to paste a list or choose a file. You can also sync addresses and groups from a local GPTFree v1 account pool you are authorized to manage.
+- **Add records.** Drop a file onto the dashboard to preview it, or open batch import to paste a list or choose a file. You can also sync new account records, including supported sign-in fields, from an authorized local encrypted account pool.
 - **Find records.** Search by masked email address, account number, tag, or note. Filter by group, tag, health, quota freshness, and image-availability state. Sort by health score, image quota, last check, last use, or failed image calls.
 - **Organize records.** Edit tags and notes, add or remove tags in bulk without replacing other account details, move records between groups, or pause and resume them in bulk. To remove a record, pause it first and confirm removal.
 - **Review usage.** See remaining image credits, how many records have recent checked quotas, records needing review, and separate text- and image-call success rates. Per-account views distinguish usable, exhausted, blocked, stale, failed, unchecked, and paused states.
@@ -42,10 +128,13 @@ Open `http://127.0.0.1:37991/ui` in your browser. The server listens only on the
 
 ### Batch import
 
-The dialog detects the format as you type. The preview counts unique valid addresses by group, duplicates within the batch, and errors. Expand the sample to check the first five unique valid entries with masked addresses. The first valid occurrence wins. Existing records are never overwritten. Dropping a new file over a draft requires confirmation before replacement.
+The dialog detects the format as you type. The preview counts unique valid addresses by group, duplicates within the batch, and errors. Expand the sample to check the first five unique valid entries with masked addresses, or open the duplicate list to see which source line is retained. The first valid occurrence wins. Existing groups, tags, notes, and sign-in fields are not overwritten by default. If you explicitly enable **Update sign-in fields for existing records**, only non-empty sign-in fields in the batch replace their matching stored fields; all other record fields remain unchanged. Dropping a new file over a draft requires confirmation before replacement. An optional batch tag is added to every new record in that import.
 
 - **TXT:** Use one email per line or mix spaces, tabs, commas, semicolons and vertical bars. Full-width separators, bullet lists, numbered lists, `Email:` labels, `mailto:` links and angle brackets are supported. Blank lines and lines starting with `#` or `//` are ignored. If part of a line is not an address, the whole line is flagged instead of guessing the meaning of the other fields.
-- **CSV or TSV:** Include an `email` header. Optional columns are `group`, `tags`, and `note`, in any order. English and Chinese headers are supported, including aliases such as `E-mail Address`, `Group Name`, `Labels` and `Remarks`. Choose one delimiter per table: comma, semicolon, vertical bar or tab. A spreadsheet `sep=;` directive is also recognized. Quote fields containing the delimiter or a newline, and double any embedded quotes.
+- **CSV or TSV:** Include an `email` header. Optional columns are `group`, `tags`, `note`, `password`, `totp`, `access_token`, `refresh_token`, and `mail_url`, in any order. English and Chinese headers are supported, including aliases such as `E-mail Address`, `Group Name`, `Labels`, `Remarks`, and `2FA`. Choose one delimiter per table: comma, semicolon, vertical bar or tab. A spreadsheet `sep=;` directive is also recognized. Quote fields containing the delimiter or a newline, and double any embedded quotes.
+- **Dash-separated table:** Use two to four hyphens between columns and include the same headers. Empty cells are preserved, so a row can omit optional values without shifting later fields.
+- **Labeled text:** Put a field name before each value, such as `Email: alex@example.org | Group: normal | Tags: review`. The supported field names are the same as table headers.
+- **Headerless seller list:** Use two to four hyphens consistently, for example `alex@example.org----password----totp----access_token----refresh_token----mail_url`. The first two fields are email and password. Optional fields are identified as a Base32 or TOTP URI secret, a JWT access token, a refresh token, or an HTTP(S) mailbox URL. The 2FA field can be omitted or left empty. A refresh token must have an `rt_` or `rt-` prefix, follow an access token, or immediately precede one. Duplicate field types and unrecognized values are rejected instead of being silently discarded. Use headers for opaque access tokens, values containing the delimiter, and other ambiguous layouts.
 - **Markdown:** Use a pipe table with the same headers and a divider row, such as `| --- | --- |`.
 - **JSON:** Use an array of addresses or records, one record, or an object with a single array named `accounts`, `records`, `emails`, `data` or `items`.
 - **JSONL / NDJSON:** Put one JSON record on each line.
@@ -60,19 +149,41 @@ lee@example.org,burner,,
 [{"email":"alex@example.org","tags":["work","design"],"note":"Review on Friday"}]
 ```
 
-Blank or omitted groups use the group selected in the dialog. Each record supports up to 12 tags of 24 characters each and a 240-character note. Do not include sign-in data. Only the four fields above are supported.
+Blank or omitted groups use the group selected in the dialog. Each record supports up to 12 tags of 24 characters each and a 240-character note. Sign-in fields are optional. They are validated, encrypted in the local registry, and never shown in previews, lists, audit entries, or error messages. The import itself does not sign in, validate the account, refresh a token, or prove usability. If background maintenance is enabled, eligible imported records are checked in a subsequent sweep.
 
 Use UTF-8 or UTF-16 with a byte order mark. Each batch can contain up to 500 records. The file, decoded UTF-8 text and encoded request must each fit within 256 KiB. The registry holds up to 1,000 records.
 
-Click a line error to select its source text. JSON arrays report item numbers instead. Row errors block saving unless you explicitly choose to skip those rows. Structural errors, such as an unclosed CSV quote, must be fixed first. Only validated records are sent to the local service, which checks the batch again before writing it. Use an authorized address list, not a file containing credentials.
+Click a line error to select its source text. JSON arrays report item numbers instead. Row errors block saving unless you explicitly choose to skip those rows. Structural errors, such as an unclosed CSV quote, must be fixed first. Only validated records are sent to the loopback service, which checks the batch again before writing it. Import only records you are authorized to manage.
+
+When a pasted multi-column list has unsupported columns, the dialog can offer to keep only the first-column addresses. This is an explicit draft cleanup: it replaces the input with addresses only and does not import immediately. It is available only when every non-comment line starts with a valid address and no remaining column contains an address. Removed columns are not stored or sent to the local service.
 
 ### Local sync and connection
 
-Local sync runs only when requested. It reads `pool.enc.json` with the matching `master.key` and imports only email addresses and group assignments for new records. It never writes to the source files.
+Local sync runs only when requested. It reads `pool.enc.json` with the matching `master.key` and imports email addresses, groups, and supported sign-in fields for new records. Imported sign-in fields are re-encrypted with the management registry key. Existing records are not overwritten. It never writes to the source files.
 
 While the dashboard is visible, it checks the local service after 60 seconds without a successful refresh. This keeps the page session active without reading the registry. Checks pause in the background and resume when the page becomes visible. After a temporary disconnect, checks retry at increasing intervals from 1 to 30 seconds. Writes are never replayed. If a save was interrupted, keep a copy of your draft and check the registry before submitting again. This is separate from optional statistics refresh.
 
-The plugin does not sign in to accounts, refresh quotas remotely, send model requests, switch accounts automatically, or bypass verification.
+### Background account maintenance
+
+Open **Automatic maintenance**, enable background maintenance and save. This is separate from the page heartbeat and optional local statistics refresh. For a non-destructive one-shot image quota query, use **查生图额度** instead; automatic maintenance can remain disabled. Enabled maintenance continues with the dashboard closed while Magpie or the standalone server remains running. It is off until explicitly enabled, persists across restarts, checks eligible accounts sequentially, and uses one task per registry even during service updates.
+
+The dashboard separates imported data from authorization. Filter records by authorization required, unverified, verified, renewal due, or authorization issues. An authorization summary exposes field names, the earliest known expiry, and whether a refresh token is present, never the credential values. "Verified" means a successful identity check within the last 24 hours; it does not guarantee model permissions or available quota. A successful identity check with unavailable quota data is not counted as a failed account check. Refresh-token presence alone does not prove that renewal will succeed.
+
+Identity verification, image-quota access, and Codex provider access are separate checks. After identity verification succeeds, a quota endpoint rejection or temporary failure is reported as unknown quota with a specific safe diagnostic, not as a revoked authorization, an empty balance, or proof that the provider cannot work. Quota failures retain backoff and server retry delays, including when a manual scan is requested. Explicit account-deactivation responses from identity verification remain invalid-account signals. Missing or unsupported quota values are never guessed. A valid Codex authorization does not guarantee access to ChatGPT web image-quota information; the dashboard cannot manufacture permissions or a refresh token from a normal web page.
+
+The maintenance panel shows scan progress, successful checks, pending authorization, renewed tokens, failures, invalid records, quarantines, and removals, with timestamps for the last start, completion, and next scan. It reads status every two seconds during a scan and every ten seconds while idle, only while the panel is open and visible. Polls preserve unsaved settings; changes made by another service are flagged instead of silently overwriting the form. An expired page session stops automatic status retries.
+
+With token renewal enabled, successful checks schedule the next check before the earliest expiry reported by the saved expiry date or token expiry claim, using a five-minute renewal window and a minimum one-minute interval. The worker scans for due work approximately every 30 seconds while the host runs. Expiry claims are scheduling hints, not signature verification. Network-error backoff and server retry delays still take precedence; this is not a guarantee of renewal while offline, rate-limited, suspended, or closed.
+
+- **Keepalive and renewal:** Periodically validate saved access tokens. An expiring or rejected access token can be renewed using an authorized OAuth refresh token. Rotated tokens are saved to the encrypted registry before subsequent requests, including when a later quota query fails. The public client ID must match the refresh token's issuing client. An existing valid web session can be used for quota checks only; it does not authorize the Codex provider. Password-only records, expired sessions, revoked grants, or interactive verification require official authorization or an updated authorized import; this is not a hidden password login flow. Records with password or 2FA data but no OAuth token or valid web session are marked as requiring official authorization and skipped by later maintenance sweeps until credentials are supplied.
+- **Quota checks:** Read the latest image quota when the authenticated service provides a recognized response, and display its check time. Missing or incompatible quota data is unknown, never zero. This does not replenish credits, reset limits, or send model requests. A newer external statistics record can supersede the maintenance result.
+- **Failure handling:** Network failures, timeouts, access blocks, rate limits and unrecognized responses do not count as invalid accounts. Checks use backoff and honor `Retry-After`, including manual checks. Identity mismatches are flagged instead of deleting either record. Manual pauses are respected.
+- **Quarantine:** By default, at least three consecutive explicit invalid-grant or account-deactivated responses over a 24-hour observation period are required before automatic local suspension. Counts reset after any other outcome. Automatically quarantined accounts are checked again and restored only after successful identity validation. A manual pause takes ownership and prevents automatic restoration or removal.
+- **Optional removal:** Select removal explicitly and acknowledge the warning. A record must first meet the invalidity threshold and observation period, remain in an automatically owned quarantine for the configured retention period (seven days by default), and receive a fresh explicit invalid response. Removal affects only this registry, is irreversible without a backup, and never deletes the remote account or source pool. Changing the policy or disabling maintenance prevents subsequent removals. Importing replacement credentials clears the old invalidity history; resume the record manually if it remains paused.
+
+Authorization uses the official device-code flow at fixed `auth.openai.com` endpoints, the public Codex client ID, and the returned PKCE verifier to exchange the authorization code. Cross-origin redirects are rejected. Device codes and authorization codes stay in memory, not in the registry, audit log, or Magpie's saved connection. Tokens are checked for usable expiry and a consistent email/account identity before persistence; decoding token claims here is not independent cryptographic signature verification. Their source must be the official HTTPS token response. Never share device codes or enter them on a different site.
+
+The maintenance client uses fixed HTTPS destinations: refresh tokens go only to `auth.openai.com/oauth/token`; access tokens go only to `chatgpt.com` for identity and quota queries. The native provider additionally sends authorized model discovery and Responses requests to the fixed Codex endpoint. No custom upstream URL, automatic password submission, or verification bypass is included. Upstream endpoints and token permissions can change; a blocked or unsupported response is reported rather than worked around. Protocol behavior is covered by mocked-response tests, not a guarantee of compatibility with every token type or a live account validation.
 
 ## Local storage and security
 
@@ -80,18 +191,21 @@ By default, the plugin stores its data in `.magpie-gptfree` under your home dire
 
 | File | Purpose |
 | --- | --- |
-| `manager.enc.json` | Email addresses, groups, tags, and notes encrypted with AES-256-GCM. |
+| `manager.enc.json` | Email addresses, groups, tags, notes, optional sign-in fields, and account-maintenance results encrypted with AES-256-GCM. |
 | `manager.key` | The local key required to decrypt the registry. |
 | `account-audit.jsonl` | A plaintext log of recent actions. |
 | `pool-stats.json` | Optional statistics that the plugin reads but does not modify or encrypt. |
+| `provider-stats.json` | Best-effort native-provider call counters with hashed account identifiers; not encrypted. |
+| `maintenance-settings.json` | Non-secret background-maintenance settings and their revision. |
+| `.maintenance.lock` | A temporary ownership marker preventing overlapping refreshes across service instances. |
 
-**Back up both the registry and its matching key.** Without the key, you cannot recover the registry. Restrict access to the data directory and backups. Never put passwords, verification codes, or tokens in tags, notes, the repository, or public backups.
+**Back up both the registry and its matching key.** Without the key, you cannot recover the registry. Restrict access to the data directory and backups. Never put passwords, verification codes, or tokens in tags, notes, the repository, or public backups. Anyone who can read both files can recover the stored sign-in fields.
 
 The local API masks email addresses, checks request origins, and limits request body size. The server keeps page session keys in memory only.
 
 ### If a file cannot be read
 
-- **Registry (8 MiB) or source pool (32 MiB):** Check the file size and matching key. If the registry cannot be read, the dashboard clears the previous list and disables edits until you refresh successfully. A failed sync leaves the registry unchanged.
+- **Registry (8 MiB) or source pool (32 MiB):** Check the file size and matching key. If the registry cannot be read, the dashboard retains the previous list as read-only (or shows an error on first load) until you refresh successfully. A failed sync leaves the registry unchanged.
 - **Statistics (8 MiB):** The dashboard still shows your records. If only some entries are invalid, it shows the remaining statistics. Repair the file and refresh to update the figures.
 - **Audit log (256 KiB):** If a save succeeds but logging fails, the dashboard warns you. Do not repeat the action. Check directory permissions and archive an oversized log before the next edit.
 
@@ -100,11 +214,16 @@ The local API masks email addresses, checks request origins, and limits request 
 ```text
 npm run check
 npm test
+npm run simulate
 npm run bench
 npm pack --dry-run
 ```
 
-To include the optional browser test, make `playwright` and its Chromium browser available to Node and set `TEST_DASHBOARD=1` before running `npm test`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The test opens the entry page in a scripts-only frame and exercises the editor against a temporary registry.
+To include the optional browser test, make `playwright` and its Chromium browser available to Node and set `TEST_DASHBOARD=1` before running `npm test`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The test opens the entry page in a scripts-only frame and exercises the editor, import-driven provider synchronization, fresh model checks, and maintenance settings against a temporary registry. Provider and maintenance tests use synthetic credentials and mocked upstream responses; they do not contact account services. They verify the plugin contract and transport behavior, not a live Magpie conversation with a real account.
+
+`npm run simulate` runs a fully offline mixed-account maintenance simulation with 90 records. To choose 9–1,000 records, use `node scripts/simulate-maintenance.mjs --accounts=90`. It uses an isolated encrypted registry, the real maintenance worker, and a mock transport; real networking is disabled. Scenarios cover valid authorization, refresh-token rotation, exhausted quota, unknown quota, temporary failures, explicitly invalid grants, pending authorization, mismatched identity, and manual pauses. Assertions check safe counters, quarantine ownership, preserved manual pauses, and no unexpected deletion. The report contains counts and timings only, and temporary files are removed on completion. Synthetic protocol tests are not live authorization or endpoint-compatibility tests.
+
+To run the optional native-host regression, set `TEST_HOST_RUNTIME` to the Magpie Bun executable and `TEST_MAGPIE_HOST` to a locally available Magpie plugin host source, then run `node --test test/native-provider.test.mjs`. It creates an isolated registry, blocks the dashboard port deliberately, starts the actual host with a mocked upstream, and verifies automatic connection, device-code authorization, cancellation, sanitized errors, persistence after a host restart, model discovery, loader options, and a complete response. Authorization tests use synthetic credentials only and never send device codes or tokens to a real service. The host source is not bundled. A live account authorization and conversation in the Magpie desktop app have not been verified.
 
 `npm run bench` creates temporary datasets of 100 and 1,000 synthetic accounts. It reports median (p50) and 95th-percentile (p95) latency for snapshots, API reads, and bulk updates.
 
@@ -114,4 +233,4 @@ To measure dashboard search and layout, make Playwright and Chromium available t
 
 ## License
 
-GPTFree Account Manager is available under the [MIT License](LICENSE).
+GPTFree Account Pool for Magpie is available under the [MIT License](LICENSE).

@@ -4,7 +4,7 @@
 
 A web search API for [magpie](https://github.com/yetone/magpie) that asks two or more search APIs at once and gives the agent their pages together: taken in turn from each, a page they both found kept once.
 
-- **More accurate searches.** Two mixed are often more accurate than one alone. In [a small test](#how-many-pages), Keenable and Parallel in turn scored 117 of 120, higher than either alone.
+- **More accurate searches.** Two mixed are often more accurate than one alone. In [a small test](#how-many-pages), two mixed scored higher than either alone; rows involving Keenable or Tavily show no score, because their terms restrict publishing benchmark results.
 - **Works without a key, and moves on when a quota runs out.** Five of the search APIs answer without a key. When one has used up its free searches, the next takes its place, and it has its place back once it works again. There is no limit to set and nothing to watch. See [When a quota runs out](#when-a-quota-runs-out).
 - **Several keys take turns.** Type as many keys as you have for one API. They are used in turn, and one that is used up is passed over.
 - **Nothing to write by hand.** Pick the sources, their order and their keys on a page in magpie's sidebar.
@@ -47,8 +47,6 @@ Five search APIs answer without a key:
 | TinyFish | not said; refused after about 50 searches when measured in December 2026 |
 | AnySearch | 20 a day for each address |
 | You.com | 100 a day for each address, and often rate limited |
-
-A stand-in does nearly as well. On the same 30 questions (60 points in all), Keenable and Parallel scored 59; with TinyFish in Parallel's place 58, and in Keenable's place 55.
 
 **A key with pay-as-you-go turned on isn't refused: it goes on, and is billed.** The plugin can't tell that its free part is used up. To use the free quota alone, leave pay-as-you-go off in the provider's console.
 
@@ -235,17 +233,19 @@ In a small personal test of 60 questions, each with a known answer and official 
 
 | 6 pages from | Score |
 |---|---|
-| Keenable and Parallel, in turn | 117 |
+| Keenable and Parallel, in turn | No score shown |
 | DeepSeek and Parallel, in turn | 112 |
-| Keenable, Parallel and Tavily, in turn | 112 |
+| Keenable, Parallel and Tavily, in turn | No score shown |
 | Parallel alone | 111 |
-| Keenable alone | 110 |
-| Tavily alone | 101 |
+| Keenable alone | No score shown |
+| Tavily alone | No score shown |
 | DeepSeek alone | 94 |
 
-DeepSeek and Tavily were searched in October 2026; Keenable and Parallel in December, without a key.
+DeepSeek was searched in October 2026; Parallel in December, without a key.
 
-With only 6 pages, a third source mostly pushes out good pages of the first two, which is why `width` is 2. Which two you mix matters too: Tavily and DeepSeek in turn scored 106 here. With other questions the order may change, so your results will depend on yours.
+"No score shown" only means the score is not displayed: Keenable's and Tavily's terms restrict publishing benchmark results. The sources that can be mixed and the usual combinations are unchanged.
+
+With only 6 pages, a third source may push out good pages of the first two, which is why `width` is 2. Which two you mix matters too. With other questions the order may change, so your results will depend on yours.
 
 ## magpie's own mix mode
 

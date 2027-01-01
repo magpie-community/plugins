@@ -152,6 +152,10 @@ Once the plugin is enabled, Magpie adds an **Auto Health** tab in the sidebar's 
 
 The page runs in a sandboxed iframe without network access. It reads and writes only this plugin's own `options` through Magpie's bridge. A usage log you select is analyzed in the page and never uploaded.
 
+The local page service listens only on `127.0.0.1` (default port `34783`). During a plugin-host restart, it retries `EADDRINUSE` every 250 ms for up to 8 seconds so the previous host can release the port. Other errors fail immediately. If the port stays occupied, the error names the port and the `comparisonPort` option; choose a free port in the plugin options rather than stopping an unrelated process.
+
+本地页面服务仅监听 `127.0.0.1`，默认端口为 `34783`。插件宿主重启时，如遇 `EADDRINUSE`，每 250 ms 重试，最多等待 8 秒；其他错误立即返回。持续占用时，报错会注明端口及 `comparisonPort` 配置项，可在插件选项中指定空闲端口，不要停止无关进程。
+
 ### Speed comparison / 提速对比
 
 在 **Auto Health → 提速对比** 查看路由分组启用策略前后的响应表现。整个过程不改变路由，也不会额外调用模型。
@@ -177,6 +181,7 @@ The page runs in a sandboxed iframe without network access. It reads and writes 
 
 | Option | Type | Default | Description |
 |---|---|---|---|
+| `comparisonPort` | `number` | `34783` | Loopback page-service port (1–65535) / 本地页面服务端口，持续冲突时可改为空闲端口 |
 | `comparisonSince` | `number` | unset | Optional switch time (Unix ms) for the comparison page only / 可选的策略切换时间，仅供页面比较使用，不影响路由 |
 | `exhaustedThreshold` | `number` | `99.5` | Quota `used` percentage threshold at or above which a seat is host-blocked / 实时额度已用百分比达到该值即降级 |
 | `probeCooldownMin` | `number` | `60` | Cooldown minutes before a single half-open probe for error-exhausted seats / 报错耗尽后的半开试探冷却时间（分钟） |
@@ -220,14 +225,37 @@ npm test
 
 The suite imports a fresh module instance per test (simulating Magpie's isolated runtimes) and uses official seat and usage-row shapes.
 
-## Releasing / 发布
+## Development workflow / 开发流程
+
+Keep only two long-lived branches: `dev` for development and `main` for reviewed, tested changes. Develop on `dev`, then open a PR from `dev` into `main`; do not commit directly to `main`. Keep the sidebar `VERSION` in `page/app.js` synchronized with `package.json`; a regression test checks this.
+
+仅保留 `main` 和 `dev`：在 `dev` 开发，通过 PR 合入 `main`，不直接向 `main` 提交代码。功能或修复合入前必须同步更新 `package.json` 的版本号：兼容性修复升 patch，兼容性功能升 minor，不兼容变更升 major。版本号应包含在同一 PR 中；仅改版本号不代表已发布。
+
+Prepare the version on `dev` without creating a release tag:
 
 ```bash
-npm version minor -m "chore(release): v%s"   # or patch / major
-git push origin main --follow-tags
+npm version patch --no-git-tag-version
 ```
 
-Pushing the `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): it verifies the tag against `package.json`, runs the test suite, publishes to npm with provenance via npm Trusted Publishing (no token secret needed) and creates the GitHub Release with generated notes. Pull requests and pushes to `main` are tested by [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on Node.js 20 and 22. / 推送 `v*` 标签即自动跑测试、发布 npm 并生成 GitHub Release；PR 与 `main` 推送由 CI 在 Node 20/22 上测试。
+Use `minor` or `major` instead of `patch` as appropriate. Include the version change with the implementation, push `dev`, and create the PR into `main`. After CI and required review, merge the PR and fast-forward `dev` to the resulting `main` commit. Run builds and tests in the authorized remote environment, not on the local editing workstation.
+
+根据变更选择 `patch`、`minor` 或 `major`，不要对已更新的版本重复执行。版本改动与实现一起提交到 `dev`，创建 `dev → main` PR；CI 和必要复审完成后合并，再将 `dev` 快进同步到 `main`。编译和测试在授权远端环境执行。本次端口重试修复对应版本为 `1.4.1`。
+
+## Releasing / 发布
+
+Only after explicit release approval, create the tag on the merged `main` commit whose `package.json` already contains the intended version. Do not bump the version or create a tag directly on an unmerged development commit.
+
+只有获得明确发布授权后，才在已合并且 CI 通过的 `main` 提交上创建版本标签；标签版本必须与 `package.json` 一致。不得通过在 `main` 直接改版本或给未合并的开发提交打标签绕过 PR。
+
+```bash
+git switch main
+git pull --ff-only origin main
+version="$(node -p "require('./package.json').version")"
+git tag -a "v${version}" -m "Release v${version}"
+git push origin "v${version}"
+```
+
+Pushing the `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): it verifies the tag against `package.json`, runs the test suite, publishes to npm with provenance via npm Trusted Publishing (no token secret needed) and creates the GitHub Release with generated notes. Pull requests and pushes to `main` or `dev` are tested by [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on Node.js 20 and 22, with real Bun port-binding checks on Windows and Linux. / 推送 `v*` 标签即自动跑测试、发布 npm 并生成 GitHub Release；PR、`main` 和 `dev` 推送均执行 CI。
 
 ## Observing Logs / 查看运行日志
 

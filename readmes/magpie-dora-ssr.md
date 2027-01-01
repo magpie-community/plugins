@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Ratel-pwn/magpie-dora-ssr/main/docs/dora.svg" width="76" height="76" alt="Dora SSR">
+  <img src="https://raw.githubusercontent.com/AtomCraft-AI/magpie-dora-ssr/main/docs/dora.svg" width="76" height="76" alt="Dora SSR">
 </p>
 
 <h1 align="center">Dora SSR for Magpie</h1>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://usemagpie.ai/p/github/Ratel-pwn/magpie-dora-ssr"><strong>在 Magpie 中打开</strong></a> ·
+  <a href="https://usemagpie.ai/p/magpie-dora-ssr"><strong>在 Magpie 中打开</strong></a> ·
   <a href="#技能与指令">技能与指令</a> ·
   <a href="#版本与更新">版本与更新</a> ·
   <a href="#常见问题">常见问题</a>
@@ -20,15 +20,12 @@
 
 在同一台电脑安装 [Dora SSR 桌面版](https://github.com/IppClub/Dora-SSR/releases) 和 [Magpie](https://usemagpie.ai/)（最低 `0.1.8055`），配好聊天模型。推荐支持工具调用的模型。
 
-打开[插件详情](https://usemagpie.ai/p/github/Ratel-pwn/magpie-dora-ssr)，在 Magpie 中选择 **安装**。也可以在 **插件 → 发现** 搜索 `Dora`。
+打开[插件详情](https://usemagpie.ai/p/magpie-dora-ssr)，在 Magpie 中选择 **安装**。也可以在 **插件 → 发现** 搜索 `Dora`。
 
-- GitHub 来源显示 **Dora SSR**，作者是 [Ratel-pwn](https://github.com/Ratel-pwn/magpie-dora-ssr)。
-- npm 来源可能显示包名 [magpie-dora-ssr](https://www.npmjs.com/package/magpie-dora-ssr)，发布者是 **swishxnyx**。
-
-两种来源对应同一个插件，安装一次即可。搜不到时，可在终端运行以下命令。
+插件由 [原子游创（AtomCraft-AI）](https://github.com/AtomCraft-AI/magpie-dora-ssr) 维护。也可以通过 [npm 包](https://www.npmjs.com/package/magpie-dora-ssr) 安装，发布者为 `swishxnyx`。两种方式选一种即可。
 
 ```sh
-magpie plugin add "github:Ratel-pwn/magpie-dora-ssr"
+magpie plugin add magpie-dora-ssr
 ```
 
 **从旧版迁移**　如果已经安装了 `magpie-agent-dora`，请先按下方的[卸载步骤](#常见问题)移除旧版，再安装本插件。两个包都注册了 `dora`，请勿同时启用。
@@ -39,7 +36,7 @@ magpie plugin add "github:Ratel-pwn/magpie-dora-ssr"
 
 | 在 Magpie 里选出可用模型 | 在 Dora 里切换下一轮的模型 |
 | :---: | :---: |
-| ![Dora SSR 接入开关与模型列表](https://raw.githubusercontent.com/Ratel-pwn/magpie-dora-ssr/main/docs/magpie-agent.png) [查看模型列表截图](https://github.com/Ratel-pwn/magpie-dora-ssr/blob/main/docs/magpie-agent.png) | ![同一段对话中先后使用 cedar 和 maple](https://raw.githubusercontent.com/Ratel-pwn/magpie-dora-ssr/main/docs/dora-models.png) [查看对话截图](https://github.com/Ratel-pwn/magpie-dora-ssr/blob/main/docs/dora-models.png) |
+| ![Dora SSR 接入开关与模型列表](https://raw.githubusercontent.com/AtomCraft-AI/magpie-dora-ssr/main/docs/magpie-agent.png) [查看模型列表截图](https://github.com/AtomCraft-AI/magpie-dora-ssr/blob/main/docs/magpie-agent.png) | ![同一段对话中先后使用 cedar 和 maple](https://raw.githubusercontent.com/AtomCraft-AI/magpie-dora-ssr/main/docs/dora-models.png) [查看对话截图](https://github.com/AtomCraft-AI/magpie-dora-ssr/blob/main/docs/dora-models.png) |
 
 图中的 `cedar` 和 `maple` 是演示模型。你的列表取决于 Magpie 中勾选的模型和路由组。
 
@@ -122,6 +119,6 @@ magpie dora
 
 ## 鸣谢与许可
 
-感谢 [@Eazzzzhou](https://github.com/Eazzzzhou) 开源 [Eazzzzhou/magpie-agent-dora](https://github.com/Eazzzzhou/magpie-agent-dora)，提供了模型接入、配置同步和演示截图。本插件从[扩展分支](https://github.com/Ratel-pwn/magpie-agent-dora)独立发行，由 [Ratel-pwn](https://github.com/Ratel-pwn) 维护。
+感谢 [@Eazzzzhou](https://github.com/Eazzzzhou) 开源 [Eazzzzhou/magpie-agent-dora](https://github.com/Eazzzzhou/magpie-agent-dora)，提供了模型接入、配置同步和演示截图。本仓库基于上游开发，增加了资源库技能与指令分配、推理强度和图片分析配置。
 
 插件采用 [MIT 许可](LICENSE)。图标来自 [Dora SSR](https://github.com/IppClub/Dora-SSR/blob/7cfddd247b991a051cf315f2eaf98de9f38f491c/Docs/static/img/site/logo.svg)，见 [图标许可](LICENSE-Dora.txt)。开发与测试请参阅[开发指南](docs/development.md)。

@@ -41,8 +41,13 @@
 | `qwen3.8-27b` | Qwen 3.8 27B | `hunyuan-turbos-vision` | 32K | 图片 |
 | `deepseek-v4.1-flash-1017` | DeepSeek V4.1 Flash 1017 | `deepseek-v4.1-flash-official` | 1M | 推理 / 工具 / 图片 |
 | `deepseek-v4-flash-0731` | DeepSeek V4 Flash 0731 | `deepseek-v4-flash-volcengine` | 1M | 推理 / 工具 |
+| `hy4` | hy4 | `hy4` | 1M | 推理 / 工具 / 图片 |
+| `main-auto` | main-auto | `main-auto` | 200K | 推理 / 工具 |
+| `hunyuan-2.0-instruct-20251111` | hunyuan-2.0-instruct | `hunyuan-2.0-instruct-20251111` | 200K | 推理 |
+| `venus-vision-llm` | venus-vision-llm | `venus-vision-llm` | 200K | 推理 / 图片 |
 
 - 模型原始表、槽位映射、旧别名、不可用名单集中在 `src/marvis/catalog.mjs`，`config` 与 `provider.models` 两个钩子都从这里生成，避免两套形状漂移。
+- 槽位真实路由可用 `node scripts/probe-served.mjs` 自查（逐账号 × 逐槽位读响应体里的 `model`，`--json` 机器可读，发现快照被改返回退出码 2）。
 - 上游响应体的 `model` 字段不可信，以指纹为准。2026-12-27 实测：`deepseek-v4-flash-official` 3/3 样本判 1214（`deepseek-v4.1-flash-1214`，p=0.9882）；`deepseek-v4.1-flash-official` 判 1017（p=0.9836）；`deepseek-v4-flash-volcengine` 判 0731（p=0.9981）。`deepseek-v4-pro-official`、`deepseek-v4.1-flash-external`、`deepseek-v4-pro-external` 实际都回 `deepseek-v4.1-flash-external`（1017），在 `SLOT_ALIASES` 里归到 `deepseek-v4.1-flash-official`。旧假标签是 `deepseek-v4-flash-202605`，插件把它和已知槽位名都映射回 magpie 模型 ID。
 - 能力字段同时生成两套形状：`config` 用 `modalities` 数组与 `tool_call`，`provider.models` 用五键 `capabilities` 对象与 `toolcall`；改能力时只改目录一处。
 
@@ -88,6 +93,12 @@
 
 - 首行文本从 provider 面板 `panel/first-line.html` 配置；未填写时使用内置兜底句。
 - 兼容旧配置形状：`{"text": "…"}` 与 `{"firstLine": {"text": "…"}}` 都会读取。
+
+## 设备指纹 / 签票
+
+- 本机有官方 SDK（`native/beacon_napi.node`）时，qimei36 由它生成，uskey 由 `local-uskey.mjs` 纯 JS 现签。
+- 没有本机 SDK（NAS / Linux / 容器）时，`src/marvis/qimei-*.mjs` 会直接向 snowflake 现申请一枚 qimei36，再纯 JS 签 uskey——**不需要 Windows、Python 或远程签票服务**。`MARVIS_LOCAL_QIMEI=0` 可关闭。
+- 仍可按环境变量 `MARVIS_QIMEI36` 指定固定 qimei36，或设置 `MARVIS_USKEY_URL` 走远程签票（优先级在纯 JS 之前）。
 
 ## NAS / Linux 远程签票
 
@@ -138,7 +149,7 @@ docs/                    架构、上游契约、模型目录、运维手册、�
 ## 已知限制
 
 - 非官方插件，上游协议来自桌面端分析与本机实测，上游随时可能变更。
-- uskey 真票在 Windows 上依赖本机 Python 3 worker 与厂商 SDK 动态库；动态库放在 `native/`，worker 启动前按 `native-manifest.json` 校验，缺失或校验失败时返回明确错误；没有 Python 时需要用 `MARVIS_PYTHON` 指定路径或先安装 Python 3。NAS / Linux 可设置 `MARVIS_USKEY_URL` 走远程签票。
+- 0.4.0 起内置纯 JS qimei36 申请与 uskey 本地签名：没有原生 DLL / Python / 签票机也能出票（NAS、容器直接可用）。本机 SDK 仍优先（qimei 更稳定）；`MARVIS_QIMEI36`、`MARVIS_USKEY_URL` 仍按原优先级生效。
 - 上游响应 `model` 字段曾从假标签改成槽位名，未来可能再次变化；回显映射只认目录里列出的假标签与槽位名，其它值透传，由 magpie 的 swapped 提示暴露真实变化。
 - 模型指纹结论来自 2026-12-16/17 的实测；上游路由变化后需要重新指纹验证。
 - 真实链路烟测通过 `scripts/probe-live.mjs` 人工触发，未在 CI 覆盖；本版离线测试与语法检查已通过，真实链路验收见 CHANGELOG。

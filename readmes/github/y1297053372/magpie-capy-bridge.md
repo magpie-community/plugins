@@ -1,15 +1,15 @@
 # CapyBridge for Magpie
 
-**CapyBridge** 将 [Capy AI](https://capy.ai) 接入 [Magpie](https://usemagpie.ai) 本地网关，通用适配各类 OpenAI 兼容客户端与 AI 编程助手（深度实测 DSH、Claude Code、Codex，也支持 OpenCode、Cline 等其他接入 Magpie 的 Agent），让客户端透明调用 Capy 模型与本机工具。
+**CapyBridge** 将 [Capy AI](https://capy.ai) 接入 [Magpie](https://usemagpie.ai) 本地网关，通用适配各类 OpenAI 兼容客户端与 AI 编程助手（深度实测 DSH、Claude Code、Codex、OpenCode，也支持 Cline 等其他接入 Magpie 的 Agent），让客户端透明调用 Capy 模型与本机工具。
 
-当前版本 **1.1.2** · 供应商显示名 **Capy** · provider id `capy` · [常用配置](#常用配置) · [常见问题](#常见问题faq) · [更新记录](./CHANGELOG.md)
+当前版本 **1.2.0** · 供应商显示名 **Capy** · provider id `capy` · [常用配置](#常用配置) · [常见问题](#常见问题faq) · [更新记录](./CHANGELOG.md)
 
 ### 为什么选 CapyBridge
 
 - **原生设备隧道 + 原生工具协议 + `bridge` 占位 MCP 动态桥接**：不靠提示词角色扮演、不靠代码块劫持、不把工具表硬塞进主轨提示词。基础命令/读写/编辑直走 Capy 原生工具通道；任意客户端的全部扩展工具、子代理、搜索工具与自定义 MCP（含中途动态解锁的工具）均通过 `mcp_sync` 与常驻代理 `capy_bridge_call` 原样透传，最大程度保留模型原生工具调用精度。
 - **全链路双向压缩体系**：① 通用识别 DSH、Claude Code、Codex、OpenCode 等客户端的 `/compact` 摘要，核对历史与工具状态后两阶段安全自动换短线程（免装脚本、默认开启）；② Capy 云端触发自动压缩时按投递回执守住边界并限时等待续流，不误中断不重复发消息；③ 可选 DSH 深度双向压缩桥接，严格隔离压缩摘要不污染主线程。
 - **一次配置，通配全部 Agent**：同一套 Capy 登录与配置，同时服务 DSH、Claude Code、Codex、OpenCode、Cline 等所有接入 Magpie 的客户端，由 Magpie 统一多账号负载均衡与额度路由。
-- **长会话工程底座**：SQLite WAL 跨重启持久化、动态记忆/目录变更增量续聊、宿主重启安全隔离恢复、短效 JWT 自动续票、Capy `0.14.1` 协议流控对齐，以及 **2,721 项**双后端离线回归测试门禁。
+- **长会话工程底座**：SQLite WAL 原子持久化提交、跨 Agent 分支隔离与安全回退、动态记忆/目录变更增量续聊、宿主重启安全隔离恢复、短效 JWT 自动续票、Capy `0.14.1` 协议流控对齐，以及 **3,062 项**双后端离线回归测试门禁。
 
 这是面向 Capy 和 Magpie 的**非官方插件**，基于 [wengchengjian/magpie-capy-desktop](https://github.com/wengchengjian/magpie-capy-desktop)（MIT，0.3.18）二次开发，优先适配 DSH。详见[来源声明](./NOTICE.md)。
 
@@ -26,7 +26,7 @@
 先安装并启动 Magpie。用下面的命令固定到正式版，无需单独安装 npm 包。
 
 ```bash
-magpie plugin add github:y1297053372/magpie-capy-bridge#v1.1.2
+magpie plugin add github:y1297053372/magpie-capy-bridge#v1.2.0
 magpie plugin list
 ```
 
@@ -103,7 +103,7 @@ magpie provider models capy deepseek/deepseek-v4.1-flash-1214-ads
 | Claude Code | `magpie claude capy/deepseek/deepseek-v4.1-flash-1214-ads` | `magpie models claude` |
 | Codex | `magpie codex capy/deepseek/deepseek-v4.1-flash-1214-ads` | `magpie models codex` |
 
-- **其他 OpenAI 兼容客户端 / Agent**（如 OpenCode、Cline、Roo Code、Aider、自研工具等）：按 Magpie 常规方式指向本地网关（`/v1/chat/completions` 或 `/v1/responses`），模型 ID 填 `capy/<模型 ID>` 即可自动享受工具桥接、会话复用与压缩切换。
+- **其他 OpenAI 兼容客户端 / Agent**（如 OpenCode、Cline、Roo Code、Aider、自研工具等）：按 Magpie 常规方式指向本地网关（`/v1/chat/completions` 或 `/v1/responses`），模型 ID 填 `capy/<模型 ID>` 即可使用模型目录、流式输出、基础工具桥接与可解析的会话复用。通用适配依赖标准协议字段：工具须在本轮 `tools` 中声明；续聊须提供稳定会话标识或完整历史；自动压缩切换只在能识别标准摘要头且提交完整历史时生效。插件没有原生 Anthropic Messages 入口，也不依赖客户端私有命令或界面；DSH、Claude Code、Codex、OpenCode 的专属兼容仅覆盖已实现并测试的协议形状。
 - DSH 已打开的会话可用 `/model` 切换。模型支持时，日常编码可用 `magpie dsh effort high`。复杂任务可试 `max`，耗时更长。选 `none` 关闭思考可能降低工具参数的稳定性。
 - 模型显示名不再附「（免费）」。如需自定义名称，可运行 `magpie model name "capy/deepseek/deepseek-v4.1-flash-1214-ads" "DeepSeek V4.1 Flash 1214"`。恢复时把最后的名称替换成 `--reset`。
 
@@ -126,7 +126,9 @@ magpie provider models capy deepseek/deepseek-v4.1-flash-1214-ads
 | 纯 Shell 客户端 | 没有独立读取工具时，可通过兼容的 Shell 调用 Node，按行读取 UTF-8 文本。独立读取工具优先。 |
 | 流式保活 | Chat 和 Responses 等待上游输出时，默认每静默 15 秒发送一条 SSE 注释，不计入回复或用量。 |
 | 工作目录对齐 | 命令和相对路径优先使用 DSH 或 Codex 的目录快照，再看 `x-magpie-work-dir`。目录须为本机存在的绝对路径，否则回退到 Capy 工作区。 |
-| 长对话 | 复用线程，通常只发送增量。识别多种客户端压缩摘要后可切短线程。Capy 云端自行压缩时，会核对投递回执并限时等待续流。 |
+| 跨 Agent 分支隔离 | 任意 Agent（DSH、Claude Code、Codex、OpenCode 等）带着工具历史 Fork、开侧边对话、回退改问或编辑最近答复时，自动核对并隔离为独立线程（首轮纯文字），不污染原会话和挂起工具桥；多子代理共享宿主头时各自独立选路。 |
+| 标准接口兼容 | 合法范围内的非默认采样参数（`temperature`、`top_p`、`presence_penalty`、`frequency_penalty`）默认兼容放行不再误报 400；工具结果支持直接携带内联图片（含 Chat、Responses 与 Magpie 拆分图片回声）；主轨绝不将模型正文 JSON 误当工具调用。 |
+| 长对话 | 复用线程，通常只发送增量。识别多种客户端压缩摘要后可切短线程。Capy 云端自行压缩时，会核对投递回执并限时等待续流。纯时钟、后台通知或独立快照等被动尾消息不会触发新线程或误建任务。 |
 | 跨重启续聊 | Magpie 的 Bun 宿主默认用 SQLite WAL 保存会话和响应引用，自动导入旧 JSON，无需第三方数据库依赖。宿主重启时，可跳过未确认的工具操作，在新分支恢复对话。 |
 | 连接与登录 | 设备隧道通过心跳检测掉线并退避重连。短效 Clerk JWT 自动续票，减少长时间排队后误报登录过期的情况。 |
 | 额度与路由 | 混合账号付费余额用尽时，当前账号目录确认的免费模型仍有独立可用额度，不因付费余额归零而降权。Token 和设备状态只作展示。Capy 无每日签到。 |
@@ -183,6 +185,8 @@ Magpie 插件选项界面目前仅支持布尔开关，日常常用开关如下�
 | `MAGPIE_CAPY_TOOL_WAIT_MS` | `900000` | 每个工具从排队起独立计时，默认 15 分钟（高于 DSH 等客户端 10 分钟自动转后台阈值），含审批、执行和回传，最短 1 秒。 |
 | `MAGPIE_CAPY_MCP_RESULT_MAX_CHARS` | `120000` | 单条 MCP 文本保留的 UTF-16 码元数。正数最低按 200 处理，超长约按 7∶3 保留头尾。 |
 | `MAGPIE_CAPY_MAX_REQUEST_MB` | `64` | 请求体上限，单位 MiB。至少为 1，向下取整，无效时用 64。 |
+| `MAGPIE_CAPY_STRICT_PARAMS` | `0` | 设为 `1` 时，`temperature`、`top_p`、`presence_penalty`、`frequency_penalty` 的合法非默认值改回返回 400；默认忽略这些非默认值并限频记录日志。 |
+| `MAGPIE_CAPY_RQ_AMBIGUITY` | `isolate` | 工具结果同时带新问题且归属有歧义时的策略：默认 `isolate` 在证据齐全时隔离为纯文字分支并保留父桥，设为 `reject` 直接拒绝。 |
 | `MAGPIE_CAPY_STRIP_COAUTHOR_GUARD` | `0` | 设为 `1` 去掉 Capy 给桥接 Bash 命令添加的 Git 共同署名脚本。 |
 | `MAGPIE_CAPY_STATE_DIR` | 随系统 | 覆盖[状态目录](#状态目录与日志)。使用 DSH 压缩桥接时两端须指向同一目录。 |
 
@@ -230,7 +234,7 @@ Magpie 插件选项界面目前仅支持布尔开关，日常常用开关如下�
 普通压缩切换无需安装。需要下列功能时，在本仓库源码根目录运行对应脚本。两者默认均未安装。
 
 - 要**隔离摘要请求**，请打开 `compaction-bridge`，运行 `node scripts/setup-dsh-compaction-bridge.mjs`。DSH 在手动、压力或溢出压缩时登记摘要并提交检查点。只隔离登记且匹配的请求。接收端不可用、超时或无法核对工具图片时，DSH 仍按原流程压缩。
-- 要**按需加载 MCP**，请运行 `node scripts/setup-dsh-mcp-on-demand.mjs`，将 Magpie 托管的 `magpie-mcp-*` 改为按需加载，常驻 `load_tools`。可用 `DSH_MCP_PROFILE` 指定配置，默认 `desktop`。
+- 要**按需加载 MCP**，请运行 `node scripts/setup-dsh-mcp-on-demand.mjs`，将 Magpie 托管的 `magpie-mcp-*` 改为按需加载，常驻 `load_tools`。可用 `DSH_MCP_PROFILE` 指定配置（默认 `desktop`），用 `--dsh-dir <目录>` 或 `DSH_APP_DIR` 指定 DSH 应用目录，不再写死本机安装路径。
 
 脚本在 `DSH_HOME`（默认 `~/.dsh`）的 `cordis.patch.yml` 写入独立标记块，并分别生成 `capybridge-compaction-bridge.cjs` 或 `mcp-on-demand-patch.cjs`。在原命令后加 `--uninstall` 可卸载对应扩展。安装和卸载后均需重启 DSH。
 
@@ -304,6 +308,7 @@ Windows 日志位于 `%LOCALAPPDATA%\Magpie\logs\app.log`。按插件 `capy` 和
 - **防重有期限。** 同编号、同内容的调用可等待原操作或读取本进程缓存，内容冲突会被拒绝。结果正文仅存内存，合计最多 32 MiB。结果与磁盘摘要各最多 256 条、保留 30 分钟。重启、编号缺失或记录过期后可能无法确认结果。共享状态目录的实例请统一版本和存储后端，避免同时操作同一会话。
 - **长输出可能只在内存中。** 可核对的 `~/.capy/tool-outputs` 转存支持文件工具分页读取，命令行和其他进程不可见。单份上限 8 MiB，共 64 份、16 MiB，空闲 30 分钟失效。无法核实归属的普通文件操作仍可能在项目下创建 `~` 目录。
 - **会话标识应稳定且独立。** 并行会话和子代理分别传 `x-magpie-session`、`x-magpie-subagent`，也支持 Claude Code、OpenCode 会话头。无标识时普通请求通常至少需 3 条消息，同目录、同首问和相同历史仍可能混淆。
+- **跨 Agent 侧边对话与分支隔离。** 主会话工具仍在执行时，DSH、Claude Code、Codex、OpenCode 等客户端均可保留完整历史开侧边对话、Fork 或回退改问。核对成功后，子支首轮仅用文字回答，只接收新问题的附件，后续可正常使用工具；原会话仍可继续结算原工具。继承的占位结果不能证明原操作是否完成，请在主会话核实。
 - **回退不会撤销已执行的操作。** 有标识的完整历史最多保留 16 个回退核对点。改问可另建分支，旧响应仍指向原线程。单独的 DSH 记忆或环境快照不能发起任务。记忆更新与追问无法唯一匹配时，可能返回 400。
 - **切换后请保留最新响应 ID。** 成功轮换会使旧 ID 失效，插件随后会尝试清理无引用且无待办的旧线程。关闭自动识别仍会核验 DSH 桥接检查点。桥接提交的防重记录只在当前实例保留 5 分钟。压缩保存失败、切换结果不明或原问题尚未答复时，请先核实进度再继续。
 
@@ -312,9 +317,10 @@ Windows 日志位于 `%LOCALAPPDATA%\Magpie\logs\app.log`。按插件 `capy` 和
 - 插件提供 `GET /models`、`POST /chat/completions` 和 `POST /responses`，支持流式与非流式输出。Claude Code 通过 Magpie 适配，插件没有原生 Anthropic Messages 入口。Chat 可传 `conversation_id`，Responses 可用 `conversation` 或 `previous_response_id` 续聊，`store: false` 不登记本次响应引用。
 - 原生工具桥已配置但实时通道暂不可用时，工具请求返回可重试的 503 `upstream_unavailable`。只有新线程尚无输出且遇到连接故障或空结束时，才可能改读同一线程的公共事件流。
 - `max_tokens`、`max_completion_tokens` 和 Responses 的 `max_output_tokens` 只按本地估算截断正文，不含推理或工具参数。Chat 的 `stop` 最多 16 条，每条不超过 256 个字符。`response_format` 和 `text.format` 只提示模型输出 JSON，插件不校验 Schema。
-- 两种接口的 `temperature`、`top_p` 只接受默认值 1。Chat 只支持 `n=1`，`presence_penalty` 和 `frequency_penalty` 只接受 0，不支持启用 `logprobs`、`top_logprobs`、`seed` 或非空 `logit_bias`。不支持的取值会返回 400。
+- 两种接口的 `temperature`（默认 1，范围 0–2）、`top_p`（默认 1，范围 0–1）及 Chat 的 `presence_penalty`、`frequency_penalty`（默认 0，范围 -2–2，Responses 不检查）只接受范围内的有限数字。合法但非默认的值默认会被忽略并继续返回正常正文，同时按路由和参数每 60 秒最多记录一次 `unsupported_parameter_ignored`；设置 `MAGPIE_CAPY_STRICT_PARAMS=1` 可恢复严格模式，此时合法非默认值也返回 400。非法类型、越界值，以及 `n≠1`、`logprobs`/`top_logprobs`、`seed` 或非空 `logit_bias` 始终返回 400。
 - 提示词超过 100 万字符可能被裁剪。默认设置下，请求体超过 64 MiB 会返回 413。附件支持 data URL、裸 Base64 和公网 HTTP(S) 链接（端口 80 或 443），最多 32 个、合计 128 MiB，单文件另有 250 MiB 上限。续聊通常只上传新增文件，历史链接仍会校验，过期可能导致失败。
-- 本地读图需要客户端声明相应工具。工具回传不另发新附件，补图请随下一条普通消息提交。
+- 本地读图需要客户端声明相应读取工具。工具结果可以直接携带内联图片：Chat 的 `role: "tool"` 内容块或 Responses 的 `function_call_output.output` 中的图片会按 `tool_call_id`/`call_id` 归属对应调用并交给图片工具结果，不计入用户附件上传；同步兼容 Magpie 网关拆出的 `[From the result of <tool> (tool call <id>):]` 单条及并行图片回声，以及工具消息后紧跟的 DSH 图片回声。工具结果不会另发用户消息或新附件；补发用户图片请随下一条普通消息提交。
+- 通用 Agent 适配以标准 Chat Completions / Responses 字段为限。自动压缩切换、分支隔离和记忆换位依赖可识别的标准或兼容消息形状；插件没有原生 Anthropic Messages 入口，也不解析客户端私有命令或界面状态。
 
 ## 开发与验证
 
@@ -344,7 +350,7 @@ try {
 exit $exitCode
 ```
 
-`check.mjs` 包含 9 项品牌与元数据检查和全量语义测试（1.1.2 共 2721 项）。修复请附回归测试，详见 [维护约定](./AGENTS.md)。[反馈问题](https://github.com/y1297053372/magpie-capy-bridge/issues) 时请附 Magpie 和插件版本、模型 ID、复现步骤、出口地区与脱敏报错，勿附凭据、原始日志或状态文件。
+`check.mjs` 包含 9 项品牌与元数据检查和全量语义测试（1.2.0 共 3062 项）。修复请附回归测试，详见 [维护约定](./AGENTS.md)。[反馈问题](https://github.com/y1297053372/magpie-capy-bridge/issues) 时请附 Magpie 和插件版本、模型 ID、复现步骤、出口地区与脱敏报错，勿附凭据、原始日志或状态文件。
 
 ## 参考源与许可
 

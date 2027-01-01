@@ -25,11 +25,23 @@ magpie plugin add ./
 
 在 Magpie 的「供应商」中编辑 **Adaption Labs**，在「模型」处点「获取模型」或「重新获取模型」，勾选需要的模型并保存。上游模型或密钥权限变化后，再次获取即可同步可选列表。多账号时，还可以点账号旁的「全部模型」，为该账号单独选择。
 
-每次获取都以当前密钥的[官方模型列表](https://docs.adaptionlabs.ai/api/resources/models/methods/list/)为准。默认使用 Responses API，另由 `/models?type=hosted` 确认哪些模型支持 Chat Completions。推理栈保留 `stack/<slug>` 形式的 ID。
+每次获取都以当前密钥的[官方模型列表](https://docs.adaptionlabs.ai/api/resources/models/methods/list/)为准。插件为模型声明 Responses，并根据 `/models?type=hosted` 为托管模型额外声明 Chat Completions。推理栈保留 `stack/<slug>` 形式的 ID，使用 Responses。
 
 上下文长度、输出上限和图片支持优先取自 API。托管模型缺少上下文长度或图片支持信息时，插件会读取[官方模型表](https://docs.adaptionlabs.ai/inference-stacks/models/)补充，访问文档时不发送密钥。辅助查询失败时仍可用 Responses API。主列表获取失败时，Magpie 可以保留上次的结果。
 
 如果没有看到模型，请检查密钥所属组织的模型权限。遇到 `401` 时请核对密钥，遇到 `429` 时请等待限流解除后重试。
+
+## 选择模型协议
+
+协议选择使用 Magpie 原生功能。在供应商编辑页点击「模型设置」，为模型选择它支持的接口或「自动」，然后保存。协议切换、请求转换和保存都由 Magpie 宿主处理；插件只按插件开发文档通过 `api.npm` 和 `also` 声明模型支持的协议，不提供额外切换控件。具体控件与行为见 Magpie 的[模型 API 设置说明](https://github.com/yetone/magpie/blob/main/docs/reference.md#the-api-a-model-is-asked-on)。
+
+命令行也使用 Magpie 自带的模型设置：
+
+```sh
+magpie model api adaptionlabs/glm-5.3-flash chat
+magpie model api adaptionlabs/glm-5.3-flash responses
+magpie model api adaptionlabs/glm-5.3-flash auto
+```
 
 ## 剩余积分
 

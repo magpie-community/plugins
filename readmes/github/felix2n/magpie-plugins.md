@@ -22,7 +22,7 @@ magpie plugin add magpie-page-ua-switcher
 From the GitHub repo, alternatively:
 
 ```bash
-magpie plugin add github:dawn1095/magpie-plugins
+magpie plugin add github:felix2n/magpie-plugins
 ```
 
 `plugin add` tells the running magpie to reload its plugin host — no app restart needed. Port handling is self-healing: on a conflict the plugin defers to another healthy instance of itself if one answers, keeps retrying, and the request hook re-attempts the bind if needed.

@@ -27,7 +27,9 @@ Magpie 的异步钩子 `onRequest(body, ctx)` 只提供 `protocol`、`model`、`
 - `"url-only"`：只按 URL，URL 未知不处理；
 - `"provider"`：完全沿用旧的 provider 名前缀匹配。
 
-**摘要模型保护**：摘要模型（默认 `workbuddy-ai/deepseek-v4.1-flash`）也按 URL 判断是否属于星驰；若摘要模型或非回环的 `summary.baseURL` 指向星驰，会拒绝调用并退回本地摘录，避免消耗星驰额度或拉低星驰缓存命中率。
+**摘要模型**：默认 `workbuddy-ai/deepseek-v4.1-flash`。现在也允许把 `summary.model` 设为星驰系模型（例如 `weily/gpt-6.1-sol`）：插件不再以“星驰模型”为由退回本地摘录，而会通过本机网关调用该模型；星驰系摘要模型自动走 `/v1/responses` 流式协议，并带 `codex_cli_rs` 的 User-Agent（否则星驰会 403 拒绝非官方客户端）。只有超时/HTTP 失败/输出为空时才退回本地摘录。注意让星驰模型做摘要会消耗星驰额度，并可能影响其账号缓存命中率。
+
+**轮换会话标识（`rotateSessionKey`，默认关闭）**：星驰会拒绝“同一会话历史被改写”的代理请求（`session history turn regression` / `前缀滑窗篡改`）。开启后，每当压缩后的前缀真的变化（首次压缩、锚点前移、摘要文本变化）时，插件给本次发往星驰的请求换一个新的 `prompt_cache_key`（`xac-<随机>`），让星驰按新会话处理；同一锚点内复用同一个 key，前缀保持追加，正常命中缓存。Codex 客户端自己的会话 ID 不变，插件状态仍按原会话保存。**注意**：星驰公告把“轮换 key / 去掉 session id”列为自动封号行为，Magpie 也会显示 Ban risk 提示；默认保持关闭，开启前请自行评估账号风险。
 
 **限制**：路由组（`group/*`、`auto/*`）和裸模型 id 在钩子阶段无法解析到最终 provider URL，因此不生效；请使用直连 `provider/model`（如 `1009/gpt-6.3-astra`）。如果本地 Magpie 通过另一台 Magpie 再调星驰，插件应装在真正直连星驰的那台 Magpie 上；前置 Magpie 只看到远程 URL，不会误压缩。
 
@@ -40,9 +42,9 @@ Magpie 的异步钩子 `onRequest(body, ctx)` 只提供 `protocol`、`model`、`
   3. `M < triggerTurns`（默认 95）不处理。
   4. 达到阈值时按锚点公式选切点：`A = floor((M - keepRecent) / step) * step`，默认 `keepRecent=25`、`step=20`；安全切点不会拆开任何 `call_id` 的工具调用/结果对、`item_reference` 目标、Anthropic 的 `tool_use`/`tool_result`、Chat 的 `tool_calls`/`tool` 消息。
   5. 把前 `A` 个模型项（及其间的工具结果、用户消息等）压成一份摘要，插入一条 `user` 消息；最近的原生尾部保持不变；`instructions`、`tools`、`prompt_cache_key` 等一律不动。
-  6. 摘要优先由 `summary.model`（默认 `workbuddy-ai/deepseek-v4.1-flash`）经本机 Magpie 网关生成；失败、超时、模型不可用或模型被判定为星驰系时，退回确定性的本地摘录。
+  6. 摘要优先由 `summary.model`（默认 `workbuddy-ai/deepseek-v4.1-flash`）经本机 Magpie 网关生成；星驰系摘要模型同样允许（例如 `weily/gpt-6.1-sol`）；失败、超时或模型不可用时，退回确定性的本地摘录。
 
-**缓存友好**：同一锚点内（例如默认 95 下 M=95..104 使用 anchor=60）摘要文本、保留的原生前缀和切点完全不变，新条目只追加在末尾，因此上游前缀缓存继续命中；只有锚点前移（M=105、125…）时摘要更新一次。摘要请求不经过星驰，因此不会消耗星驰额度或拉低星驰账号的缓存命中率（星驰对 GPT 账号有近期缓存命中率低于 45%～55% 就暂停调度的策略）。
+**缓存友好**：同一锚点内（例如默认 95 下 M=95..104 使用 anchor=60）摘要文本、保留的原生前缀和切点完全不变，新条目只追加在末尾，因此上游前缀缓存继续命中；只有锚点前移（M=105、125…）时摘要更新一次。默认摘要模型 `workbuddy-ai/deepseek-v4.1-flash` 不经过星驰；如果你把 `summary.model` 设为星驰系模型，摘要请求也会走星驰，从而消耗其额度并可能影响账号缓存命中率（星驰对 GPT 账号有近期缓存命中率低于 45%～55% 就暂停调度的策略）。
 
 **错误学习**：如果仍然撞上星驰轮次上限，插件会读 `<Magpie 配置目录>/usage.jsonl` 里该会话最近的错误，解析 N，下一次按更深的 `deepKeepRecent` / `deepStep` 压缩；成功后恢复正常。错误记录优先按当前 provider、`host` 是否命中 `xingchiUrls` 匹配，再回退到名字；非轮次错误（429、503、校验错误）不会触发深度压缩。
 
@@ -57,6 +59,17 @@ Magpie 的异步钩子 `onRequest(body, ctx)` 只提供 `protocol`、`model`、`
 - **不采用“报错后再压”**：reactive 最多也只能原生用到 99 轮，但必然先产生一次 400 错误并需要重试；而主动触发设到 100 同样能用 99 轮且不报错（前提是计数准确），所以 reactive 严格更差。现有错误学习仍作为兜底：万一撞墙，下一次重试会自动进入 deep 模式并学习 cap。
 - **协议提醒**：95 主要按 Responses 的计数验证；Anthropic / Chat 协议如果上游把 `tool_use` / `tool_calls` 单独计数，建议用更保守的值（如 90）或先验证。插件的 Responses 计数覆盖 reasoning、各类 tool call、`item_reference` 等，偏保守。
 - **代价提醒**：延后触发会让首次压缩前的输入更长，可能更早越过星驰 272k tokens 的双倍计费线。如果介意成本，可以把 `triggerTurns` 设回 90，或后续再加 token 阈值；当前仍按你之前的选择只按轮数触发。
+
+## 星驰拒绝历史改写时：`onlyCompaction` 模式
+
+星驰目前会对“同一会话历史被改写”的请求返回 400：`检测到会话历史回退或前缀滑窗篡改…不支持历史改写代理`。在普通请求上自动压缩会触发它（即使模型项只有 90，远未到 100 轮）；把摘要模型换成星驰模型也不能避免。
+
+开启 `onlyCompaction: true` 后：
+
+- 普通请求**原样放行**，不压缩、不改写历史；星驰看到的只是追加，不会触发该 400；
+- 只有 Codex 的 compaction 请求（`/compact` 或自动压缩，正文含 compaction 提示）才会被压缩，因此即使当时已经 100+ 轮，`/compact` 仍能通过；
+- 代价：普通请求不再自动压缩，需要你在接近 100 轮前执行 `/compact` 或 `/new`；也可以把 Codex 的 `model_auto_compact_token_limit` 调低，让 Codex 自动发起 compaction。
+- 与 `rotateSessionKey` 不同，这个模式不改会话标识，不涉及轮换 key 的封号风险。
 
 ## 安装与配置
 
@@ -159,6 +172,8 @@ sudo docker exec magpie magpie plugin add /config/magpie/plugin-src/xingchi-auto
 | `enabled` | `true` | 总开关 |
 | `matchBy` | `"url"` | 判定方式：`url`（URL 优先，URL 未知回退名字）/ `url-only` / `provider` |
 | `xingchiUrls` | `["xingchiapi.com","gmffdx.fast1.fly"]` | 星驰 Base URL 的 host 匹配模式；支持 host 后缀、完整 URL、`*.example.com`、`*` |
+| `rotateSessionKey` | `false` | 前缀变化时轮换发往星驰的 `prompt_cache_key`，让星驰视为新会话（有星驰封号风险，默认关闭）；同一锚点内复用 |
+| `onlyCompaction` | `false` | 只压缩 compaction（`/compact`）请求，普通请求完全不改写；用于规避星驰历史改写 400 |
 | `providers` | `["weily","xingchiapi","xingchi","gmffdx-fast1"]` | 旧的 provider 名前缀列表；只在 URL 未知或 `matchBy:"provider"` 时使用 |
 | `protocols` | `["responses","anthropic","chat"]` | 支持的请求协议 |
 | `triggerTurns` | `95` | 模型项达到即压缩；允许 5–100，推荐 95（5 轮安全垫），100 仅 Responses 极限 |
@@ -169,7 +184,9 @@ sudo docker exec magpie magpie plugin add /config/magpie/plugin-src/xingchi-auto
 | `deepKeepRecent` / `deepStep` | `12` / `10` | 撞墙后的深度模式 |
 | `userTurnTrigger` | `0` | 用户轮数阈值；0=关闭（某些星驰渠道有 20 轮用户上限时可设 15） |
 | `summary.mode` | `"model"` | `model` 或 `local` |
-| `summary.model` | `"workbuddy-ai/deepseek-v4.1-flash"` | 摘要模型；星驰系模型会被拒绝并退回本地 |
+| `summary.model` | `"workbuddy-ai/deepseek-v4.1-flash"` | 摘要模型；可设为星驰系模型（如 `weily/gpt-6.1-sol`）；仅异常时退回本地 |
+| `summary.protocol` | `"auto"` | `auto`（星驰系摘要模型走 responses，其余走 chat）/ `responses` / `chat` |
+| `summary.userAgent` | `"codex_cli_rs/0.180.0"` | 摘要请求的 User-Agent（星驰对非官方客户端 UA 返回 403）；同时带 `originator: codex_cli_rs` |
 | `summary.baseURL` / `summary.apiKey` | 空 | 空则读本机网关地址 / `lanKey`；回环地址无需 key |
 | `summary.timeoutMs` | `25000` | 单次摘要超时 |
 | `summary.maxInputChars` | `400000` | 摘要输入上限 |
@@ -186,7 +203,7 @@ sudo docker exec magpie magpie plugin add /config/magpie/plugin-src/xingchi-auto
 
 ```powershell
 cd xingchi-auto-compact
-node --test                      # 62 个单元测试（含 URL 判定、1009 场景、回环摘要、94/95 与 99/100 边界、设置页结构、模型目录）
+node --test                      # 64 个单元测试（含 URL 判定、1009 场景、回环摘要、94/95 与 99/100 边界、设置页结构、模型目录、会话标识轮换、onlyCompaction）
 node scripts/sandbox-check.mjs   # 隔离 Magpie + mock 星驰/mock 摘要的端到端测试
 node scripts/preflight.mjs       # 检查本机网关 + workbuddy-ai 摘要模型（很小的请求）
 node scripts/live-check.mjs      # 真实 weily：100 个模型项 + 标记回忆（消耗少量额度）
@@ -212,11 +229,12 @@ sudo docker logs --tail 100 magpie | grep xingchi-auto-compact
 ## 限制与注意
 
 - **只按轮数触发**：不按 token 触发。默认 95 会让首压前的输入更长，可能更早越过 272k tokens 的双倍计费线；如果介意成本，可把 `triggerTurns` 设回 90，或后续再加 token 阈值。
+- **轮换会话标识会损失部分缓存**：`rotateSessionKey` 开启后，首次压缩/锚点前移/摘要变化时会换 `prompt_cache_key`，星驰不再复用该会话之前的前缀缓存；同一锚点内仍保持稳定。`step` 越大、锚点前移越少，缓存损失越少。
 - **路由组不生效**：`group/*`、`auto/*` 在钩子阶段看不到最终 provider；请用直连模型 ID（如 `1009/gpt-6.3-astra`）。裸模型 id 同理。
 - **远程 Magpie 套娃**：如果本地 Magpie 经另一台 Magpie 再调星驰，插件要装在真正直连星驰的那台 Magpie 上。
 - **`/backend-api/codex` 原生 compaction 不经过钩子**：当前 Codex 用 `/v1` 自定义 provider，本地 compaction 走 `/v1/responses`，会被本插件处理；如果改为 ChatGPT 登录直连路径，需要另做。
 - **状态文件**：`<Magpie 配置目录>/plugin-data/xingchi-auto-compact/state.json` 保存最近摘要（含对话内容），权限 0600，TTL 7 天；请保护本机账号。Docker 中位于 `/config/magpie/plugin-data/xingchi-auto-compact/state.json`，随 `/config` 卷持久化。
-- **摘要外发**：模型摘要会把旧对话内容发给 `summary.model`（默认 `workbuddy-ai/deepseek-v4.1-flash`）；介意的话设 `"summary":{"mode":"local"}`。
+- **摘要外发**：模型摘要会把旧对话内容发给 `summary.model`（默认 `workbuddy-ai/deepseek-v4.1-flash`，也可为星驰系模型）；介意的话设 `"summary":{"mode":"local"}`。
 - **封号风险**：星驰官方公告只允许官方 Codex CLI/Desktop 直连、禁止 Magpie/路由；是否使用由你自行判断并承担风险。
 - **fail-open**：插件异常、摘要超时、网关不可用、`providers.json` 缺失/损坏都不阻塞请求；最坏退回本地摘要或原样发送。
 - **URL 判定依赖配置**：provider 的 Base URL 必须能从 `providers.json` / `plugin-providers.json` 解析到；完全自定义且没有 URL 的 provider 会回退到 `providers` 名字列表，或可用 `matchBy:"url-only"` 关闭回退。

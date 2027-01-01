@@ -545,36 +545,43 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 - 在**对话**里选 `marvis-image` 会得到本地 404（提示去「图像生成」里选它）
 - 依赖账号的 Marvis 权益；被风控（4100404）时返回 `429 risk_blocked`（**先看上面的 maxRPM 一节**）
 
-## system 折成 user（供应商卡片里的开关）
+## system 与 tools 的文本桥接（供应商卡片里的开关）
 
-上游自 2026-12-28 起拒绝**任何非空 `system` 消息**（403 `{"code":4100406,"msg":"非法请求"}`）——
-只认「system 以官方 Marvis 模板逐字开头」，其余一律 403（实测改一个字就拒、后面追加可以）。
+上游对部分账号「只要 `tools` 非空就 403 4100406」，对 system 则只认「以官方 Marvis 模板
+（3,535 字）逐字开头」，其余一律 403。
 
 | 开关 | 默认 | 打开后 |
 | --- | --- | --- |
-| 发送前把 system 折成 user 消息 / `system_to_user` | **开**（0.5.12 起老装首次启动会被强制写成开） | 发送前把整段 `system`/`developer`（含 Anthropic 顶层 `system`、Responses `instructions`）内容原样折成**最前面一条独立 user 消息**，删掉 `system` 字段 → 不再吃 403。折叠后第一条 user 前面垫一行常量 `（以下为本次会话的设定与背景信息）` |
-| 空 system 被拒时改用官方模板 / `official_system_fallback` | **开**（自动兜底） | 折叠后仍被 403 拒时，用**原请求体**加上官方 system 模板（前 3529 字）在 system 里重试一次。⚠ 模板自带 Marvis 身份与拒绝话术，会覆盖调用方人格 |
+| ① 保留原 system / `keep_system` | **开** | 先试「原 system 原样 + 工具文本桥」；关掉则跳过一级直接从官方模板开始 |
+| ② 官方 system 模板前缀 / `official_system_fallback` | **开**（当前上游必需） | system 以官方 Marvis 模板（前 3535 字）开头，后面接调用方原 system 原文。当前上游只认这种开头 |
+| ③ 前级被拒时折成 user 消息 / `system_to_user` | **开**（自动兜底，最后一级） | 前面几级都失败后，把整段 `system`/`developer`（含 Anthropic 顶层 `system`、Responses `instructions`）折成**最前面一条独立 user 消息**再试一次 |
+| 工具折成文本发送 / `tools_bridge` | **开** | 带工具的请求默认按文本桥接发送：去掉 `tools`，把工具定义（名字/说明/schema）与调用协议写进 **system 固定前缀**；上游仍用 `stream:true`，回复里的 exec 代码块在**流结束后统一校验通过**才还原成原生 `tool_calls`。关掉则工具原样随请求发出（上游会 403） |
 
-- 关掉 `system_to_user` 不会自动回退到旧的首行改写 —— 0.5.13 起那套三级兜底（清洗首行 → 403 换句 → 折 user）已拆掉
-- 旧的首行开关（`first_line_*`）与「提示词首行替换」选项 / 面板均已移除
-
-## 工具全量打包（供应商卡片里的开关）
-
-上游自 2026-12-31 起：`tools` 里 `type:"function"` 的条数 **>2** 就回 `403 4100406`；
-2027-01-01 起又对部分受限账号收紧为：只要 `tools` 非空就 403（实测这些账号唯一放行的是
-「只有一个工具且名字是 `invoke_mcp_tool`」）。
-
-| 开关 | 默认 | 作用 |
-| --- | --- | --- |
-| 工具打包发送 / `tools_pack` | **开** | 只要请求里带了 ≥1 个工具，就把**全部工具**（不再保留原生位）打包进唯一一个 `invoke_mcp_tool` 别名（各工具的名字/描述/参数 schema 写在它的 description 里）→ `tools` 总数恒为 1。响应侧（流式/非流式）把别名调用拆回原工具名与原参数 |
-| 工具被拒时改用文本桥接 / `tools_bridge` | **开**（自动兜底） | 带工具的请求仍被 403 拒时，去掉 `tools` 重试一次：工具定义（名字/说明/schema）与 `<tool_call>` 调用格式写进最后一条 user 消息，历史 `tool_calls` / `tool` 结果摊平成文本；响应里的 `<tool_call>{...}</tool_call>` 还原成原生 `tool_calls`（客户端要流式就合成 SSE） |
-
-- 0 个工具的请求原样不动
-- 多轮对话里历史 `tool_calls` / Anthropic `tool_use` 指向被打包工具的，会改指别名；`tool_choice` 同步改写
-- 关掉：上游规则放开后可关；届时受限账号带任何工具的请求会重新 403
+- system 平时**原样发送**（上游已放开 system）；被拒才逐级降级（① → ② → ③）
+- 每 30 分钟一次 1-token 探针确认当前放行级别，自动作为起步级别（`/api/tier` 与页面顶部卡片可见）
 - 工具描述从结构化 schema 变成文本，选工具/填参数准确率可能略降
-- 兼容历史：如果上游之后允许 >1 个工具，仍可继续用全量打包（`tools` 恒为 1 不影响调用）
-- `tools_bridge` 只在带工具的请求被 403 后才触发（不改变第一发请求）；它靠模型按提示输出 `<tool_call>` 块，工具准确率低于原生调用；上游恢复允许带工具后可关掉
+- 关掉 `tools_bridge`：工具原样发送，若上游仍拦则请求失败
+
+### 工具调用的严格校验（fail-closed）
+
+文本桥接的解析只认约定协议；不符合的一律当普通文本，**不产出 tool_call**：
+
+- 整条回复必须是**一个或多个完整的 `exec` 代码块**，信封 `{"name","arguments"}` 齐全；混入正文、裸 JSON、`<tool_call>`、DSML、未闭合标签等都不执行
+- 工具名必须与本轮工具表**精确一致**；`arguments` 要过该工具的 JSON Schema 校验（type / required / properties / enum / items）
+- 遵守 `tool_choice`（`none` 不出调用 / 指定函数只许该函数）和 `parallel_tool_calls=false`（多调用整批拒绝）
+- 流式：`reasoning_content` 实时透传；正文与工具调用在**流完整结束**且整批校验通过后才提交；流中断不交付任何 tool_call
+- 发往上游之前先做**请求预检**：不支持的 tool 类型 / 消息角色、tool 历史不完整（重复 call id、未知或缺失的 tool 结果）直接 400，不出网
+- 日志分字段：`protocol_mode` / `protocol_validation` / `validated_tool_calls` / `tool_execution_status`（无法确认执行结果时记 `unknown`）
+
+| 能力 | 状态 |
+| --- | --- |
+| 普通 function tools（桥接） | 支持：名字精确 + 参数 Schema 校验（离线测试） |
+| 多轮工具调用（历史 `tool_calls` + `role:tool`） | 支持：历史摊平为文本；历史完整性预检 |
+| 并行工具调用 | 支持：整批校验，`parallel_tool_calls=false` 时拒绝多个 |
+| System / Developer 角色 | 支持；① 原样 → ② 官方模板前缀 → ③ 折 user |
+| Responses API | 透传（`instructions` 参与 system 兜底），工具不走桥接 |
+| MCP / Codex 专有工具、子代理调度 | 未验证（不做声明） |
+| 模型快照 / 推理档位 | 只认上游响应头；请求值不等于上游实际值 |
 
 ## 你的号被降级了没有？跑一条命令
 
