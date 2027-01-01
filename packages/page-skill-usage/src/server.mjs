@@ -84,7 +84,15 @@ async function renderPage(response, assets, snapshot, directories, token, origin
   }).end(document);
 }
 
-export async function startServer({ port = defaultPort, snapshot, directories = createDirectories() } = {}) {
+// 端口被上一代插件宿主占用时（宿主换代窗口旧 socket 尚未完全释放）：先每 500ms
+// 快重试 20 次（覆盖宿主重启的常见耗时），之后每 5s 低频后台重试，直到端口释放。
+// 不把 EADDRINUSE 抛给宿主——宿主会放弃加载整个插件，端口从此空置到下次 off/on。
+// retry 参数仅供测试缩短重试间隔（{fastMs, fastLimit, slowMs}），插件配置不传。
+const FAST_RETRY_MS = 500;
+const FAST_RETRY_LIMIT = 20;
+const SLOW_RETRY_MS = 5000;
+
+export async function startServer({ port = defaultPort, snapshot, directories = createDirectories(), retry = {} } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid Skill Usage port');
   const collect = snapshot ?? createCollector({ readCustom: directories.read });
   const assets = await Promise.all(['dashboard.html', 'dashboard.css', 'dashboard.js'].map((name) => readFile(path(name), 'utf8')));
@@ -113,11 +121,43 @@ export async function startServer({ port = defaultPort, snapshot, directories = 
       response.writeHead(500, { 'Content-Type': 'text/plain; charset=UTF-8' }).end('Skill Usage page unavailable');
     }
   });
-  return new Promise((done, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
-      server.removeListener('error', reject);
+  const fastMs = retry.fastMs ?? FAST_RETRY_MS;
+  const fastLimit = retry.fastLimit ?? FAST_RETRY_LIMIT;
+  const slowMs = retry.slowMs ?? SLOW_RETRY_MS;
+  await new Promise((done, reject) => {
+    let attempts = 0;
+    let timer = null;
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const onListening = () => {
+      clearTimer();
+      server.removeListener('error', onError);
       done(server);
-    });
+    };
+    const onError = (error) => {
+      server.removeListener('error', onError);
+      if (error?.code !== 'EADDRINUSE') {
+        reject(error);
+        return;
+      }
+      attempts += 1;
+      const delay = attempts <= fastLimit ? fastMs : slowMs;
+      // 后台重试只是兜底，不能拖住宿主/测试进程退出
+      timer = setTimeout(() => {
+        timer = null;
+        tryListen();
+      }, delay);
+      timer.unref?.();
+    };
+    const tryListen = () => {
+      server.once('error', onError);
+      server.listen(port, '127.0.0.1', onListening);
+    };
+    tryListen();
   });
+  return server;
 }
