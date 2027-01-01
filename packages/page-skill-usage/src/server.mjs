@@ -67,7 +67,7 @@ async function renderPage(response, assets, snapshot, directories, token, origin
     data = await snapshot();
     data.customDirectories = await directories.read();
   } catch (error) {
-    console.error('[magpie-skill-usage] could not collect statistics', error.code ?? error.name);
+    console.error('[magpie-skill-usage] could not collect statistics', error.code ?? error.name, error.message);
     data = { error: true, coverage: [], rows: [], origins: [], customDirectories: [] };
   }
   const script = `globalThis.skillUsageData = ${escapeJson(data)};\nglobalThis.skillUsageToken = ${escapeJson(token)};\n${js}`;
