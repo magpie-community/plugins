@@ -495,6 +495,8 @@ function llmBase(c) {
 function factoryHeaders(h, c) {
   h.set("Authorization", "Bearer " + c.access)
   h.set("X-Factory-Client", "cli")
+  // droid's TUI announces where a request comes from; it is not a preference
+  h.set("X-Factory-Request-Surface", "cli_tui")
   h.set("X-Client-Version", VERSION)
   h.set("User-Agent", "factory-cli/" + VERSION)
   if (c.activeOrganizationId) h.set("X-Factory-Org-Id", c.activeOrganizationId)
