@@ -451,7 +451,7 @@ test("the plugin declares the provider and answers its methods", async () => {
   const cfg = {}
   await hooks.config(cfg)
   expect(cfg.provider.opendesign).toMatchObject({
-    name: "Open Design",
+    name: "Open Design 国际站",
     npm: "@ai-sdk/openai-compatible",
     api: "https://amr-link.open-design.ai/v1",
   })
