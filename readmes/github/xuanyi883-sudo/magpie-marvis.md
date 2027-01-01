@@ -131,6 +131,10 @@ Claude 和 GPT 那几个槽位已经从代码里删干净了：实测免费账�
 
 注意：magpie 收到 403 后仍会按路由策略跨账号重试（实测最多 5 个账号），这些重试都会真实出网。
 
+**Observation 模板通道（0.2.103，学 pigman18/magpie-marvis）**：2027-01-01 起上游 `/v1/chat/completions` 只放行 5 个官方 Observation 压缩器模板的 system（精确匹配），自定义 system 或带 `tools` 一律 403 `4100406`。插件把 chat 请求折成该通道的形状：system 固定官方 `web_fetch` 模板（2364 字，取自官方 1.60.3218 安装包），原始 system / 工具定义 / 历史 / 工具结果折进 user 文本，响应里的 `<tool_call>` 文本还原成 OpenAI `tool_calls`；头部换成 `Marvis-Scene: observation_compressor` 的 observation 形状 + uskey v2。实测（2027-01-02）：同一条请求健康账号返回 200，被风控标记过的账号回 403 `4100406`（这时插件提示换账号）。`MARVIS_LEGACY_ENTRY=0` 可切回旧路径；`/v1/messages`、`/v1/responses` 仍走旧路径。
+
+**4100404 自动换机器凭证（0.2.102，学 pigman18/magpie-marvis）**：命中 4100404 时，插件把当前凭证记进旧凭证池，申请一枚新 qimei36（整套虚拟设备画像 → snowflake 申请）并重试一次；10 分钟最多 3 枚；池里超过 24 小时的旧凭证可验证复用。开关在供应商卡片「被风控时自动换机器凭证（4100404）」，默认开。`MARVIS_QIMEI36` 环境变量可手动指定凭证（指定后不会自动换）。新凭证缓存 `~/.cache/magpie/marvis-qimei36.json`，旧凭证池 `~/.cache/magpie/marvis-qimei36.pool.json`；换来的凭证走纯 JS 524 uskey，本机原生指纹仍走官方 Beacon SDK。
+
 请求头已补齐官方引擎白名单里出现的三个头：`Ual-Access-Login-Appid` 默认发官方配置值 `102033112`（`MARVIS_LOGIN_APPID` 可覆盖）；`Marvis-Experiment-Id` / `Marvis-Model-Level` **有值才带**（`MARVIS_EXPERIMENT_ID` / `MARVIS_MODEL_LEVEL`，或从上游 200 响应头学到的同账号同模型值），不编默认值。
 
 社区实测的几条（2026-12-24 汇总）：

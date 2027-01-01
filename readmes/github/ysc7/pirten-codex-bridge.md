@@ -108,7 +108,13 @@ magpie plugin add github:ysc7/pirten-codex-bridge
 magpie plugin add /path/to/pirten-codex-bridge
 ```
 
-安装后打开 Magpie → **供应商 → pirten-codex**，用 **Pirten API Key** 登录。
+安装后打开 Magpie → **供应商 → pirten-codex**，可以选择：
+
+- **Pirten 账号 Token 登录（推荐）**：粘贴浏览器 localStorage 的 `auth_token` 或 `refresh_token`，插件通过 `curl_cffi` 调 `/api/v1/keys` 自动获取可用 API Key；
+- **Pirten 账号登录（邮箱+密码）**：插件通过 `curl_cffi` 调登录接口；但 Pirten 登录接口目前要求 Cloudflare Turnstile，服务器端可能无法通过，失败时请改用 Token 登录；密码只用于本次登录，不保存；
+- **Pirten API Key**：手动粘贴 API Key。
+
+账号登录需要在运行 Magpie 的环境安装 Python 3 与 `curl_cffi`（`pip install curl_cffi`，或设置 `PIRTEN_PYTHON` / `PIRTEN_PYTHONPATH`）。
 
 ## 依赖
 

@@ -17,16 +17,21 @@ Magpie / OpenCode 的 **Starss API** 与 **New API / One API** 供应商插件�
 
 ## 安装
 
+**一键在 Magpie 中打开安装（推荐）**：
+
+- 网页唤起（未安装 Magpie 时可引导下载）：[https://usemagpie.ai/p/github/jixishi/magpie-starss](https://usemagpie.ai/p/github/jixishi/magpie-starss)
+- 协议直连：`magpie://plugin?name=github%3Ajixishi%2Fmagpie-starss`
+
+从 GitHub 仓库命令行安装：
+
+```bash
+magpie plugin add github:jixishi/magpie-starss --yes
+```
+
 本地路径安装（开发中）：
 
 ```bash
 magpie plugin add /path/to/magpie-starss --yes
-```
-
-从 GitHub 仓库安装：
-
-```bash
-magpie plugin add github:jixishi/magpie-starss --yes
 ```
 
 发布到 npm 后：
@@ -45,6 +50,12 @@ magpie plugin add npm:magpie-starss --yes
    - **Base URL 直接留空**：使用默认 `https://api.starss.cc`。
    - **使用其他原版 New API / One API 站点**：填写该站点地址，例如 `https://api.example.com`。
 4. 保存后插件会自动拉取可用模型；文本、图像、视频模型会分别出现在 Magpie 的模型/图像/视频选择中（视频走 OpenAI 风格 `/v1/videos`，图像走 `/v1/images/generations` 与 `/v1/images/edits`）。
+
+### 多 Key 分组与图像 / 视频模型提示
+
+- **多 Key 独立分组**：若在 Starss API 下添加多个不同分组的密钥（例如对话分组 Key + 生图分组 Key），请确保包含生图分组的账号在 Magpie 中保持开启状态。
+- **切换至 `auto` 分组**：若令牌开启了自定义 `auto` 分组，请确认勾选了生图分组（如 `gpt-image`、`gemini-image`），或留空自定义分组以继承站点全部自动分组。
+- **控制台修改分组后立即生效**：修改令牌分组不会改变 `sk-...` 密钥本身，请在 Magpie 中对 **Starss API** 点击一次 **Fetch models / Refresh** 刷新模型列表。
 
 ## 兼容性说明
 

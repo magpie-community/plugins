@@ -6,6 +6,16 @@
 
 一个包两个供应商：`workbuddy` = 国内版（copilot.tencent.com，5.13.2 / CLI 2.185.0），`workbuddy-ai` = 国际版（www.workbuddy.ai，5.13.4 / CLI 2.185.0）。登录方式：浏览器 / 桌面 / API Key；含登录续期、每装机设备身份、X-Trace-ID、qimei36 与请求节流。
 
+## 0.3.25 掉登录根因修复（官方宿主机票 + 版本对齐 + 上游 0.2.104）
+
+- **修复 `appHostFor()` 路径 off-by-one**：从 turing-sdk 目录上溯多算了一级（5 个 `..` → `versions\WorkBuddy-app.exe`，不存在），0.3.24 的「官方 `WorkBuddy-app.exe` + `ELECTRON_RUN_AS_NODE=1` 托管 worker」从未生效，每次都静默回落到 node 签票——社区 dsh-workbuddy-bridge#67/#70 说的「token 首包 200、1.5–5 秒后 12153」。现在逐级向上查找 `WorkBuddy-app.exe`（实测命中 `...\versions\5.14.2\WorkBuddy-app.exe`），签出 1358 字节 `v3:` token。
+- **Windows 上找不到官方宿主即 fail-closed**：不再回落到 node worker，直接 `mintFailed` → 503 `turing_token_unavailable`，保留登录态。`WORKBUDDY_TURING_HOST` 可显式指定宿主 exe（测试/自定义安装）。
+- **`scripts/turing-server.mjs` 同样改用官方宿主**：不再 `spawn(process.execPath …)`；找不到宿主时 /token 返回 502，不再用 node 签发。
+- **版本对齐本机客户端**：从已安装 `versions/<ver>` 与 `cli/package.json`（`@genie/agent-cli`）读真实 app/cli 版本（本机 5.14.2 / 2.191.1），比内置版本新时使用；`WORKBUDDY_APP_VERSION` / `WORKBUDDY_CLI_VERSION`（AI 端 `WORKBUDDY_AI_*`）可强制覆盖。
+- **同步上游 0.2.104**：chat 的 401 只有带 `invalid_token` 或 WorkBuddy 错误码才续期；无码/纯文本/空 body 的 401 不再花掉单次 refresh token（`refusalCode` / `refusedBy`）。
+- **并发与顺序**：全局串行 mint（TuringShield SDK 原生边界单实例）；`mintOnce` 不再先要求 node（bun 宿主无 PATH node 也能用官方宿主签票）。
+- 测试：`node --test tests/` — 62 passed / 0 failed（新增 `tests/bare-401.test.mjs`、`tests/turing-host.test.mjs`）。
+
 ## 0.3.24 登录防掉线加固（fail-closed）
 
 - **设备令牌缺失不再裸发（fail-closed）**：国内版非 API-key 请求（OAuth state/token/refresh/login-account、chat、config、billing meter、speech）取不到 `X-Device-Token` 时，不再无头发送以免触发 `401 → 12153 refresh token revoked`。OAuth/额度/签到直接报错并保留已保存登录；chat 等经 `withTuringErrorResponse` 返回 `503` JSON（`error.code: turing_token_unavailable`，`X-Magpie-Sign-In: kept`）。

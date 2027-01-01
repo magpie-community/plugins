@@ -19,7 +19,8 @@ and dual-site native tool calling (`tool_calls`) — with zero runtime dependenc
 
 <br>
 
-> **Unofficial, at your own risk.** Connects to Today AI using desktop-client protocols. If you also use `hub-today` / `hub-today-intl` from `magpie-providers-hub`, both share the same Today account quota pool.
+> [!WARNING]
+> **Unofficial — account suspension / ban risk (`BANNED_USER`).** This plugin connects to Today AI via unofficial desktop/web client protocols and may violate Today AI's Terms of Service. Automated or high-concurrency usage, frequent proxy IP switching, or free international (`today.ai`) accounts carry a real risk of rate-limiting or permanent account ban. For personal use only — use a secondary account if concerned, keep a stable IP, and do not use for bulk/abusive traffic. If you also enable `hub-today` / `hub-today-intl` in `magpie-providers-hub`, both share the same Today account quota pool.
 
 ## Quick start
 
@@ -71,7 +72,7 @@ flowchart LR
 | **Reasoning & system prompts** | Passes Today's thinking stream through as standard `reasoning_content` (streaming & non-streaming) and preserves `system` / `developer` instructions on the first turn of each task conversation. |
 | **Per-session task isolation** | Maps each magpie session to its own Today task conversation by default — never pollutes your main chat and never calls `message-deletions` to hide history. |
 | **Image attachments (SSRF-safe)** | Uploads `data:image/*;base64,...` attachments to `/v1/files`. Refuses arbitrary `http(s)` URLs by design so no remote or localhost SSRF is possible. |
-| **Quota & rate-limit aware** | Reports full plan and breakdown windows to magpie's quota card, forwards upstream `429 Retry-After` headers, and deduplicates concurrent `/api/token` refreshes. |
+| **Quota & rate-limit aware** | Reports the plan's monthly usage window (`resetsAt`) and its breakdown categories (complex tasks, scheduled tasks, daily brief, memory updates, cloud computer — `aside`, as they draw from the same plan quota) to magpie's quota card. Counts reset cards from `/v1/pricing/resets` in the current `items` + `totalCount` shape and lists their real expiries (`2199-12-31` is a never-expires sentinel); reports `renew: auto` only for `active`/`trialing`/`renewing` subscriptions and `off` for `none`/cancelled/expired. Forwards upstream `429 Retry-After` headers and deduplicates concurrent `/api/token` refreshes. |
 
 ## Platforms & hosts
 

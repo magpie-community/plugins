@@ -17,7 +17,7 @@ Lamplighter（点灯人）是 [Magpie](https://github.com/yetone/magpie) 的插�
 ## 功能
 
 - **额度监控**：定时查询 Codex 账号的额度，读取 Magpie 记下的各账号额度，用额度卡和图表显示。Claude 账号的额度只来自 Magpie，见[已知限制](#已知限制)。
-- **重置**：汇总 [Did Codex Reset](https://didcodexreset.com/zh.html) 和 [Agy Reset](https://agyreset.com/zh) 发布的排期和历史记录。这些第三方信号不代表你的账号已经重置。
+- **重置**：对照 [Did Codex Reset](https://didcodexreset.com/zh.html) 和 [Agy Reset](https://agyreset.com/zh) 的预告、公告、重置时间与账号首次测到提前恢复的时间。实测取自本地额度历史，最多回看 40 天。相近的记录可能来自不同原因，单个账号回满不代表全局重置。
 - **通知**：经 Bark 或 webhook 推送。剩余额度降到 50%、20%、10% 和耗尽时提醒；可选恢复通知、重置前提醒和第三方重置信号转发。
 - **自动点火**（默认关闭）：每天在固定的时刻向每个账号发送一个最小请求，让 5 小时窗口连续滚动。
 - **MCP**：编码 Agent 可以查询额度、历史和事件，并刷新额度。

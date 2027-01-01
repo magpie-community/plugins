@@ -1,8 +1,8 @@
-# ShareLLM for Magpie · 0.2.0
+# ShareLLM for Magpie · 0.2.1
 
 给官方 [Magpie](https://github.com/yetone/magpie) 增加 **ShareLLM** 侧栏页面和推理供应商。直接安装社区插件即可，不用替换 Magpie.app、Agent、原生路由或更新器。插件通过 HTTPS 连接 `sharellm.net`，不附带 ShareLLM 服务端或数据库。
 
-**使用前提：** 匿名浏览市场不需要登录。账户功能需要 ShareLLM 网站和服务端都已支持 Magpie OAuth；只更新本地插件不能开启网站授权。0.2.0 不再提供粘贴个人访问令牌的登录方式。
+**使用前提：** 匿名浏览市场不需要登录。账户功能需要 ShareLLM 网站和服务端都已支持 Magpie OAuth；只更新本地插件不能开启网站授权。0.2.0 起不再提供粘贴个人访问令牌的登录方式。
 
 ## 安装与更新
 

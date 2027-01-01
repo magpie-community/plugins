@@ -1,6 +1,6 @@
 # 讯飞 Loomy · 原生供应商
 
-把讯飞 Loomy 的模型接进 magpie 的**原生 API Key 体验**：纯网络登录、逐头复刻官方聊天请求、
+把讯飞 Loomy 的模型接进 magpie 的**原生 API Key 体验**：推荐隔离浏览器网页登录、逐头复刻官方聊天请求、
 不依赖官方客户端、不注入官方系统提示词。
 
 > 本仓库是 [Johorion/magpie-loomy-auth](https://github.com/Johorion/magpie-loomy-auth) 的增强分支，
@@ -11,50 +11,92 @@
 ## 它和上游 Johorion/magpie-loomy-auth 有什么区别
 
 上游指 [Johorion/magpie-loomy-auth](https://github.com/Johorion/magpie-loomy-auth)（npm `@johorion/magpie-loomy-auth`，当前 0.5.7）。
-本仓库保留上游的全部能力（四种登录方式、请求头、提示词处理、安全加固、团队积分、锁住永久积分），
+本仓库保留上游的全部能力（登录方式、请求头、提示词处理、安全加固、团队积分、锁住永久积分），
 改动集中在**积分查询预算**、**跨重启缓存**和**一次性奖励开关**：
 
 | | 上游 `Johorion/magpie-loomy-auth` | 本仓库 `magpie-loomy-auth-plus` |
 |---|---|---|
-| 登录 | 微信扫码 / 短信 / 读取本机客户端登录态（自动续期）/ 粘贴 session | 同左，四种方式一致 |
+| 登录 | 微信扫码 / 短信 / 读取本机客户端登录态（自动续期）/ 粘贴 session | **推荐网页登录（隔离浏览器，自动完成）**；另保留上游四种方式，共五种 |
 | 官方客户端 | 不依赖；可选从本机客户端读取登录态，401 时自动续期 | 同左 |
 | 系统提示词 | 不注入，并剥掉误抄进来的官方 soul prompt | 同左 |
 | 请求头 | 官方 7 个追踪头，逐头一致 | 同左 |
 | 积分查询（展示） | 进程内缓存 60 秒；每次刷新额度都查余额，新手任务按 10 分钟缓存 | **按剩余量分档长缓存**：>1000 分 2 小时、500~1000 分 30 分钟、≤500 分 5 分钟；团队读数最多 30 分钟；卡片显示「读数于 N 分钟前」 |
 | 聊天前额度闸 | 复用 60 秒额度缓存 | **本地推算**：上次真读 − 放行聊天数 × α；只在跨档 / 超 2 小时 / 上游 400 / 跨日 / 手动刷新时真读；「锁住永久积分」保持 60 秒真读 |
 | 身份查询 | 每次拉取模型目录都查一次 `GET /user/identity` | **三态缓存**：纯个人 7 天、有团队 24 小时；拨开关 / 手动刷新 / 401 时立即重查 |
-| 查询通道 | 无统一节奏器 | **串行 + 900ms 间隔 + 抖动 + 令牌桶**（20 次/分钟，突发 8）；429/403/503 冷却 90 秒起指数退避、20 分钟封顶；跨业务日错峰 0~600 秒 |
+| 查询通道 | 无统一节奏器 | **串行 + 900ms 间隔 + 抖动 + 令牌桶**（20 次/分钟，突发 8）；429/403/503 只按上游 `Retry-After` / `guard-retry-after-ms` 冷却，无本地指数退避；跨业务日错峰 0~600 秒 |
 | 跨重启缓存 | 仅进程内缓存，重启后重新查询 | 额度 / 身份 / 团队状态按账号指纹落盘 `cache.json`，TTL 内重启直接复用（不存 session / token / 手机号） |
 | 一次性奖励（新手任务 + 邀请码） | 每次刷新额度时后台自动领取，按账号 12 小时节流；内置两枚社区兜底邀请码 | **手动开关**（默认关）：关闭时零奖励请求；打开后 8 小时 / 7 天 / 失败 30 分钟节流；删除内置兜底码，只用本地码库或 `LOOMY_INVITE_CODE` |
 | 查询日志 | 无 | `usage-requests.jsonl` + 统计，卡片与开关显示今日 / 本小时 / 累计次数（可关） |
-| 版本 | 0.5.7 | 0.5.8-fork.14 |
+| 版本 | 0.5.7 | 0.5.8-fork.17 |
 
-## 安装
+## 在 magpie 里安装
+
+<p>
+  <a href="https://usemagpie.ai/p/magpie-loomy-auth-plus">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://usemagpie.ai/img/add-to-magpie-light.svg">
+      <img src="https://usemagpie.ai/img/add-to-magpie.svg" alt="Add to magpie" width="176" height="40">
+    </picture>
+  </a>
+</p>
+
+点击上面的按钮会打开 magpie 的插件页并弹出 `magpie-loomy-auth-plus` 的详情，确认后点「安装」即可（链接本身不会自动安装）。
+
+1. 打开 magpie → **设置 → 插件 → 添加插件**
+2. 填入 npm 包名 `magpie-loomy-auth-plus`，或 GitHub 仓库地址 `https://github.com/xiaobaozheng/magpie-loomy-auth-plus`
+3. 装好后到 **设置 → 供应商**，启用 **讯飞 Loomy**
+4. 在该供应商下点 **添加账号**，选择 **网页登录（隔离浏览器，自动完成）**
+5. 在模型列表里选一个 `loomy/...` 模型即可开始对话
+
+命令行等价写法：
 
 ```bash
-magpie plugin add magpie-loomy-auth-plus                        # npm
-magpie plugin add github:xiaobaozheng/magpie-loomy-auth-plus    # 或直接从 GitHub 安装
-magpie plugin list            # 应看到 loomy (讯飞 Loomy)
+magpie plugin add magpie-loomy-auth-plus
+magpie plugin login loomy
+magpie provider on loomy
 ```
+
+如果是从本机源码安装，也可以在 magpie 里选择本地目录或填本地路径；更新后重新执行一次 `magpie plugin add` 覆盖即可。
 
 > 上游版是 [Johorion/magpie-loomy-auth](https://github.com/Johorion/magpie-loomy-auth)（npm `@johorion/magpie-loomy-auth`），不包含本仓库的改动。
 
 ## 登录
 
-四种方式（都不需要安装官方客户端；只有第 3 种会读取本机已装客户端的登录态）：
+五种方式（都不需要安装官方客户端；只有第 4 种会读取本机已装客户端的登录态）：
 
-1. **微信扫码登录**：选这条会给出二维码页地址，用手机微信扫一扫；首次使用需在页内绑定手机号。**装在 NAS 上时地址是 NAS 的局域网地址（如 `http://192.168.5.14:4399/wechat/qr`），用同网段的电脑打开即可**；本地桌面则自动开浏览器。
-2. **手机号 + 短信验证码**：输入手机号，收到验证码填入。
-3. **读取本机 Loomy 客户端登录态（自动续期）**：本机装过官方客户端并登录过时，直接读取它的登录态；session 失效（401）时也会自动从客户端找回有效 session。
-4. **粘贴 session**：已经有 session 的话直接粘。
+1. **网页登录（隔离浏览器，自动完成）— 推荐**：插件会打开一个一次性隔离浏览器（全新临时 profile，不碰你日常浏览器的 Cookie），用微信扫码或手机验证码登录并勾选协议（含设备风险识别授权）。登录完成后插件自动换取网站会话、设备令牌和 model session，无需复制粘贴。需要本机有 Chrome / Edge / 360 / QQ 等 Chromium 内核浏览器。
+2. **微信扫码登录**：选这条会给出二维码页地址，用手机微信扫一扫；首次使用需在页内绑定手机号。**装在 NAS 上时地址是 NAS 的局域网地址（如 `http://192.168.5.14:4399/wechat/qr`），用同网段的电脑打开即可**；本地桌面则自动开浏览器。
+3. **手机号 + 短信验证码**：输入手机号，收到验证码填入。
+4. **读取本机 Loomy 客户端登录态（自动续期）**：本机装过官方客户端并登录过时，直接读取它的登录态；session 失效（401）时也会自动从客户端找回有效 session。
+5. **粘贴 session**：已经有 session 的话直接粘。
 
 拿到的 session 就是凭据，等价于「原生 API Key」。
 
+> **关于 429 与已有账号**：网页登录账号的凭据里带 `websiteCookie`，聊天会强制使用设备令牌 + 纯 JS 签名；旧版微信扫码 / 短信 / 粘贴账号没有这个字段，能继续用，但如果一直 `429`，请用「网页登录（隔离浏览器，自动完成）」重新登录一次。已经在 Pigman 插件里网页登录过的账号，切到本插件无需重新登录（同一个 provider `loomy`，可直接复用其凭据与共用设备令牌缓存）。
+
+## 网页签名、本机客户端原生签名与限流
+
+**网页登录账号**：聊天请求用网站会话续期得到的设备令牌 + 纯 JS 复现的 Loomy 2.0.2 `mark` 算法签名 `traceparent`，请求头与官方客户端一致，**不依赖本机 Loomy 客户端**。设备令牌约 28 分钟有效，过期前后台用无头 Chromium 重跑设备证据页自动续期；续期失败会明确返回 `503` 并提示重新网页登录，**不会静默退回弱请求头**（这正是之前 429 后一直 429 的原因之一）。
+
+仍然**不要求安装官方客户端**；但本机 Loomy 2.0 正在运行、且客户端里登录的是同一个账号时，
+聊天请求会优先使用本机客户端的原生签形状：客户端当前的 model session、设备令牌、设备号和
+`loomy-native.node` 计算的签名 `traceparent`。没有客户端、客户端未运行、账号不同或签名失败时，
+网页账号会自动走前面的纯 JS 网页签名；没有 `websiteCookie` 的旧账号才回到纯网络请求。
+
+- 只读扫描本机客户端运行态，不写进程、不注入、不 hook；只有凭据带账号 `uid` 或 32 位 session
+  时才尝试。客户端 session 与插件凭据必须 `uid` 相同（或 session 完全相同），绝不跨账号混用。
+- 支持自定义安装目录：依次检查环境变量 `LOOMY_EXE`、常见目录、正在运行的进程、`loomy` /
+  `loomy-desktop` 协议处理器和卸载注册表。
+- 想完全关闭自动原生通道可设 `LOOMY_NATIVE_SIGNING=0`；关闭后不扫描客户端内存。
+- 聊天与积分查询只在**上游明确给出** `Retry-After` / `guard-retry-after-ms` 时暂停，并原样遵守；
+  不再有本地指数冷却或固定 90 秒 / 8 秒兜底，上游没给等待时长就不伪造 `Retry-After`。
+  冷却检查在账号队列内部、真正出站前执行，冷却期内不产生新的上游请求。
+
 ## 模型
 
-目录来自 `GET /api/v1/models`（进程内缓存 10 分钟），**以那一轮上游实际下发的为准**：
+目录来自 `GET /api/v1/models`，进程内缓存 10 分钟。未取得实时目录时，插件提供以下静态入口。
 
-- `deepseek-v4.1-flash-1017`（DeepSeek V4.1 Flash 1017，x2.0）—— 带日期的固定版
+- `deepseek-v4.1-flash-1214`（DeepSeek V4.1 Flash 1214，倍率以实时目录为准）
 - `Hy4-Flash`（Hy4 Flash）
 - `GLM-5.3-Flash`（x0.8）
 - `qwen3.8-flash`（x0.8）
@@ -63,9 +105,9 @@ magpie plugin list            # 应看到 loomy (讯飞 Loomy)
 
 两条规则值得知道：
 
-1. **DeepSeek 只展示带日期那条。** 上游同时下发裸名 `DeepSeek-V4.1-Flash` 和带日期的
-   `deepseek-v4.1-flash-1017`；裸名不固定快照，所以插件跳过它。带日期的 id **换过版本**
-   （`deepseek-v4-flash-1017` → `deepseek-v4.1-flash-1017`），插件认整张清单而不是死认某一个。
+1. **DeepSeek 优先展示带日期的快照。** 实时目录同时提供快照和裸名时，插件隐藏裸名。仅有裸名时仍可选它。
+   Magpie 路由成员使用 `loomy/deepseek-v4.1-flash-1214`，发给上游的模型 ID 为 `deepseek-v4.1-flash-1214`。
+   历史 `1017` 快照按实时目录展示，插件按所选 ID 发送。
 2. **上游删掉的模型不会留在菜单里。** 上游删模型是不报错的：请求删除的 id 仍然 **200**，
    只是响应里的 `model` 被静默换成 `spark-x2.6`。所以插件在拿到活目录后只补 `auto` 一条，
    其余以上游当轮下发为准 —— 宁可菜单少一项，也不给一个「选了 A 得到 B」的假选项。

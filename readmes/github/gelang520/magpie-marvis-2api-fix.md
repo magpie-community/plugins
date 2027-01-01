@@ -1,26 +1,30 @@
-# marvis 修复版（0.5.11-fix6，2027-01-01）
+# marvis 修复版（0.5.11-fix7，2027-01-01）
 
 > 基于 [try2223/magpie-marvis-2api](https://github.com/try2223/magpie-marvis-2api) 0.5.11（MIT）整理的社区修复版，使用独立的公开 GitHub 仓库分发。
 > 此次提交只包含插件源码、测试和文档，不包含使用者的账号导出、Cookie、Token、登录态或服务器配置。运行期间产生的账号数据仍由使用者自己的 Magpie 实例保存。
 
 ## 修复范围
 
-下表基础功能继承自上游 0.5.9 至 0.5.11，社区修复版在此基础上补齐上下文预算、always 模式 403 首行兜底、同签名短路提示、403 分支诊断，并从上游 0.5.16 移植官方 system 模板作为第四级 403 兜底。上游风控、账号权限和额度仍由腾讯决定，修复版只处理插件侧逻辑。
+下表基础功能继承自上游 0.5.9 至 0.5.11，社区修复版在此基础上补齐上下文预算、always 模式 403 首行兜底、同签名短路提示、403 分支诊断，并把上游 0.5.12 至 0.5.16 的全部改动（发送前 system→user 折叠、设备级请求闸门、去掉本地长冷却、工具全量打包与文本桥接、上下文超限降输出预算重试、SSE `[DONE]` 终止空行、官方 system 模板收拢多条 system）合并进 0.5.11-fix6 的修复版骨架，官方模板作为第四级 403 兜底。上游风控、账号权限和额度仍由腾讯决定，修复版只处理插件侧逻辑。
 
 | 问题 | 修复 |
 |---|---|
-| 上游对客户端身份开场白做精确串拦截（403 4100406） | 四级兜底：发送前清洗黑名单首行 → 被拒换兜底句重试 → 仍拒把整段 system 降级为独立 user → 仍拒或纯 user 请求改用逐字官方 Marvis system 模板重试；两句分离避免一起被拉黑（`first_line_sanitize` / `first_line_fallback` / `system_to_user` / `official_system_fallback` 默认全开；`first_line_always` 默认关） |
-| 纯 user 请求或四层兜底走完仍返回 403 4100406 | `official_system_fallback` 把全部 system / developer / `instructions` / 顶层 `system` 收拢成一条以官方模板开头的 system 消息；模板正文取自上游 0.5.16 的 `src/marvis/official-system.mjs`，逐字保留。模板自带 Marvis 身份，会覆盖调用方人格，只在前面兜底全部失败后触发；403 诊断文案按是否原本带 system 分支输出，并写入 60 秒同签名短路缓存 |
+| 上游对客户端身份开场白做精确串拦截（403 4100406），2026-12-28 起进一步拒绝任何非空 system | 默认发送前就把整段 system / developer（含 Anthropic 顶层 `system`、Responses `instructions`）折成最前面一条独立 user 消息并删掉 system 字段，首条 user 前垫常量 `（以下为本次会话的设定与背景信息）`（`system_to_user` 默认开，内容完整保留）；关掉后回到四级兜底：清洗黑名单首行 → 被拒换兜底句 / always 备选句重试 → 仍拒把整段 system 降级为独立 user → 仍拒或纯 user 请求改用逐字官方 Marvis system 模板重试；带工具的请求在四级之前先走 `tools_bridge` |
+| 纯 user 请求或四层兜底走完仍返回 403 4100406 | `official_system_fallback` 把全部 system / developer / `instructions` / 顶层 `system` 收拢成一条以官方模板开头的 system 消息（上游 issue #47 的多条 system 收拢一并合入）；模板正文取自上游 0.5.16 的 `src/marvis/official-system.mjs`，逐字保留。模板自带 Marvis 身份，会覆盖调用方人格，只在前面兜底全部失败后触发；403 诊断文案按是否原本带 system 分支输出，并写入 60 秒同签名短路缓存（记录 `{ at, fallback, hadSystem }`） |
 | `first_line_always` 自写首行也被拦时跳过首行重试，同签名短路只显示 `兜底：skipped` | `always` 模式 403 后从可用候选取一句非当前、非黑名单通用句重试一次，仍失败再走 `system_to_user`；同签名 60 秒短路保留「上次兜底：…」状态。重试受 `first_line_fallback` 开关控制 |
 | 403 `content_filtered` 诊断不看实际兜底分支，没有 system 的纯 user 请求也被说成「首行身份指纹」 | 诊断按 `not_applicable` / `retried_still_blocked` / `retried_system_to_user_still_blocked` / `system_to_user_failed` 分支输出；`not_applicable` 直接写明没有 system/developer 消息、没有首行可改写，拦截点在上游设备指纹 / 出口 IP 风控；同签名短路沿用同一套文案 |
 | `hasRewritableSystem` / `firstLineInBody` 只认字符串形态的 system，数组 content 与 developer 角色漏判 | 两处都改用 `textOfContent`，`firstLineInBody` 同时识别 `developer`；数组形态不再被误判为 `not_applicable`，首行已等于自写首行时不再白发一次换句重试 |
-| 上游按设备指纹判风控，4100404 越打越狠 | 设备级本地冷却：首次 10 分钟，之后翻倍 20/40/80、封顶 120 分钟；2xx 成功或换设备即清；`MARVIS_COOLDOWN_FIRST_MIN` / `MARVIS_COOLDOWN_MAX_MIN` / `MARVIS_COOLDOWN_DISABLE=1` 可调 |
+| 上游按设备指纹判风控，4100404 越打越狠 | 移除本地 10/20/40/80/120 分钟分级冷却，撞到 4100404 直接返回 `429 risk_blocked`（`Retry-After: 3`）；新增设备级请求闸门 `src/marvis/request-gate.mjs`：同一设备（guid / openid）最多 2 个请求在飞、10 秒内最多 5 次发起，排队最多 10 秒，超时返回 `429 request_busy` |
+| 2026-12-31 起 `tools` 条数 ≥3 就 403，2027-01-01 起部分受限账号只要 `tools` 非空就 403 | `tools_pack`（默认开）全量打包：带 ≥1 个工具就把全部工具（不再保留原生位）打包进唯一的 `invoke_mcp_tool`，`tools` 总数恒为 1；响应侧流式 / 非流式 / 多轮历史拆包还原原工具名与原参数，`tool_choice` 同步改写 |
+| 带工具请求被打包后仍被 403 拒 | `tools_bridge`（默认开）文本桥接：去掉 `tools` 重试一次，工具定义与 `<tool_call>` 调用格式写进最后一条 user 消息，历史 `tool_calls` / `tool` 结果摊平成文本；响应里的 `<tool_call>{...}</tool_call>` 还原成原生 `tool_calls`（客户端要流式就合成 SSE） |
+| 流式 SSE 结尾 `data: [DONE]` 缺少终止空行，okhttp-sse 客户端收尾报 `byteCount < 0` | `ensureDoneTerminated` 补齐 `[DONE]` 后的空行 |
+| 长历史触发「输入与申请的输出预算超过模型总上下文容量」 | `looksLikeContextOverflow` 命中后把 `max_tokens` / `max_completion_tokens` 降到 `contextOverflowCap()`（默认 8192，下限 1024）重试一次；仍超限返回 502 `context_overflow`，文案写明已自动降低输出预算重试一次仍被拒；请求里没有可再降低的输出预算时同样 502 并说明 |
 | 请求使用的 QIMEI36 需要可配置 | 支持账号单独设置、全局设置或每请求申请；优先级为账号 > 全局 > 每请求申请，具体配置见下方原始说明 |
 | 无 Marvis 页的 WebUI 无法配置固定设备码，`qimei_fresh` 被误开后整池触发 403 / 4100406 | 插件「选项」JSON 新增 `固定QIMEI36`（兼容 `qimei36` / `QIMEI36`）；写入 36 位 hex 即作为全局默认固定设备码，优先级为账号文件值 > 全局文件值 > 插件选项；`qimei_fresh=true` 时仍强制每请求新申请。新增 `tests/qimei-option.test.mjs` 覆盖 |
 | 多账号请求需要控制频率 | 首次运行设置 `routing=order`；未设置 `maxRPM` 时补为 `15`，保留已有的非零值；`maxConcurrency=1` 来自 package.json。初始化依赖宿主提供 `MAGPIE_EXE`，成功后写入标记 |
 | 旧安装仍使用早期默认路由 | 已有初始化标记且尚未完成迁移时，当前 `rotate` 会一次性改为 `order`；其他路由保留。无法区分旧默认与手动选择的 `rotate`；迁移完成后再次手动修改不会被覆盖 |
 | 流式请求被误标 swapped、hunyuan 族模型被误判换模型 | 响应头放展示名、上游原名放 `x-marvis-upstream-model`；族判定抹平 `-` `.` `_` |
-| 长历史消息与输出预算合计超过模型上下文容量 | 默认输出预算从 `32000` 调为 `8192`；旧版落盘的 `32000` 自动迁移；上游仍返回上下文溢出时，对显式 `max_tokens` / `max_completion_tokens` 自动降预算重试一次 |
+| 长历史消息与输出预算合计超过模型上下文容量 | 默认输出预算从 `32000` 调为 `8192`；旧版落盘的 `32000` 自动迁移；上游返回上下文溢出（3000100）时对显式 `max_tokens` / `max_completion_tokens` 自动降预算重试一次（与上游 0.5.16 的 `context-overflow` 逻辑合并） |
 
 ## 安装（Magpie）
 
@@ -40,9 +44,9 @@ provider id 和包名仍分别为 `marvis`、`magpie-marvis-2api`。已安装旧
 
 ## 验证范围
 
-- 本地 `node --test`：282 项，254 通过，28 跳过，0 失败；其中 `tests/official-fallback.test.mjs` 5 项覆盖官方 system 模板兜底的各协议形态；`tests/qimei-option.test.mjs` 5 项覆盖插件选项 `固定QIMEI36` 的归一化、优先级、同源 uskey 与上游请求头；`tests/always-mode-fallback.test.mjs` 8 项覆盖 always 模式、四级链路、纯 user 分支与 60 秒短路。
+- 本地 `node --test`（0.5.11-fix7 合并后）：312 项，284 通过，28 跳过，0 失败。新增上游测试 `tests/gate.test.mjs`（设备级请求闸门）、`tests/tool-pack.test.mjs`（工具全量打包与拆包）、`tests/tool-bridge.test.mjs`（文本桥接）、`tests/context-overflow.test.mjs` 6 项（上下文超限降预算重试）、`tests/sse-done.test.mjs`（`[DONE]` 终止空行），删除 `tests/cooldown.test.mjs`；`tests/official-fallback.test.mjs` 5 项覆盖官方 system 模板兜底与多条 system 收拢；`tests/qimei-option.test.mjs` 5 项覆盖插件选项 `固定QIMEI36`；`tests/always-mode-fallback.test.mjs` 8 项覆盖 always 模式、四级链路、纯 user 分支与 60 秒短路；`tests/fallback-cascade.test.mjs` 5 项覆盖默认折叠与四级兜底。
 - 本地 `node scripts/check.mjs`：42 项通过，0 警告，0 失败。
-- 上述本地结果不包含需要真实登录态的上游闭环；线上实测记录见 `CHANGELOG.md` 的 `0.5.11-fix4` 条目（2027-01-01，服务器 103.143.231.105:3065：06:32 四种形态请求全部 403 / 4100406，06:44 同步 0.5.11-fix4 后同一组请求全部 200 流式返回）。
+- 上述本地结果不包含需要真实登录态的上游闭环；线上实测记录见 `CHANGELOG.md` 的 `0.5.11-fix4` 条目（2027-01-01，服务器 103.143.231.105:3065：06:32 四种形态请求全部 403 / 4100406，06:44 同步 0.5.11-fix4 后同一组请求全部 200 流式返回）与 `0.5.11-fix7` 条目（22:01 / 22:03 宿主 attempts=12 扇出全部 403，`95d98f5d` 单号 429 risk_blocked 4100404，`fdaf3b6d` 出口代理连不上 `yybadaccess.3g.qq.com`）。
 - 本修复版只通过 GitHub 分发，未发布到上游同名 npm 包。更新记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
@@ -388,16 +392,15 @@ magpie accounts                   # ● 在岗  ○ 待命（前面的用完自�
 | `risk_blocked` | 403 + `4100404`「请求被风控拦截」 | 设备指纹 / 出口 IP / 请求量 触发的风控；**调低每分钟请求数**、换出口、或等 |
 | `quota_exhausted` | 402 / `3000001` | 该账号当天令牌额度用完 |
 
-**本地冷却（0.3.19+）**：一旦吃了 `4100404`，插件**在本地挡一段时间、期间不再向 Marvis 上游发请求**
-（返回 429 + `Retry-After`，让宿主换号或等待）。梯子：第一次 **10 分钟**，上一轮冷却结束后再被风控
-就翻倍（20 / 40 / 80），封顶 **120 分钟**；一次成功应答就清零整条记录（回到 10 分钟）。
-（`MARVIS_COOLDOWN_FIRST_MIN` / `MARVIS_COOLDOWN_MAX_MIN` 可调；`MARVIS_COOLDOWN_DISABLE=1` 关掉。）
-状态文件 `<magpie 配置目录>/marvis-risk-cooldown.json`。
+**设备级请求闸门（0.5.13，替代旧的分级冷却）**：同一设备（guid）最多 2 个请求在飞、
+10 秒内最多发起 5 次，超出的排队（最多等 10 秒）；等不到才返回 `429 request_busy`（`Retry-After: 3`）。
+撞到 `4100404` 不再做本地冷却——直接 `429 risk_blocked`（`Retry-After: 3`），交给宿主换号/稍后重试。
+（`MARVIS_REQ_MAX_CONCURRENT` / `MARVIS_REQ_WINDOW_MS` / `MARVIS_REQ_MAX_STARTS` / `MARVIS_REQ_WAIT_MS` 可调。）
 
 **手动换设备（0.4.8 起）**：被 `4100404` **不再自动换设备**，只记上面的本地冷却。
 用量卡片上的「更换 QIMEI36」按钮已撤（0.4.8）；要换设备：去面板的 **「Marvis」** 页面
 （全局输入框，或账号卡片 →「设置 QIMEI36」单独换该账号的），或清空 → 每请求新申请。
-换完要等冷却到期（第一次 10 分钟；冷却记录按账号，不清掉）。
+换完设备下一发就生效（旧的冷却机制 0.5.13 起已移除）。
 
 ## 并发（concurrency）
 
@@ -606,44 +609,47 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 - 在**对话**里选 `marvis-image` 会得到本地 404（提示去「图像生成」里选它）
 - 依赖账号的 Marvis 权益；被风控（4100404）时返回 `429 risk_blocked`（**先看上面的 maxRPM 一节**）
 
-## 首行改写（供应商卡片里的两个开关）
+## system 折成 user（供应商卡片里的开关）
 
-被上游内容过滤拦下（403 `非法请求`）时，处理的是 system 提示词的**第一行**。
-开关就在**腾讯 Marvis 的供应商编辑器**里（和账号、路由、模型同一张卡，标题「插件选项 / Plugin options」）：
+上游自 2026-12-28 起拒绝**任何非空 `system` 消息**（403 `{"code":4100406,"msg":"非法请求"}`）——
+只认「system 以官方 Marvis 模板逐字开头」，其余一律 403（实测改一个字就拒、后面追加可以）。
 
 | 开关 | 默认 | 打开后 |
 | --- | --- | --- |
+| 发送前把 system 折成 user 消息 / `system_to_user` | **开**（0.5.12 起老装首次启动会被强制写成开） | 发送前把整段 `system`/`developer`（含 Anthropic 顶层 `system`、Responses `instructions`）内容原样折成**最前面一条独立 user 消息**，删掉 `system` 字段 → 不再吃 403。折叠后第一条 user 前面垫一行常量 `（以下为本次会话的设定与背景信息）` |
 | 被上游拒绝时改写首行 / `first_line_fallback` | **开** | 被 403 拦下的请求，把 system 首行换成**你自己写的那句**重试一次；正常请求一个字节都不改 |
 | 仍被拒时改用官方 system 模板 / `official_system_fallback` | **开** | 前面的首行改写与 `system_to_user` 降级仍返回 403，或请求本身只有 user 消息时，收拢为一条以官方 Marvis system 模板开头的 system 消息重试一次；模板自带 Marvis 身份，会覆盖调用方人格 |
 | 每个请求都改写首行 / `first_line_always` | 关 | 每个请求都把首行换成你自己那句（开了会先弹一次确认） |
 
-`first_line_fallback` 与 `first_line_always` 都关 = 首行不改写，403 原样报错；是否继续走 `system_to_user` 与 `official_system_fallback` 由后两个开关决定。
+`system_to_user` 默认开：发送前就把 system 折成 user 消息，第一发请求里没有 system/developer；关掉它则回到 403 后再折的路径。`first_line_fallback` 与 `first_line_always` 都关 = 首行不改写，403 原样报错；是否继续走 `system_to_user` 与 `official_system_fallback` 由后两个开关决定。
 
 `first_line_always` 模式下，自写首行被上游 403 拦下时会从候选取一句非当前、非已知黑名单的通用句重试一次，仍失败再按 `system_to_user` 降级，最后按 `official_system_fallback` 用官方模板重试。同一请求 60 秒内重复命中 403 时，本地短路文案会附带「上次兜底：…」便于定位。
 
-**首行只能你自己写**（2026-11-17 起不再做「已知客户端身份句 → 等价句」的自动改写）：
-上游拦的是首行里的身份词对，而这套黑名单一直在长 —— 我们能猜到的等价句，过几天也会被加进去，
-跟着猜只是军备竞赛。所以插件只做一件事：把**你写的那句**写进请求。
+修复版保留了 `first_line_*` 三个旧开关与「提示词首行替换」选项 / 面板（上游 0.5.13 已移除），与上游 0.5.12–0.5.16 的 `system_to_user`、设备级请求闸门、工具打包 / 桥接、上下文降预算合并共存。
 
-写在哪：设置 → 插件 → 腾讯 Marvis 那一行的「选项」框（值必须是一个 JSON 对象）
+## 工具全量打包（供应商卡片里的开关）
+
+上游自 2026-12-31 起：`tools` 里 `type:"function"` 的条数 **>2** 就回 `403 4100406`；
+2027-01-01 起又对部分受限账号收紧为：只要 `tools` 非空就 403（实测这些账号唯一放行的是
+「只有一个工具且名字是 `invoke_mcp_tool`」）。
+
+| 开关 | 默认 | 作用 |
+| --- | --- | --- |
+| 工具打包发送 / `tools_pack` | **开** | 只要请求里带了 ≥1 个工具，就把**全部工具**（不再保留原生位）打包进唯一一个 `invoke_mcp_tool` 别名（各工具的名字/描述/参数 schema 写在它的 description 里）→ `tools` 总数恒为 1。响应侧（流式/非流式）把别名调用拆回原工具名与原参数 |
+| 工具被拒时改用文本桥接 / `tools_bridge` | **开**（自动兜底） | 带工具的请求仍被 403 拒时，去掉 `tools` 重试一次：工具定义（名字/说明/schema）与 `<tool_call>` 调用格式写进最后一条 user 消息，历史 `tool_calls` / `tool` 结果摊平成文本；响应里的 `<tool_call>{...}</tool_call>` 还原成原生 `tool_calls`（客户端要流式就合成 SSE） |
+
+首行替换文本在插件「选项」里配置（`提示词首行替换`，同时是面板「首行文本」的默认值）：
 
 ```json
 { "提示词首行替换": "你是一位乐于助人的AI助手，请遵循用户的要求，简明、准确、有条理地作答。" }
 ```
 
-- 引号里那句就是会被写进 system 首行的文本；留空或删掉 = 内置兜底句
-- 别写任何 agent 产品名（那正是被拦的东西）
-- 老版本的形状仍然读：`{ "text": "…" }`、`{ "firstLine": { "text": "…" } }`，不用手动迁移
-
-换掉的只是 system 消息的**第一行**，第二行起原样。
-
-> 开关是 magpie 自己的扩展点（`auth.options`，#2038）：点一下立刻保存，插件下一个请求就读到，**不用重启**。
-
-自定义首行那句除了 JSON，还有一个**输入框**（`magpie.panels` 面板）。⚠ 面板清单是窗口启动时拉的：
-用命令行更新插件后要按 **Ctrl+R** 或关掉窗口重开，输入框才会出现；开关不受影响。
-
-> 两个开关都带 `placement: "top"`，所以画在**账号下面、路由上面**（magpie #5269）。
-> 面板（输入框）没有位置字段，只能追加在编辑器末尾；想让它也置顶需要 magpie 上游支持。
+- 0 个工具的请求原样不动
+- 多轮对话里历史 `tool_calls` / Anthropic `tool_use` 指向被打包工具的，会改指别名；`tool_choice` 同步改写
+- 关掉：上游规则放开后可关；届时受限账号带任何工具的请求会重新 403
+- 工具描述从结构化 schema 变成文本，选工具/填参数准确率可能略降
+- 兼容历史：如果上游之后允许 >1 个工具，仍可继续用全量打包（`tools` 恒为 1 不影响调用）
+- `tools_bridge` 只在带工具的请求被 403 后才触发（不改变第一发请求）；它靠模型按提示输出 `<tool_call>` 块，工具准确率低于原生调用；上游恢复允许带工具后可关掉
 
 ## 你的号被降级了没有？跑一条命令
 
