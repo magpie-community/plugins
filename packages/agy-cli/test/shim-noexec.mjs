@@ -70,7 +70,9 @@ test("a temp folder mounted noexec gets no shim: it goes to the plugin's own fol
     const dir = shimDirOf(kit.acpSpawns[0])
     assert.equal(path.dirname(dir), dataDir(kit))
     assert.ok(kit.shimFirst(kit.acpSpawns[0].env))
-    assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
+    // a POSIX mode is no window's: NTFS reports 0o666 for a folder the bridge
+    // made 0o700 (plugins#2404, the class of #1584)
+    if (process.platform !== "win32") assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
     assert.ok(kit.listings.some((listing) => listing.spawn === 0 && listing.tools.includes("Read")),
       `the agy never listed Read: ${JSON.stringify(kit.listings)}`)
     assert.deepEqual(shimDirsIn(kit.tmp), [], "the folder whose shim couldn't run was left behind")

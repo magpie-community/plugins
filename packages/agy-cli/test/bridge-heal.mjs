@@ -72,7 +72,9 @@ test("the shim dir taken between two turns is made again where it was, and the n
     assert.equal(kit.acpSpawns.length, 2)
     assert.equal(shimDirOf(kit.acpSpawns[1]), dir, "the shim moved, leaving the agy already started on the old dir")
     assert.ok(shimFirst(kit.acpSpawns[1].env))
-    assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
+    // a POSIX mode is no window's: NTFS reports 0o666 for a folder the bridge
+    // made 0o700 (plugins#2404, the class of #1584)
+    if (process.platform !== "win32") assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
     assert.ok(kit.listings.some((listing) => listing.spawn === 1 && listing.tools.includes("Read")),
       `the second agy never listed Read: ${JSON.stringify(kit.listings)}`)
   })
