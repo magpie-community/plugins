@@ -181,6 +181,22 @@ function topicIds(c) {
   return ids
 }
 
+// OneBot v11 declares group_id / user_id as `number`, without a stated upper
+// bound; a 64-bit QQ/group id does not survive a JS Number round-trip. Accept
+// only plain decimal integers: safe integers go out as JSON numbers, larger
+// digit strings stay strings so no digits are lost. An unsafe Number was
+// already lossy before we ever saw it, so refuse it instead of pretending.
+function onebotId(value) {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new Error("bad onebot target: unsafe integer")
+    return value
+  }
+  const s = typeof value === "string" ? value.trim() : ""
+  if (!/^[0-9]+$/.test(s)) throw new Error("bad onebot target: expected a decimal integer")
+  const n = Number(s)
+  return Number.isSafeInteger(n) ? n : s
+}
+
 export const kinds = {
   // ntfy (ntfy.sh or your own server): JSON publish to the server root
   ntfy: (c, m) => post(trimSlash(c.server ?? "https://ntfy.sh"), {
@@ -284,13 +300,17 @@ export const kinds = {
     target_id: c.targetId, content: text(m),
   }, { authorization: `Bot ${c.token}` }, false, "POST", { key: "code", success: [0] }),
 
-  // OneBot (11) send_msg; auto_escape keeps model text from becoming CQ codes
+  // OneBot (11) send_msg; auto_escape keeps model text from becoming CQ codes.
+  // group_id / user_id are decimal QQ/group numbers: send safe integers as JSON
+  // numbers (the spec's `number`), and keep longer decimal digit strings as
+  // strings rather than passing them through Number, which would silently lose
+  // precision. Decimal only — no floats, exponent notation or other junk.
   onebot: (c, m) => {
     const type = c.messageType === "group" ? "group" : "private"
-    const numeric = Number(c.target)
+    const key = type === "group" ? "group_id" : "user_id"
+    const target = onebotId(c.target)
     return post(withPath(trimSlash(c.server), "/send_msg"), {
-      message_type: type, message: text(m), auto_escape: true,
-      [type === "group" ? "group_id" : "user_id"]: Number.isFinite(numeric) ? numeric : c.target,
+      message_type: type, message: text(m), auto_escape: true, [key]: target,
     }, {}, false, "POST", { key: "retcode", success: [0] })
   },
 

@@ -1340,3 +1340,42 @@ test("SMTP STARTTLS failure never sends AUTH over the plaintext socket", async (
     expect(s.log.lines.some((l) => l.line.startsWith("MAIL FROM"))).toBe(false)
   } finally { await s.close() }
 }, 15000)
+
+// ---- OneBot decimal ID precision ---------------------------------------------
+
+test("OneBot IDs: safe decimal integers become JSON numbers, longer digit strings keep every digit", async () => {
+  const body = () => JSON.parse(calls.at(-1).body)
+  for (const target of ["12345", "0", "9007199254740991"]) {
+    answer = () => Response.json({ retcode: 0 })
+    expect((await send({ type: "onebot", server: "http://127.0.0.1:5700", target }, m)).ok).toBe(true)
+    expect(body().user_id).toBe(Number(target))
+    expect(typeof body().user_id).toBe("number")
+  }
+  const safe = Number.MAX_SAFE_INTEGER
+  answer = () => Response.json({ retcode: 0 })
+  expect((await send({ type: "onebot", server: "http://127.0.0.1:5700", target: safe }, m)).ok).toBe(true)
+  expect(body().user_id).toBe(safe)
+  // beyond MAX_SAFE_INTEGER, Number() would round 9007199254740993 to ...992
+  const big = "9007199254740993"
+  answer = () => Response.json({ retcode: 0 })
+  expect((await send({ type: "onebot", server: "http://127.0.0.1:5700", target: big, messageType: "group" }, m)).ok).toBe(true)
+  expect(body().group_id).toBe(big)
+  expect(typeof body().group_id).toBe("string")
+  expect(calls.at(-1).body).toContain('"group_id":"' + big + '"')
+})
+
+test("OneBot IDs: decimal-only; floats, exponent strings, junk and unsafe Numbers are refused", async () => {
+  const bad = ["1.5", "1e3", "-1", "+1", "12abc", "0x10", Number.MAX_SAFE_INTEGER + 1, -Number.MAX_SAFE_INTEGER - 1, 1.5, NaN, Infinity]
+  for (const target of bad) {
+    const n = calls.length
+    const r = await send({ type: "onebot", server: "http://127.0.0.1:5700", target }, m)
+    expect(r.ok, `target=${String(target)}`).toBe(false)
+    expect(String(r.error), `target=${String(target)}`).toContain("bad onebot target")
+    expect(calls.length, "no request sent for bad target").toBe(n)
+  }
+  // missing or blank targets never reach the ID check: usable() refuses them
+  for (const target of ["", "  ", null, undefined]) {
+    const r = await send({ type: "onebot", server: "http://127.0.0.1:5700", target }, m)
+    expect(r.ok, `target=${String(target)}`).toBe(false)
+  }
+})
