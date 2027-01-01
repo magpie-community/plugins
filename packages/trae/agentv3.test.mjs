@@ -392,8 +392,8 @@ test("a 4011 on llm_utils_chat is asked of the agent task, which then goes first
 
 test("the two channels are Plugin options (agent_v3 / agent_v5), both on, and each can be turned off", async () => {
   const hooks = await TraeCNAuthPlugin({ client: {} })
-  expect(hooks.auth.options.map((o) => [o.key, o.default])).toEqual([["agent_v3", true], ["agent_v5", true]])
-  expect(hooks.auth.options.map((o) => o.labels?.zh)).toEqual(["对话被拒时改走智能体通道", "先走 v5 通道"])
+  expect(hooks.auth.options.map((o) => [o.key, o.default])).toEqual([["agent_v3", true], ["agent_v5", true], ["cache_estimate", false]])
+  expect(hooks.auth.options.map((o) => o.labels?.zh)).toEqual(["对话被拒时改走智能体通道", "先走 v5 通道", "按计费积分估算缓存命中"])
   expect(hooks.auth.options.every((o) => o.placement === undefined && o.descriptions?.zh)).toBe(true)
   // both off: llm_utils_chat's 4011 is the answer; neither v5 nor the task is asked
   f = fakeTrae()

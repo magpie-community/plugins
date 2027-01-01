@@ -12,8 +12,8 @@ afterEach(() => f?.close())
 
 // ask sends a chat as magpie's host does, with the conversation magpie names
 // it by (a session header), and answers its response.
-async function ask(chat, { session = "ses_billing" } = {}) {
-  const hooks = await TraeCNAuthPlugin({ client: {} })
+async function ask(chat, { session = "ses_billing", magpie } = {}) {
+  const hooks = await TraeCNAuthPlugin({ client: {}, magpie })
   const out = { headers: {} }
   await hooks["chat.headers"]({ sessionID: session, model: { providerID: "trae-cn", id: "glm-5" }, provider: { info: { id: "trae-cn" } } }, out)
   const opts = await hooks.auth.loader(async () => signedIn())
@@ -91,6 +91,28 @@ for (const stream of [false, true]) {
     }
   })
 }
+
+// Opt-in estimate: when Trae settles cache_read_token 0, invert its credits
+// with the model's consumption rate, and mark the reading as estimated.
+test("the opt-in cache_estimate option fills the cache read from credits and marks it estimated", async () => {
+  f = fakeTrae()
+  const model = {
+    config_name: "estimate-probe", usage: "chat_completion",
+    display_config: { display_name: "Estimate Probe" },
+    display_contact_config: JSON.stringify({ consumption_rate: { enable: true, data: { rate: 0.06 } } }),
+    context_window_tokens: { dev: 200000 },
+    model_detail_list: [{ model_name: "estimate-probe__dev", max_tokens: 32000 }],
+  }
+  f.route("POST /api/ide/v1/batch_get_detail_param", () => json({ function_configs: [{ function: "solo_agent", config_info_list: [model] }] }))
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["output", { response: "ok" }], ["token_usage", ZERO_CACHE], ["done", { finish_reason: "stop" }]]))
+  f.route("POST /api/v1/commercial/get_session_usage", () => json(record(1, 0)))
+  const res = await ask({ model: "estimate-probe", messages: [{ role: "user", content: "hi" }] }, { magpie: { option: (_p, key) => (key === "cache_estimate" ? true : undefined) } })
+  const usage = await usageOf(res)
+  expect(usage.credit).toBe(0.12)
+  expect(usage.prompt_tokens_details).toEqual({ cached_tokens: 10570 })
+  expect(usage.magpie_cache_unknown).toBeUndefined()
+  expect(usage.magpie_cache_estimated).toBe(true)
+})
 
 test("a cache the stream named is not overwritten by the commercial record", async () => {
   const s = serve({ cache: 8192 })
