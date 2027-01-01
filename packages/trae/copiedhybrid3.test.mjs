@@ -83,6 +83,12 @@ const XML = '<invoke name="Bash"><parameter name="command">echo xml</parameter><
 const STD = '[Assistant called tool Bash (call_id=call_x) with arguments: {"command":"echo std"}]'
 const OWN = '<tool_call>{"name":"Bash","arguments":{"command":"echo own"}}</tool_call>'
 const JSONCALL = '{"tool_calls":[{"function":{"name":"Bash","arguments":"{\\"command\\":\\"echo json\\"}"}}]}'
+const DSML =
+  '<｜DSML｜function_calls>\n' +
+  '<｜DSML｜invoke name="Bash">\n' +
+  '<｜DSML｜parameter name="command" string="true">echo dsml</｜DSML｜parameter>\n' +
+  '</｜DSML｜invoke>\n' +
+  '</｜DSML｜function_calls>'
 const helpers = { tokensOf: (u) => u, callId: () => "call_new", TextTools: _internal.TextTools }
 
 // v3Parts over a list of output chunks, as parts() sees them
@@ -123,7 +129,7 @@ function readOrder(s, size = 0, tools = TOOLS) {
 
 // A: first output chunk gives a whole call, next gives a cut-short hybrid
 test("a call in one output chunk followed by a cut-short hybrid keeps the call, no error", async () => {
-  for (const first of [HYBRID, XML, OWN, STD, JSONCALL])
+  for (const first of [HYBRID, XML, OWN, STD, JSONCALL, DSML])
     for (const size of [0, ...SIZES]) {
       const text = first + "\n" + CUT
       const chunks = size ? Array.from({ length: Math.ceil(text.length / size) }, (_, k) => text.slice(k * size, (k + 1) * size)) : [first, CUT]
@@ -137,7 +143,7 @@ test("a call in one output chunk followed by a cut-short hybrid keeps the call, 
 
 // B: whole call and cut-short hybrid in the same output chunk
 test("a whole call and a cut-short hybrid in one output chunk keep the call, no error", async () => {
-  for (const first of [HYBRID, XML, OWN, STD, JSONCALL])
+  for (const first of [HYBRID, XML, OWN, STD, JSONCALL, DSML])
     for (const size of [0, ...SIZES]) {
       const text = first + "\n" + CUT
       const chunks = size ? Array.from({ length: Math.ceil(text.length / size) }, (_, k) => text.slice(k * size, (k + 1) * size)) : [text]
@@ -206,6 +212,7 @@ for (const [label, first, expected] of [
   ["standard flatten", STD, { command: "echo std" }],
   ["own tool_call", OWN, { command: "echo own" }],
   ["json tool_calls", JSONCALL, { command: "echo json" }],
+  ["dsml", DSML, { command: "echo dsml" }],
 ]) {
   test(`non-stream and SSE agree on ${label} then a cut-short hybrid, with no error after a call`, async () => {
     const events = [["output", { response: first + "\n" + CUT }], ["done", {}]]

@@ -392,9 +392,11 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     an `antml:invoke` or a plain invoke close. A parameter the tool does not
     declare is ignored — only the schema's own properties are kept, so an
     inherited name like `toString` is never mistaken for a declared field. One
-    cut short is an error as above, unless a call was already read in this round:
-    once a tool-call chunk has gone out, the unfinished tail simply ends the
-    answer instead of mixing an error into that stream.
+    cut short or unreadable is an error as above, unless a call was already read
+    in this round: once a tool-call chunk has gone out, a copied-call parse
+    failure (truncated or unparseable arguments) simply ends the answer instead
+    of mixing an error into that stream. Errors in the other call formats still
+    fail as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or

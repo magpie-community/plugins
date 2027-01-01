@@ -22,13 +22,20 @@ const HEAD = '[Assistant called tool Bash">'
 const HYBRID = HEAD + "\n" + '<parameter name="command">echo ok' + PC + "\n" + '<parameter name="description">test' + PC + "\n" + IC
 const CUT_HYBRID = HEAD + "\n" + '<parameter name="command">echo cut'
 
-// five prior-call formats, each with its own expected arguments
+// six prior-call formats, each with its own expected arguments
+const DSML =
+  '<｜DSML｜function_calls>\n' +
+  '<｜DSML｜invoke name="Bash">\n' +
+  '<｜DSML｜parameter name="command" string="true">echo dsml</｜DSML｜parameter>\n' +
+  '</｜DSML｜invoke>\n' +
+  '</｜DSML｜function_calls>'
 const VALID = [
   ["hybrid", HYBRID, { command: "echo ok", description: "test" }],
   ["xml", '<invoke name="Bash"><parameter name="command">echo xml</parameter></invoke>', { command: "echo xml" }],
   ["standard flatten copiedCall", '[Assistant called tool Bash (call_id=call_x) with arguments: {"command":"echo std"}]', { command: "echo std" }],
   ["tool_call JSON", '<tool_call>{"name":"Bash","arguments":{"command":"echo own"}}</tool_call>', { command: "echo own" }],
   ["JSON tool_calls", '{"tool_calls":[{"function":{"name":"Bash","arguments":"{\\"command\\":\\"echo json\\"}"}}]}', { command: "echo json" }],
+  ["DSML", DSML, { command: "echo dsml" }],
 ]
 
 let f
@@ -209,3 +216,41 @@ test("plain text and a fenced hybrid with no prior call stay text, no error", as
   expect(finishOf(c)).toEqual(["stop"])
   expect(c.at(-1)).toBe("[DONE]")
 })
+
+// failCopied suppresses every copied-call parse error once a call has been read
+// in this round, not only CUT_SHORT: a complete-but-unparseable standard
+// flatten copied-call returns UNREADABLE, and in the same push() that error
+// would otherwise follow the call chunk with no finish_reason. Both paths must
+// agree; with no prior call the same body still fails as UNREADABLE.
+const UNREADABLE_COPIED = '[Assistant called tool Bash (call_id=x) with arguments: {"command":}]'
+test("UNREADABLE copied-call rule: fails with no prior call, ends the answer after one", async () => {
+  const alone = [["output", { response: UNREADABLE_COPIED }], ["done", {}]]
+  route(alone)
+  const plainAloneRes = await ask(req(false))
+  expect(plainAloneRes.status).toBe(502)
+  const plainAlone = await plainAloneRes.json()
+  expect(plainAlone.error?.message).toContain("can't be read")
+  expect(plainAlone.choices?.[0]?.message?.tool_calls).toBeUndefined()
+  // a 502 before the first streamed part arrives (first() holds the first event)
+  route(alone)
+  const sseAlone = await ask(req(true))
+  expect(sseAlone.status).toBe(502)
+  expect((await sseAlone.json()).error?.message).toContain("can't be read")
+  // with leading prose, the stream starts and the error comes as an SSE event
+  const withText = [["output", { response: "Working.\n" + UNREADABLE_COPIED }], ["done", {}]]
+  route(withText)
+  const cAlone = await chunks(await ask(req(true)))
+  expect(errorsOf(cAlone).length).toBe(1)
+  expect(errorsOf(cAlone)[0].message).toContain("can't be read")
+  expect(callsOf(cAlone)).toEqual([])
+  expect(finishOf(cAlone)).toEqual([])
+})
+
+for (const [label, valid, expected] of VALID) {
+  test(`UNREADABLE copied-call after ${label} ends the answer cleanly`, async () => {
+    for (const events of [
+      [["output", { response: valid }], ["output", { response: UNREADABLE_COPIED }], ["done", { finish_reason: "stop" }]],
+      [["output", { response: valid + "\n" + UNREADABLE_COPIED }], ["done", { finish_reason: "stop" }]],
+    ]) await expectCall(events, expected)
+  })
+}

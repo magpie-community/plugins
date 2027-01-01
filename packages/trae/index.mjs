@@ -3213,11 +3213,12 @@ class TextTools {
     this.made = null // what follows a result the model made up with no call before it (plugins#3233)
     this.hadCall = false // a call has already been read this round, across push() chunks
   }
-  // Once a call has been read this round, a trailing copied hybrid left cut
-  // short must not mix an error into a stream whose call chunk has already gone
-  // out: end the answer there as the copied-call rule does. Genuine errors in
-  // the other call formats still surface (xmlcall.test.mjs).
-  // askTrae only retries before its first event, never after a stream started.
+  // Once a call has been read this round, a copied-call parse error — CUT_SHORT
+  // or UNREADABLE (complete but unparseable arguments) — must not mix an error
+  // into a stream whose call chunk has already gone out: end the answer there
+  // as the copied-call rule does. Genuine errors in the other call formats
+  // still surface (xmlcall.test.mjs). askTrae only retries before its first
+  // event, never after a stream started.
   failCopied(err, text, calls, reasoning) {
     if (this.hadCall || calls.length) err = null
     this.buf = ""
