@@ -495,9 +495,10 @@ class SignInExpired extends Error {
 // signed is a request of MiniMax Code's account API, signed as mcode signs
 // one: yy over the path and query, the body ("{}" for a GET) and the time;
 // x-signature over the time (and the body of a POST). as replaces what the
-// request says it is asked from (WEB_CLIENT), and token sends the sign-in
-// in the header of that name too, as the web client does.
-function signed(site, path, { access, userID, body, origin = site.agent, query, as, token, now = Date.now(), tz = new Date().getTimezoneOffset() * -60, platform = process.platform } = {}) {
+// request says it is asked from (WEB_CLIENT), headers replaces the headers
+// it names itself by (the web page's, webHeaders), and token sends the
+// sign-in in the header of that name too, as the web client does.
+function signed(site, path, { access, userID, body, origin = site.agent, query, as, headers: also, token, now = Date.now(), tz = new Date().getTimezoneOffset() * -60, platform = process.platform } = {}) {
   const url = new URL(path, origin)
   url.search = new URLSearchParams({
     device_platform: "mcode", biz_id: "3", app_id: "3001", version_code: "22201",
@@ -513,6 +514,7 @@ function signed(site, path, { access, userID, body, origin = site.agent, query, 
     Accept: "application/json",
     "Content-Type": "application/json",
     "User-Agent": "MiniMaxCode",
+    ...also,
     Authorization: "Bearer " + access,
     ...(token ? { token: access } : {}),
     yy: json === undefined ? md5(`${encodeURIComponent(at)}_{}${md5(String(now))}ooui`) : md5(`${encodeURIComponent(at)}_${json}${md5(String(now))}ooui`),
@@ -1116,24 +1118,34 @@ function usageOf(m, windows = []) {
 // token minimax-cloud turned away still chatted (Magic_zero on Discord).
 const CHECKIN_QUERY = { device_platform: "web", is_desktop: "1", desktop_version: "0.6.12" }
 
-// webClient is what MiniMax Code's web page says it is asked from. On the
-// China site a claim that says the desktop client (CHECKIN_QUERY) is
-// answered claim_result 1 with a claim_id and changes nothing since
-// 2027-01-01: the panel still has the day claimable and no credits come.
-// The same claim asked as the web page asks it was paid at once (MyHubleft,
-// plugins#3195): these are the values measured there, on Windows, sent from
-// every system. device_id is one number for this computer, as a browser
-// keeps one for every account signed in on it.
+// webClient and webHeaders are what MiniMax Code's web page says it is
+// asked from: its query (webClient) and its request headers (webHeaders).
+// On the China site, since 2027-01-01, a claim asked as the desktop client
+// (CHECKIN_QUERY) is answered claim_result 1 with a claim_id and changes
+// nothing: the panel still has the day claimable and no credits come. The
+// same claim asked with the web query and token was still paid nothing
+// while its User-Agent stayed MiniMaxCode's and it named no Origin or
+// Referer (yetone's 0.2.30, plugins#3195); with the page's own headers it
+// was paid at once (wowbbs, plugins#3195): the site tells the page from
+// the desktop client by the headers too. These are the values measured
+// there, on Windows, sent from every system. device_id is one number for
+// this computer, as a browser keeps one for every account signed in on it.
 const webClient = () => ({
   device_platform: "web", sys_language: "zh", lang: "zh-CN",
   device_id: String(10_000_000 + (parseInt(md5("magpie minimax web " + hostname()).slice(0, 12), 16) % 90_000_000)),
   os_name: "Windows", browser_name: "Chrome", client: "web",
 })
+const webHeaders = (site) => ({
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+  Origin: site.llm,
+  Referer: site.llm + "/",
+  "Accept-Language": "zh-CN,zh;q=0.9",
+})
 
 // Each call names itself in its errors (check-in status, check-in claim),
 // so a failed check-in says which of the two MiniMax answered so.
 async function checkinCall(site, access, userID, path, body, what) {
-  const opts = { access, userID, origin: site.agent, ...(site.id === "minimax-code" ? { as: webClient(), token: true } : { query: CHECKIN_QUERY }) }
+  const opts = { access, userID, origin: site.agent, ...(site.id === "minimax-code" ? { as: webClient(), headers: webHeaders(site), token: true } : { query: CHECKIN_QUERY }) }
   if (body !== undefined) opts.body = body
   return accountCall(site, path, opts, what)
 }

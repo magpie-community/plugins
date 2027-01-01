@@ -70,6 +70,11 @@ test("a claimable mid-week day is claimed with the streak before it", async () =
 // asked as the desktop client claim_result 1 with a claim_id, and grants
 // nothing: the panel keeps the day claimable and no credits come. Asked as
 // the web page asks, it was paid at once. The fake answers both so.
+// wowbbs, plugins#3195: 0.2.30 asked with the web query and token, but
+// still with mcode's User-Agent and no Origin or Referer, and was paid
+// nothing again; the web page's own headers are what pays.
+const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+const asksAsTheWebPage = (r) => r.query.get("client") === "web" && r.headers.get("token") === "tok" && r.headers.get("user-agent") === CHROME_UA && r.headers.get("origin") === f.origin && r.headers.get("referer") === f.origin + "/"
 const paysTheWebPage = () => {
   let paid = false
   f.route("GET " + STATUS, () => {
@@ -78,7 +83,7 @@ const paysTheWebPage = () => {
     return json({ base_resp: { status_code: 0 }, data: { days } })
   })
   f.route("POST " + CLAIM, (r) => {
-    if (r.query.get("client") === "web" && r.headers.get("token") === "tok") paid = true
+    if (asksAsTheWebPage(r)) paid = true
     return json({ base_resp: { status_code: 0 }, data: { claim_result: 1, claim_id: "c", points: 1000 } })
   })
   return () => paid
@@ -151,6 +156,10 @@ test("the international check-in isn't asked as the web page, nor read again", a
   expect(await plugin.auth.checkin(async () => auth)).toEqual({ outcome: "claimed", credit: 20, streak: 1 })
   expect(f.seen.map((r) => r.path)).toEqual([STATUS, CLAIM])
   for (const r of f.seen) {
+    expect(r.headers.get("user-agent")).toBe("MiniMaxCode")
+    expect(r.headers.get("origin")).toBeNull()
+    expect(r.headers.get("referer")).toBeNull()
+    expect(r.headers.get("accept-language")).toBeNull()
     expect(r.headers.get("token")).toBeNull()
     expect(r.query.get("client")).toBe("mcode")
     expect(r.query.get("device_id")).toBe("0")
@@ -179,7 +188,10 @@ test("the check-in requests are signed like the account API", async () => {
   // one number for this computer, not a new one each time
   expect(new Set(f.seen.map((r) => r.query.get("device_id"))).size).toBe(1)
   for (const r of f.seen) {
-    expect(r.headers.get("user-agent")).toBe("MiniMaxCode")
+    expect(r.headers.get("user-agent")).toBe(CHROME_UA)
+    expect(r.headers.get("origin")).toBe(f.origin)
+    expect(r.headers.get("referer")).toBe(f.origin + "/")
+    expect(r.headers.get("accept-language")).toBe("zh-CN,zh;q=0.9")
     expect(r.headers.get("yy")).toBeTruthy()
     expect(r.headers.get("x-timestamp")).toBeTruthy()
     expect(r.headers.get("x-signature")).toBeTruthy()
