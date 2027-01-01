@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import {
+  allocateMeiDir,
   MEI_DIR_PREFIX,
   MEI_TEMP_ROOT_NAME,
   removeMeiDir,
@@ -121,5 +122,45 @@ test("removeMeiSubdirs removes only _MEI* folders inside a shared media workspac
     assert.equal(fs.existsSync(path.join(ws, "AGENTS.md")), true)
   } finally {
     fs.rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+// Linux shares /tmp between its users. agy unpacks its libraries where TEMP
+// says and loads them from there, so another user who made that folder first
+// could swap them. Only root can give a folder away, so another's folder is
+// one others may write here.
+test("agy never unpacks in a folder another user could change", { skip: process.platform === "win32" }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mei-owner-"))
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mei-elsewhere-"))
+  const root = path.join(base, MEI_TEMP_ROOT_NAME)
+  const own = `${root}-${process.getuid()}`
+  try {
+    fs.mkdirSync(root)
+    fs.chmodSync(root, 0o777)
+    let dir = allocateMeiDir(base)
+    assert.equal(path.dirname(dir), own)
+    assert.equal(fs.statSync(own).mode & 0o777, 0o700)
+    await removeMeiDir(dir)
+
+    // a link to a folder is not a folder of ours either
+    fs.rmdirSync(root)
+    fs.symlinkSync(elsewhere, root)
+    dir = allocateMeiDir(base)
+    assert.equal(path.dirname(dir), own)
+    assert.deepEqual(fs.readdirSync(elsewhere), [])
+    await removeMeiDir(dir)
+
+    // both names taken: agy makes its own folder in the temp folder
+    fs.chmodSync(own, 0o777)
+    assert.equal(allocateMeiDir(base), null)
+
+    // ours again
+    fs.unlinkSync(root)
+    dir = allocateMeiDir(base)
+    assert.equal(path.dirname(dir), root)
+    await removeMeiDir(dir)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+    fs.rmSync(elsewhere, { recursive: true, force: true })
   }
 })

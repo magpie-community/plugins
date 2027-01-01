@@ -146,6 +146,93 @@ describe('detector jobs', () => {
     expect(job.results[0].state).toBe('failed');
   });
 
+  test('each target has the whole deadline to itself', async () => {
+    const other = { ...model, id: 'm2' };
+    const job = createJob(
+      { ...config, targets: [{ model: 'm1' }, { model: 'm2' }], targetParallel: 1 },
+      [model, other],
+      'build',
+    );
+    job.config.deadlineSeconds = 0.3;
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    await runJob(job, {
+      detector: { analyze: () => ({}) as never } as never,
+      signal: new AbortController().signal,
+      sampleEndpoint: (result, _index, signal) => {
+        signals.push(signal);
+        return { baseUrl: result.target.model, apiKey: 'secret' };
+      },
+      sample: (request, challenge) => {
+        calls++;
+        const signal = signals.at(-1);
+        if (request.baseUrl === 'm2') return Promise.resolve(sample(challenge.expected_count));
+        return new Promise((resolve) => {
+          const closed = () =>
+            resolve({
+              ...sample(challenge.expected_count),
+              state: 'failed',
+              error: 'ECONNRESET: The socket connection was closed unexpectedly',
+            });
+          signal?.addEventListener('abort', closed);
+          setTimeout(closed, 5000);
+        });
+      },
+      onUpdate: () => {},
+    });
+    const [slow, next] = job.results;
+    expect(slow.state).toBe('failed');
+    expect(slow.samples.map((item) => [item.state, item.failure])).toEqual(
+      Array(3).fill(['failed', 'deadline']),
+    );
+    expect(slow.error).toContain('Deadline exceeded after 0.3 s for this target.');
+    expect(slow.samples[2].error).toContain('Not started');
+    // two of the first target's samples ran at once, the third never started
+    expect(calls).toBe(5);
+    expect(next.state).toBe('completed');
+    expect(next.analysis).toBeDefined();
+    expect(job.state).toBe('failed');
+  });
+
+  test('a strict run says which sample kept it from being scored, and why', async () => {
+    const job = createJob(
+      { ...config, strict: true, targets: [{ model: 'm1' }], sampleParallel: 1 },
+      [model],
+      'build',
+    );
+    let calls = 0;
+    await runJob(job, {
+      detector: { analyze: () => ({}) as never } as never,
+      signal: new AbortController().signal,
+      sampleEndpoint: () => ({ baseUrl: 'https://proxy.test', apiKey: 'secret' }),
+      sample: async (_config, challenge) =>
+        ++calls === 2
+          ? { ...sample(challenge.expected_count), state: 'failed', error: 'HTTP 402: no credit' }
+          : sample(challenge.expected_count),
+      onUpdate: () => {},
+    });
+    expect(job.results[0].analysis).toBeNull();
+    expect(job.results[0].error).toBe(
+      'Strict mode requires three complete, untruncated samples. Sample 2: HTTP 402: no credit',
+    );
+  });
+
+  test('a target with no usable sample says why', async () => {
+    const job = createJob({ ...config, targets: [{ model: 'm1' }] }, [model], 'build');
+    await runJob(job, {
+      detector: { analyze: () => ({}) as never } as never,
+      signal: new AbortController().signal,
+      sampleEndpoint: () => ({ baseUrl: 'https://proxy.test', apiKey: 'secret' }),
+      sample: async (_config, challenge) => ({
+        ...sample(challenge.expected_count),
+        state: 'failed',
+        error: 'HTTP 402: no credit',
+      }),
+      onUpdate: () => {},
+    });
+    expect(job.results[0].error).toBe('Sample 1: HTTP 402: no credit');
+  });
+
   test('honors proxy mismatch and does not overwrite provenance with vendor alias', async () => {
     const job = createJob({ ...config, targets: [{ model: 'm1' }] }, [model], 'build');
     job.results[0].provenance[0] = {

@@ -6,9 +6,10 @@
 //   Windows rundll32.exe url.dll,FileProtocolHandler <href>   (not `cmd /c start`: cmd would parse & | ^ in the URL)
 import { execFile } from "node:child_process";
 import { externalHref } from "../preview/url.js";
+import { winProgram } from "./winSystem.js";
 
 export function openerFor(platform: NodeJS.Platform, href: string): { cmd: string; args: string[] } {
-  if (platform === "win32") return { cmd: "rundll32.exe", args: ["url.dll,FileProtocolHandler", href] };
+  if (platform === "win32") return { cmd: winProgram(process.env, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", href] };
   if (platform === "darwin") return { cmd: "open", args: [href] };
   return { cmd: "xdg-open", args: [href] };
 }

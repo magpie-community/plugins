@@ -78,6 +78,14 @@ The agent is always the default 「墨宝」 (13).
   `210`. The desktop client stores `110`, which `appIdForApi()` maps to `200`/`210`. Bots are scoped
   by it.
 
+## Chat endpoint
+
+A chat goes to the `baseUrl` that the account's own API key configuration (`getApiKeyConfigDetail`) names, today
+`https://autoroute.mobook.me/v1`. `model-gateway`, used up to 0.9.7, answers chats whose `User-Agent` names magpie with HTTP 405
+(measured by a user on 2026-12-24). An account signed in before 0.9.8 has its `baseUrl` read on the next chat, with no new sign-in.
+Only an https address of `mobook.me` or `shuwenda.com` is taken; without one, chats go to `model-gateway` as before.
+Images, TTS, ASR and the model list stay on `model-gateway`.
+
 ## Models
 
 - The catalog is the 23 models the site sells, each with its multiplier and a context window
@@ -153,8 +161,8 @@ reports it as already done instead of failing.
   not publish a voice list, so the gateway's default voice is used unless a voice id is supplied.
 - **ASR** — `POST /media/startRealtimeTranscription` (provider tencent) returns a signed
   `wss://asr.cloud-rtc.com/…`; 1280-byte frames of 16 kHz/16-bit mono PCM, an end instruction, only
-  final sentences kept. WAV is decoded in the plugin, anything else goes through the local `ffmpeg`
-  (asynchronously, with a size cap and a 10-minute timeout). A timeout or early close is an explicit
+  final sentences kept. WAV of 4 kHz or more is decoded in the plugin, anything else goes through the local `ffmpeg`
+  (asynchronously, with a 10-minute timeout); either way the decoded PCM has a size cap. A timeout or early close is an explicit
   error, never a silent partial transcript; the server session is stopped on every exit path.
 
 ## Limits
@@ -236,6 +244,13 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - `appId` 是每个签名请求都带的“产品 × 接入端”编号：网页 `40`、Windows `200`、macOS `210`；
   桌面客户端存的 `110` 由 `appIdForApi()` 映射。bot 也按它分作用域。
 
+### 对话地址
+
+对话发到账号自己的 API Key 配置（`getApiKeyConfigDetail`）里的 `baseUrl`，目前是 `https://autoroute.mobook.me/v1`。
+0.9.7 及以前用的 `model-gateway` 对 `User-Agent` 里带 magpie 的对话回 HTTP 405（用户 2026-12-24 实测）。0.9.8 之前登录的账号会在下一次对话时
+自动补读 `baseUrl`，不用重新登录。只认 `mobook.me` 与 `shuwenda.com` 的 https 地址；取不到时仍走 `model-gateway`。
+图片、TTS、ASR 与模型目录仍走 `model-gateway`。
+
 ### 模型
 
 - 目录是网页在售的 23 个模型，各带墨滴倍率（`0.03` = 0.03×）和上下文：booksgpt /
@@ -285,8 +300,8 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - **TTS**：`POST /v3/tts/create`（`seed-audio-1.0`）；请求里带宿主选的 `references[].speaker`
   音色 id，返回的 MIME 按请求的 format 标。插件不提供音色列表，未指定音色 id 时用网关默认音色。
 - **ASR**：`POST /media/startRealtimeTranscription`（provider tencent）回带签名的 `wss://asr.cloud-rtc.com/…`；
-  每帧 1280 字节、16 kHz/16 bit/单声道 PCM，发 end 指令结束，只收整句。WAV 插件自己解，其它格式走本机
-  `ffmpeg`（异步、有大小上限与 10 分钟超时）。超时或提前关闭一律显式报错，不返回半截文本；任何退出路径都会
+  每帧 1280 字节、16 kHz/16 bit/单声道 PCM，发 end 指令结束，只收整句。WAV 插件自己解（采样率至少 4 kHz），其它格式走本机
+  `ffmpeg`（异步、10 分钟超时），解出来的 PCM 都有大小上限。超时或提前关闭一律显式报错，不返回半截文本；任何退出路径都会
   在服务端 stop 会话。
 
 ### 已知限制

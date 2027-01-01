@@ -18,7 +18,7 @@ function httpFetch(answers) {
       response.on("data", (chunk) => { data += chunk })
       response.on("end", () => {
         if (u.pathname === "/api/test") answers.push(response.statusCode)
-        resolve(new Response(data, { status: response.statusCode, headers: { "content-type": String(response.headers["content-type"] || "") } }))
+        resolve(new Response(data, { status: response.statusCode, headers: { "content-type": String(response.headers["content-type"] || ""), "content-security-policy": String(response.headers["content-security-policy"] || "") } }))
       })
     })
     outgoing.on("error", reject)
@@ -40,7 +40,10 @@ test("a page served by a copy that went away loads itself again for the new toke
     return mod._internal
   }
   const open = async (url, token) => {
-    const html = await (await fetchPage(url)).text()
+    const answer = await fetchPage(url)
+    // only magpie's window may put the page, token and all, in a frame
+    expect(answer.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
+    const html = await answer.text()
     const script = /<script>([\s\S]*)<\/script>/.exec(html)[1]
     token ??= /name="nm-token" content="([0-9a-f]{64})"/.exec(html)[1]
     const page = openPage({ url, scripts: [script], meta: { "nm-token": token }, fetch: fetchPage })

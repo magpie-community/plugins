@@ -26,6 +26,7 @@ afterEach(() => {
   globalThis.fetch = offline
   _internal.renewing.clear()
   _internal.refusedRefresh.clear()
+  _internal.refusedAnew.clear()
   _internal.renewed.clear()
   _internal.desktopHeld.clear()
 })
@@ -119,11 +120,11 @@ test("a refresh that fails for another reason says so, the account kept", async 
   expect((await res.json()).error.message).toContain("renewing it failed: Bad Gateway")
 })
 
-test("a renewed token refused too is not renewed or sent again", async () => {
+test("a renewed token refused too is not renewed or sent again, and the account is kept (anew.test.mjs)", async () => {
   const calls = serve({ good: [] })
   const res = await ask(signedIn())
   expect(res.status).toBe(401)
-  expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
   expect((await res.json()).error.message).toContain("it refused the token renewed for it too")
   expect(of(calls, "/v2/chat/completions").map((c) => c.headers.get("authorization"))).toEqual(["Bearer old", "Bearer new"])
   expect(of(calls, REFRESH).length).toBe(1)

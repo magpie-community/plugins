@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -19,6 +19,7 @@ import {
   retryAbortFailure,
   retryQuotaFailure,
   retryingDraw,
+  stepIdleLimit,
   screenTail,
   settled,
   textCalls,
@@ -27,6 +28,9 @@ import {
 import { mcpToolsOf } from "./tools.mjs"
 import * as snapshotMod from "./snapshot.mjs"
 import { experimented, experimentsState, logMarks, turnLog } from "./seed.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 const isWin = process.platform === "win32"
 
@@ -441,6 +445,9 @@ describe("seed log scanning", () => {
   })
 })
 
+// agy 1.6.4's log line for a refused try it asks again
+const BUSY_TRY = "E1218 10:00:00.000 1 run.go:88] Run: attempt 3 failed (UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server), retrying in 17s"
+
 describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-rel-")))
   const state = path.join(tmp, "state")
@@ -841,6 +848,47 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
     })
   }, 30_000)
 
+  test("agy's spinner alone keeps a stalled step alive only so long, not the whole turn (#3173)", async () => {
+    // the model's answer stops coming after a lead-in: nothing reaches agy's
+    // store, and its spinner, its dots and its tip go on
+    await withOverrides({
+      FAKE_TUI_STREAM: JSON.stringify(["part 1 "]),
+      FAKE_TUI_SPIN_MS: "40000",
+      FAKE_TUI_SPIN_TEXTS: JSON.stringify(["Loading...", "Loading......", "Working...\n└ Tip: Use /diff to view uncommitted changes in your workspace."]),
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "1200",
+      AGY_TUI_DRAW_IDLE_TIMEOUT_MS: "3000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "40000",
+      AGY_TUI_TURN_TIMEOUT_MS: "40000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "stream then stall under a spinner" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      expect(parsed.some((e) => e.choices?.[0]?.delta?.content?.includes("part 1"))).toBe(true)
+      const errEv = parsed.find((e) => e.error)
+      expect(errEv?.error?.status).toBe(504)
+      expect(errEv?.error?.message).toMatch(/no stream progress in 3s/)
+      // longer than the stream idle limit: drawing did count, for a while
+      expect(elapsed).toBeGreaterThan(2_500)
+    })
+  }, 60_000)
+
+  test("stepIdleLimit: drawing extends a streamed step, up to the drawing limit, never below the stream idle one (#2611, #3173)", async () => {
+    const min = 60_000
+    expect(stepIdleLimit({ streamed: true, progressAt: 0, drawnAt: 0 })).toEqual({ at: 4 * min, ms: 4 * min })
+    expect(stepIdleLimit({ streamed: true, progressAt: 0, drawnAt: 3 * min })).toEqual({ at: 7 * min, ms: 4 * min })
+    expect(stepIdleLimit({ streamed: true, progressAt: 0, drawnAt: 7 * min })).toEqual({ at: 8 * min, ms: 8 * min })
+    // text that reached agy's store starts it over, whatever was drawn before
+    expect(stepIdleLimit({ streamed: true, progressAt: 7 * min, drawnAt: 6 * min })).toEqual({ at: 11 * min, ms: 4 * min })
+    // a step with nothing in it is not kept alive by drawing
+    expect(stepIdleLimit({ streamed: false, progressAt: 0, drawnAt: 3 * min })).toEqual({ at: 4 * min, ms: 4 * min })
+    // a longer stream idle limit the user set holds
+    await withOverrides({ AGY_TUI_STREAM_IDLE_TIMEOUT_MS: String(12 * min) }, async () => {
+      expect(stepIdleLimit({ streamed: true, progressAt: 0, drawnAt: 11 * min })).toEqual({ at: 12 * min, ms: 12 * min })
+    })
+  })
+
   test("slash commands in user prompts are defused with U+2060 before pasting and restored in tool-call arguments", async () => {
     const prompt = "finish the task\n/goal\nuse /plan and /learn ; keep /path/to/goal and /goal. untouched"
     await withOverrides({
@@ -1152,6 +1200,20 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
     })
     resetPoisonState()
   }, 45_000)
+
+  test("a turn given up while agy retries a 503 ends with the 503's reason", async () => {
+    await withOverrides({
+      FAKE_TUI_RETRYING: "1",
+      FAKE_TUI_RETRY_LOG: JSON.stringify([BUSY_TRY]),
+      AGY_TUI_RETRY_TIMEOUT_MS: "3000",
+    }, async () => {
+      const res = await post({ messages: [{ role: "user", content: "words only the chat has" }] })
+      expect(res.status).toBe(503)
+      const text = await res.text()
+      expect(text).toContain("No capacity available for model")
+      expect(text).not.toContain("words only the chat has")
+    })
+  }, 60_000)
 })
 
 describe("retry abort classification and bare-429 poison circuit breaker", () => {
@@ -1172,6 +1234,18 @@ describe("retry abort classification and bare-429 poison circuit breaker", () =>
     const screenChatter = retryAbortFailure("Model output: let us debug code 429 and RESOURCE_EXHAUSTED\n⣯ Model unavailable (attempt 3/9), retrying in 17s...", "I server busy", 20)
     expect(screenChatter.status).toBe(503)
     expect(screenChatter.kind).toBe("overloaded_error")
+  })
+
+  // what the user saw was the end of their own chat, not why
+  test("retryAbortFailure says why with Antigravity's reason, never with the chat on the screen", () => {
+    const said = (tail, log) => retryAbortFailure(tail, log, 20).message
+    const chat = "words of the chat\n● Used read (Executed x)\n⣯ Model unavailable (attempt 3/9), retrying in 17s..."
+    expect(said(chat, `${BUSY_TRY.replace("503): No capacity", "500): An earlier")}\n${BUSY_TRY}\nI1218 10:00:01.000 1 run.go:90] waiting`))
+      .toBe("agy-tui: Antigravity upstream unavailable (aborted retry after 20s): UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server")
+    // a notice about something else, still on the screen
+    expect(said("⚠ Invalid Project\n⎿ The project associated with this conversation is no longer valid.", BUSY_TRY)).toContain("(aborted retry after 20s): UNAVAILABLE (code 503): No capacity")
+    expect(said("⚠ Our servers are experiencing high traffic right now", "")).toBe("agy-tui: Antigravity upstream unavailable (aborted retry after 20s): ⚠ Our servers are experiencing high traffic right now")
+    expect(said(chat, "I server busy")).toBe("agy-tui: Antigravity upstream unavailable (aborted retry after 20s)")
   })
 
   test("noticeFailure and logQuotaFailure use failRate wording without quota for bare RESOURCE_EXHAUSTED, and never tag CREDITS_NOTICE, timed QUOTA_NOTICE, workspace limits, or QUOTA_EXHAUSTED/MODEL_CAPACITY_EXHAUSTED", () => {

@@ -50,7 +50,9 @@ const EARLY_MS = 10 * 60 * 1000;
 const NPM = "@ai-sdk/openai-compatible";
 const DEFAULT_QUOTA_TTL_MS = 60_000;
 const DEFAULT_LOGIN_TIMEOUT_MS = 8 * 60 * 1000;
-const RECOVERY_TIMEOUT_MS = 20_000;
+// A recovery is a cold browser launch plus a full OAuth walk; the 20s cap it
+// had cut every one of them short before the sign-in could answer.
+const RECOVERY_TIMEOUT_MS = 60_000;
 const FALLBACK_TOKEN_LIFETIME_MS = 3 * 3600 * 1000;
 
 const PROTOCOLS = {
@@ -1033,7 +1035,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             expires: Date.now() + lifetimeOf(t.expires_in),
           };
         } catch (e) {
-          if (!remote.cdp && stored.tokenHost === "browser" && stored.browserSession) {
+          // A recovery is another headless browser on the same broken route
+          // (a proxy that is down, a VPN that just switched), so only a
+          // failure that may have spent the token is worth one.
+          if (!e?.unspent && !remote.cdp && stored.tokenHost === "browser" && stored.browserSession) {
             const recovered = await tryRecover().catch(() => null);
             if (recovered) {
               unsaved.delete(stored.refresh);

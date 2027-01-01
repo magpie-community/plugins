@@ -1379,17 +1379,39 @@ const joinNonEmpty = (...s) => s.filter(Boolean).join("\n\n")
 // branches go; a branch that is a union itself is folded first, so its
 // fields are kept (magpie#1271). Branches may be local $refs. A schema already a plain object
 // is returned as it came; the caller's own is never changed.
-function objectRoot(ps) {
-  return foldRoot(ps, ps, 0)
+function objectRoot(ps, room = foldRoom()) {
+  if (!isObj(ps) || plainRoot(ps)) return ps
+  return folding(room, JSON.stringify(ps).length, (work) => foldRoot(ps, ps, 0, work))
 }
 
-function foldRoot(root, ps, depth) {
-  if (!isObj(ps)) return ps
-  const has = (k) => Object.hasOwn(ps, k)
-  if (ps.type === "object" && !has("anyOf") && !has("oneOf") && !has("allOf")) return ps
+const plainRoot = (ps) => ps.type === "object" && !["anyOf", "oneOf", "allOf"].some((k) => Object.hasOwn(ps, k))
+
+// foldRoom is what the tools of one request may together have read, compared
+// and written while they are folded, over four times the length of each. How
+// deep a union is followed has a bound, but not how much that comes to:
+// branches that each name the same few $defs, which name more, are five, 25,
+// 125, … of them, and 3 KB of schema held the plugin host for minutes. What a
+// branch folds to is kept, and past this room a field the branches give says
+// nothing of itself.
+const foldRoom = () => ({ left: 16 << 20 })
+
+// folding gives f the work a schema of n characters may take, and counts what
+// went over its own part out of room.
+function folding(room, n, f) {
+  const spare = Math.min(64 * 1024 + 60 * n, room.left)
+  const work = { left: 4 * n + spare, folded: new Map(), texts: new Map() }
+  const out = f(work)
+  room.left -= Math.min(spare, Math.max(0, spare - work.left))
+  return out
+}
+
+function foldRoot(root, ps, depth, work) {
+  if (!isObj(ps) || plainRoot(ps)) return ps
+  const known = work.folded.get(ps)?.[depth]
+  if (known) return known
   const out = { ...ps }
   const props = { ...(isObj(ps.properties) ? ps.properties : {}) }
-  let required = Array.isArray(ps.required) ? [...ps.required] : []
+  const required = new Set(Array.isArray(ps.required) ? ps.required : [])
   const ref = (b) => {
     if (!isObj(b)) return null
     if (typeof b.$ref !== "string" || !b.$ref) return b
@@ -1402,48 +1424,68 @@ function foldRoot(root, ps, depth) {
     }
     return null
   }
-  for (const b of Array.isArray(ps.allOf) ? ps.allOf : []) {
-    const bm = ref(b)
-    if (!bm) continue
-    if (isObj(bm.properties)) for (const [k, v] of Object.entries(bm.properties)) if (!Object.hasOwn(props, k)) props[k] = v
-    if (Array.isArray(bm.required)) required.push(...bm.required)
+  // the branches of a union as they are named, each once: a second naming
+  // of the same one adds nothing
+  const named = (seen, ...keys) =>
+    keys.flatMap((k) => (Array.isArray(ps[k]) ? ps[k] : [])).flatMap((b) => {
+      const bm = ref(b)
+      if (!bm || seen.has(bm)) return []
+      seen.add(bm)
+      return [bm]
+    })
+  // whether there is room left once a branch's names are read too
+  const room = (b) => {
+    work.left -= 16 * (1 + (isObj(b.properties) ? Object.keys(b.properties).length : 0) + (Array.isArray(b.required) ? b.required.length : 0))
+    return work.left >= 0
   }
-  delete out.allOf
-  const branches = []
-  for (const k of ["anyOf", "oneOf"]) {
-    for (const b of Array.isArray(ps[k]) ? ps[k] : []) {
-      let bm = ref(b)
-      if (!bm) continue
-      // a branch that is itself a union (zod's discriminated create and
-      // update in automation_update) is folded first, not dropped
-      if (depth < 8 && ["anyOf", "oneOf", "allOf"].some((u) => Object.hasOwn(bm, u))) bm = foldRoot(root, bm, depth + 1)
-      if (bm.type !== "object" && !Object.hasOwn(bm, "properties")) continue
-      branches.push(bm)
+  const text = (v) => {
+    let s = work.texts.get(v)
+    if (s === undefined) {
+      s = JSON.stringify(v)
+      work.left -= s.length
+      if (isObj(v)) work.texts.set(v, s)
     }
-    delete out[k]
+    return s
+  }
+  for (const bm of named(new Set(), "allOf")) {
+    if (!room(bm)) break
+    if (isObj(bm.properties)) for (const [k, v] of Object.entries(bm.properties)) if (!Object.hasOwn(props, k)) props[k] = v
+    if (Array.isArray(bm.required)) for (const r of bm.required) required.add(r)
   }
   // a field every branch requires stays required, beside the root's and
   // allOf's own, which no branch can drop; a field the root doesn't define
   // takes each schema the branches give it, as anyOf when they differ
   let common = null
   const from = new Map()
-  for (const b of branches) {
+  for (let b of named(new Set(), "anyOf", "oneOf")) {
+    if (work.left < 0) break
+    // a branch that is itself a union (zod's discriminated create and
+    // update in automation_update) is folded first, not dropped
+    if (depth < 8 && ["anyOf", "oneOf", "allOf"].some((u) => Object.hasOwn(b, u))) b = foldRoot(root, b, depth + 1, work)
+    if (b.type !== "object" && !Object.hasOwn(b, "properties")) continue
+    if (!room(b)) break
     for (const [k, v] of Object.entries(isObj(b.properties) ? b.properties : {})) {
       if (Object.hasOwn(props, k)) continue
-      const vs = from.get(k) ?? []
-      if (!vs.some((w) => JSON.stringify(w) === JSON.stringify(v))) vs.push(v)
-      from.set(k, vs)
+      if (!from.has(k)) from.set(k, new Map())
+      const said = from.get(k)
+      if (work.left >= 0 && !said.has(text(v))) said.set(text(v), v)
     }
-    const br = Array.isArray(b.required) ? b.required : []
-    common = common === null ? [...br] : common.filter((r) => br.includes(r))
+    const br = new Set(Array.isArray(b.required) ? b.required : [])
+    common = common === null ? br : new Set([...common].filter((r) => br.has(r)))
   }
-  for (const [k, vs] of from) props[k] = vs.length === 1 ? vs[0] : { anyOf: vs }
-  for (const r of common ?? []) if (!required.includes(r)) required.push(r)
-  required = [...new Set(required)]
+  for (const k of ["allOf", "anyOf", "oneOf"]) delete out[k]
+  if (work.left < 0) common = null
+  for (const [k, said] of from) {
+    const vs = [...said.values()]
+    props[k] = work.left < 0 ? {} : vs.length === 1 ? vs[0] : { anyOf: vs }
+  }
+  for (const r of common ?? []) required.add(r)
   out.type = "object"
   out.properties = props
-  if (required.length) out.required = required
+  if (required.size) out.required = [...required]
   else delete out.required
+  if (!work.folded.has(ps)) work.folded.set(ps, [])
+  work.folded.get(ps)[depth] = out
   return out
 }
 
@@ -1902,9 +1944,13 @@ function build(chat, uid, key, opts = {}) {
   // there too, each tool sent with only a pointer to its own: Devin
   // answers "an internal error occurred" to some agents' tools as they
   // describe themselves, and the same words in a message go through
+  const room = foldRoom()
+  // under a tool_choice naming one tool only that one is offered: Devin
+  // takes no tool_choice, and would call any other it was given
+  const one = typeof chat.tool_choice === "object" ? chat.tool_choice?.function?.name : ""
   let tools = (chat.tools ?? [])
-    .filter((t) => (!t?.type || t.type === "function") && t.function?.name)
-    .map((t) => describedTool({ name: t.function.name, description: t.function.description ?? "", schema: objectRoot(t.function.parameters) }))
+    .filter((t) => (!t?.type || t.type === "function") && t.function?.name && (!one || t.function.name === one))
+    .map((t) => describedTool({ name: t.function.name, description: t.function.description ?? "", schema: objectRoot(t.function.parameters, room) }))
   if (chat.tool_choice === "none") tools = []
   if (/gemini/i.test(uid)) tools = tools.map((t) => ({ ...t, schema: geminiSchema(t.schema) }))
   const instructions = joinNonEmpty(system.join("\n\n"), toolDescriptions(tools))
@@ -1919,6 +1965,31 @@ function build(chat, uid, key, opts = {}) {
   return encodeRequest(msgs, tools, { max: chat.max_completion_tokens || chat.max_tokens, temperature: chat.temperature, top_p: chat.top_p }, uid, key)
 }
 
+// nameTaken says whether a function may have the name: Google's rule for
+// its Gemini models, Anthropic's for its Claude ones, and OpenAI's, the
+// narrowest, for every other model.
+const nameTaken = (uid, name) => (isGemini(uid) ? /^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$/ : isClaude(uid) ? /^[A-Za-z0-9_-]{1,128}$/ : /^[A-Za-z0-9_-]{1,64}$/).test(name)
+
+// callName is the name a call of the conversation goes to Devin under.
+// Devin answers a name the model's vendor doesn't take with a 400, and the
+// call stays in the conversation, so every turn after it failed (#3002).
+// An offered tool's name goes as it is, and so does any the vendor takes.
+// One with white space around it is the tool it names. Anything else (a
+// space or brackets in it, too long, none at all) becomes a name every
+// vendor takes, with a hash of the one given: the same on every turn, for
+// the prompt cache, and no offered tool's.
+function callName(raw, offered, uid) {
+  if (offered.has(raw)) return raw
+  const given = typeof raw === "string" ? raw.trim() : ""
+  if (offered.has(given) || nameTaken(uid, given)) return given
+  const plain = given.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "")
+  const word = (/^[A-Za-z]/.test(plain) ? plain : "tool_" + plain).slice(0, 55).replace(/[_-]+$/, "")
+  for (let n = 0; ; n++) {
+    const name = `${word}_${createHash("sha256").update(`${raw ?? ""}${n || ""}`).digest("hex").slice(0, 8)}`
+    if (!offered.has(name)) return name
+  }
+}
+
 // encodeRequest is the GetChatMessage request of msgs, with tools offered
 // and the sampling asked, to the model uid. Its cache keepalive ping
 // (keepalivePing) is the same request, byte for byte, with one more user
@@ -1926,6 +1997,8 @@ function build(chat, uid, key, opts = {}) {
 // (plugins#592): each prompt is encoded once, so both carry the same bytes.
 function encodeRequest(msgs, tools, chat, uid, key) {
   const head = metadata(key).done()
+  const declared = new Set(tools.map((t) => t.name))
+  msgs = msgs.map((m) => (m.calls?.length ? { ...m, calls: m.calls.map((c) => ({ ...c, name: callName(c.name, declared, uid) })) } : m))
   const prompts = msgs.map(encodeMsg)
   // Devin answers "an internal error occurred" to a temperature or top_p of
   // exactly 0 (on every model: its Claude ones and swe-2), where 1e-6 goes
@@ -2154,6 +2227,8 @@ function failure(status, text) {
 // pieces after, then the finish with the usage.
 async function* events(it, uid = "") {
   let tools = -1
+  let nameless = false // a call came with no name, and was left out
+  let dropping = false // what comes now is that call's arguments
   let stop = 0
   let said = 0
   // a Gemini reply's thought signature, to go back with it (thoughts)
@@ -2224,13 +2299,22 @@ async function* events(it, uid = "") {
           else if (g.num === 2) name = dec.decode(g.data ?? new Uint8Array())
           else if (g.num === 3) args += dec.decode(g.data ?? new Uint8Array())
         }
+        // Gemini 4 names a call " mcp__example__get_item" now and then: an
+        // agent knows no such tool, and Devin turns away every later
+        // request that holds the name (#3002). A call named with white
+        // space alone is none, and its arguments are not the call's before
+        // it; an empty name goes on with the open one.
+        const spaces = name
+        name = name.trim()
+        if (name) dropping = false
+        else if (spaces || (tools < 0 && (id || args))) nameless = dropping = true
         if (name) {
           tools++
           const tool = { index: tools, id: id ? outID(id) : "call_" + randomBytes(12).toString("hex"), name }
           own.calls.push(inID(tool.id))
           yield { tool }
         }
-        if (args && tools >= 0) yield { args: { index: tools, text: args } }
+        if (args && tools >= 0 && !dropping) yield { args: { index: tools, text: args } }
       } else if (x.num === 5 && x.wire === 0) stop = x.n
       else if (x.num === 7 && x.wire === 2) {
         for (const g of fields(x.data)) {
@@ -2243,6 +2327,13 @@ async function* events(it, uid = "") {
         counted ||= usage.input + usage.output + usage.cacheWrite + usage.cacheRead > 0
       }
     }
+  }
+  // The turn's only call had no name: nothing for the agent to run, and no
+  // reply that finished. It is told as one broken off is (brokeOff).
+  if (nameless && tools < 0) {
+    const error = { status: 502, message: "the model called a tool without naming it, so no tool ran" }
+    yield said ? { error, cutShort: true, wrote: !!own.text, note: "(The model called a tool without naming it, so no tool ran. Ask again to continue.)" } : { error }
+    return
   }
   if (!said && tools < 0) {
     yield { error: { status: 502, message: "an empty reply (Devin returned no text, reasoning or tool call)" } }
@@ -2392,8 +2483,19 @@ function windowOf(families, uid) {
   return 0
 }
 
-// complete answers a chat completion through GetChatMessage.
-async function complete({ key, server, families, keep }, chat, signal) {
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
+
+// complete answers a chat completion through GetChatMessage. A streamed
+// reply Devin broke off after some text ends as whole, with a note, for a
+// client that speaks Chat (#91): many of those drop what they were given on
+// an error. noted false is a client that speaks another API: it is given
+// the error, which its agent asks again on, where the note and a stop made
+// Claude Code and Codex end the turn at half a sentence (#2685).
+async function complete({ key, server, families, keep, noted = true }, chat, signal) {
   const rt = await roundtrip({ key, server, families, keep }, chat, signal)
   if (!rt.it) return errorResponse(rt)
   const it = rt.it
@@ -2437,8 +2539,8 @@ async function complete({ key, server, families, keep }, chat, signal) {
     else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" }, ...(extra ? { extra_content: extra } : {}) }] }))
     else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
     else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
-    else if (e.cutShort) {
-      const note = "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
+    else if (e.cutShort && noted) {
+      const note = e.note ?? "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
       ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + note }))
       ctl.enqueue(chunk({}, "stop"))
     } else if (e.error) {
@@ -2691,9 +2793,11 @@ function buildMessages(req, uid, key, opts = {}) {
   const f = req.output_config?.format
   const format = f?.type === "json_schema" ? formatText({ type: "json_schema", schema: f.schema }) : ""
   if (format) system.push({ role: USER, text: format })
+  const room = foldRoom()
+  const one = req.tool_choice?.type === "tool" ? req.tool_choice.name : ""
   let tools = (req.tools ?? [])
-    .filter((t) => (!t?.type || t.type === "custom") && t.name)
-    .map((t) => describedTool({ name: t.name, description: t.description ?? "", schema: objectRoot(t.input_schema) }))
+    .filter((t) => (!t?.type || t.type === "custom") && t.name && (!one || t.name === one))
+    .map((t) => describedTool({ name: t.name, description: t.description ?? "", schema: objectRoot(t.input_schema, room) }))
   if (req.tool_choice?.type === "none") tools = []
   const described = toolDescriptions(tools)
   if (described) system.unshift({ role: USER, text: described, cache: false })
@@ -3218,6 +3322,7 @@ function v2Chat(options, modelID) {
       .filter((t) => t?.type === "function" && t.name)
       .map((t) => ({ type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema } })),
     ...(options.toolChoice?.type === "none" ? { tool_choice: "none" } : {}),
+    ...(options.toolChoice?.type === "tool" ? { tool_choice: { type: "function", function: { name: options.toolChoice.toolName } } } : {}),
   }
 }
 
@@ -3759,7 +3864,8 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
             }
             const { key, server } = await live(now)
             const families = await familiesFor(key, server)
-            return (messages ? completeMessages : complete)({ key, server, families, keep }, chat, init.signal)
+            const noted = speaksChat(init.headers ?? (input instanceof Request ? input.headers : undefined))
+            return (messages ? completeMessages : complete)({ key, server, families, keep, noted }, chat, init.signal)
           },
         }
       },

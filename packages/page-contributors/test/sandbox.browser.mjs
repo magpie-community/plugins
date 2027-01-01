@@ -364,6 +364,23 @@ try {
       // B10 fullscreen toggle & Escape exit
       await frame.locator("#replay .rp-full").click();
       await pf.waitForFunction(() => document.getElementById("replay").classList.contains("rp-big"));
+      // Over a background picture the enlarged bird is glass, not a black sheet
+      // (chen, A001); where no blur is drawn the page behind stays covered
+      const glass = await pf.evaluate(() => {
+        const el = document.getElementById("replay"), c = document.createElement("canvas").getContext("2d");
+        const read = () => {
+          const s = getComputedStyle(el);
+          c.clearRect(0, 0, 1, 1); c.fillStyle = s.backgroundColor; c.fillRect(0, 0, 1, 1);
+          return { cover: c.getImageData(0, 0, 1, 1).data[3] / 255, blur: s.backdropFilter || s.webkitBackdropFilter || "none" };
+        };
+        const root = document.documentElement, was = root.hasAttribute("data-no-frost");
+        root.removeAttribute("data-no-frost"); const on = read();
+        root.setAttribute("data-no-frost", ""); const off = read();
+        root.toggleAttribute("data-no-frost", was);
+        return { on, off };
+      });
+      assert.ok(glass.on.cover < 0.65 && /blur\((2\d|3\d)px\)/.test(glass.on.blur), `${ename}: A001 the enlarged bird is not glass over a picture: ${JSON.stringify(glass)}`);
+      assert.ok(glass.off.cover > 0.9 && glass.off.blur === "none", `${ename}: A001 without blur the page shows through the enlarged bird: ${JSON.stringify(glass)}`);
       await pf.locator("#replay .rp-full").press("Escape");
       await pf.waitForFunction(() => !document.getElementById("replay").classList.contains("rp-big"));
 

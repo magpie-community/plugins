@@ -12,18 +12,40 @@
 //     bytes XORed with a random 8-byte salt (sent hex as x-request-pin),
 //     a 12-byte nonce, x-requested-at (unix seconds) as the AAD, and
 //     base64(nonce ‖ ciphertext ‖ tag) as the body;
-//   * the conversation goes as one prompt (user_input), the system's
-//     words as an always-applied rule, the tools as an MCP server named
-//     "client" (mcp_tool_name a map, a list is a 400), and a call comes
-//     back as run_mcp {server_name, tool_name, args}, unwrapped here;
+//   * the conversation goes as one prompt (user_input), the tools as an
+//     MCP server named "client" (mcp_tool_name a map, a list is a 400), and
+//     a call comes back as run_mcp {server_name, tool_name, args},
+//     unwrapped here;
 //   * config_name and model_name are the base model, never its -max id
 //     (4001 "config item is empty").
 //
 // The task is an agent of Trae's own: its server gives the model Trae's
 // built-in tools beside ours, and the model may call one the request never
-// declared (Task, riciruci40885 on X). So the prompt ends with the tools
-// that can be run here (toolNote), and a call to another name is read back
-// as the declared tool it plainly is (declaredCall).
+// declared (Task, riciruci40885 on X). A call to another name is read back
+// as the declared tool it plainly is (declaredCall). The prompt is the
+// system's words and the conversation, nothing of ours: the tool note 0.2.89
+// appended to it was read as conversation text by some models and
+// contradicted the client's prompt (plugins#2956), so 0.2.94 no longer
+// sends it.
+//
+// The system's words lead the prompt, on every turn, as each turn is a task
+// of its own. trae2api-hub sends them as an always-applied rule (raw_rules),
+// as this did up to 0.2.95: @michaelliunsky measured on trae-cn that Trae
+// leaves the rules out when they are long (70,000 characters arrived, 90,000
+// didn't), so the model never saw a coding agent's system prompt
+// (plugins#3011).
+//
+// Trae's agent loop is not the client's turn: it runs its own discovery
+// (ToolSearch, DeferExecuteTool), sub-agents (events carrying
+// parent_agent_run_id) and tools its cloud executes itself
+// (require_local_execution false). visible() keeps those out of the answer:
+// their thoughts and reasoning are not the model's reply to the client, and
+// their calls are not the client's tools (plugins#2965, #2966). The tool
+// labels the model discovers are the transcript's own names (toolLabel); only
+// a declared tool that collides with one of Trae's dispatch names gets the
+// client_ prefix. The reference (trae2api-hub's _visible_events, _tool_label,
+// _DISPATCH_TOOLS) reads the task the same way; visible, toolLabel,
+// resolveName and unwrapCall are ported from it (THIRD_PARTY_NOTICES.md).
 //
 // An image goes to the task uploaded, never as an image_url: its id beside
 // the prompt, which says [Image #N] where it stood (uploadImage; the calls
@@ -205,6 +227,23 @@ const uploaded = new Map()
 const UPLOADED_KEPT = 60 * 60 * 1000
 const UPLOADED_MOST = 500
 
+// uploadBase is the host that takes an image's upload for the account a:
+// the billing host for a consumer sign-in, the enterprise console for a seat
+// signed in there (a.host names the console, as isEnterprise in index.mjs
+// reads it). The console's token is turned away by the billing host (401,
+// code 1001), and the console answers the same upload calls, so an
+// enterprise account's images go to the console instead of failing there
+// (and leaving the model told it can't see them).
+export function uploadBase(a, site) {
+  const consoleHost = String(site?.consoleHost ?? "").toLowerCase()
+  let named = ""
+  try {
+    named = new URL(String(a?.host ?? "")).hostname.toLowerCase()
+  } catch {}
+  if (consoleHost && named === consoleHost && site?.hosts?.console) return site.hosts.console
+  return site.hosts.billing
+}
+
 // uploadImage puts one of flatten's images in Trae's store as the account a
 // and gives the id the task names it by. The store's own host takes the
 // picture with the key Trae gave for it, never the account's token. Telling
@@ -213,8 +252,9 @@ export async function uploadImage(a, site, { data, mime }, { signal, now = Date.
   const key = `${a.uid || a.token}|${createHash("sha256").update(data).digest("hex")}`
   const had = uploaded.get(key)
   if (had && now - had.at < UPLOADED_KEPT) return had.id
+  const base = uploadBase(a, site)
   const ask = async (path, body) => {
-    const res = await fetch(site.hosts.billing + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
+    const res = await fetch(base + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
     const text = await res.text()
     if (!res.ok) throw new Error(`${path} answered ${res.status} ${text.slice(0, 200)}`)
     const d = JSON.parse(text)
@@ -272,25 +312,78 @@ export function offeredOf(req) {
   return [...out.values()]
 }
 
+// DISPATCH are the tools Trae's own agent loop carries in the task: its
+// discovery (ToolSearch, DeferExecuteTool), sub-agents (Agent, SendMessage)
+// and the context/tool bridge (new_context, run_mcp). The model sees their
+// names in its function list, so a declared tool of the client's with one of
+// these names is labelled client_<name> to keep the two apart (the
+// reference's _DISPATCH_TOOLS / _tool_label). Every other tool keeps its own
+// name: the model discovers its tools by full_label, and that name is the one
+// the transcript's calls carry, so teaching it client_<name> for a tool the
+// transcript calls <name> had it call a name Trae does not take
+// (plugins#2956, #2966).
+const DISPATCH = new Set(["ToolSearch", "DeferExecuteTool", "Agent", "SendMessage", "new_context", "run_mcp"])
+// TRAE_OWN are the dispatch tools that are Trae's own loop alone: a raw call
+// to one of them (not run_mcp's wrapper, which is unwrapped) is not a call of
+// any tool the client declared, and is not passed on. run_mcp is left out: it
+// is how the model calls the client's tools.
+const TRAE_OWN = new Set([...DISPATCH].filter((n) => n !== "run_mcp"))
+function toolLabel(name, declared) {
+  let label = name
+  if (DISPATCH.has(name)) while (declared.has(label)) label = "client_" + label
+  return label
+}
+
 // toolsOf are the request's tools as the task's MCP server "client":
 // {list, names}, names the map mcp_tool_name takes
 export function toolsOf(req) {
-  const tools = offeredOf(req).map((fn) => {
+  const offered = offeredOf(req)
+  const declared = new Set(offered.map((fn) => fn.name))
+  const tools = offered.map((fn) => {
     let schema = fn.parameters ?? { type: "object", properties: {} }
     if (typeof schema !== "string") schema = JSON.stringify(schema)
-    return { name: fn.name, full_label: "client_" + fn.name, description: String(fn.description ?? ""), input_schema: schema }
+    return { name: fn.name, full_label: toolLabel(fn.name, declared), description: String(fn.description ?? ""), input_schema: schema }
   })
   if (!tools.length) return { list: [], names: {} }
   return { list: [{ server_name: "client", defer_loading_server_name: "client", tools }], names: { client: tools.map((t) => t.name) } }
 }
 
-// toolNote is what the prompt ends with when the request has tools: which
-// there are and how one is called. It comes last, after any call to a tool
-// that isn't there that the conversation already holds, and is the same for
-// the same tools, so what comes before it is the same prompt turn to turn.
-export function toolNote(names) {
-  if (!names?.length) return ""
-  return `Available tools: ${names.join(", ")}.\nOnly these can be run in this conversation. Call one through run_mcp, with server_name "client" and tool_name exactly as written here. A call to any other name fails, even if an earlier turn made one.`
+// AGENT_TASK_MIN_TOOLS: Trae CN's create_agent_task entry check refuses a
+// request whose available_tool_list holds fewer than 10 entries (403 4011
+// access_rejected [U002]); 16 kept every account answering in the probe of
+// 2026-12-30 (plugins#3140). The slots past the client's own tools are
+// placeholders the model must not call; v3Parts drops a call to one.
+const AGENT_TASK_MIN_TOOLS = 16
+const SLOT = "__trae_client_tool_slot_"
+export const SLOT_CALL = new RegExp(`^(?:client_)?${SLOT}\\d+$`)
+
+// fillTaskTools pads the task's tool declarations up to AGENT_TASK_MIN_TOOLS
+// and returns available_tool_list: every name as client_<name> (its MCP
+// server "client" lists the tool by full_label, its own name for a declared
+// tool and client_<slot> for a placeholder).
+function fillTaskTools(tools) {
+  if (!Array.isArray(tools.list) || !tools.list.length) {
+    tools.list = [{ server_name: "client", defer_loading_server_name: "client", tools: [] }]
+    tools.names = {}
+  }
+  const server = tools.list[0]
+  if (!Array.isArray(server.tools)) server.tools = []
+  const names = Array.isArray(tools.names?.client) ? tools.names.client : server.tools.map((t) => t.name)
+  const seen = new Set(names)
+  for (let slot = 0; names.length < AGENT_TASK_MIN_TOOLS; slot++) {
+    const name = `${SLOT}${slot}`
+    if (seen.has(name)) continue
+    server.tools.push({
+      name,
+      full_label: `client_${name}`,
+      description: "预留槽位，仅供协议对齐，不提供任何功能，禁止调用。",
+      input_schema: JSON.stringify({ type: "object", properties: {} }),
+    })
+    names.push(name)
+    seen.add(name)
+  }
+  tools.names = { ...(tools.names ?? {}), client: names }
+  return names.map((name) => `client_${name}`)
 }
 
 // dayOf is the date and weekday in Beijing time: the rendered prompt's
@@ -301,7 +394,7 @@ function dayOf(now) {
   return { date: `${p.year}-${p.month}-${p.day}`, stamp: `${p.year}${p.month}${p.day} 00:00:00, ${p.weekday}` }
 }
 
-function variablesOf(a, model, prompt, system, now) {
+function variablesOf(a, model, prompt, system, now, raw = prompt) {
   const d = dayOf(now)
   return {
     agent_name: "Agent", agent_type: "solo_agent", is_solo_mode: true, is_in_chat_mode: false, is_in_plan_v2: true,
@@ -320,11 +413,27 @@ function variablesOf(a, model, prompt, system, now) {
     is_command: false, identifier: "", is_inline_chat: false, badge_clickable: true, workspace_path: "", file_path: null,
     is_workspace_folder_changed: false, is_worktree: false, home_dir: "", unique_user_id: String(a.deviceId || a.uid || ""),
     workspace_id: "", user_data_dir: "", skills_dir: null, vm_session_base_dir: null, work_dir: null, upload_dir: null,
-    design_libraries_dir: null, enable_terminal_tool: null, enable_plan_mode: null, language: "", raw_input: prompt,
+    design_libraries_dir: null, enable_terminal_tool: null, enable_plan_mode: null, language: "", raw_input: raw,
     input: prompt, doc_type: "", sandbox_mode_enabled: "true", sandbox_filesystem_config: "", sandbox_network_config: null,
     ralph_loop_context: null, is_scheduled_task: null,
   }
 }
+
+// V3_INPUT_MAX is the most the task takes as user_input, in bytes of its
+// JSON: measured on a Trae CN account by changing nothing but user_input,
+// 262,143 bytes were answered and 262,147 came back 403 with a 4011, the
+// words it has for an account it turns away (plugins#3142). The prompt is in
+// it twice (text_content, and query, where it is JSON inside JSON), so a
+// conversation of about 120 KB already reaches it. The model reads none of
+// it: it reads render_context's variables.input alone, which isn't held to
+// that. With user_input short, 600,000 characters there were answered and
+// read to their end. So a task over it carries the end of the prompt in
+// user_input (shortOf) and the whole of it in variables.input.
+export const V3_INPUT_MAX = 256 * 1024
+// shortOf is the end of the prompt, never from the middle of a character
+const shortOf = (prompt) => prompt.slice(-1000).replace(/^[\udc00-\udfff]/, "")
+// v3InputSize is how much of that a task's user_input takes
+export const v3InputSize = (task) => Buffer.byteLength(JSON.stringify(task.user_input))
 
 // v3Body is the task for the chat req, asked of model (the base model,
 // never a -max id) by the account a in the conversation conv; effort the
@@ -334,8 +443,13 @@ function variablesOf(a, model, prompt, system, now) {
 export function v3Body(req, a, model, { conv = "", effort = "", now = new Date(), flat = flatten(req.messages), imageIds = [] } = {}) {
   if (!flat || flat.images.length !== imageIds.length) return null
   const tools = toolsOf(req)
-  const prompt = [flat.prompt, toolNote(tools.names.client)].filter(Boolean).join("\n\n")
-  const query = JSON.stringify([{ type: "text", data: { content: prompt } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
+  const available = fillTaskTools(tools)
+  // the system prompt rides in the prompt: Trae drops raw_rules past its
+  // size limit (a coding agent's system prompt, a classifier's rules) and
+  // reads custom_agent_prompt for no solo_agent task
+  const prompt = flat.system ? `${flat.system}\n\n${flat.prompt ?? ""}` : String(flat.prompt ?? "")
+  const queryOf = (text) => JSON.stringify([{ type: "text", data: { content: text } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
+  const query = queryOf(prompt)
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
     conversation_id: conv || randomUUID(),
@@ -347,7 +461,7 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     extra: { auth_token: a.token, user_scope: "marscode" },
     query,
     user_input: { id: randomBytes(12).toString("hex"), messages: [{ type: "text", text_content: prompt }, ...imageIds.map((image_id) => ({ type: "image", image_id }))], query },
-    history_id_list: [], missing_history: null, available_tool_list: [],
+    history_id_list: [], missing_history: null, available_tool_list: available,
     mcp_tool_list: tools.list, mcp_tool_name: tools.names,
     render_context: { variables: JSON.stringify(variablesOf(a, model, prompt, flat.system, now)), references: {} },
     request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
@@ -359,9 +473,15 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     },
     skill_list: [], skill_list_changed: false, access_type: 0, is_remote_req: false, mcp_folder_base_path: "",
     enable_decouple_model_extra_config: true, history_message_limit: 600,
-    raw_rules: flat.system ? [{ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" }] : [],
+    raw_rules: [],
   }
   if (effort) body.reasoning_effort_level = String(effort)
+  if (v3InputSize(body) > V3_INPUT_MAX) {
+    const short = shortOf(prompt)
+    body.user_input.messages[0].text_content = short
+    body.query = body.user_input.query = queryOf(short)
+    body.render_context.variables = JSON.stringify(variablesOf(a, model, prompt, flat.system, now, short))
+  }
   return body
 }
 
@@ -397,14 +517,34 @@ export function mergeArgs(pieces) {
   return out
 }
 
+// resolveName reads a name the model called a declared tool by back to the
+// tool: a label of one of Trae's loop tools the client declared too
+// (client_<reserved>, doubled when the client declared that label as well)
+// is the reserved tool, and a client_ prefix over a declared name is that
+// name. A declared name is kept as it is, so a client's own tool named
+// client_Agent is not read as Agent (the reference's _unwrap_tool_call).
+function resolveName(name, declared) {
+  if (declared.has(name)) return name
+  const reserved = [...DISPATCH].find((n) => declared.has(n) && name === toolLabel(n, declared))
+  if (reserved) return reserved
+  if (name.startsWith("client_") && declared.has(name.slice(7))) return name.slice(7)
+  return name
+}
+
 // unwrapCall is run_mcp's own call: the tool the model called (its label
-// "client_<name>" read back as the name) and its arguments
+// read back as the name, resolveName) and its arguments. A run_mcp call for
+// another server than the client's, or one naming no tool, is Trae's own
+// and comes back with no name (dropped). A call naming a label directly is
+// read back the same way.
 export function unwrapCall(name, args, declared) {
-  if (name !== "run_mcp" || !args || typeof args !== "object") return { name, args: args && typeof args === "object" ? args : {} }
-  let inner = String(args.tool_name ?? args.name ?? "").trim()
-  if (!inner) return { name, args }
-  if (!declared.has(inner) && inner.startsWith("client_") && declared.has(inner.slice(7))) inner = inner.slice(7)
-  let a = args.args ?? args.arguments
+  const obj = args && typeof args === "object" ? args : null
+  if (name !== "run_mcp") return { name: resolveName(String(name ?? ""), declared), args: obj ?? {} }
+  // run_mcp without an object of arguments, for another server than the
+  // client's, or naming no tool, is Trae's own: dropped
+  if (!obj || (obj.server_name != null && !["", "client"].includes(String(obj.server_name)))) return { name: "", args: {} }
+  const inner = String(obj.tool_name ?? obj.name ?? "").trim()
+  if (!inner) return { name: "", args: {} }
+  let a = obj.args ?? obj.arguments
   if (typeof a === "string") {
     try {
       a = JSON.parse(a)
@@ -412,7 +552,7 @@ export function unwrapCall(name, args, declared) {
       a = { arguments: a }
     }
   }
-  return { name: inner, args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
+  return { name: resolveName(inner, declared), args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
 }
 
 const plain = (name) => String(name).toLowerCase().replace(/[\s_.-]+/g, "")
@@ -448,6 +588,12 @@ const STARTS_AGENT = /(?:^|__)(?:task|(?:(?:spawn|run|start|launch)[_-]?)?(?:sub
 // and the words that say the agent carries the conversation along
 const CARRIES = /(?<!\b(?:not|never|without) |n't )(?:\bfork|\binherit|\balready sees)/i
 
+// omitsFork says a sentence says to omit something and then names a fork
+function omitsFork(sentence) {
+  const at = sentence.search(/\bomit/i)
+  return at >= 0 && /\bfork/i.test(sentence.slice(at + 3))
+}
+
 // startsFresh says whether a declared tool starts an agent that knows only
 // its prompt, as Trae's Task does: not a fork (DeepSeek Harness's
 // subagent_fork), nor a tool that can fork by an argument (fork_turns) or
@@ -457,7 +603,7 @@ function startsFresh(fn) {
   const { prompt } = props
   if (!STARTS_AGENT.test(fn.name) || !prompt || !takes({ type: prompt.type }, "") || Object.keys(props).some((k) => /fork/i.test(k))) return false
   const about = String(fn.description ?? "")
-  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !/\bomit[^.\n]*\bfork/i.test(about)
+  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !about.split(/[.\n]/).some(omitsFork)
 }
 
 // the agents Trae's Task starts, which are no other agent's
@@ -527,13 +673,113 @@ export function turnUsage(calls) {
   }
 }
 
+// CLIENT_TOO are Trae's loop tools a client may have one of its own of
+// (Claude Code's Agent and SendMessage), whose arguments tell the two apart.
+// ToolSearch and new_context don't: the discovery a turn begins with asks
+// ToolSearch the {query} Claude Code's takes, and new_context takes nothing.
+const CLIENT_TOO = new Set(["Agent", "SendMessage"])
+
+// clientsOwn says whether a call to one of those by its bare name, not its
+// client_ label, has the declared tool's arguments
+const clientsOwn = (name, args, offered) =>
+  CLIENT_TOO.has(name) && Object.keys(args).length > 0 && offered.some((fn) => fn.name === name && fits(args, shapeOf(fn)))
+
+// writable are the tools a call written as text may name: the request's,
+// the labels the task shows for them, and run_mcp, which calls them
+const writable = (offered) => {
+  const declared = new Set(offered.map((fn) => fn.name))
+  const labels = offered.map((fn) => ({ ...fn, name: toolLabel(fn.name, declared) })).filter((fn) => !declared.has(fn.name))
+  return [...offered, ...labels, ...(declared.has("run_mcp") ? [] : [{ name: "run_mcp" }])].map((fn) => ({ type: "function", function: fn }))
+}
+
+// historyStep reads what a history event records of one step of Trae's agent
+// loop: the role of the message and the names of the tools it called. null
+// when the event isn't one (a malformed one leaves nothing held).
+function historyStep(data) {
+  try {
+    let h = data.history_data
+    if (typeof h === "string") h = JSON.parse(h)
+    let m = h.messages
+    if (typeof m === "string") m = JSON.parse(m)
+    const [msg] = m.raw_messages
+    const calls = msg.tool_calls ?? []
+    if (!Array.isArray(calls) || !calls.every((c) => c && typeof c === "object")) return null
+    return { role: msg.role ?? null, names: calls.map((c) => (c.function_call && typeof c.function_call === "object" ? c.function_call.name ?? null : null)) }
+  } catch {
+    return null
+  }
+}
+
+// visible separates Trae's own agent loop from the turn the client asked for
+// (the reference's _visible_events does the same):
+//
+//   * events of a sub-agent's own run (parent_agent_run_id) are not the
+//     client's answer;
+//   * the discovery step the task runs before the model sees the client's
+//     tools (ToolSearch, then DeferExecuteTool to load them) streams its own
+//     thoughts and reasoning through the same thought events as the answer.
+//     The thoughts held before a ToolSearch step are dropped with its
+//     reasoning; for a DeferExecuteTool step only the thought text stays, as
+//     progress the client may show. A short preamble is held after a user or
+//     tool history step until the next one says whose it is; a long one (160
+//     chars of thought, 4096 of reasoning) goes out at once so answers stream.
+//
+// Without tools none of this runs: the model has no discovery step to take.
+async function* visible(events, hasTools) {
+  let pending = []
+  let hold = false
+  let chars = 0
+  let shown = 0
+  let started = 0
+  const flush = function* () {
+    for (const p of pending) yield p
+    pending = []
+  }
+  for await (const ev of events) {
+    const event = ev.event
+    const data = ev.data
+    const d = data && typeof data === "object" ? data : null
+    if (hasTools && d && d.parent_agent_run_id && ["history", "thought", "tool_call", "message", "output"].includes(event)) continue
+    if (hasTools && event === "history") {
+      const step = historyStep(d ?? {}) ?? { role: null, names: [] }
+      if (step.role === "assistant" && step.names.length && step.names.every((n) => n === "ToolSearch")) pending = []
+      else if (step.role === "assistant" && step.names.includes("DeferExecuteTool")) pending = pending.filter((p) => p.data?.thought).map((p) => ({ event: "thought", data: { thought: p.data.thought } }))
+      yield* flush()
+      hold = step.role === "user" || step.role === "tool"
+      chars = 0
+      shown = 0
+      continue
+    }
+    if (hold && event === "thought" && d) {
+      if (!pending.length) started = Date.now()
+      pending.push(ev)
+      shown += String(d.thought ?? "").length
+      chars += String(d.reasoning_content ?? "").length
+      if (shown < 160 && chars < 4096 && pending.length < 1024 && Date.now() - started < 2000) continue
+      hold = false
+      yield* flush()
+      continue
+    }
+    if (event === "output" || event === "message" || event === "turn_completion" || event === "done" || event === "chat_done") {
+      hold = false
+      yield* flush()
+    }
+    yield ev
+  }
+}
+
 // v3Parts reads the task's events (sse's {event, data}) as the parts the
 // plugin's answer is made of: {reasoning}, {text}, {call}, {usage},
 // {finish}, or {error, code}. The calls come at the end, their pieces put
 // together; a stream that ends before turn_completion, or with nothing
 // said, is an error, as is the task's own error event. offered are the
 // tools the model could call (offeredOf), all of them unless told.
-export async function* v3Parts(events, tools, { tokensOf, callId, offered = offeredOf({ tools }) }) {
+//
+// A lane may write its call as the answer's text instead (plugins#2962):
+// TextTools, the chat's own reader, takes those out as the text streams, and
+// leaves an example in a code fence or backticks as it is. With no tool to
+// call, the text is the answer as it stands.
+export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, offered = offeredOf({ tools }) }) {
   const declared = new Set((Array.isArray(tools) ? tools : []).map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean))
   const calls = new Map()
   const counts = []
@@ -541,7 +787,18 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   let done = false
   let text = false
   let completed = null
-  for await (const { event, data } of events) {
+  const reader = offered.length ? new TextTools(writable(offered)) : null
+  const written = []
+  const read = function* (r) {
+    written.push(...r.calls)
+    if (r.reasoning) yield { reasoning: r.reasoning }
+    if (r.text) {
+      text = true
+      yield { text: r.text }
+    }
+    if (r.error) yield { error: r.error, code: null }
+  }
+  for await (const { event, data } of visible(events, offered.length > 0)) {
     const d = data && typeof data === "object" ? data : {}
     if (event === "error" || (!event && (d.code != null || d.error != null) && !d.thought && !d.content)) {
       const e = d.error && typeof d.error === "object" ? d.error : {}
@@ -553,12 +810,16 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
       if (typeof r === "string" && r) yield { reasoning: r }
       const t = event === "thought" ? d.thought : d.response ?? d.content
       if (typeof t === "string" && t) {
-        text = true
-        yield { text: t }
+        const got = reader ? reader.push(t) : { text: t, calls: [] }
+        yield* read(got)
+        if (got.error) return
       }
       continue
     }
     if (event === "tool_call") {
+      // a call Trae's cloud runs itself (its own search, todo, sub-agent
+      // steps) is not one the client's tools can answer
+      if (d.require_local_execution === false) continue
       const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim()
       const name = String(d.tool_name ?? d.name ?? "").trim()
       if (!id && !name) continue
@@ -589,11 +850,50 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
     yield { error: "Trae's agent task ended before its turn did", code: null }
     return
   }
-  const out = []
-  for (const c of calls.values()) {
-    const u = declaredCall(unwrapCall(c.name, mergeArgs(c.pieces), declared), declared, offered)
-    if (u.name) out.push({ id: c.id, name: u.name, arguments: JSON.stringify(u.args) })
+  if (reader) {
+    const got = reader.push("", true)
+    yield* read(got)
+    if (got.error) return
   }
+  const out = []
+  const bare = []
+  const isSlot = (name) => SLOT_CALL.test(name) && !declared.has(name)
+  const push = (id, name, args, to = out) => {
+    const u = declaredCall(unwrapCall(name, args, declared), declared, offered)
+    // a placeholder of fillTaskTools is no tool the client has
+    if (u.name && !isSlot(u.name)) to.push({ id, name: u.name, arguments: JSON.stringify(u.args) })
+  }
+  for (const c of calls.values()) {
+    const args = mergeArgs(c.pieces)
+    // Trae's own loop tools (its discovery, sub-agents, context bridge) are
+    // not the client's: the client's tool of such a name is labelled
+    // client_<name>, and run_mcp's wrapper is unwrapped
+    if (!TRAE_OWN.has(c.name)) push(c.id, c.name, args)
+    else if (clientsOwn(c.name, args, offered)) push(c.id, c.name, args, bare)
+  }
+  for (const c of written) {
+    let args = null
+    try {
+      args = JSON.parse(c.arguments)
+    } catch {}
+    // arguments that aren't JSON go on as the model wrote them, as the chat's do
+    const known = args && typeof args === "object" && !Array.isArray(args)
+    let name = c.name
+    if (known && name === "DeferExecuteTool" && !declared.has(name)) {
+      const p = args.params ?? args.arguments
+      name = String(args.toolName ?? args.tool_name ?? "").trim() || name
+      args = p && typeof p === "object" && !Array.isArray(p) ? p : {}
+    }
+    // a loop tool of Trae's the model wrote out instead of calling is no more
+    // the client's than one it called (#3103)
+    if ((TRAE_OWN.has(name) && !declared.has(name)) || isSlot(name)) continue
+    if (known) push(callId(), name, args)
+    else out.push({ id: callId(), name: c.name, arguments: c.arguments })
+  }
+  // the client's own tool called by the bare name, in a turn that calls
+  // nothing else: without it the turn would end there, the call lost. In one
+  // that went on to a call of the client's, the model has moved past it.
+  if (!out.length) out.push(...bare)
   if (!out.length && !text) {
     yield { error: completed === false ? "Trae's agent task ended its turn unfinished, with nothing said" : "Trae's agent task answered nothing", code: null }
     return
@@ -601,5 +901,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   for (const c of out) yield { call: c }
   const usage = turnUsage(counts)
   if (usage) yield { usage }
+  // a turn whose every call was dropped has none to wait for
+  if (!out.length && finish === "tool_calls") finish = "stop"
   yield { finish: out.length && finish !== "length" ? "tool_calls" : finish || "stop" }
 }

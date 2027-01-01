@@ -962,8 +962,9 @@ function buildToolBridgePrompt(tools, toolChoice) {
   return lines.join("\n")
 }
 
-const TOOL_CALL_START_RE = /<<+\s*TOOL_CALL[^<>{}"\n]{0,6}>>+/i
-const TOOL_CALL_END_RE = /<<+\s*END_TOOL_CALL[^<>{}"\n]{0,6}>>+/i
+// (?<!<): only the first of a run of < starts a marker, so a long run is read once
+const TOOL_CALL_START_RE = /(?<!<)<<+\s*TOOL_CALL[^<>{}"\n]{0,6}>>+/i
+const TOOL_CALL_END_RE = /(?<!<)<<+\s*END_TOOL_CALL[^<>{}"\n]{0,6}>>+/i
 
 // 流式文本末尾可能只是一个标记的前缀（如 "<<<TOOL_CAL"），先压着等下一块。
 function markerPrefixLength(text, name) {
@@ -1005,7 +1006,8 @@ function callFromObject(obj, localTools) {
 // options.complete：模型是正常写完的（流以 MESSAGE_STATUS_SUCCESS 结束）。只有这时才会补结尾缺的右括号。
 function parseToolCallBlock(raw, localTools, options = {}) {
   if (typeof raw !== "string") return undefined
-  const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()
+  const body = raw.trim().replace(/^```(?:json)?\s*/i, "")
+  const text = (body.endsWith("```") ? body.slice(0, -3) : body).trim()
   if (!text) return undefined
   return callFromObject(tryParseJsonLoose(text, options), localTools)
 }
@@ -1030,34 +1032,71 @@ function xmlTagPrefixLength(text) {
 // <tool_call_24b82c79><function=name>Skill</parameter><parameter=arguments>{...}
 // </parameter></function></tool_call_24b82c79>）。把它也解析成 tool_calls，
 // 避免原文出现在聊天里。
+//
+// 标签和内容用下面几个小函数逐段读：一条正则里有几段都能匹配空白或任意文字时，
+// 模型写出几千个空格就会让匹配卡住很久，所有插件都跟着停。
+const XML_TAG_END = /[>\n]/g
+const XML_PARAM_CLOSE = /<\/parameter>/gi
+
+// 从 from 起第一个写在同一行内的 <name …> 标签：{ index, attrs, end }，没有返回 undefined。
+function xmlTag(raw, open, from) {
+  open.lastIndex = from
+  for (let m; (m = open.exec(raw)); ) {
+    XML_TAG_END.lastIndex = open.lastIndex
+    const stop = XML_TAG_END.exec(raw)
+    if (!stop) return undefined
+    if (stop[0] === ">") return { index: m.index, attrs: raw.slice(open.lastIndex, stop.index), end: stop.index + 1 }
+    open.lastIndex = stop.index
+  }
+  return undefined
+}
+
+// 标签后面单独写着的一个词：一行文字，后面（可以隔着空白）是下一个标签，toEnd 时也可以是结尾。
+// 只有空白时返回 ""，不是这种写法返回 undefined。
+function xmlWord(raw, at, toEnd) {
+  const lt = raw.indexOf("<", at)
+  if (lt < 0 && !toEnd) return undefined
+  const between = raw.slice(at, lt < 0 ? raw.length : lt)
+  const text = between.trim()
+  if (!text) return /[^\S\n]/.test(between) ? "" : undefined
+  return text.includes("\n") ? undefined : text.split(/\s+/)[0]
+}
+
 function parseXmlToolCall(raw) {
   if (typeof raw !== "string" || !raw.trim()) return undefined
   let name = ""
-  const fnTag = raw.match(/<function([^>\n]*)>/i)
+  const fnTag = xmlTag(raw, /<function/gi, 0)
   if (fnTag) {
-    const attr = fnTag[1].trim().replace(/^=/, "").replace(/^["']|["']$/g, "").trim()
-    if (attr && attr.toLowerCase() !== "name" && !/^name\s*=/i.test(fnTag[1])) {
+    const attr = fnTag.attrs.trim().replace(/^=/, "").replace(/^["']|["']$/g, "").trim()
+    if (attr && attr.toLowerCase() !== "name" && !/^name\s*=/i.test(fnTag.attrs)) {
       name = attr.split(/\s+/)[0]
     } else {
-      const after = raw.slice(fnTag.index + fnTag[0].length)
-      const nm = after.match(/^\s*([^\n<]+?)\s*(?:<|$)/)
-      if (nm) name = nm[1].trim().split(/\s+/)[0]
+      name = xmlWord(raw, fnTag.end, true) || ""
     }
   }
   if (!name) {
-    const nameMatch = raw.match(/<parameter[^>\n]*name[^>\n]*>\s*([^\n<]+?)\s*</i)
-    if (nameMatch) name = nameMatch[1].trim().split(/\s+/)[0]
+    const open = /<parameter/gi
+    for (let tag = xmlTag(raw, open, 0); tag; tag = xmlTag(raw, open, tag.end)) {
+      const word = /name/i.test(tag.attrs) ? xmlWord(raw, tag.end, false) : undefined
+      if (word === undefined) continue
+      name = word
+      break
+    }
   }
   if (!name) return undefined
   let args = {}
   let foundArgs = false
-  const paramRe = /<parameter([^>\n]*)>\s*([\s\S]*?)\s*<\/parameter>/gi
-  let m
-  while ((m = paramRe.exec(raw))) {
-    const attrRaw = m[1].trim().replace(/^=/, "").replace(/^["']|["']$/g, "").trim()
+  const paramOpen = /<parameter/gi
+  let at = 0
+  for (let tag; (tag = xmlTag(raw, paramOpen, at)); ) {
+    XML_PARAM_CLOSE.lastIndex = tag.end
+    const close = XML_PARAM_CLOSE.exec(raw)
+    if (!close) break
+    at = XML_PARAM_CLOSE.lastIndex
+    const attrRaw = tag.attrs.trim().replace(/^=/, "").replace(/^["']|["']$/g, "").trim()
     const attr = attrRaw.toLowerCase()
     const key = attr.split(/[\s=]/)[0]
-    const value = m[2].trim()
+    const value = raw.slice(tag.end, close.index).trim()
     if (!value) continue
     const parsedJson = tryParseJsonLoose(value)
     if (key === "arguments" || key === "args") {
@@ -1987,7 +2026,7 @@ function retryableToolName(raw) {
   if (!head || !/\}\s*\}\s*$/.test(raw)) return
   // 同一个围栏内可能有多个对象。出现其他调用头或嵌套的工具选择字段时不猜测。
   const tail = raw.slice(head[0].length)
-  if (/\}\s*,?\s*\{|"(?:name|tool|tool_name|function|arguments)"\s*:/.test(tail)) return
+  if (/\}\s*(?:,\s*)?\{|"(?:name|tool|tool_name|function|arguments)"\s*:/.test(tail)) return
   // 已能解析的对象可能因工具选择不符被拒，不能通过重写绕过。
   if (tryParseJsonLoose(raw) === undefined) return head[1]
 }

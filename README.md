@@ -26,9 +26,9 @@ vendor service and makes its requests. The packages work in OpenCode and in
 |---|---|---|
 | [agnes](packages/agnes) | Agnes AI international (agnes-ai.com), with browser sign-in, live text models, plan usage and USD balance | `agnes` |
 | [agnes-code](packages/agnes-code) | Agnes Code, both sites — international (agnes-ai.com) and China (agnes-ai.cn) as `agnes-code` and `agnes-code-cn` — with a browser loopback sign-in on any platform or the desktop's saved session (Windows): live models, daily credit check-in and points balance per site (unofficial) | `agnes-code`, `agnes-code-cn` |
-| [agy-cli](packages/agy-cli) | Antigravity on your installed agy CLI through ACP (`agy acp`), with agy's own Google sign-in: only the models agy offers this client, a process pool, MCP tool bridge and session resume (unofficial) | `agy-cli` |
+| [agy-cli](packages/agy-cli) | Not offered to new users, use agy-tui instead; whoever has it keeps it. Antigravity on your installed agy CLI through ACP (`agy acp`), with agy's own Google sign-in: only the models agy offers this client, a process pool, MCP tool bridge and session resume (unofficial) | `agy-cli` |
 | [agy-tui](packages/agy-tui) | Antigravity through agy's own interactive mode: each request is typed into the real agy TUI and its answer read from agy's transcript, with agy's own Google sign-in and its default agent. Text, images, videos and the agent's tools (unofficial) | `agy-tui` |
-| [antigravity](packages/antigravity) | Withdrawn for new users: Google suspends accounts it sees used this way. Kept working for whoever has it; use agy-cli instead | `antigravity` |
+| [antigravity](packages/antigravity) | Withdrawn for new users: Google suspends accounts it sees used this way. Kept working for whoever has it; use agy-tui instead | `antigravity` |
 | [astudio](packages/astudio) | iFlytek's AStudio (科大讯飞 Astron Studio desktop), with the desktop's saved credentials or a pasted model token: live model catalog, daily login-points check-in and points balance (unofficial) | `astudio` |
 | [atomcode](packages/atomcode) | AtomGit CodingPlan, with browser OAuth or the local AtomCode CLI's sign-in, signed requests, live models, quota windows and a read-only diagnostics page (unofficial) | `atomcode` |
 | [bailucode](packages/bailucode) | BAILU AI (白鹿) Open Platform (bailucode.com): an API key, or a browser sign-in that fetches the account's key — live models, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in | `bailucode` |
@@ -49,7 +49,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [inferyard](packages/inferyard) | Local and remote-tunneled models started in InferYard Studio (v0.0.55+): reads only local `InferYard Studio/mcp-endpoint.json`, discovers running services via Studio's loopback MCP, and dynamically routes each model to its local port | `inferyard` |
 | [inkstone](packages/inkstone) | (Unofficial) 书生·端砚 Token Plan: browser sign-in gives the ink-credit balance, the 5-hour and 7-day windows and the credit packs, and creates an `ink-*` API key to serve the plan's models for chat | `intern-inkstone` |
 | [joycode](packages/joycode) | JoyCode IDE credits with JD account browser sign-in, live models and credit multipliers (unofficial) | `joycode` |
-| [doubao-work](packages/doubao-work) | Doubao Work (豆包工作), whose agent runs in the cloud with no API, through the Doubao desktop app driven the way a person uses it (macOS, Windows) | `doubao-work` |
+| [doubao-work](packages/doubao-work) | Doubao Work (豆包工作), whose agent runs in the cloud with no API, through the Doubao desktop app driven the way a person uses it (macOS, Windows), or, for an account signed in through it, ByteDance's Doubao CLI (Linux too) | `doubao-work` |
 | [gemini-web](packages/gemini-web) | The Gemini web app (gemini.google.com), not Google's API: sign in through a local browser window or an explicit external Chromium over loopback CDP, or continue as a guest; one streamed call per request. Signed-in cards link to Google’s instructions for monthly API credits | `gemini-web` |
 | [gemini-decision](packages/gemini-decision) | Google's Gemini Decision 1 API (generativelanguage.googleapis.com) as a System One decision provider, with an AI Studio key: free-tier input tokens, multimodal states (image, audio, video, PDF) and OpenRouter-schema question adaptation | `gemini-decision` |
 | [gemini-acp-opencode](packages/gemini-acp-opencode) | Google AI Plan (OpenCode): unofficial bridge for Google AI Ultra only (1-month trial/preview with an unpublished monthly third-party app allowance) through your local OpenCode CLI over ACP (`opencode acp`), exposing OpenCode's `google-ai-plan/*` models (Gemini 4 Hydrogen, Neon, Carbon, Gemini 3.5 Flash Lite) on Google's per-user third-party app allowance (separate from `agy-tui`, `gcp-ai` and `gemini-web`). Requests follow Google's Unpaid Services Terms (prompts, code and responses logged for model improvement, including human review; full agent conversation sent), with no guarantee against account suspension/ban. Exports/imports local OpenCode `google-ai-plan` credentials (refresh token + DPoP key) into isolated profiles under `~/.local/state/magpie-google-ai-plan/accounts/`, reads Windows WinINET proxy from the registry, and multiplexes up to 3 warm sessions/account (6 total) over 1 shared `opencode acp` worker per active account with in-process HTTP MCP (5-min automatic idle exit, standby off by default) | `google-ai-plan` |
@@ -249,7 +249,7 @@ A page package is a folder under `packages/<name>/` with:
 - **`package.json`**: name `@magpie-community/page-<name>`, no `main`, and `"magpie": {"page": {"title", "file", "icon"}, "permissions": [...], "options": {…}}` ([the reference](https://usemagpie.ai/docs/plugins#pages)). `permissions` lists the reads the page makes, and magpie refuses any other. Declare only what it reads.
 - **the page**: HTML, CSS and scripts in files. It runs in a sandboxed frame with no network (`connect-src 'none'`) and no inline scripts. It talks to magpie only through `_magpie/bridge.js`: `magpie.ready`, `magpie.read(name, params)`, `magpie.options.get/set` (at most once a second), and `magpie.theme` with `onTheme`, whose `--magpie-*` variables it styles itself by.
 - a test that the page's scripts read only what `permissions` declares and reach no network, and of what it draws from a read.
-- optionally a host part: `main` with the OpenCode v1 form `export default {id, server}`, where `server(input, options)` starts a service on 127.0.0.1 that the page navigates its frame to. Such a service guards every route with a token only its own page gets, and checks `Host` ([chat](packages/chat) is the example).
+- optionally a host part: `main` with the OpenCode v1 form `export default {id, server}`, where `server(input, options)` starts a service on 127.0.0.1 that the page navigates its frame to. Such a service guards every route with a token only its own page gets, and checks `Host` ([chat](packages/chat) is the example). Its HTML also goes with `Content-Security-Policy: frame-ancestors 'self' http://127.0.0.1:* http://localhost:* wails:` (on Windows `http://wails.localhost:*` in place of `wails:`, and only there: on macOS and Linux that name is any page's), so that only magpie's window can put it in a frame: without it, or with `*`, any website could lay the page over its own and have its buttons clicked. `bun scripts/check.mjs` refuses a page that leaves it out.
 
 ## Gateway hooks
 
@@ -488,6 +488,13 @@ MAGPIE=/path/to/magpie scripts/try.sh <name> [login <id> | provider test <id>-pl
 
 `try.sh` runs magpie in a sandbox HOME (`.sandbox/<name>`), so your own
 magpie, agents and sign-ins are left alone.
+
+A built or vendored file that can't be read line by line (a bundle, a
+minified library) ships as it is committed, so a pull request that changes
+one has it rebuilt from its recipe in `scripts/built.mjs`, which must give
+the same bytes. A new such file needs a recipe there first, on main: the
+check runs main's copy of the script. `node scripts/built.mjs` rebuilds
+every recipe.
 
 The tests run on Bun, from a checkout of this repository: some use helpers in
 `scripts/`, so a package folder copied out on its own can't run all of its own.

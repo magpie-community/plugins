@@ -74,5 +74,187 @@
   { "name": "a Gemini request naming no model passes as it is",
     "ctx": { "protocol": "gemini", "model": "fast" },
     "options": { "mapping": { "fast": "x" } },
-    "request": { "contents": [] } }
+    "request": { "contents": [] } },
+  { "name": "conditional rule maps Gemini googleSearch request and restores modelVersion",
+    "ctx": { "protocol": "gemini", "model": "gemini-4-neon", "path": "/v1beta/models/gemini-4-neon:generateContent", "agent": "antigravity", "stream": false },
+    "options": {
+      "rules": [
+        {
+          "conditions": [
+            { "path": "protocol", "mode": "full", "value": "gemini" },
+            { "path": "request_path", "mode": "contains", "value": ":generateContent" },
+            { "path": "systemInstruction.parts.0.text", "mode": "prefix", "value": "You are a search engine bot." },
+            { "path": "tools.*.googleSearch", "mode": "exists" },
+            { "path": "contents.1", "mode": "exists", "invert": true }
+          ],
+          "mapping": { "/^(group\/)?gemini-4-(?:neon|carbon)(-general)?$/": "$1gemini-helium$2" }
+        }
+      ]
+    },
+    "request": {
+      "model": "gemini-4-neon",
+      "systemInstruction": { "parts": [{ "text": "You are a search engine bot. Search the web." }] },
+      "tools": [{ "googleSearch": {} }],
+      "contents": [{ "role": "user", "parts": [{ "text": "golang release" }] }]
+    },
+    "expect_request": {
+      "model": "gemini-helium",
+      "systemInstruction": { "parts": [{ "text": "You are a search engine bot. Search the web." }] },
+      "tools": [{ "googleSearch": {} }],
+      "contents": [{ "role": "user", "parts": [{ "text": "golang release" }] }]
+    },
+    "response": { "candidates": [{ "content": { "parts": [{ "text": "ok" }], "role": "model" } }], "modelVersion": "gemini-helium" },
+    "expect_response": { "candidates": [{ "content": { "parts": [{ "text": "ok" }], "role": "model" } }], "modelVersion": "gemini-4-neon" } },
+  { "name": "conditional rule does not fire when one AND condition fails (multi-turn)",
+    "ctx": { "protocol": "gemini", "model": "gemini-4-neon", "path": "/v1beta/models/gemini-4-neon:generateContent" },
+    "options": {
+      "rules": [
+        {
+          "conditions": [
+            { "path": "tools.*.googleSearch", "mode": "exists" },
+            { "path": "contents.1", "mode": "exists", "invert": true }
+          ],
+          "mapping": { "gemini-4-neon": "gemini-helium" }
+        }
+      ]
+    },
+    "request": {
+      "model": "gemini-4-neon",
+      "tools": [{ "googleSearch": {} }],
+      "contents": [{ "role": "user" }, { "role": "model" }]
+    } },
+  { "name": "conditional rule supports shorthand conditions object, OR logic, and fallback mapping",
+    "ctx": { "protocol": "anthropic", "agent": "claude-code", "stream": true },
+    "options": {
+      "rules": [
+        {
+          "conditions": { "agent": "codex", "stream": true },
+          "logic": "OR",
+          "mapping": { "fast": "haiku-fast" }
+        }
+      ],
+      "mapping": { "other": "deepseek-chat" }
+    },
+    "request": { "model": "fast", "stream": true, "messages": [] },
+    "expect_request": { "model": "haiku-fast", "stream": true, "messages": [] },
+    "events": [{ "event": "message_start", "data": { "type": "message_start", "message": { "model": "haiku-fast" } } }],
+    "expect_events": [{ "type": "message_start", "message": { "model": "fast" } }] },
+  { "name": "conditional rule falls through to next rule and top-level mapping when model is not mapped",
+    "ctx": { "protocol": "chat", "agent": "codex" },
+    "options": {
+      "rules": [
+        { "conditions": { "agent": "codex" }, "mapping": { "other": "x" } },
+        { "conditions": { "agent": "other" }, "mapping": { "fast": "wrong" } }
+      ],
+      "mapping": { "fast": "fallback-model" }
+    },
+    "request": { "model": "fast", "messages": [] },
+    "expect_request": { "model": "fallback-model", "messages": [] } },
+  { "name": "conditional rule evaluates in order and first changing rule wins",
+    "ctx": { "protocol": "chat", "agent": "codex" },
+    "options": {
+      "rules": [
+        { "conditions": { "agent": "codex" }, "mapping": { "fast": "first-target" } },
+        { "conditions": { "agent": "codex" }, "mapping": { "fast": "second-target" } }
+      ]
+    },
+    "request": { "model": "fast", "messages": [] },
+    "expect_request": { "model": "first-target", "messages": [] } },
+  { "name": "conditional rule respects keep_upstream_name and skips malformed rules",
+    "ctx": { "protocol": "chat", "agent": "codex" },
+    "options": {
+      "rules": [
+        null,
+        "bad",
+        { "conditions": [{ "path": "max_tokens", "mode": "lte", "value": 1024 }], "mapping": { "/([invalid/": "bad", "fast": "small-model" } }
+      ],
+      "keep_upstream_name": true
+    },
+    "request": { "model": "fast", "max_tokens": 512, "messages": [] },
+    "expect_request": { "model": "small-model", "max_tokens": 512, "messages": [] },
+    "response": { "model": "small-model" } },
+  { "name": "pass_missing_key allows a missing field to match a condition",
+    "ctx": { "protocol": "chat" },
+    "options": {
+      "rules": [
+        {
+          "conditions": [{ "path": "temperature", "mode": "lte", "value": 0.2, "pass_missing_key": true }],
+          "mapping": { "fast": "cheap-model" }
+        }
+      ]
+    },
+    "request": { "model": "fast", "messages": [] },
+    "expect_request": { "model": "cheap-model", "messages": [] } },
+  { "name": "rules only without mapping leaves unmatched models untouched",
+    "ctx": { "protocol": "chat" },
+    "options": {
+      "rules": [
+        { "conditions": { "protocol": "gemini" }, "mapping": { "fast": "x" } }
+      ]
+    },
+    "request": { "model": "fast", "messages": [] } },
+  { "name": "empty path, prototype keys, missing value, and malformed non-empty conditions never match or throw",
+    "ctx": { "protocol": "chat" },
+    "options": {
+      "rules": [
+        { "conditions": [{ "mode": "exists" }], "mapping": { "fast": "bad1" } },
+        { "conditions": [{ "path": "toString", "mode": "exists" }], "mapping": { "fast": "bad2" } },
+        { "conditions": [{ "path": "constructor", "mode": "contains", "value": "function" }], "mapping": { "fast": "bad3" } },
+        { "conditions": [{ "path": "model", "mode": "contains" }], "mapping": { "fast": "bad4" } },
+        { "conditions": ["protocol=chat"], "mapping": { "fast": "bad5" } }
+      ]
+    },
+    "request": { "model": "fast", "messages": [] } },
+  {
+    "name": "a rule whose conditions can't be read never holds: not a list, one bad entry, a mode there isn't",
+    "ctx": {
+      "protocol": "anthropic",
+      "model": "fast",
+      "agent": "codex"
+    },
+    "options": {
+      "rules": [
+        {
+          "conditions": "agent=codex",
+          "mapping": {
+            "fast": "bad1"
+          }
+        },
+        {
+          "conditions": [
+            {
+              "path": "agent",
+              "value": "codex"
+            },
+            "protocol=chat"
+          ],
+          "mapping": {
+            "fast": "bad2"
+          }
+        },
+        {
+          "conditions": [
+            {
+              "path": "model",
+              "mode": "regex",
+              "value": "zz",
+              "invert": true
+            }
+          ],
+          "mapping": {
+            "fast": "bad3"
+          }
+        }
+      ],
+      "mapping": {
+        "fast": "fallback-model"
+      }
+    },
+    "request": {
+      "model": "fast"
+    },
+    "expect_request": {
+      "model": "fallback-model"
+    }
+  }
 ]

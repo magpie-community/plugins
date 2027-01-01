@@ -414,6 +414,55 @@ function shared(home) {
   return resolve(home) === resolve(cliHome())
 }
 
+// homeHere is the folder on this computer that holds auth's sign-in. The
+// saved sign-in names it by its whole path on the computer it was made on,
+// and magpie's sync carries that to the others, where the path need not
+// exist (macOS's /Users/… on Linux): there it is the folder of the same
+// name among this plugin's own, else a folder here that holds the same
+// account, never another one's. One this computer signed in to a different
+// account is no stand-in, so with none the error says what to do. What is
+// saved stays as it is: written over with this computer's path, the next
+// sync would break the computer it came from.
+async function homeHere(auth) {
+  const home = auth?.refresh
+  if (!home || shared(home) || existsSync(home)) return home
+  const own = ownHomes()
+  const name = home.match(/[\\/]opencode-grok-auth[\\/](\w+)[\\/]?$/)?.[1]
+  if (name && existsSync(join(own, name))) return join(own, name)
+  const who = String(auth.accountId ?? "").trim().toLowerCase()
+  let ended = ""
+  let torn = ""
+  for (const h of who ? [cliHome(), ...homesIn(own)] : []) {
+    const r = await read(h)
+    if (r.torn) torn ||= r.why
+    if (![r.c?.email, r.c?.user].some((x) => x && x.toLowerCase() === who)) continue
+    if (!endedFor(h, r.c.key)) return h
+    ended ||= h
+  }
+  if (ended) return ended
+  // one that can't be read now may be the account's: unknown, not signed out
+  if (torn) throw new Error(`Grok Build's sign-in couldn't be read (${torn}); it may be mid-write, try again in a moment`)
+  throw told(home, "", Object.assign(new Error(notHere()), { final: true }))
+}
+
+function homesIn(dir) {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(dir, e.name)).sort()
+  } catch {
+    return []
+  }
+}
+
+// notHere says the account's sign-in folder isn't on this computer and no
+// other here holds the account, and what to do about it.
+function notHere() {
+  const not = "This Grok account's sign-in folder isn't on this computer (it was signed in on another one, or the folder was removed)"
+  const cursor = look(cliHome()).cursor ? "; Grok Build here has only a Cursor sign-in, which Grok doesn't take" : ""
+  const { exe, found, rolled } = cli()
+  if (rolled && !exe) return `${not}${cursor}. ${rolledOut(found, rolled, "sign in")}`
+  return `${not}${cursor}. Sign Grok Build in here to the same account with \`${loginCmd()}\`, or add the account in magpie again on this computer`
+}
+
 // loginCmd is the command that signs Grok Build in where this plugin reads
 // the sign-in: `grok login`, or, where grok is the unified build, whose
 // login makes no xAI sign-in (plugins#1771; a Cursor one, plugins#1910),
@@ -892,17 +941,39 @@ function bodyText(body) {
 // merged, a field each of them requires stays required, and the other
 // branches go. Branches may be local $refs. A schema already a plain object
 // is returned as it came; the caller's own is never changed.
-function objectRoot(ps) {
-  return foldRoot(ps, ps, 0)
+function objectRoot(ps, room = foldRoom()) {
+  if (!isObj(ps) || plainRoot(ps)) return ps
+  return folding(room, JSON.stringify(ps).length, (work) => foldRoot(ps, ps, 0, work))
 }
 
-function foldRoot(root, ps, depth) {
-  if (!isObj(ps)) return ps
-  const has = (k) => Object.hasOwn(ps, k)
-  if (ps.type === "object" && !has("anyOf") && !has("oneOf") && !has("allOf")) return ps
+const plainRoot = (ps) => ps.type === "object" && !["anyOf", "oneOf", "allOf"].some((k) => Object.hasOwn(ps, k))
+
+// foldRoom is what the tools of one request may together have read, compared
+// and written while they are folded, over four times the length of each. How
+// deep a union is followed has a bound, but not how much that comes to:
+// branches that each name the same few $defs, which name more, are five, 25,
+// 125, … of them, and 3 KB of schema held the plugin host for minutes. What a
+// branch folds to is kept, and past this room a field the branches give says
+// nothing of itself.
+const foldRoom = () => ({ left: 16 << 20 })
+
+// folding gives f the work a schema of n characters may take, and counts what
+// went over its own part out of room.
+function folding(room, n, f) {
+  const spare = Math.min(64 * 1024 + 60 * n, room.left)
+  const work = { left: 4 * n + spare, folded: new Map(), texts: new Map() }
+  const out = f(work)
+  room.left -= Math.min(spare, Math.max(0, spare - work.left))
+  return out
+}
+
+function foldRoot(root, ps, depth, work) {
+  if (!isObj(ps) || plainRoot(ps)) return ps
+  const known = work.folded.get(ps)?.[depth]
+  if (known) return known
   const out = { ...ps }
   const props = { ...(isObj(ps.properties) ? ps.properties : {}) }
-  let required = Array.isArray(ps.required) ? [...ps.required] : []
+  const required = new Set(Array.isArray(ps.required) ? ps.required : [])
   const ref = (b) => {
     if (!isObj(b)) return null
     if (typeof b.$ref !== "string" || !b.$ref) return b
@@ -915,48 +986,68 @@ function foldRoot(root, ps, depth) {
     }
     return null
   }
-  for (const b of Array.isArray(ps.allOf) ? ps.allOf : []) {
-    const bm = ref(b)
-    if (!bm) continue
-    if (isObj(bm.properties)) for (const [k, v] of Object.entries(bm.properties)) if (!Object.hasOwn(props, k)) props[k] = v
-    if (Array.isArray(bm.required)) required.push(...bm.required)
+  // the branches of a union as they are named, each once: a second naming
+  // of the same one adds nothing
+  const named = (seen, ...keys) =>
+    keys.flatMap((k) => (Array.isArray(ps[k]) ? ps[k] : [])).flatMap((b) => {
+      const bm = ref(b)
+      if (!bm || seen.has(bm)) return []
+      seen.add(bm)
+      return [bm]
+    })
+  // whether there is room left once a branch's names are read too
+  const room = (b) => {
+    work.left -= 16 * (1 + (isObj(b.properties) ? Object.keys(b.properties).length : 0) + (Array.isArray(b.required) ? b.required.length : 0))
+    return work.left >= 0
   }
-  delete out.allOf
-  const branches = []
-  for (const k of ["anyOf", "oneOf"]) {
-    for (const b of Array.isArray(ps[k]) ? ps[k] : []) {
-      let bm = ref(b)
-      if (!bm) continue
-      // a branch that is itself a union (zod's discriminated create and
-      // update in automation_update) is folded first, not dropped
-      if (depth < 8 && ["anyOf", "oneOf", "allOf"].some((u) => Object.hasOwn(bm, u))) bm = foldRoot(root, bm, depth + 1)
-      if (bm.type !== "object" && !Object.hasOwn(bm, "properties")) continue
-      branches.push(bm)
+  const text = (v) => {
+    let s = work.texts.get(v)
+    if (s === undefined) {
+      s = JSON.stringify(v)
+      work.left -= s.length
+      if (isObj(v)) work.texts.set(v, s)
     }
-    delete out[k]
+    return s
+  }
+  for (const bm of named(new Set(), "allOf")) {
+    if (!room(bm)) break
+    if (isObj(bm.properties)) for (const [k, v] of Object.entries(bm.properties)) if (!Object.hasOwn(props, k)) props[k] = v
+    if (Array.isArray(bm.required)) for (const r of bm.required) required.add(r)
   }
   // a field every branch requires stays required, beside the root's and
   // allOf's own, which no branch can drop; a field the root doesn't define
   // takes each schema the branches give it, as anyOf when they differ
   let common = null
   const from = new Map()
-  for (const b of branches) {
+  for (let b of named(new Set(), "anyOf", "oneOf")) {
+    if (work.left < 0) break
+    // a branch that is itself a union (zod's discriminated create and
+    // update in automation_update) is folded first, not dropped
+    if (depth < 8 && ["anyOf", "oneOf", "allOf"].some((u) => Object.hasOwn(b, u))) b = foldRoot(root, b, depth + 1, work)
+    if (b.type !== "object" && !Object.hasOwn(b, "properties")) continue
+    if (!room(b)) break
     for (const [k, v] of Object.entries(isObj(b.properties) ? b.properties : {})) {
       if (Object.hasOwn(props, k)) continue
-      const vs = from.get(k) ?? []
-      if (!vs.some((w) => JSON.stringify(w) === JSON.stringify(v))) vs.push(v)
-      from.set(k, vs)
+      if (!from.has(k)) from.set(k, new Map())
+      const said = from.get(k)
+      if (work.left >= 0 && !said.has(text(v))) said.set(text(v), v)
     }
-    const br = Array.isArray(b.required) ? b.required : []
-    common = common === null ? [...br] : common.filter((r) => br.includes(r))
+    const br = new Set(Array.isArray(b.required) ? b.required : [])
+    common = common === null ? br : new Set([...common].filter((r) => br.has(r)))
   }
-  for (const [k, vs] of from) props[k] = vs.length === 1 ? vs[0] : { anyOf: vs }
-  for (const r of common ?? []) if (!required.includes(r)) required.push(r)
-  required = [...new Set(required)]
+  for (const k of ["allOf", "anyOf", "oneOf"]) delete out[k]
+  if (work.left < 0) common = null
+  for (const [k, said] of from) {
+    const vs = [...said.values()]
+    props[k] = work.left < 0 ? {} : vs.length === 1 ? vs[0] : { anyOf: vs }
+  }
+  for (const r of common ?? []) required.add(r)
   out.type = "object"
   out.properties = props
-  if (required.length) out.required = required
+  if (required.size) out.required = [...required]
   else delete out.required
+  if (!work.folded.has(ps)) work.folded.set(ps, [])
+  work.folded.get(ps)[depth] = out
   return out
 }
 
@@ -1036,6 +1127,7 @@ function rewrite(body, xSearch = false) {
     (m.tool_choice === "auto" || Array.isArray(m.tools) && m.tools.length > 0)
   let dirty = false
   if (Array.isArray(m.tools)) {
+    const room = foldRoom()
     m.tools = m.tools.filter((t) => {
       if (!t || typeof t !== "object") return true
       if (!TOOLS.has(t.type)) {
@@ -1048,7 +1140,7 @@ function rewrite(body, xSearch = false) {
       }
       if (t.type === "function") {
         const fn = isObj(t.function) ? t.function : t
-        const ps = objectRoot(fn.parameters)
+        const ps = objectRoot(fn.parameters, room)
         if (ps !== fn.parameters) {
           fn.parameters = ps
           dirty = true
@@ -1583,8 +1675,7 @@ const failure = (status, message, extra = {}) =>
     headers: { "content-type": "application/json", ...extra },
   })
 
-async function transcribe(auth, req, init) {
-  const home = auth?.refresh
+async function transcribe(home, req, init) {
   if (req.url.includes("/audio/translations")) return failure(400, "Grok's speech to text transcribes; it doesn't translate")
   const raw = init?.body
   const body = typeof raw === "string" ? Buffer.from(raw) : raw
@@ -1770,8 +1861,14 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
       // doesn't call this.
       refreshLead: LEAD_MS,
       async refresh(auth) {
-        const home = auth?.refresh
-        if (auth?.type !== "oauth" || !home) return undefined
+        if (auth?.type !== "oauth" || !auth.refresh) return undefined
+        let home
+        try {
+          home = await homeHere(auth)
+        } catch (e) {
+          if (e.quiet) return undefined // said once already
+          throw e
+        }
         let c = await credential(home)
         // renewed already (by the CLI, or before a request), the store not
         // yet saying so
@@ -1817,10 +1914,10 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           apiKey: "grok",
           async fetch(input, init) {
             const auth = await getAuth()
-            const home = auth?.refresh
-            if (!home) throw new Error("Grok is not signed in; run `grok login`")
+            if (!auth?.refresh) throw new Error("Grok is not signed in; run `grok login`")
+            const home = await homeHere(auth)
             const req = new Request(input, init)
-            if (new URL(req.url).pathname.match(/\/audio\/(transcriptions|translations)$/)) return transcribe(auth, req, init)
+            if (new URL(req.url).pathname.match(/\/audio\/(transcriptions|translations)$/)) return transcribe(home, req, init)
             const search = new URL(req.url).pathname.endsWith("/responses") && magpie?.option?.(PROVIDER, "x_search") === true
             let body = rewrite(bodyText(init?.body), search)
             let parsed = {}
@@ -1931,15 +2028,17 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           authorize: importCPA,
         },
       ],
-      // magpie's: how much of the subscription's allowance is gone; each
-      // read keeps the sign-in (signIn), as the built-in's marked no
-      // account lapsed nor cleared one
+      // magpie's: how much of the subscription's allowance is gone. A read
+      // Grok answered shows the sign-in works, so it clears a mark that says
+      // to sign in again; one that failed leaves the account as it is
       async usage(getAuth) {
         const auth = await getAuth()
+        let home
         let c
         try {
           if (!auth || auth.type !== "oauth" || !auth.refresh) throw new Error("Grok is not signed in; run `grok login`")
-          c = await token(auth.refresh)
+          home = await homeHere(auth)
+          c = await token(home)
         } catch (e) {
           return { error: e.message, windows: [], signIn: "kept" }
         }
@@ -1948,7 +2047,7 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         // a token turned away is renewed once, as a request's is
         if (u.status === 401) {
           try {
-            c = await token(auth.refresh, c.key, u.said)
+            c = await token(home, c.key, u.said)
           } catch (e) {
             return { error: e.message, windows: [], signIn: "kept" }
           }
@@ -1957,8 +2056,8 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         }
         delete u.status
         delete u.said
-        if (!u.error) u.windows = [...rateWindow(auth.refresh), ...u.windows]
-        return { ...u, signIn: "kept" }
+        if (!u.error) u.windows = [...rateWindow(home), ...u.windows]
+        return { ...u, signIn: u.error ? "kept" : "renewed" }
       },
     },
 
@@ -1975,9 +2074,11 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           if (!e?.quiet) throw e
           return { ...have, [Symbol.for("magpie.fellBack")]: true }
         }
+        let home
         let c
         try {
-          c = await token(auth.refresh)
+          home = await homeHere(auth)
+          c = await token(home)
         } catch (e) {
           return quietly(e)
         }
@@ -1988,12 +2089,12 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           if (e?.status !== 401) throw e
           // turned away before its time: renewed once, as a request's is
           try {
-            c = await token(auth.refresh, c.key, e.said)
+            c = await token(home, c.key, e.said)
           } catch (e) {
             return quietly(e)
           }
           list = await listModels(c.key).catch((e) => {
-            throw e?.status === 401 ? new Error(dead(auth.refresh)) : e
+            throw e?.status === 401 ? new Error(dead(home)) : e
           })
         }
         const base = have["grok-4.7"] ?? Object.values(have)[0] ?? {}

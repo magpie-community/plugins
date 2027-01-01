@@ -22,6 +22,7 @@ import { PreviewProxy, rewriteLocation, stripFrameAncestors } from "../../daemon
 import { injectScriptTag, PREVIEW_SCRIPT_PATH } from "../../daemon/src/preview/inject.js";
 import { previewDeniedPorts } from "../../daemon/src/preview/ports.js";
 import { openExternal, openerFor } from "../../daemon/src/util/openExternal.js";
+import { winProgram } from "../../daemon/src/util/winSystem.js";
 import { insideRoot, mentionSection, resolveMentions, withMentions } from "../../daemon/src/util/mentions.js";
 import { buildAcpPrompt } from "../../daemon/src/providers/acp/prompt.js";
 import { parseSettingsPatch, sanitizeStored, DEFAULT_SETTINGS } from "../../daemon/src/store/settings.js";
@@ -95,7 +96,7 @@ describe("app.openExternal", () => {
   });
   it("uses a no-shell opener per OS", () => {
     const href = "https://example.com/?a=1&b=2";
-    expect(openerFor("win32", href)).toEqual({ cmd: "rundll32.exe", args: ["url.dll,FileProtocolHandler", href] });
+    expect(openerFor("win32", href)).toEqual({ cmd: winProgram(process.env, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", href] });
     expect(openerFor("darwin", href)).toEqual({ cmd: "open", args: [href] });
     expect(openerFor("linux", href)).toEqual({ cmd: "xdg-open", args: [href] });
   });
@@ -106,7 +107,7 @@ describe("app.openExternal", () => {
       exec: (cmd, args, _o, cb) => { calls.push({ cmd, args }); setTimeout(() => cb(null), 1); return { on: () => {} }; },
     });
     expect(ok.ok).toBe(true);
-    expect(calls).toEqual([{ cmd: "rundll32.exe", args: ["url.dll,FileProtocolHandler", "https://example.com/x?y=1&z=2"] }]);
+    expect(calls).toEqual([{ cmd: winProgram(process.env, "System32", "rundll32.exe"), args: ["url.dll,FileProtocolHandler", "https://example.com/x?y=1&z=2"] }]);
     const missing = await openExternal("https://example.com/", {
       platform: "linux",
       exec: () => ({ on: (_e: string, fn: (e: Error) => void) => setTimeout(() => fn(new Error("ENOENT")), 1) }),

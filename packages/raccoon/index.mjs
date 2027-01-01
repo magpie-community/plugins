@@ -338,7 +338,7 @@ function maskSaid(text, secret, max = SAID_MAX) {
   for (const form of secretForms(secret)) said = said.replaceAll(form, "…")
   said = said
     .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
-    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+    .replace(/\b(bearer)(?:\s|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
   return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
 }
 
@@ -884,6 +884,134 @@ function objectParams(body) {
     changed = true
   }
   return changed
+}
+
+// A tool whose schema's $refs lead back into themselves is refused before
+// generation: 400 "tools[60].***.parameters contains cyclic $ref"
+// (plugins#3066, a Gmail draft tool's recursive MIME parts). One such tool
+// fails the whole turn though every other tool is usable, so a refused
+// request is asked once more with the recursion cut. Only a tool that
+// carries a cycle is rewritten; the others go out as they came. CYCLELESS
+// are the models that refused one, whose later requests go that way from the
+// start: a conversation sends its tools with every turn.
+const CYCLELESS = new Set()
+const CYCLIC_REF = /\bcyclic \$ref/i
+// CYCLE_DEPTH is how many definitions of a cycle may stand inside each
+// other. Four levels of MIME parts were taken (measured in #3066).
+// DEEP_NODES is how much one tool may come to at more than a single level,
+// for every turn pays for it: definitions that name each other many times over (an editor's 20 kinds
+// of block, each holding any of them) would come to millions at four, so a
+// tool past it is cut a level sooner. REF_NODES bounds the single level.
+const CYCLE_DEPTH = 4
+const DEEP_NODES = 1_000
+const REF_NODES = 20_000
+
+const isSchema = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+// a property may itself be named $ref: its value is a schema, no string
+const refOf = (node) => (typeof node.$ref === "string" ? node.$ref : "")
+
+// refTarget is what a pointer names inside the tool's own schema ("#",
+// "#/$defs/X", "#/properties/parts/items"), undefined for anything else.
+function refTarget(root, ref) {
+  if (ref === "#") return root
+  if (!ref.startsWith("#/")) return undefined
+  let at = root
+  for (const raw of ref.slice(2).split("/")) {
+    let key = raw
+    try {
+      key = decodeURIComponent(raw)
+    } catch {}
+    key = key.replaceAll("~1", "/").replaceAll("~0", "~")
+    if (!at || typeof at !== "object" || !Object.hasOwn(at, key)) return undefined
+    at = at[key]
+  }
+  return isSchema(at) ? at : undefined
+}
+
+// cyclicRefs are a schema's pointers that lead back to themselves: a
+// definition naming itself, or several naming each other.
+function cyclicRefs(root) {
+  const named = (node, into = new Set()) => {
+    if (Array.isArray(node)) for (const v of node) named(v, into)
+    else if (isSchema(node)) {
+      if (refOf(node)) into.add(refOf(node))
+      for (const v of Object.values(node)) named(v, into)
+    }
+    return into
+  }
+  const leads = new Map() // a pointer to those in what it names
+  for (const todo = [...named(root)]; todo.length; ) {
+    const ref = todo.pop()
+    if (leads.has(ref)) continue
+    leads.set(ref, named(refTarget(root, ref)))
+    todo.push(...leads.get(ref))
+  }
+  const back = (ref) => {
+    const been = new Set()
+    for (const todo = [...leads.get(ref)]; todo.length; ) {
+      const next = todo.pop()
+      if (next === ref) return true
+      if (been.has(next)) continue
+      been.add(next)
+      todo.push(...leads.get(next))
+    }
+    return false
+  }
+  return new Set([...leads.keys()].filter(back))
+}
+
+// uncycled is a tool's schema with what its pointers name written where they
+// stood, the words beside a pointer kept over it, and no $ref left that could
+// lead back. Past depth definitions of the cycle inside each other only the
+// next one's type is said, and nothing where it has none, which allows
+// anything there. The single level stops writing definitions out at REF_NODES.
+function uncycled(schema, cyclic = cyclicRefs(schema)) {
+  const { $defs, definitions, ...rest } = schema // nothing points at them after
+  for (let depth = CYCLE_DEPTH; depth > 0; depth--) {
+    let left = depth > 1 ? DEEP_NODES : REF_NODES
+    const walk = (node, inside) => {
+      if (Array.isArray(node)) return node.map((v) => walk(v, inside))
+      if (!isSchema(node)) return node
+      left--
+      if (left < 0 && depth > 1) return {}
+      const ref = refOf(node)
+      const own = {}
+      for (const [k, v] of Object.entries(node)) if (k !== "$ref" || !ref) own[k] = walk(v, inside)
+      if (!ref) return own
+      const at = ref === "#" ? rest : refTarget(schema, ref)
+      if (!at) return own
+      const turns = cyclic.has(ref)
+      if (left < 0 || (turns && inside >= depth)) {
+        const end = typeof at.type === "string" ? { type: at.type } : {}
+        if (end.type === "array") end.items = {}
+        return { ...end, ...own }
+      }
+      return { ...walk(at, turns ? inside + 1 : inside), ...own }
+    }
+    const out = walk(rest, 0)
+    if (left >= 0 || depth === 1) return out
+  }
+}
+
+// uncycledTools is a request body with the recursion of its tools cut, null
+// when none recurses.
+function uncycledTools(bodyText) {
+  let body
+  try {
+    body = JSON.parse(bodyText)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(body?.tools)) return null
+  let changed = false
+  for (const tool of body.tools) {
+    const p = tool?.function?.parameters
+    const cyclic = isSchema(p) ? cyclicRefs(p) : null
+    if (!cyclic?.size) continue
+    tool.function.parameters = uncycled(p, cyclic)
+    changed = true
+  }
+  return changed ? JSON.stringify(body) : null
 }
 
 // applyThinkingLevel rewrites a request body for the vendor: the level is set for
@@ -2659,13 +2787,28 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               })
             }
 
-            let res = await sendOnce(a)
+            // One tool whose schema recurses fails the turn before it is
+            // generated: the recursion is cut in what was sent (the model,
+            // level and output limit it was given stay) and asked once more.
+            const send = async (cred) => {
+              const res = await sendOnce(cred)
+              if (!chatPath || res.status !== 400) return res
+              const said = await res.clone().text().catch(() => "")
+              const cut = CYCLIC_REF.test(said) ? uncycledTools(bodyText) : null
+              if (cut === null) return res
+              CYCLELESS.add(requestedModel)
+              bodyText = cut
+              return sendOnce(cred)
+            }
+            if (chatPath && CYCLELESS.has(requestedModel)) bodyText = uncycledTools(bodyText) ?? bodyText
+
+            let res = await send(a)
             if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
                 const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
                 didRenew = true
-                res = await sendOnce(a)
+                res = await send(a)
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
@@ -2826,6 +2969,9 @@ export const _internal = {
   levelForEffort,
   applyThinkingLevel,
   objectParams,
+  CYCLELESS,
+  uncycled,
+  cyclicRefs,
   variantsFor,
   thinkingOf,
   parseCallbackInput,

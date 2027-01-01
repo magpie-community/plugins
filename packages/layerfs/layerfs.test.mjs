@@ -723,6 +723,7 @@ test("0.10.0: the service serves the live trajectory, and tool calls write nothi
   expect(res.status).toBe(200)
   expect(res.headers.get("content-type")).toContain("text/html")
   expect(res.headers.get("x-content-type-options")).toBe("nosniff")
+  expect(res.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
   expect(res.headers.get("cache-control")).toContain("no-store")
   expect(res.headers.get("access-control-allow-origin")).toBeNull()
   // the package's own page folder is exactly as it was: no live file,

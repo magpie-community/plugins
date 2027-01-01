@@ -1,11 +1,11 @@
 {
   "name": "@magpie-community/opencode-zen-free-auth",
-  "version": "0.1.37",
+  "version": "0.1.42",
   "description": "OpenCode Zen free models through the public credential, with native streaming protocols",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
-  "files": ["index.mjs", "opencode.mjs", "opencode2.mjs", "provider.mjs", "models.mjs", "stream.mjs", "tool-response.mjs", "README.md", "LICENSE"],
+  "files": ["index.mjs", "opencode.mjs", "opencode2.mjs", "provider.mjs", "models.mjs", "stream.mjs", "tool-response.mjs", "unc.mjs", "README.md", "LICENSE"],
   "keywords": ["opencode", "opencode-plugin", "zen", "free", "magpie"],
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/magpie-community/plugins", "directory": "packages/zen-free" },

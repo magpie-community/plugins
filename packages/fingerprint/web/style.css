@@ -35,19 +35,22 @@ body,
 #root {
   min-height: 100%;
 }
+/* Put the theme on the viewport canvas. A zoomed WKWebView can paint the
+   body's background over only part of an embedded document. */
+html {
+  background-color: var(--bg);
+}
 body {
   display: block;
   height: auto;
   padding: 0;
   overflow: auto;
-  background: var(--bg);
   color: var(--fg);
   font: 13px/1.4 var(--font);
   -webkit-font-smoothing: antialiased;
 }
-html[data-magpie-wall],
-html[data-magpie-wall] > body {
-  background: transparent;
+html[data-magpie-wall] {
+  background-color: transparent;
 }
 button,
 input,
@@ -816,6 +819,36 @@ pre {
   overflow-wrap: anywhere;
   font: 10.5px/1.6 var(--code);
 }
+.history-full {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.history-full > :is(svg, button) {
+  flex: none;
+}
+.history-full button {
+  font-weight: 600;
+  text-decoration: underline;
+}
+.history-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.history-tools > span {
+  margin-right: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.history-tools > [role='alert'] {
+  flex-basis: 100%;
+  padding: 6px 0;
+  color: var(--red);
+}
 .history-list {
   overflow: hidden;
 }
@@ -968,6 +1001,9 @@ a.about-url:hover {
 }
 .export-sheet {
   position: fixed;
+  width: auto;
+  height: auto;
+  color: var(--fg);
   z-index: 10;
   inset: 10vh max(20px, calc((100vw - 760px) / 2));
   background: var(--card);
@@ -988,7 +1024,7 @@ a.about-url:hover {
 .export-sheet textarea {
   width: 100%;
   flex: 1;
-  min-height: 180px;
+  min-height: 0;
   height: 50vh;
   resize: none;
   font: 10.5px/1.6 var(--code);

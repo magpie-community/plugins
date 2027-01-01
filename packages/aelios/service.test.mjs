@@ -36,6 +36,7 @@ test("actual Bun loopback service requires a click, CSRF, Host and Origin and pr
     expect(await service.server(undefined, { port, serverUrl: "https://saved.example", apiKey: "saved-secret-key", identity: "saved-person" })).toEqual({})
     const own = `127.0.0.1:${port}`
     const page = await send("GET", "/test?lang=zh", { host: own })
+    expect(page.headers["content-security-policy"]).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
     expect(page.status).toBe(200)
     expect(page.body).toContain("测试连接")
     expect(page.body).toContain("history.back()")

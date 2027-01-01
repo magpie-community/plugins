@@ -1,11 +1,15 @@
 {
   "name": "@magpie-community/opencode-doubao-work-auth",
-  "version": "0.1.35",
+  "version": "0.1.40",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
     "index.mjs",
+    "acp.mjs",
     "cdp.mjs",
+    "cli-login.mjs",
+    "cli-run.mjs",
+    "cli.mjs",
     "doubao.mjs",
     "openai.mjs",
     "prompt.mjs",
@@ -13,7 +17,7 @@
     "opencode2.mjs",
     "README.md"
   ],
-  "description": "Doubao Work (豆包工作) as a model provider, by driving the 豆包工作 (or 豆包) desktop app the way a person does",
+  "description": "Doubao Work (豆包工作) as a model provider, by driving the 豆包工作 (or 豆包) desktop app the way a person does, or through ByteDance's Doubao CLI",
   "magpie": {
     "maxConcurrency": 1
   },

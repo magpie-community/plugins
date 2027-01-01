@@ -13,7 +13,7 @@
 // see images with is written as `input: [text, image]`) and passes the image to the model.
 // A model picked later in the same session goes by path: dsh's read_image tool opens it on a model that sees images.
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -47,10 +47,20 @@ export function dshRoutePatch(route: DshRoute): string {
   ].join("\n");
 }
 
+/** Where the patches are written. dsh runs what a patch says, so the folder is the user's own: a fixed name in
+ *  /tmp, which Linux shares between its users, could be another user's. */
+let patchDir: Promise<string> | null = null;
+
+/** The daemon keeps them in its data folder */
+export function keepDshPatchesIn(dir: string): void {
+  patchDir = Promise.resolve(dir);
+}
+
 /** Arguments for `dsh`: the ACP profile, plus a --patch overlay naming the route when the model is one */
-export async function dshAcpArgs(model: string | null | undefined, dir = join(tmpdir(), "agent-console-dsh")): Promise<string[]> {
+export async function dshAcpArgs(model: string | null | undefined, into?: string): Promise<string[]> {
   const route = dshRoute(model);
   if (!route) return [...DSH_ACP_ARGS];
+  const dir = into ?? await (patchDir ??= mkdtemp(join(tmpdir(), "agent-console-dsh-")));
   const body = dshRoutePatch(route);
   const file = join(dir, `acp-route-${createHash("sha256").update(body).digest("hex").slice(0, 16)}.yml`);
   await mkdir(dir, { recursive: true });

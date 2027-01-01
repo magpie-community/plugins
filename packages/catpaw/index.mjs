@@ -33,13 +33,23 @@ function refreshAt(v) {
 }
 
 // creditWindow is the balance as magpie's window. The vendor gives what is
-// left, not what was spent or the plan's size, so `used` stays 0 (a
-// difference of balances would be made up). With the refresh time known it
+// left, not what was spent or the plan's size: a positive balance is a
+// wallet (balance, no made-up used percentage). Writing used: 0 would read
+// as "0% used / 100% remaining", so a zero or negative balance says used: 100
+// explicitly (cards and routing then show 0% left), and a value that is not
+// a number is text only, with no used at all. With the refresh time known it
 // is the window's reset, and Smart routing spends the account whose credits
 // refresh first (plugins#867); without it the window stays aside, as
 // nothing about it can rank the account.
 function creditWindow(credit, nextRefreshTime) {
-  const w = { name: "可用积分", used: 0, display: `${credit} credit` }
+  const said = String(credit).replace(/,/g, "").trim()
+  const n = said ? Number(said) : NaN // Number("") is 0, and a blank isn't an empty account
+  const text = `${credit} credit`
+  const w = Number.isFinite(n)
+    ? n <= 0
+      ? { name: "可用积分", used: 100, display: text }
+      : { name: "可用积分", balance: n, balanceText: text, display: text, unit: "credit" }
+    : { name: "可用积分", display: text }
   const at = refreshAt(nextRefreshTime)
   return at ? { ...w, resetsAt: at.toISOString() } : { ...w, aside: true }
 }
@@ -156,6 +166,10 @@ async function liveListFor(token, signal) {
     return hit?.models ?? null
   }
 }
+
+// the models that spend no credits, by the account's list; with it unread,
+// the table's, whose names say so ("限时免费")
+const freeIDs = (live) => Object.entries(live ?? MODELS).filter(([, m]) => m.free || m.name.includes("免费")).map(([id]) => id)
 
 // a model by id: the table first (no request), then the account's list
 async function specOf(token, id, signal) {
@@ -969,20 +983,36 @@ function repairJsonControlChars(text) {
 // declared todowrite, AaronWong1999's plugins#2153); then a prefix drift —
 // the model wrote read_file for a declared read, or powershell_command for
 // powershell. The longest declared name that matches wins; two equally
-// good matches stay unknown (ambiguous beats wrong)
-const compactName = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "")
+// good matches stay unknown (ambiguous beats wrong). White space round the
+// name is no part of it, and white space alone names no tool (plugins#3002).
+// Neither a prefix nor a dropped separator makes one tool of two names
+// whose letters outside a-z differ (写入 is no 读取): a call that runs the
+// wrong tool is worse than one that fails
+//
+// a name without its separators. Letters of every script stay, so 读取2 and
+// 写入2 are two names; one with no a-z or digit in it (读取) has no such form
+// ("") and is matched only exactly
+const compactName = (s) => {
+  const l = String(s).toLowerCase()
+  return /[a-z0-9]/.test(l) ? l.replace(/[^\p{L}\p{M}\p{N}]/gu, "") : ""
+}
+const otherLetters = (s) => compactName(s).replace(/[a-z0-9]/g, "")
 
 function resolveToolName(rawName, tools) {
-  const wanted = String(rawName ?? "").toLowerCase()
+  const wanted = String(rawName ?? "").trim().toLowerCase()
   if (!wanted) return null
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
   if (exact) return exact
-  const same = declared.filter((n) => compactName(n) === compactName(wanted))
+  const key = compactName(wanted)
+  if (!key) return null
+  const same = declared.filter((n) => compactName(n) === key)
   if (same.length === 1) return same[0]
+  const others = otherLetters(wanted)
+  if (same.length && others) return null
   const matches = declared.filter((n) => {
     const l = n.toLowerCase()
-    return l.startsWith(wanted) || wanted.startsWith(l)
+    return (l.startsWith(wanted) || wanted.startsWith(l)) && compactName(n) && otherLetters(n) === others
   })
   if (matches.length === 0) return null
   const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
@@ -1076,7 +1106,8 @@ function inSchemaSpelling(args, call, name, tools) {
   const declared = Object.keys(props)
   const declaredAs = (k) => {
     if (Object.hasOwn(props, k)) return k
-    const hits = declared.filter((d) => compactName(d) === compactName(k))
+    const key = compactName(k)
+    const hits = key ? declared.filter((d) => compactName(d) === key) : []
     return hits.length === 1 ? hits[0] : null
   }
   let out = args
@@ -1478,8 +1509,9 @@ function splitReply(text, tools, toolChoice) {
   if (!Array.isArray(tools) || tools.length === 0) return none
   const whole = raw.trim()
   if (!whole) return none
-  const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  const own = callsOfBody(fenced ? fenced[1].trim() : whole, tools, toolChoice)
+  const fence = whole.match(/^```(?:json)?/i)?.[0].length
+  const fenced = fence && whole.length >= fence + 3 && whole.endsWith("```")
+  const own = callsOfBody(fenced ? whole.slice(fence, -3).trim() : whole, tools, toolChoice)
   if (own.calls.length) return { calls: own.calls, prose: "", broken: null }
   const among = callsAmongProse(raw, tools, toolChoice)
   return among.calls.length ? among : { ...among, broken: own.broken ?? among.broken }
@@ -1594,7 +1626,7 @@ function toolCallsFromText(text, tools, toolChoice) {
 // its required arguments either way (strict): there, a whole call is what
 // tells it apart from an example
 function missesRequired(rawName, name, args, tools, strict = false) {
-  if (!strict && String(rawName ?? "").toLowerCase() === name.toLowerCase()) return false
+  if (!strict && String(rawName ?? "").trim().toLowerCase() === name.toLowerCase()) return false
   const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
   const required = Array.isArray(schema?.required) ? schema.required : []
   return required.some((k) => args[k] === undefined)
@@ -2524,6 +2556,13 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         const credit = data.availableCredits ?? data.credit ?? data.balance ?? data.available
         const plan = data.userPlan ?? {}
         if (credit == null) return { error: `余额接口没有返回积分数额（${JSON.stringify(data).slice(0, 120)}）`, signIn: "kept" }
+        const window = creditWindow(credit, plan.nextRefreshTime)
+        if (window.used === 100) {
+          // no credits left: the models that cost none still go to this
+          // account (notModels: the window doesn't count them)
+          const free = freeIDs(await liveListFor(token))
+          if (free.length) window.notModels = free
+        }
         // no `signIn` on a clean read: magpie reads that as "the sign-in is
         // fine" and takes the expired mark back off the account. Saying
         // "kept" here instead would leave a lapse — this read's or an
@@ -2531,7 +2570,7 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         return {
           plan: plan.planName || (plan.pro ? "妙手 CatPaw Pro" : NAME),
           user: a?.type === "oauth" && a.source !== "desktop" ? a.name || a.accountId || "妙手网页登录" : authAccount(),
-          windows: [creditWindow(credit, plan.nextRefreshTime)],
+          windows: [window],
         }
       },
       // CatPaw has no check-in (confirmed: no such activity in its client)
@@ -2719,4 +2758,4 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, freeIDs, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }

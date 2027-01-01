@@ -4,13 +4,16 @@
 // agy and finds none. A local server stands in for Antigravity's manifests
 // and downloads; nothing here reaches the network. Each probe runs in a bun
 // process of its own, with a HOME and PATH that hold no agy.
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, test, setDefaultTimeout } from "bun:test"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { gzipSync } from "node:zlib"
 import { installAgy } from "./install.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 const unix = process.platform !== "win32"
 

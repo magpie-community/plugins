@@ -205,3 +205,20 @@ test("#2790: retries once unseen on broken call, and ends with 502 CUT_SHORT/UNR
     }),
   ).rejects.toThrow(UNREADABLE)
 })
+
+test("a mended call to 写入, with 读取 offered, is a call to a tool it wasn't given", () => {
+  const fn = (name) => ({ type: "function", function: { name, parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } })
+  // one bracket too many, so the payload is read mended
+  const call = (name, ...offered) => {
+    const p = parse(`{"tool_calls":[{"name":"${name}","arguments":{"path":"a"}}]}}`, id, { tools: offered.map(fn) })
+    return p.broken ?? p.calls.map((c) => c.function.name).join()
+  }
+  expect(call("write", "读取", "read")).toBe("unreadable")
+  expect(call("写入", "读取", "read")).toBe("unreadable")
+  expect(call("写入", "读取", "写入")).toBe("写入")
+  expect(call("读取", "读取", "写入")).toBe("读取")
+  expect(call("写入2", "读取2")).toBe("unreadable")
+  expect(call("读取2", "读取_2", "读取2_")).toBe("unreadable")
+  expect(call("读取-2", "写入_2", "读取_2")).toBe("读取_2")
+  expect(call("Read-File", "读取", "read_file")).toBe("read_file")
+})

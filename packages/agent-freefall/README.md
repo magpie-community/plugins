@@ -8,7 +8,7 @@ Pick a vision model for [Freefall](https://github.com/walidboulanouar/freefall)'
 
 The stock Mac app passes its own `--provider` when starting a brain. It uses an existing brain if one is listening. Its model picker and recipient label can still reflect the app's own settings. Check the actual destination in Magpie before sharing your screen.
 
-Magpie sets `provider` to `openai-compatible:<provider>/<model>` and `base_urls.openai-compatible` to its local `/agent/freefall/v1` endpoint in `~/.config/freefall/config.toml`. This endpoint also applies to other uses of the same compatible vendor. `FREEFALL_PROVIDER`, `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` and explicit flags take precedence.
+Magpie sets `provider` to `openai-compatible:<provider>/<model>` and `base_urls.openai-compatible` to its local `/agent/freefall/v1` endpoint in `~/.config/freefall/config.toml`. This endpoint also applies to other uses of the same compatible vendor. It also sets `reasoning_effort` to `"none"`, unless you set a level there yourself: Freefall allows a planning call 800 output tokens, which a model that thinks by default can use up before it answers. `FREEFALL_PROVIDER`, `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` and explicit flags take precedence.
 
 Check **Settings → Network and sharing → Advanced → Require a key on this computer** in Magpie before starting `freefall serve`.
 

@@ -279,7 +279,7 @@ export function wrapperHtml(nonce, timing = WRAP_TIMING) {
  * Any other site gets a blank frame. Keep in sync with the README's security section.
  */
 export const WRAPPER_FRAME_ANCESTORS =
-  "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* http://wails.localhost:* wails:";
+  `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`;
 
 export function wrapperCsp(nonce) {
   return [

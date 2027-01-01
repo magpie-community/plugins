@@ -7,6 +7,7 @@ import { spawnAgy, windowsTreeKill } from "./platform.mjs"
 import { agyRefusal } from "./usage.mjs"
 import { defuseSlashCommands } from "./cloak.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
+import { removeTempDir } from "./tempdirs.mjs"
 
 export const START_TIMEOUT_MS = 45 * 1000
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -559,11 +560,10 @@ export async function runOneshotAgySession({
     }
     conn?.close()
     stopChild(child)
-    const rmOpts = { recursive: true, force: true, maxRetries: process.platform === "win32" ? 5 : 0, retryDelay: 50 }
     if (agyDir && sessionId) {
-      await fs.promises.rm(path.join(agyDir, "brain", sessionId), rmOpts).catch(() => {})
+      await fs.promises.rm(path.join(agyDir, "brain", sessionId), { recursive: true, force: true }).catch(() => {})
       await fs.promises.rm(path.join(agyDir, "conversations", `${sessionId}.pb`), { force: true }).catch(() => {})
     }
-    await fs.promises.rm(root, rmOpts).catch(() => {})
+    await removeTempDir(root, child, { exitMs: 2_000 })
   }
 }

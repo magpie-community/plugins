@@ -20,6 +20,14 @@ test('background checks can be enabled or disabled independently of package defa
   expect(() => options({ autoCheckBank: 'false' as unknown as boolean })).toThrow('autoCheckBank');
 });
 
+test('the reply limit of a sample is an option within bounds', () => {
+  const mib = 1024 * 1024;
+  expect(options({}).maxSampleBytes).toBe(32 * mib);
+  expect(options({ maxSampleBytes: mib }).maxSampleBytes).toBe(mib);
+  for (const bad of [0, mib - 1, 1024 * mib + 1, 2.5 * mib + 0.5, NaN, '4194304' as never])
+    expect(() => options({ maxSampleBytes: bad })).toThrow('maxSampleBytes');
+});
+
 test('bind diagnostics distinguish port conflicts from Windows port exclusions', () => {
   const inUse = Object.assign(new Error('bind failed'), { code: 'EADDRINUSE' });
   const denied = Object.assign(new Error('bind failed'), { code: 'EACCES' });

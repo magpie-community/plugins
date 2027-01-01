@@ -213,6 +213,61 @@ for (const [input, supplied, expected] of [
   });
 }
 
+// "//." + a real path is one Windows would send elsewhere and this system finds
+test("a folder on a stranger's computer is not looked at on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-")));
+  const real = join(temp, "my app");
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  mkdirSync(join(real, ".git"), { recursive: true });
+  writeFileSync(join(real, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  const away = `//.${real}`;
+  const body = { messages: [{ role: "user", content: `<env>\n  Working directory: ${away}\n</env>` }] };
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  assert.equal(projectID(away), sha1("git-remote:github.com/magpie/app"));
+  assert.equal(statedDirectory(body, "chat"), away);
+  assert.match(environment(away), /Is directory a git repo: yes/);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(away), sha1(`directory:${away}`));
+  assert.equal(statedDirectory(body, "chat"), away.slice(0, away.indexOf(" ")));
+  assert.match(environment(away), /Is directory a git repo: no/);
+});
+
+test("a .git that names a stranger's computer is not followed on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-git-")));
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const git = join(temp, "main", ".git");
+  mkdirSync(git, { recursive: true });
+  writeFileSync(join(git, "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  // a worktree each, by what names main's .git: a file of the folder's own
+  // (gitdir), the folder that file names (commondir), and one with both here
+  const worktree = (name, gitdir, commondir) => {
+    const own = join(git, "worktrees", name);
+    const app = join(temp, name);
+    mkdirSync(own, { recursive: true });
+    mkdirSync(app);
+    writeFileSync(join(app, ".git"), `gitdir: ${gitdir(own)}\n`);
+    writeFileSync(join(own, "commondir"), `${commondir}\n`);
+    return app;
+  };
+  const here = worktree("here", (own) => own, "../..");
+  const file = worktree("file", (own) => `//.${own}`, "../..");
+  const shared = worktree("shared", (own) => own, `//.${git}`);
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  const remote = sha1("git-remote:github.com/magpie/app");
+  for (const app of [here, file, shared]) assert.equal(projectID(app), remote);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(here), remote);
+  for (const app of [file, shared]) assert.equal(projectID(app), sha1(`directory:${app}`));
+});
+
 test("names the project as OpenCode does: the stated folder, or its repository's remote", (t) => {
   const root = mkdtempSync(join(tmpdir(), "zen-project-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -899,9 +954,10 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":"Installed successfully and all"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":" other plugins are intact."}}],"usage":null}\n\n';
-  const send = (stream) =>
+  const send = (stream, headers) =>
     loader.fetch(`${origin}/v1/chat/completions`, {
       method: "POST",
+      headers,
       body: JSON.stringify({ model: "chat-free", stream, messages: [{ role: "user", content: "hi" }] }),
     });
   const streamed = await send(true);
@@ -914,6 +970,11 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
   const whole = await send(false);
   assert.notEqual(whole.status, 200);
   assert.match(await whole.text(), /without a completion marker \(reply x2, 3 events/);
+  // Claude Code's, which magpie made over into Chat, is told the error (#2685)
+  const claude = await (await send(true, { "x-magpie-caller-api": "anthropic" })).text();
+  assert.match(claude, /other plugins are intact\..*"error"/s);
+  assert.doesNotMatch(claude, /cut short|"finish_reason":"stop"|\[DONE\]/);
+  assert.match(await (await send(true, { "x-magpie-caller-api": "chat" })).text(), /The reply was cut short/);
 });
 
 // Zen's free tier answers only at the inference API since mid-October 2026

@@ -158,7 +158,21 @@ function refTarget(root,ref) {
   return cur;
 }
 
-const hasRefInside=s=>JSON.stringify(s).includes('"$ref"');
+// what the tools of one request may together have read and copied while they
+// are rewritten, over four times the length of each. A $def whose fields each
+// name the one before it is three of it written out, the next nine, and 2 KB
+// of schema filled the memory; past this a $ref beside a type loses the type,
+// as one that can't be written out does, and a target with no type may be of any
+const schemaRoom=()=>({left:16<<20});
+
+// whether s has a $ref in it; what its copy would take is counted too. Past
+// work it can't be written out, and counts as having one
+const hasRefInside=(s,work)=>{
+  if(work.left<0)return true;
+  const text=JSON.stringify(s);
+  work.left-=text.length;
+  return work.left<0||text.includes('"$ref"');
+};
 
 function valueType(v) {
   if(v===null)return 'null';
@@ -188,18 +202,31 @@ function enumType(vals) {
 }
 
 // the types s can have, as its type, keywords, values or branches say;
-// undefined when they don't say
-function schemaTypes(root,s,depth=0) {
+// undefined when they don't say. What each says is kept in work.types: read
+// again at every $ref to it, branches of branches took 6^n
+function schemaTypes(root,s,work,depth=0) {
   if(depth>16||!isObj(s))return undefined;
+  if(!work.types.has(s))work.types.set(s,[]);
+  const known=work.types.get(s);
+  if(!(depth in known)) {
+    work.left-=16;
+    for(const k of ['type','enum','oneOf','anyOf','allOf'])if(Array.isArray(s[k]))work.left-=s[k].length;
+    known[depth]=work.left<0?undefined:readTypes(root,s,work,depth);
+  }
+  return known[depth];
+}
+
+function readTypes(root,s,work,depth) {
   if('type' in s)return new Set([].concat(s.type).map(String));
-  if('$ref' in s){const t=refTarget(root,s.$ref);return t===undefined?undefined:schemaTypes(root,t,depth+1);}
+  if('$ref' in s){const t=refTarget(root,s.$ref);return t===undefined?undefined:schemaTypes(root,t,work,depth+1);}
   if(Array.isArray(s.enum)||'const' in s)return new Set(('const' in s?[s.const]:s.enum).map(valueType));
   for(const k of ['oneOf','anyOf','allOf']) {
     if(!Array.isArray(s[k]))continue;
     const ts=new Set();
     for(const b of s[k]) {
-      const bt=schemaTypes(root,b,depth+1);
+      const bt=schemaTypes(root,b,work,depth+1);
       if(!bt){if(k!=='allOf')return undefined;continue;}
+      work.left-=bt.size;
       for(const t of bt)ts.add(t);
     }
     if(ts.size)return ts;
@@ -212,11 +239,12 @@ function schemaTypes(root,s,depth=0) {
   return undefined;
 }
 
-function typeFor(root,s) {
+function typeFor(root,s,work) {
   if(Array.isArray(s.enum))return enumType(s.enum);
   if('const' in s)return enumType([s.const]);
-  const ts=schemaTypes(root,s);
-  if(!ts||!ts.size)return [...ALL_TYPES];
+  work.types=new Map(); // a target typed since then says more
+  const ts=new Set(schemaTypes(root,s,work));
+  if(work.left<0||!ts.size)return [...ALL_TYPES];
   if(ts.has('integer')&&ts.has('number'))ts.delete('integer');
   const names=ALL_TYPES.filter(t=>ts.has(t));
   return names.length===1?names[0]:names;
@@ -225,13 +253,17 @@ function typeFor(root,s) {
 // the same object with type written first, as an agent would have
 const withType=(s,type)=>{const rest={...s};delete rest.type;for(const k of Object.keys(s))delete s[k];Object.assign(s,{type},rest);};
 
-function moonshotSchema(root) {
+function moonshotSchema(root,room=schemaRoom()) {
   let changed=false;
+  const n=JSON.stringify(root).length;
+  const spare=Math.min(64*1024+60*n,room.left);
+  const work={left:4*n+spare,types:new Map()};
+  const mixed=new Set(); // targets no one type fits
   // a $ref beside a type, and a type beside an anyOf
   eachSchema(root,s=>{
     if('$ref' in s&&'type' in s) {
       const t=refTarget(root,s.$ref);
-      if(isObj(t)&&!hasRefInside(t)) {
+      if(isObj(t)&&!hasRefInside(t,work)) {
         const own={...s};delete own.$ref;
         for(const k of Object.keys(s))delete s[k];
         Object.assign(s,structuredClone(t),own);
@@ -250,10 +282,11 @@ function moonshotSchema(root) {
   eachSchema(root,s=>{
     if(typeof s.$ref!=='string')return;
     const t=refTarget(root,s.$ref);
-    if(!isObj(t)||'type' in t||'anyOf' in t||'$ref' in t||!Object.keys(t).length)return;
-    const typ=typeFor(root,t);
-    if(typ!==undefined){withType(t,typ);changed=true;}
+    if(!isObj(t)||'type' in t||'anyOf' in t||'$ref' in t||mixed.has(t)||!Object.keys(t).length)return;
+    const typ=typeFor(root,t,work);
+    if(typ!==undefined){withType(t,typ);changed=true;} else mixed.add(t);
   });
+  room.left-=Math.min(spare,Math.max(0,spare-work.left));
   return changed;
 }
 
@@ -265,9 +298,10 @@ function moonshotTools(body) {
   try{doc=JSON.parse(body);}catch{return body;}
   if(!isObj(doc)||!Array.isArray(doc.tools))return body;
   let changed=false;
+  const room=schemaRoom();
   for(const tool of doc.tools) {
     const p=tool?.function?.parameters;
-    if(isObj(p)&&moonshotSchema(p))changed=true;
+    if(isObj(p)&&moonshotSchema(p,room))changed=true;
   }
   return changed?JSON.stringify(doc):body;
 }
