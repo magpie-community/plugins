@@ -385,8 +385,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
   - A model may copy only the bracket head of that line and write the arguments
     in the client's `<parameter name="k">v</parameter>` tags, closing with
     `</invoke>` (#3219). Such a line is read as a call too, for a tool the
-    request has; a parameter the tool does not declare is ignored, and one cut
-    short is an error as above.
+    request has; its head may close with a bare > where flatten wrote a quoted
+    `">`, and a head with no parameters at all is a call with empty arguments once
+    its invoke close arrives, the way the tags form reads one. A parameter the tool
+    does not declare is ignored — only the schema's own properties are kept, so an
+    inherited name like `toString` is never mistaken for a declared field — and one
+    cut short is an error as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or

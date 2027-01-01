@@ -3571,10 +3571,18 @@ class TextTools {
     if (close < 0 && !end) return { wait: true }
     const region = body.slice(0, close < 0 ? undefined : close)
     const p = paramArgs(region, name, this.tools)
-    if (!p.closed) return { error: CUT_SHORT }
+    // a complete invoke close ends the call even with no parameter (empty args), just as
+    // xmlInvoke reads a whole <invoke> with none; only an invoke the stream ends inside,
+    // with a parameter left open, is cut short — a bare head with no parameter is prose
+    if (close < 0 && !p.closed) {
+      if (!/<parameter\b/.test(region)) return { text: true }
+      return { error: CUT_SHORT }
+    }
+    // keep only the schema's own properties, on a null prototype so a special name
+    // (__proto__, constructor, toString) neither pollutes the result nor passes as declared
     const props = (tool.function ?? tool).parameters?.properties ?? {}
-    const args = {}
-    for (const k of Object.keys(p.args)) if (k in props) args[k] = p.args[k]
+    const args = Object.create(null)
+    for (const k of Object.keys(p.args)) if (Object.hasOwn(props, k)) args[k] = p.args[k]
     return { call: { name, arguments: JSON.stringify(args) }, rest: close < 0 ? "" : body.slice(close + body.slice(close).match(COPIED_INVOKE_END)[0].length) }
   }
 
@@ -3740,7 +3748,7 @@ const COPIED_HEAD = (s) => COPIED_CALL.test(s) || COPIED_PARAMS.test(s)
 const COPIED_INVOKE_END = /<\/(?:antml:)?invoke\s*>/
 const COPIED_RESULT = /^Tool result \(call_id=[^)\n]*\):/
 const MADE_USER = /(^|\n)[ \t]*User:/
-const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):|\[Assistant called tool \S+">)/g
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):|\[Assistant called tool [^\s">]+(?:")?>)/g
 const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
 
 // copiedStart says line may still grow into one
