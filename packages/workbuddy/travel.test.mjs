@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { buddyClient, cycle } from "./travel.mjs"
 import { WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin } from "./index.mjs"
 
@@ -166,4 +169,52 @@ test("each request gets a fresh timeout even on one client", async () => {
   await call("/second")
   expect(signals[0]).toBeInstanceOf(AbortSignal)
   expect(signals[1]).not.toBe(signals[0])
+})
+
+test("check-in starts Buddy even on a local hit, without waiting or duplicating work on usage refresh", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "buddy-checkin-"))
+  const saved = process.env.OPENCODE_WORKBUDDY_STATE, original = globalThis.fetch
+  const gate = Promise.withResolvers()
+  let enabled = false, checks = 0, trips = 0
+  try {
+    process.env.OPENCODE_WORKBUDDY_STATE = join(dir, "state.json")
+    const { WorkBuddyAuthPlugin } = await import("./index.mjs?buddy-checkin")
+    const { auth } = await WorkBuddyAuthPlugin({ magpie: { option: (_, key) => key === "buddy_daily" && enabled } })
+    const account = async () => ({ type: "oauth", access: "mock", refresh: "r", expires: Date.now() + 3600000, uid: "buddy-test", domain: "" })
+    const ok = data => Response.json({ code: 0, data })
+    globalThis.fetch = async url => {
+      const path = new URL(url).pathname
+      if (path.endsWith("/checkin-activity-status")) {
+        checks++
+        return ok({ active: true, today_checked_in: true })
+      }
+      if (path === PREFIX + "status") {
+        trips++
+        await gate.promise
+        return ok(travelStatus("traveling", { daily_limit_reached: true }))
+      }
+      if (path.endsWith("/streak")) return ok({ redemption_status: {} })
+      if (path.endsWith("/lottery/summary")) return ok({ chances: 0, module: { enabled: true } })
+      if (path.endsWith("/get-user-resource-summary")) return ok({})
+      return new Response(null, { status: 404 })
+    }
+    expect((await auth.checkin(account)).outcome).toBe("done")
+    expect(trips).toBe(0)
+    enabled = true
+    expect((await auth.checkin(account)).outcome).toBe("done")
+    expect(trips).toBe(1)
+    await auth.usage(account)
+    gate.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(readdirSync(dir).some(f => f.includes(".buddy-") && f.endsWith(".json"))).toBe(true)
+    await auth.checkin(account)
+    expect([checks, trips]).toEqual([1, 1])
+  } finally {
+    gate.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    globalThis.fetch = original
+    if (saved === undefined) delete process.env.OPENCODE_WORKBUDDY_STATE
+    else process.env.OPENCODE_WORKBUDDY_STATE = saved
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

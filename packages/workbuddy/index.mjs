@@ -8285,6 +8285,15 @@ function makePlugin(site) {
     if (ours.has(res)) return res
     return heardAnswer(res, asked.format)
   }
+  // shared by usage and check-in: personal accounts on the China endpoint
+  // only, never an enterprise account
+  const startDaily = (a) => {
+    if (site.id !== "workbuddy" || a.source === "key" || a.enterpriseId || endpointOf(site, a) !== site.endpoint) return
+    void daily(STATE_FILE, a.uid, () => magpie?.option?.(site.id, dailyOption.key) === true,
+      () => buddyClient(a, domainOf(site, a), "WorkBuddy/" + appOf(site)),
+      () => magpie?.option?.(site.id, boxesOption.key) === true
+    ).catch(() => console.warn("[workbuddy] daily activities incomplete; will recheck"))
+  }
   return {
     config: async (config) => {
       config.provider ??= {}
@@ -8388,6 +8397,7 @@ function makePlugin(site) {
           if (e?.signIn === "expired") return { outcome: "ineligible", message: refusedText(site, auth, e?.why ?? e?.message ?? String(e)) }
           throw e
         }
+        startDaily(a)
         const claim = () => checkinOf(site, a, { waits: [2000, 4000] })
         const got = site.id === "workbuddy" && endpointOf(site, a) === site.endpoint
           ? await checkinDay(STATE_FILE, a.uid, claim) : await claim()
@@ -8850,12 +8860,7 @@ function makePlugin(site) {
             } catch {}
             if (ent) return await enterpriseCard(ent)
           }
-          if (site.id === "workbuddy" && a.source !== "key" && endpointOf(site, a) === site.endpoint) {
-            void daily(STATE_FILE, a.uid, () => magpie?.option?.(site.id, dailyOption.key) === true,
-              () => buddyClient(a, domainOf(site, a), "WorkBuddy/" + appOf(site)),
-              () => magpie?.option?.(site.id, boxesOption.key) === true
-            ).catch(() => console.warn("[workbuddy] daily activities incomplete; will recheck"))
-          }
+          startDaily(a)
           // when the plan's credits start again (cycleOf), and when the credits
           // left run out, for routing to spend them first (runsOutOf);
           // a list that can't be read leaves it unknown, the card stands
