@@ -1,6 +1,7 @@
 {
   "version": 1,
   "plugins": [
+    {"package": "@magpie-community/opencode-codex-free-api-auth", "name": "Codex-free-api", "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23181724'/%3E%3Cpath d='m24 21-11 11 11 11m16-22 11 11-11 11m-5-26-6 32' fill='none' stroke='%23a7f3d0' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E", "providers": ["codex-free-api-quota"], "community": true, "summary": {"en": "Clean Codex requests and send them directly to the official OpenAI API, using OpenAI's granted API credits.", "zh": "清洗 Codex 请求并直连 OpenAI 官方 API，使用 OpenAI 赠送的 API 额度"}},
     { "package": "@magpie-community/agent-freefall", "name": "Freefall", "kind": "agent", "community": true, "icon": "https://raw.githubusercontent.com/walidboulanouar/freefall/main/docs/favicon.svg",
       "summary": { "en": "Pick a vision model for Freefall's screen planner. Restart freefall serve before opening the Mac app. Screenshots may reach the selected provider.", "zh": "在 Magpie 中为 Freefall 屏幕助手选择视觉模型。打开 Mac 应用前请重启 freefall serve。屏幕截图可能会发送给所选模型的服务商。" } },
     { "package": "@magpie-community/opencode-elevenlabs-auth", "name": "ElevenLabs", "icon": "https://elevenlabs.io/favicon.ico", "providers": ["elevenlabs"], "community": true,

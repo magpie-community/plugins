@@ -67,6 +67,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [nous](packages/nous) | Nous Portal models, with Nous Portal's device sign-in | `nous-portal` |
 | [omp-pass](packages/omp-pass) | OMP Pass (oh-my-pi's Stencil Cloud subscription), with browser or `sk-omp-` key sign-in, each model on its own protocol, and the 5-hour and weekly windows | `omp-pass` |
 | [openai-decisions](packages/openai-decisions) | OpenAI's native Decisions API as System One for magpie's classifiers and decision groups, with standard API-key sign-in and per-question refusal handling | `openai-decisions` |
+| [codex-free-api](packages/codex-free-api) | Clean Codex requests and send them directly to the official OpenAI API; native API-key setup and Responses request sanitation | `codex-free-api-quota` |
 | [opendesign](packages/opendesign) | Open Design Cloud (open-design.ai), with device sign-in, chat models and native Seedance / Wan / MAGI video generation | `opendesign` |
 | [qoder](packages/qoder) | Qoder personal and Enterprise models (qoder.com), with device or PAT sign-in | `qoder` |
 | [qoder](packages/qoder) | Qoder CN subscription (qoder.cn), with Qoder CN's device sign-in | `qoder-cn` |
