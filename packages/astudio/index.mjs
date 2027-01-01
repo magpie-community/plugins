@@ -595,28 +595,34 @@ function withoutOldReasoning(input) {
 // 网关对超窗的请求只说 invalid request（code invalid_prompt），没有一个长度
 // 字样，magpie 认不出是超窗，当成普通 400 停掉整组。请求按 magpie 的口径
 // （字节 ÷ 4）估到窗口的八成以上时，把它说成 too long：实测网关数出的 token
-// 比这个估算高（那次 12–18%）。更小的请求保留原文。
-function unsaidTooLong(payload, body, model) {
-  const code = payload?.error?.code ?? payload?.code
+// 比这个估算高（那次 12–18%）。只认这句光秃秃的拒绝（8 次失败都是它）：带了
+// 具体毛病的（参数、取值……）是别的拒绝，和更小的请求一样原文交回。
+function unsaidTooLong(said, body, model) {
+  const words = String(said?.message ?? "").trim().replace(/[.!]+$/, "").toLowerCase()
   const limit = windowsById.get(model) ?? 0
-  if (code !== "invalid_prompt" || !(limit > 0)) return null
+  if (said?.code !== "invalid_prompt" || (words !== "" && words !== "invalid request") || !(limit > 0)) return null
   const tokens = Math.round(Buffer.byteLength(String(body ?? ""), "utf8") / 4)
   if (tokens < limit * 0.8) return null
-  return `AStudio: prompt is too long: about ${tokens} tokens, more than ${model}'s context window of ${limit} (the gateway answered invalid_prompt for it)`
+  // 估算还在窗口内就不说"超过窗口"，和 magpie 自己 tooLongUnsaid 的两种说法一致。
+  const over = tokens < limit ? `more than ${model} takes here, though its context window is ${limit}` : `more than ${model}'s context window of ${limit}`
+  return `AStudio: prompt is too long: about ${tokens} tokens, ${over} (the gateway answered invalid_prompt for it)`
 }
 
-// invalidPromptOf 读出一个 error（或 response.failed）事件里的 invalid_prompt：
-// 流的开头是它时交给 unsaidTooLong 判断；别的事件给 null。
+// invalidPromptOf 读出一个错误体（或 error、response.failed 事件）里的
+// invalid_prompt：{ code, message }，不是它的给 null。
 function invalidPromptOf(value) {
   const v = value && typeof value === "object" ? value : {}
   const e = v.error && typeof v.error === "object" ? v.error : v.response?.error && typeof v.response.error === "object" ? v.response.error : v
-  return e.code === "invalid_prompt" ? { code: "invalid_prompt" } : null
+  return e.code === "invalid_prompt" ? { code: "invalid_prompt", message: String(e.message ?? "") } : null
 }
 
 function tooLongReply(message, res) {
   const headers = new Headers({ "content-type": "application/json" })
-  const id = res.headers?.get?.("x-request-id")
-  if (id) headers.set("x-request-id", id)
+  // 网关说了要不要重试的照带：magpie 按候选认 X-Should-Retry（yetone/magpie#10269）。
+  for (const name of ["x-request-id", "x-should-retry"]) {
+    const value = res.headers?.get?.(name)
+    if (value) headers.set(name, value)
+  }
   return new Response(JSON.stringify({ error: { message, type: "invalid_request_error", code: "context_length_exceeded", upstream_code: "invalid_prompt" } }), {
     status: 400,
     statusText: "Bad Request",
@@ -655,7 +661,7 @@ function modelFetch(uid, fetchImpl) {
     try {
       payload = JSON.parse(text)
     } catch {}
-    const unsaid = payload ? unsaidTooLong(payload, next.body, model) : null
+    const unsaid = payload ? unsaidTooLong(invalidPromptOf(payload), next.body, model) : null
     if (unsaid) return tooLongReply(unsaid, res)
     let said = payload ? noOrderOf(payload) : NO_ORDER.test(text) ? { message: text.trim().slice(0, 500), code: "" } : null
     if (said) return noOrderReply(said, res)

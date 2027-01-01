@@ -101,7 +101,7 @@ AStudio 有「每日登录积分」：账号面 `client-popups/pending` 里的 `
 
 - 模型调用：`POST https://astronstudio-api-volces-prod.xf-yun.com/model-gateway/v1/responses`（OpenAI Responses，`Authorization: Bearer`）——与 AStudio 桌面端写进 acode 内核的 `base_url` / `wire_api` 完全一致。照桌面端 3.7.3 的请求，另带 `clientType` / `studioVersion` 头，请求体带 `user: <uid>`（#2535）。
 - 网关以 200 开流、流里报 `no valid authorization: the account lacks an active order, has insufficient quota, or the order is invalid` 时，插件照桌面端的分类回 429 `insufficient_quota`（桌面端提示「当前模型配额已用尽，请切换其他模型继续使用」）：通常是账号对该模型没有有效订单或额度。但如果所有模型（包括限免的 Spark-X2.6-Lite）都这样报，就是这份凭据的问题，用「读取 AStudio 桌面端登录态」重新添加账号即可（#2535 的报告人就是这样调通的），提示里也会这样说。
-- 网关把历史里回放的 reasoning 项算进上下文窗口，自己却不要求回放：同一份 4.27 MB 的请求，不带它们是 49 万 token，带着是 118 万，超过 1,048,576 的窗口（2027-01-01 实测，#3076、yetone/magpie#11796）。所以插件转发 `/responses` 时不回放较早步骤的 reasoning 项，只留最后一步的（那一步的工具调用正等着结果）。真超窗时网关只回 `invalid_prompt`（"invalid request"，200 里带着），没有一个长度字样：请求按字节 ÷ 4 估到窗口八成以上时，插件改回 400 `context_length_exceeded`，话里说 `prompt is too long`，magpie 就按超窗处理；更小的请求保留原文。
+- 网关把历史里回放的 reasoning 项算进上下文窗口，自己却不要求回放：同一份 4.27 MB 的请求，不带它们是 49 万 token，带着是 118 万，超过 1,048,576 的窗口（2027-01-01 实测，#3076、yetone/magpie#11796）。所以插件转发 `/responses` 时不回放较早步骤的 reasoning 项，只留最后一步的（那一步的工具调用正等着结果）。真超窗时网关只回 `invalid_prompt`（"invalid request"，200 里带着），没有一个长度字样：请求按字节 ÷ 4 估到窗口八成以上时，插件改回 400 `context_length_exceeded`，话里说 `prompt is too long`，magpie 就按超窗处理。只认这句光秃秃的拒绝，`message` 里说了具体毛病（参数、取值）的照旧原文交回；更小的请求也保留原文；网关给的 `X-Should-Retry` 头照带。
 - 模型目录：`GET https://astronstudio-api-volces-prod.xf-yun.com/api/v1/model-manager/models`。
 - 账号面：`https://agent.xfyun.cn/xingchen-studio/`（`points/balance`、`membership/me`、`membership/plan-config`、`points/summary`、`client-popups/pending`、`client-popups/complete`，Cookie 会话鉴权 + `clientType` / `studioVersion` 身份头）。
 

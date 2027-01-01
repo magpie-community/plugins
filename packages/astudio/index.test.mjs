@@ -447,9 +447,14 @@ const REQUEST = { model: "xdeepseek-flash-in", stream: true, tools: [{ type: "fu
 const post = (reply, { model = REQUEST.model, input = [asked("hi")], uid = "u" } = {}) =>
   modelFetch(uid, async () => reply())(`${MODEL_GATEWAY_BASE}/responses`, { method: "POST", body: JSON.stringify({ ...REQUEST, model, input }) })
 const invalidPromptBody = () => new Response(JSON.stringify(INVALID_PROMPT), { status: 200, headers: { "content-type": "application/json", "x-request-id": "rq-1" } })
-const TOO_LONG = /^AStudio: prompt is too long: about \d+ tokens, more than xdeepseek-flash-in's context window of 1048576 \(the gateway answered invalid_prompt for it\)$/
-// 按 magpie 的口径（字节 ÷ 4）约 85 万 token：过了 1,048,576 的八成
+// 估算过了窗口：说"超过窗口"
+const PAST_WINDOW = /^AStudio: prompt is too long: about \d+ tokens, more than xdeepseek-flash-in's context window of 1048576 \(the gateway answered invalid_prompt for it\)$/
+// 估算在八成和窗口之间：网关数出来超了，估算还没到，不说"超过窗口"（magpie tooLongUnsaid 也是这两种说法）
+const UNDER_WINDOW = /^AStudio: prompt is too long: about \d+ tokens, more than xdeepseek-flash-in takes here, though its context window is 1048576 \(the gateway answered invalid_prompt for it\)$/
+// 按 magpie 的口径（字节 ÷ 4）约 85 万 token：过了 1,048,576 的八成，没到窗口
 const NEAR_THE_END = [asked("x".repeat(3400000))]
+// 约 105 万 token：过了窗口
+const PAST_THE_END = [asked("x".repeat(4200000))]
 
 test("a model request leaves out the reasoning of earlier steps and keeps the last step's", async () => {
   const bodies = []
@@ -483,7 +488,12 @@ test("the gateway's invalid_prompt for a request near the window's end is a 400 
   assert.equal(error.type, "invalid_request_error")
   assert.equal(error.code, "context_length_exceeded")
   assert.equal(error.upstream_code, "invalid_prompt")
-  assert.match(error.message, TOO_LONG)
+  // 估算（约 85 万）还在窗口内：不说"超过窗口"，说它这里装不下
+  assert.match(error.message, UNDER_WINDOW)
+  // 估算过了窗口：说"超过窗口"
+  const past = await post(invalidPromptBody, { input: PAST_THE_END })
+  assert.equal(past.status, 400)
+  assert.match((await past.json()).error.message, PAST_WINDOW)
   // 离窗口还远的请求吃到 invalid_prompt 是别的毛病：原文交回
   const small = await post(invalidPromptBody)
   assert.equal(small.status, 200)
@@ -503,13 +513,51 @@ test("a stream that opens with the gateway's invalid_prompt is that 400 for a re
       assert.equal(res.headers.get("x-request-id"), "rq-1")
       const { error } = await res.json()
       assert.equal(error.code, "context_length_exceeded")
-      assert.match(error.message, TOO_LONG)
+      assert.match(error.message, UNDER_WINDOW)
       const small = sse([created, failure], { split })
       const through = await post(() => small.res)
       assert.equal(through.status, 200, `${name} split=${split}`)
       assert.equal(await through.text(), small.text)
     }
   }
+})
+
+test("an invalid_prompt that says what is wrong is the vendor's, however long the request", async () => {
+  // 网关对超窗只说 "invalid request"；说了具体毛病的是别的拒绝（int8259 对 #3209 的审阅）
+  const named = { code: "invalid_prompt", message: "unsupported parameter: temperature", type: "invalid_request_error" }
+  const res = await post(() => new Response(JSON.stringify(named), { status: 200, headers: { "content-type": "application/json" } }), { input: PAST_THE_END })
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), JSON.stringify(named))
+  for (const [name, failure] of [
+    ["error event", { event: "error", data: { type: "error", error: named } }],
+    ["response.failed", { event: "response.failed", data: { type: "response.failed", response: { id: "resp_1", status: "failed", error: named } } }],
+  ]) {
+    const s = sse([created, failure])
+    const through = await post(() => s.res, { input: PAST_THE_END })
+    assert.equal(through.status, 200, name)
+    assert.equal(await through.text(), s.text, name)
+  }
+  // 大小写和句点不算说了别的
+  const polite = { ...INVALID_PROMPT, message: "Invalid Request." }
+  const again = await post(() => new Response(JSON.stringify(polite), { status: 200, headers: { "content-type": "application/json" } }), { input: PAST_THE_END })
+  assert.equal(again.status, 400)
+  assert.match((await again.json()).error.message, PAST_WINDOW)
+})
+
+test("the too-long reply keeps what the gateway said about retrying", async () => {
+  // magpie 按候选认 X-Should-Retry（yetone/magpie#10269）：网关给了就照带，没给不编
+  const said = (stream) => {
+    const headers = { "x-should-retry": "false", "x-request-id": "rq-2" }
+    if (!stream) return new Response(JSON.stringify(INVALID_PROMPT), { status: 200, headers: { ...headers, "content-type": "application/json" } })
+    return new Response(sse([created, { event: "error", data: { type: "error", error: INVALID_PROMPT } }]).text, { status: 200, headers: { ...headers, "content-type": "text/event-stream" } })
+  }
+  for (const stream of [false, true]) {
+    const res = await post(() => said(stream), { input: PAST_THE_END })
+    assert.equal(res.status, 400)
+    assert.equal(res.headers.get("x-should-retry"), "false", `stream=${stream}`)
+    assert.equal(res.headers.get("x-request-id"), "rq-2", `stream=${stream}`)
+  }
+  assert.equal((await post(invalidPromptBody, { input: PAST_THE_END })).headers.get("x-should-retry"), null)
 })
 
 test("what counts as near the window's end is the catalog's number once the models hook has read it", async () => {
@@ -521,7 +569,7 @@ test("what counts as near the window's end is the catalog's number once the mode
   const input = [asked("x".repeat(640000))]
   const narrow = await post(invalidPromptBody, { model: "xtest-small", input })
   assert.equal(narrow.status, 400)
-  assert.match((await narrow.json()).error.message, /more than xtest-small's context window of 200000/)
+  assert.match((await narrow.json()).error.message, /more than xtest-small takes here, though its context window is 200000/)
   const wide = await post(invalidPromptBody, { input })
   assert.equal(wide.status, 200)
   assert.equal(await wide.text(), JSON.stringify(INVALID_PROMPT))
