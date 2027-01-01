@@ -30,6 +30,12 @@ export const planWithoutVendor = (label) => planWords(label).split(" ").filter((
 
 export const planTable = (family) => PLAN_TEMPLATES[family] || {};
 
+/**
+ * The plan whose windows a subscription of a plan no template names is read with (`provider_inventory.UNKNOWN_PLAN_PRICED_AS`):
+ * the family's smallest paid one. Its capacity stays unknown.
+ */
+export const UNKNOWN_PLAN_PRICED_AS = { claude: "pro", codex: "plus" };
+
 /** The template of a plan (`{alias}` resolved up to three hops), or null. */
 export function planDefaults(family, plan) {
   const base = planTable(family);
