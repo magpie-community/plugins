@@ -458,14 +458,24 @@ function startSmtp(opts = {}) {
   })
 }
 
-test("SMTP none-mode delivery walks AUTH LOGIN, MAIL/RCPT envelopes and QUIT", async () => {
+test("SMTP none-mode refuses AUTH before connecting, and delivers without auth", async () => {
   const s = await startSmtp({})
   try {
+    // Plaintext AUTH LOGIN is only Base64, not encryption: reject before a TCP
+    // connection is even opened, and never send AUTH, the credentials or a
+    // Base64 form of them over the wire.
     const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", user: "u", pass: "p", from: "A <a@b.com>", to: "c@d.com, E <e@f.com>" }, m)
-    expect(r.ok, JSON.stringify(r)).toBe(true)
+    expect(r.ok, JSON.stringify(r)).toBe(false)
+    expect(String(r.error)).toContain("use ssl or starttls")
+    expect(String(r.error)).not.toContain(b64("u"))
+    expect(String(r.error)).not.toContain(b64("p"))
+    expect(s.log.lines).toHaveLength(0)
+    // unauthenticated none-mode still delivers normally
+    const ok = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "A <a@b.com>", to: "c@d.com, E <e@f.com>" }, m)
+    expect(ok.ok, JSON.stringify(ok)).toBe(true)
     await until(() => s.log.lines.some((l) => l.line === "QUIT"))
     expect(s.log.lines.filter((l) => l.where === "plain").map((l) => l.line)).toEqual([
-      "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
+      "EHLO magpie-notify",
       "MAIL FROM:<a@b.com>", "RCPT TO:<c@d.com>", "RCPT TO:<e@f.com>", "DATA", "QUIT",
     ])
     expect(s.log.data).toContain(b64("T\nB"))
@@ -536,15 +546,18 @@ test("a server that drops the connection after the greeting fails the send clean
 })
 
 test("SMTP an AUTH failure reply that echoes the credentials is redacted", async () => {
-  const s = await startSmtp({ authReject: true })
-  try {
-    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", user: "alice-smtp-user", pass: "sup3r-smtp-secret", from: "a@b.com", to: "c@d.com" }, m)
-    expect(r.ok).toBe(false)
-    expect(String(r.error)).toContain("535")
-    expect(String(r.error)).not.toContain("sup3r-smtp-secret")
-    expect(String(r.error)).not.toContain(b64("sup3r-smtp-secret"))
-    expect(String(r.error)).not.toContain(b64("alice-smtp-user"))
-  } finally { await s.close() }
+  if (!cert) return
+  await withSelfSigned(async () => {
+    const s = await startSmtp({ authReject: true, ssl: true })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "ssl", user: "alice-smtp-user", pass: "sup3r-smtp-secret", from: "a@b.com", to: "c@d.com" }, m)
+      expect(r.ok).toBe(false)
+      expect(String(r.error)).toContain("535")
+      expect(String(r.error)).not.toContain("sup3r-smtp-secret")
+      expect(String(r.error)).not.toContain(b64("sup3r-smtp-secret"))
+      expect(String(r.error)).not.toContain(b64("alice-smtp-user"))
+    } finally { await s.close() }
+  })
 })
 
 test("an SMTP server that never answers times the send out", async () => {
@@ -565,6 +578,15 @@ test("an SMTP channel with only one of user/pass is refused, not sent with an em
   const r2 = await send({ type: "smtp", host: "127.0.0.1", port: 1, secure: "none", pass: "p", from: "a@b.com", to: "c@d.com" }, m)
   expect(r2.ok).toBe(false)
   expect(r2.error).toContain("user and pass")
+  // the same half-pair rule holds for TLS modes (and is refused before any connect)
+  for (const secure of ["ssl", "starttls"]) {
+    const a = await send({ type: "smtp", host: "127.0.0.1", port: 1, secure, user: "u", from: "a@b.com", to: "c@d.com" }, m)
+    expect(a.ok).toBe(false)
+    expect(a.error).toContain("user and pass")
+    const b = await send({ type: "smtp", host: "127.0.0.1", port: 1, secure, pass: "p", from: "a@b.com", to: "c@d.com" }, m)
+    expect(b.ok).toBe(false)
+    expect(b.error).toContain("user and pass")
+  }
 })
 
 // ---- regression tests for the confirmed PR#20 issues ------------------------
@@ -857,18 +879,21 @@ test("boundary: SMTP disconnect mid-session and bad greeting are clean failures"
 // ---- multiline replies: no fixed 50ms assumption ----------------------------
 
 test("SMTP reads a multiline EHLO whole when its lines land slower than 50ms", async () => {
-  const s = await startSmtp({ smtputf8: true, ehloStall: 120 })
-  try {
-    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", user: "u", pass: "p", from: "a@b.com", to: "c@d.com" }, m)
-    expect(r.ok, JSON.stringify(r)).toBe(true)
-    await until(() => s.log.lines.some((l) => l.line === "QUIT"))
-    // AUTH rode its own 334s, not leftover EHLO lines; the slow reply also
-    // kept the SMTPUTF8 capability, so the envelope asked for it
-    expect(s.log.lines.map((l) => l.line)).toEqual([
-      "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
-      "MAIL FROM:<a@b.com> SMTPUTF8", "RCPT TO:<c@d.com>", "DATA", "QUIT",
-    ])
-  } finally { await s.close() }
+  if (!cert) return
+  await withSelfSigned(async () => {
+    const s = await startSmtp({ smtputf8: true, ehloStall: 120, ssl: true })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "ssl", user: "u", pass: "p", from: "a@b.com", to: "c@d.com" }, m)
+      expect(r.ok, JSON.stringify(r)).toBe(true)
+      await until(() => s.log.lines.some((l) => l.line === "QUIT"))
+      // AUTH rode its own 334s, not leftover EHLO lines; the slow reply also
+      // kept the SMTPUTF8 capability, so the envelope asked for it
+      expect(s.log.lines.map((l) => l.line)).toEqual([
+        "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
+        "MAIL FROM:<a@b.com> SMTPUTF8", "RCPT TO:<c@d.com>", "DATA", "QUIT",
+      ])
+    } finally { await s.close() }
+  })
 }, 20000)
 
 test("SMTP keeps the SMTPUTF8 capability of a slow multiline EHLO", async () => {
@@ -1279,3 +1304,39 @@ test("WxPusher: a whitespace-only uid counts as no uid", async () => {
   expect(usable({ type: "wxpusher", appToken: "AT", uid: "   ", topicIds: "7" })).toBe(true)
   expect(usable({ type: "wxpusher", appToken: "AT", uid: "   " })).toBe(false)
 })
+
+// ---- security: no AUTH LOGIN over plaintext (Base64 is not encryption) -------
+
+test("SMTP secure:none refuses any credential config before connecting, without leaking secrets", async () => {
+  const s = await startSmtp({})
+  try {
+    for (const [cfg, message] of [
+      [{ user: "alice-smtp-user", pass: "sup3r-smtp-secret" }, "use ssl or starttls"],
+      // a half pair is refused by its own rule first — still before connecting
+      [{ user: "alice-smtp-user" }, "user and pass"],
+      [{ pass: "sup3r-smtp-secret" }, "user and pass"],
+    ]) {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com", ...cfg }, m)
+      expect(r.ok, JSON.stringify(cfg)).toBe(false)
+      const err = String(r.error)
+      expect(err).toContain(message)
+      expect(err).not.toContain("alice-smtp-user")
+      expect(err).not.toContain("sup3r-smtp-secret")
+      expect(err).not.toContain(b64("alice-smtp-user"))
+      expect(err).not.toContain(b64("sup3r-smtp-secret"))
+    }
+    // nothing at all went over the wire for any of those attempts
+    expect(s.log.lines).toHaveLength(0)
+  } finally { await s.close() }
+}, 15000)
+
+test("SMTP STARTTLS failure never sends AUTH over the plaintext socket", async () => {
+  const s = await startSmtp({ failTls: true })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "starttls", user: "alice-smtp-user", pass: "sup3r-smtp-secret", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok).toBe(false)
+    expect(s.log.lines.some((l) => /^AUTH/i.test(l.line))).toBe(false)
+    expect(s.log.lines.some((l) => l.line === b64("alice-smtp-user") || l.line === b64("sup3r-smtp-secret"))).toBe(false)
+    expect(s.log.lines.some((l) => l.line.startsWith("MAIL FROM"))).toBe(false)
+  } finally { await s.close() }
+}, 15000)

@@ -75,7 +75,10 @@
     "group": { zh: "群聊", "zh-TW": "群組", ja: "グループ", de: "Gruppe" },
     "ssl": { zh: "SSL (465)", "zh-TW": "SSL (465)", ja: "SSL (465)", de: "SSL (465)" },
     "starttls": { zh: "STARTTLS (587)", "zh-TW": "STARTTLS (587)", ja: "STARTTLS (587)", de: "STARTTLS (587)" },
-    "none": { zh: "无加密", "zh-TW": "無加密", ja: "暗号化なし", de: "Keine" }
+    "none": { zh: "无加密", "zh-TW": "無加密", ja: "暗号化なし", de: "Keine" },
+    "ssl (TLS from the start, 465)": { zh: "ssl（全程 TLS，465）", "zh-TW": "ssl（全程 TLS，465）", ja: "ssl（最初から TLS、465）", de: "ssl (TLS von Anfang an, 465)" },
+    "starttls (TLS after EHLO, 587)": { zh: "starttls（EHLO 后升级 TLS，587）", "zh-TW": "starttls（EHLO 後升級 TLS，587）", ja: "starttls（EHLO 後に TLS、587）", de: "starttls (TLS nach EHLO, 587)" },
+    "none (plaintext, no auth)": { zh: "无加密（明文，不支持认证）", "zh-TW": "無加密（明文，不支援認證）", ja: "なし（平文、認証不可）", de: "keine (Klartext, keine Anmeldung)" }
   }
   var lang = "en"
   var listeners = []

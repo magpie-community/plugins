@@ -33,6 +33,13 @@
     smtp: { name: "SMTP (email)", fields: [["host", "SMTP host", "text", 1], ["port", "Port", "number", 1], ["secure", "Security", "select"], ["from", "From", "text", 1], ["to", "To", "text", 1], ["user", "User", "text"], ["pass", "Password", "secret"]] }
   }
   var CHOICES = { messageType: ["private", "group"], secure: ["ssl", "starttls", "none"] }
+  // secure: ssl encrypts from the start; starttls upgrades after EHLO; none is
+  // plaintext and therefore never authenticates (AUTH is refused, not downgraded).
+  var CHOICE_LABELS = {
+    ssl: "ssl (TLS from the start, 465)",
+    starttls: "starttls (TLS after EHLO, 587)",
+    none: "none (plaintext, no auth)",
+  }
   var LANGS = [["en", "English"], ["zh", "中文"]]
 
   var saved = null // the options as the plugin has them
@@ -159,7 +166,7 @@
           inp.value = c[f[0]] == null ? "" : String(c[f[0]])
         } else {
           CHOICES[f[0]].forEach(function (opt) {
-            var o = el("option", "", t(opt))
+            var o = el("option", "", t(CHOICE_LABELS[opt] || opt))
             o.value = opt
             o.selected = (c[f[0]] == null ? CHOICES[f[0]][0] : String(c[f[0]])) === opt
             inp.appendChild(o)

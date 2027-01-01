@@ -342,7 +342,7 @@ export function usable(c) {
   return true
 }
 
-// SMTP: a plain RFC822 message over ssl/starttls/none, with AUTH LOGIN.
+// SMTP: a plain RFC822 message over ssl/starttls/none; AUTH LOGIN only over TLS.
 //
 // A mailbox is an RFC 5322 name-addr ("display <addr-spec>") or a bare
 // addr-spec. The two halves are parsed, validated and serialized apart, so a
@@ -522,6 +522,10 @@ export function buildSmtp(c, m) {
   // half an AUTH LOGIN pair would either send an empty secret or silently
   // skip auth the user meant to have; refuse instead of guessing
   if ((user === "") !== (pass === "")) throw new Error("smtp needs both user and pass, or neither")
+  // Base64 is encoding, not encryption: AUTH LOGIN over a plain TCP socket
+  // exposes a trivially decodable username and password. Reject before any
+  // connection or SMTP command is sent; TLS (ssl / starttls) is required.
+  if (sec === "none" && (user !== "" || pass !== "")) throw new Error("smtp: secure none does not support authentication; use ssl or starttls")
   const headers = [
     addressHeader("From", [from]),
     addressHeader("To", to),
@@ -645,6 +649,9 @@ async function sendSmtp(plan, c) {
       throw new Error("smtp: non-ASCII address requires SMTPUTF8 support")
     }
     const utf8Opt = smtputf8 ? " SMTPUTF8" : ""
+    // Belt and braces: never send AUTH over a plaintext connection, even if a
+    // caller builds a plan with secure:"none" and credentials by other means.
+    if (plan.user && plan.secure === "none") throw new Error("smtp: secure none does not support authentication; use ssl or starttls")
     if (plan.user) {
       await command("AUTH LOGIN", "334")
       await command(Buffer.from(plan.user, "utf8").toString("base64"), "334")
