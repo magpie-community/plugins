@@ -1,20 +1,22 @@
-# marvis 修复版（0.5.11-fix4，2027-01-01）
+# marvis 修复版（0.5.11-fix6，2027-01-01）
 
 > 基于 [try2223/magpie-marvis-2api](https://github.com/try2223/magpie-marvis-2api) 0.5.11（MIT）整理的社区修复版，使用独立的公开 GitHub 仓库分发。
 > 此次提交只包含插件源码、测试和文档，不包含使用者的账号导出、Cookie、Token、登录态或服务器配置。运行期间产生的账号数据仍由使用者自己的 Magpie 实例保存。
 
 ## 修复范围
 
-下表基础功能继承自上游 0.5.9 至 0.5.11，社区修复版在此基础上补齐上下文预算、always 模式 403 首行兜底、同签名短路提示与 403 分支诊断。上游风控、账号权限和额度仍由腾讯决定，修复版只处理插件侧逻辑。
+下表基础功能继承自上游 0.5.9 至 0.5.11，社区修复版在此基础上补齐上下文预算、always 模式 403 首行兜底、同签名短路提示、403 分支诊断，并从上游 0.5.16 移植官方 system 模板作为第四级 403 兜底。上游风控、账号权限和额度仍由腾讯决定，修复版只处理插件侧逻辑。
 
 | 问题 | 修复 |
 |---|---|
-| 上游对客户端身份开场白做精确串拦截（403 4100406） | 首行三级兜底：发送前清洗黑名单首行 → 被拒换兜底句重试 → 仍拒把整段 system 降级为独立 user；两句分离避免一起被拉黑（`first_line_sanitize` / `first_line_fallback` / `system_to_user`，默认全开；`first_line_always` 默认关） |
+| 上游对客户端身份开场白做精确串拦截（403 4100406） | 四级兜底：发送前清洗黑名单首行 → 被拒换兜底句重试 → 仍拒把整段 system 降级为独立 user → 仍拒或纯 user 请求改用逐字官方 Marvis system 模板重试；两句分离避免一起被拉黑（`first_line_sanitize` / `first_line_fallback` / `system_to_user` / `official_system_fallback` 默认全开；`first_line_always` 默认关） |
+| 纯 user 请求或四层兜底走完仍返回 403 4100406 | `official_system_fallback` 把全部 system / developer / `instructions` / 顶层 `system` 收拢成一条以官方模板开头的 system 消息；模板正文取自上游 0.5.16 的 `src/marvis/official-system.mjs`，逐字保留。模板自带 Marvis 身份，会覆盖调用方人格，只在前面兜底全部失败后触发；403 诊断文案按是否原本带 system 分支输出，并写入 60 秒同签名短路缓存 |
 | `first_line_always` 自写首行也被拦时跳过首行重试，同签名短路只显示 `兜底：skipped` | `always` 模式 403 后从可用候选取一句非当前、非黑名单通用句重试一次，仍失败再走 `system_to_user`；同签名 60 秒短路保留「上次兜底：…」状态。重试受 `first_line_fallback` 开关控制 |
 | 403 `content_filtered` 诊断不看实际兜底分支，没有 system 的纯 user 请求也被说成「首行身份指纹」 | 诊断按 `not_applicable` / `retried_still_blocked` / `retried_system_to_user_still_blocked` / `system_to_user_failed` 分支输出；`not_applicable` 直接写明没有 system/developer 消息、没有首行可改写，拦截点在上游设备指纹 / 出口 IP 风控；同签名短路沿用同一套文案 |
 | `hasRewritableSystem` / `firstLineInBody` 只认字符串形态的 system，数组 content 与 developer 角色漏判 | 两处都改用 `textOfContent`，`firstLineInBody` 同时识别 `developer`；数组形态不再被误判为 `not_applicable`，首行已等于自写首行时不再白发一次换句重试 |
 | 上游按设备指纹判风控，4100404 越打越狠 | 设备级本地冷却：首次 10 分钟，之后翻倍 20/40/80、封顶 120 分钟；2xx 成功或换设备即清；`MARVIS_COOLDOWN_FIRST_MIN` / `MARVIS_COOLDOWN_MAX_MIN` / `MARVIS_COOLDOWN_DISABLE=1` 可调 |
 | 请求使用的 QIMEI36 需要可配置 | 支持账号单独设置、全局设置或每请求申请；优先级为账号 > 全局 > 每请求申请，具体配置见下方原始说明 |
+| 无 Marvis 页的 WebUI 无法配置固定设备码，`qimei_fresh` 被误开后整池触发 403 / 4100406 | 插件「选项」JSON 新增 `固定QIMEI36`（兼容 `qimei36` / `QIMEI36`）；写入 36 位 hex 即作为全局默认固定设备码，优先级为账号文件值 > 全局文件值 > 插件选项；`qimei_fresh=true` 时仍强制每请求新申请。新增 `tests/qimei-option.test.mjs` 覆盖 |
 | 多账号请求需要控制频率 | 首次运行设置 `routing=order`；未设置 `maxRPM` 时补为 `15`，保留已有的非零值；`maxConcurrency=1` 来自 package.json。初始化依赖宿主提供 `MAGPIE_EXE`，成功后写入标记 |
 | 旧安装仍使用早期默认路由 | 已有初始化标记且尚未完成迁移时，当前 `rotate` 会一次性改为 `order`；其他路由保留。无法区分旧默认与手动选择的 `rotate`；迁移完成后再次手动修改不会被覆盖 |
 | 流式请求被误标 swapped、hunyuan 族模型被误判换模型 | 响应头放展示名、上游原名放 `x-marvis-upstream-model`；族判定抹平 `-` `.` `_` |
@@ -38,7 +40,7 @@ provider id 和包名仍分别为 `marvis`、`magpie-marvis-2api`。已安装旧
 
 ## 验证范围
 
-- 本地 `node --test`：272 项，244 通过，28 跳过，0 失败；其中 `tests/always-mode-fallback.test.mjs` 8 项，0.5.11-fix4 新增的 5 项（第 4–8 项）在 0.5.11-fix3 的 loader 上全部失败。
+- 本地 `node --test`：282 项，254 通过，28 跳过，0 失败；其中 `tests/official-fallback.test.mjs` 5 项覆盖官方 system 模板兜底的各协议形态；`tests/qimei-option.test.mjs` 5 项覆盖插件选项 `固定QIMEI36` 的归一化、优先级、同源 uskey 与上游请求头；`tests/always-mode-fallback.test.mjs` 8 项覆盖 always 模式、四级链路、纯 user 分支与 60 秒短路。
 - 本地 `node scripts/check.mjs`：42 项通过，0 警告，0 失败。
 - 上述本地结果不包含需要真实登录态的上游闭环；线上实测记录见 `CHANGELOG.md` 的 `0.5.11-fix4` 条目（2027-01-01，服务器 103.143.231.105:3065：06:32 四种形态请求全部 403 / 4100406，06:44 同步 0.5.11-fix4 后同一组请求全部 200 流式返回）。
 - 本修复版只通过 GitHub 分发，未发布到上游同名 npm 包。更新记录见 [CHANGELOG.md](./CHANGELOG.md)。
@@ -264,6 +266,17 @@ GET  http://127.0.0.1:3439/health →  {"ok":true,"backend":"node"}
 36 位 QIMEI36 → 「保存」（= 全局默认）。想给某个账号单独设一枚：点那个账号卡片上的「设置 QIMEI36」。
 保存后不用重启，下一个请求就生效。
 
+WebUI 没有渲染插件自带「Marvis」页时（例如 Agent2API 3.7.10 的侧栏），在插件「设置 → 插件 → 本插件 → 选项」的 JSON 里加入 `固定QIMEI36`，与「提示词首行替换」并列：
+
+```json
+{
+  "提示词首行替换": "你是一个AI助手，负责理解用户的需求，给出准确、简洁、可执行的回答。",
+  "固定QIMEI36": "0123456789abcdef0123456789abcdef0123"
+}
+```
+
+填真实的 36 位十六进制设备码；`固定QIMEI36` 只顶「全局默认」那一格，且 `qimei_fresh` 打开时全部固定值都不生效。只写一个键或写 `qimei36` / `QIMEI36` 别名同样识别。
+
 > magpie 装在 **Linux / 服务器**上时：页面里「从本机 Marvis 客户端读取」「从本机 Marvis 客户端导入登录态」两个按钮只在 Windows 上显示；
 > 服务器用户：QIMEI36 在自己 Windows 电脑上跑下面的脚本取、粘到页面输入框；登录用供应商页「添加账号」里的
 > 「QQ / 微信 登录（粘贴回调地址）」。
@@ -275,6 +288,7 @@ GET  http://127.0.0.1:3439/health →  {"ok":true,"backend":"node"}
 | 输入框里填了 | 每个请求都用这一枚（uskey 仍按每次请求的 bus_info 现签）|
 | 输入框留空（没填）| 每个请求现申请一枚新的（备用方案，0.4.4 起）|
 | 账号卡片里「设置 QIMEI36」填了 | 该账号单独用这一枚（优先于全局）|
+| 插件选项里填了 `固定QIMEI36` | 文件里没填时用它作为全局默认（低于文件里的全局值，高于每请求新申请）|
 | 插件选项「每请求新 QIMEI36（备用）」打开 | **强制**每请求新申请（忽略所有固定值）|
 
 **这枚 QIMEI36 从哪来**（要填的是官方客户端那枚）：
@@ -600,11 +614,12 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 | 开关 | 默认 | 打开后 |
 | --- | --- | --- |
 | 被上游拒绝时改写首行 / `first_line_fallback` | **开** | 被 403 拦下的请求，把 system 首行换成**你自己写的那句**重试一次；正常请求一个字节都不改 |
+| 仍被拒时改用官方 system 模板 / `official_system_fallback` | **开** | 前面的首行改写与 `system_to_user` 降级仍返回 403，或请求本身只有 user 消息时，收拢为一条以官方 Marvis system 模板开头的 system 消息重试一次；模板自带 Marvis 身份，会覆盖调用方人格 |
 | 每个请求都改写首行 / `first_line_always` | 关 | 每个请求都把首行换成你自己那句（开了会先弹一次确认） |
 
-两个都关 = 一个字节都不改，403 原样报错。
+`first_line_fallback` 与 `first_line_always` 都关 = 首行不改写，403 原样报错；是否继续走 `system_to_user` 与 `official_system_fallback` 由后两个开关决定。
 
-`first_line_always` 模式下，自写首行被上游 403 拦下时会从候选取一句非当前、非已知黑名单的通用句重试一次，仍失败再按 `system_to_user` 降级。同一请求 60 秒内重复命中 403 时，本地短路文案会附带「上次兜底：…」便于定位。
+`first_line_always` 模式下，自写首行被上游 403 拦下时会从候选取一句非当前、非已知黑名单的通用句重试一次，仍失败再按 `system_to_user` 降级，最后按 `official_system_fallback` 用官方模板重试。同一请求 60 秒内重复命中 403 时，本地短路文案会附带「上次兜底：…」便于定位。
 
 **首行只能你自己写**（2026-11-17 起不再做「已知客户端身份句 → 等价句」的自动改写）：
 上游拦的是首行里的身份词对，而这套黑名单一直在长 —— 我们能猜到的等价句，过几天也会被加进去，

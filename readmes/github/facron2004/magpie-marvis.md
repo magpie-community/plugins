@@ -3,8 +3,8 @@
 **把腾讯 Marvis（应用宝 AI 助手）背后的 DeepSeek V4.1 Flash、DeepSeek V4 Flash、混元 Hy4 和 Qwen3 接进 [magpie](https://usemagpie.ai) / OpenCode —— 不用 API key，用 QQ 或微信登录。**
 
 ```
-7 个模型    auto 自动路由 + DeepSeek ×2 + 混元 Hy4 ×2 + 视觉 ×2
-1M 上下文   五条主力（两条视觉是 32k）
+9 个模型    auto 自动路由 + DeepSeek ×4 + 混元 Hy4 ×2 + 视觉 ×2
+1M 上下文   七条主力（两条视觉是 32k）
 1000 万/天  一个号的计费 token；缓存免费、输入输出五折 ≈ 实际 2000 万–5000 万
 免 API key  QQ / 微信授权即用，登录态存在 ~/.config/magpie/plugin-auth.json
 ```
@@ -16,8 +16,8 @@
 - **免 key 登录** —— QQ / 微信 扫码授权，也能直接从本机 Marvis 客户端导入
 - **卡片写真实模型名** —— 显示的就是上游实际服务的模型，不用猜槽位名
 - **思考三挡** —— `reasoning_effort` 支持 low / high / max，`reasoning_content` 原样透出
-- **工具调用 + 识图** —— function calling 完整；除 HY-Vision 外都能调工具
-- **system 提示词可用** —— 出网前自动把 `system` / `developer` 转成 `user` 角色，正文一字不改
+- **工具调用 + 识图** —— 2027-01-01 起上游拒收任何非空 `tools` 字段，插件自动改走文本桥接并把 `<tool_call>` 还原成标准 `tool_calls`（流式/非流式都支持）；除 HY-Vision 外都能调工具
+- **system 提示词可用** —— 2027-01-01 起上游要求请求必须带官方 Marvis system 模板前缀；插件自动补前缀，你的 system 文本保留在后面
 - **额度条准确** —— 读 `/v3/marvis_get_wallet` 的四个字段，空号就显示空
 - **多账号** —— 每个账号独立额度与冷却，额度耗尽按路由策略切号
 - **可换上游** —— `MARVIS_UPSTREAM_BASE_URL` 可指向本机网关或中转
@@ -29,7 +29,9 @@
 | 发行商 | 代表模型 | 上下文 | 工具 | 识图 |
 |---|---|---|---|---|
 | 腾讯路由 | `auto` | 1M | ✓ | ✓ |
+| DeepSeek | `DeepSeek V4.1 Flash 1214` | 1M | ✓ | ✓ |
 | DeepSeek | `DeepSeek V4.1 Flash 1017` | 1M | ✓ | ✓ |
+| DeepSeek | `DeepSeek V4.1 Flash H20` | 1M | ✓ | ✓ |
 | DeepSeek | `DeepSeek V4 Flash` | 1M | ✓ | ✓ |
 | 混元 | `hy4` | 1M | ✓ | ✓ |
 | 混元 | `hy4-flash` | 1M | ✓ | ✓ |
@@ -39,7 +41,7 @@
 三条要知道的：
 
 - **`auto` 不保证给 DeepSeek** —— 服务端按难度路由，实测目前全落到 L2 的 Qwen 微调路由；要 DeepSeek 就选下面那条
-- **`DeepSeek V4.1 Flash 1017` 只是显示名，不是上游 id** —— 发出去的 `model` 仍是槽位名 `deepseek-v4.1-flash-external`（同一个模型，261017 版）；路由里写哪个都能用。`DeepSeek V4 Flash` 同理：上游槽位名是 `deepseek-v4-flash-volcengine`
+- **`DeepSeek V4.1 Flash 1017` / `DeepSeek V4 Flash` 只是显示名，不是上游 id** —— 发出去的 `model` 仍是槽位名 `deepseek-v4.1-flash-external` / `deepseek-v4-flash-volcengine`；路由里写哪个都能用。`DeepSeek V4.1 Flash 1214`（槽位 `deepseek-v4-flash-official`）与 `DeepSeek V4.1 Flash H20`（槽位 `deepseek-v4.1-flash-h20`，`deepseek-v4-pro-external` / `pro-official` 实测也落到它）是 2027-01-01 新增的可用槽位
 - **261017 旧名字条目已停用** —— `deepseek-v4-1-flash-261017`（及 `-antidowngrade` 等变体）不再归一续命：旧配置里会被清掉，请求它们直接本地 404；还挂着的客户端（如 Codex 里那条）重选一次 `DeepSeek V4.1 Flash 1017` 即可
 
 > 全量目录以 `magpie plugin list` 为准；模型随平台上下架，这里只列当前实测在的。
@@ -87,7 +89,7 @@ magpie plugin list
 
 **微信登录用的是谁的 appid？** 官方客户端自带的公开值，已内置。要换设 `MARVIS_WX_APP_ID`。
 
-**改了提示词首行才不报 403？** 不需要了。上游现在拒的是 `system` / `developer` 角色本身，插件已经自动转成 `user`，正文不动；旧的「首行替换」开关也已移除。
+**改了提示词首行才不报 403？** 不需要了。上游 2027-01-01 起要求请求必须带官方 Marvis system 模板前缀（否则 4100406），且任何非空 `tools` 字段都会被拒；插件已自动补官方 system 前缀（你的 system 文本保留在后）并把工具改走文本桥接。旧的「首行替换」开关已移除。
 
 ## 参考源
 

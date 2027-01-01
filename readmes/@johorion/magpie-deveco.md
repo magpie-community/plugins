@@ -27,6 +27,7 @@ magpie plugin add @johorion/magpie-deveco@latest
 - **动态模型目录**：从 `/codeGenie/modelConfig` 拉账号实际可用的模型、上下文窗口、推理档位与多模态能力，并过滤黑名单模型。
 - **DevEco 网关协议修正**
   - 非流式请求走 `/no-stream/chat/completions`；
+  - 按端点规范化 `Accept`：SSE 路径用 `text/event-stream`，`/no-stream/` 路径用 `application/json`（避免上层客户端的 `Accept: application/json` 触发 406）；
   - `developer` 角色降级为 `system`；对象形式 `tool_choice` 转枚举 `"required"` 并收窄 `tools`；
   - `max_completion_tokens` 转 `max_tokens` 并按模型输出上限钳制；
   - 开启 `chat_template_kwargs.enable_thinking`，让 GLM 推理内容走 `reasoning_content`，并清理历史消息里的残留 `</think>`；

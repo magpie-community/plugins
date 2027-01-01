@@ -2,6 +2,10 @@
 
 在 Magpie 内管理渠道模型与模型族模板，查看速度档位回执，核对 Codex 渠道的压缩方式，验证续聊，查看需原账号接续的对话。日常使用保留现有 Magpie 入口和供应商设置，无需安装 Superba。支持简体中文界面，按宿主主题显示。
 
+## 0.4.1 更新说明
+
+改进嵌入窗口的模型表格，常用宽度下支持单行编辑。渠道列表按整行滚动，输入框和下拉框使用轻描边，行内操作保留焦点反馈。
+
 ## 从 KCS 升级
 
 先停用旧版 `magpie-kcs`，保留其数据，再添加 `npm:magpie-quill`。这是独立包，旧包不会自动更名。请勿同时启用。模板、顺序、手动覆盖、偏好、历史、图标、网关端口和绑定沿用原 `kcs/` 数据目录。曾自定义页面服务端口时，请在新包选项中沿用 `controlPort`。脚本通过 `magpie tools` 核对新前缀。回退时先停用 Quill，再启用 KCS。回退不会撤销已写入 Magpie 的设置。
@@ -39,7 +43,7 @@ Quill 通过 Magpie 的 `use` 命令应用仅包含所选客户端模型列表�
 
 ### Quill 请求速度
 
-0.4.0 自带帮助和简体中文文案，支持单独安装。模板中的 Fast、Ultrafast 可用性声明仅作为模板意图保存。Magpie 0.1.8076 没有完整的目录写入接口，声明不会更改客户端菜单或自动加速。只需要请求加速时，直接选择 Quill 请求速度即可。
+0.4.1 自带帮助和简体中文文案，支持单独安装。模板中的 Fast、Ultrafast 可用性声明仅作为模板意图保存。Magpie 0.1.8076 没有完整的目录写入接口，声明不会更改客户端菜单或自动加速。只需要请求加速时，直接选择 Quill 请求速度即可。
 
 默认关闭。保留现有 Magpie 入口，在「渠道模型」找到指定渠道的完整模型 ID，打开「默认速度」，从 Quill 分组选择 Fast 或 Ultrafast。选择「标准」可停止加速，「恢复继承」会重新使用模板。Magpie 已设置加速时，请先恢复标准。速度诊断会分别列出宿主目录、Magpie 默认速度和 Quill 请求速度。此功能不改变 Codex 的可选菜单或推理强度。
 
@@ -81,10 +85,10 @@ magpie tool quill_speed_records --vendor demo --id suite/model
 
 实验网关默认关闭，迁移时保留旧设置。手动启用后在本机监听默认 `43692`，提供 `/quill/backend-api/codex`，兼容 `/kcs/backend-api/codex`、 `/superba/backend-api/codex` 和 `/backend-api/codex`，客户端只支持 HTTP。此功能需要客户端主动接入和原生上下文扩展。仅支持已配置的兼容供应商凭据。新绑定与原生请求要求客户端使用对应账号的凭据。旧绑定与当前账号不符时需新建对话。推理经本机 Magpie，原生历史及笔记工具使用已匹配的供应商凭据直达允许列表中的 HTTPS 后端。实验网关不会改写 Codex 地址。关闭或换端口前请先恢复主入口。**真实上游历史与笔记仍未通过读写验收**，受测线路返回 404。
 
-[源码及隔离测试](https://github.com/gzers/ezio-magpie-plugins/tree/quill-v0.4.0/plugins/quill) · [发行说明](https://github.com/gzers/ezio-magpie-plugins/releases/tag/quill-v0.4.0)
+[源码及隔离测试](https://github.com/gzers/ezio-magpie-plugins/tree/quill-v0.4.1/plugins/quill) · [发行说明](https://github.com/gzers/ezio-magpie-plugins/releases/tag/quill-v0.4.1)
 
 ## 本机复测
 
-在仓库根目录运行 `bun test plugins/quill/tests` 和 `bun tools/build-plugin.mjs quill --check`。在 macOS 设置 `KCS_BUN` 与 `PLAYWRIGHT_MODULE` 后，可执行 `python3 plugins/quill/tests/hosted.py dist/quill-0.4.0.zip chromium`。第二个参数可用 `webkit`，制品亦可传入 npm tarball。仅用于可信的本项目制品。测试使用独立 Magpie 配置、回环模拟供应商和空闲的 43694 端口，或通过 KCS_TEST_CONTROL 指定独立空闲端口。
+在仓库根目录运行 `bun test plugins/quill/tests` 和 `bun tools/build-plugin.mjs quill --check`。在 macOS 设置 `KCS_BUN` 与 `PLAYWRIGHT_MODULE` 后，可执行 `python3 plugins/quill/tests/hosted.py dist/quill-0.4.1.zip chromium`。第二个参数可用 `webkit`，制品亦可传入 npm tarball。仅用于可信的本项目制品。测试使用独立 Magpie 配置、回环模拟供应商和空闲的 43694 端口，或通过 KCS_TEST_CONTROL 指定独立空闲端口。
 
 设置 `KCS_DELAY_PORT=305` 可复测长时间占用。测试会在插件启动前占住设置端口，等到页面显示自动连接提示后再等待指定秒数释放，验证无需重载宿主即可恢复。

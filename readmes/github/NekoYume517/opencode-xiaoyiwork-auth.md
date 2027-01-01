@@ -152,7 +152,7 @@ magpie quota                # 账号额度 + 各模型倍率
 
 | 数字 | 来源 | 含义 | 有效期 |
 |---|---|---|---|
-| **200** | `agentId=1` → `celiaPremiumPrivilege.aiPoints` | **会员积分池**（`freePoints` 免费 200 / `purchasedPoints` 购买 / `giftPoints` 赠送 / `compstPoints` 补偿，合计 `totalPoints`） | 上游**不给**任何重置日或有效期字段 |
+| **200** | `agentId=1` → `celiaPremiumPrivilege.aiPoints` | **会员积分池**（`freePoints` 免费 200 / `purchasedPoints` 购买 / `giftPoints` 赠送 / `compstPoints` 补偿，合计 `totalPoints`） | 接口不给重置日；**纯体验版免费池**按官方规则推导：每月 1 日到账、当月月底到期清零 |
 | **1000** | 平台 agentId → `privilegeList[].privilegeDetail` | **权益包**（「首月权益包」）剩余的 1000 点 | 带 `expireTime`，是**作废**时间，不是按月重置 |
 
 所以插件报成两个窗口，显示成 **剩余 / 总计**：
@@ -181,10 +181,14 @@ magpie quota                # 账号额度 + 各模型倍率
 > ⚠️ magpie 的语义：窗口里 `amount` 是**已用**、`limit` 是总量。写反了会被算成
 > 「用了 100%、剩 0」，还会给个 `holdsWhy: "clock"` 把账号当额度耗尽——实测踩过。
 
-**关于「重置日期」**：小艺这个账号拿不到。上游只有两类时间字段——
-权益包的 `expireTime`（作废）和付费会员的 `subscription.expireTime`（套餐到期）。
-免费积分池没有任何 `resetsAt`/周期信息（连积分明细页对当前账号都是关的：`aiPointDetailDisplay: false`），
-所以插件不编造重置日：`until` 只在真有付费订阅时给，`resetsAt` 一律不填。
+**关于「重置日期」**：上游接口只有两类时间字段——权益包的 `expireTime`（作废）和
+付费会员的 `subscription.expireTime`（套餐到期），免费积分池本身不返回周期信息
+（连积分明细页对当前账号都是关的：`aiPointDetailDisplay: false`）。但华为官方
+《小艺AI会员介绍》FAQ #7 写明：**体验版每月 1 日到账 200 分，余额当月月底到期清零**，
+首次获得后自动发放、无需签到。因此插件只在「纯体验版免费池」（只有 `freePoints`、
+没有购买/赠送/补偿，且 `skuGroupName` 含“体验版”）时推导：`resetsAt` = 下月 1 日
+00:00（北京时间）、`runsOutAt` = 当月最后一刻、`runsOut` = 剩余免费点数。
+混合桶与付费套餐的有效期各不相同，仍不编造时间；`until` 只在真有付费订阅时给。
 
 > 上游这个额度接口偶发 `408 Request Timeout`。插件会重试 3 次，仍然失败就回落到
 > `xiaoyi-points-state.json` 里上一次成功的结果（带一行说明），免得窗口突然变空。

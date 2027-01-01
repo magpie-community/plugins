@@ -30,6 +30,7 @@
   `@sub2api:g<组>` 命名空间，保证每个路由 id 唯一且协议匹配。代码中没有创建、删除或修改 Key 的调用路径。
 - **模型**：`/v1/models`；按模型名和分组选择协议（Anthropic Messages / OpenAI Responses /
   Chat Completions / Gemini）。迁移 GPT 站点时默认固定为 OpenAI Responses。
+- **上游计价（可选）**：模型刷新时，插件会用每一把实际模型 API Key 只读请求 `GET /v1/sub2api/billing?include=model_pricing&models=...`（每批最多 64 个模型），读取该 Key 的 `effective_rate_multiplier` 和 USD 模型单价，并将可表达的按 token/缓存/上下文档位价格传给 Magpie。API Key 直连与面板账号下同步的 Key 都按 Key 认证，不依赖面板登录令牌。若站点尚不支持 `model_pricing`、接口不可用，或同一模型在候选 Key 间报价不一致，插件不猜倍率/单价，继续使用 Magpie 现有价格目录；复杂的按次、时段、effort 或 service-tier 价格也不冒充成平价。
 - **请求兼容**：Responses 请求会删除 `previous_response_id`、设置 `store:false`，并把 system/developer 输入提升为 `instructions`；Claude 模型补充所需的 CLI 身份。账号 metadata 可保存 `userAgent` 和安全的 `requestHeaders`，模型列表与推理请求都会使用。
 - **旧账号**：只有 API key + `baseURL` 的账号仍可用于推理（site 回退 `baseURL`）。
 - **每日签到**：默认使用 `GET /api/v1/redeem/checkin/status` 读取状态，`POST /api/v1/redeem/checkin` 领取；

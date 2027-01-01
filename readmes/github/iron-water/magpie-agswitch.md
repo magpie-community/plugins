@@ -1,18 +1,18 @@
 # magpie-page-agswitch
 
 A [magpie](https://usemagpie.ai) page plugin that switches **Antigravity desktop**
-between the Google accounts already stored by magpie's `agy-cli` plugin, then
-restarts Antigravity.
+between Google accounts, and keeps those accounts itself: add one through
+Google sign-in, sign in again, remove one — no other plugin needed.
 
-Windows only. It reuses existing refresh tokens; it does not open a Google
-login page or create accounts.
+Windows only. It reuses the saved refresh tokens; switching never opens a
+Google login page.
 
 ## Install
 
 From magpie **Plugins → Discover → Unofficial · GitHub**, or:
 
 ```powershell
-magpie plugin add github:iron-water/magpie-page-agswitch
+magpie plugin add github:iron-water/magpie-agswitch
 ```
 
 The page appears as **AG Switch** / **Antigravity 账号** under Plugins in the
@@ -20,19 +20,25 @@ sidebar.
 
 ## Use
 
-The toolbar has a browser picker and three buttons:
+The toolbar has a browser picker and five buttons:
 
+- **添加账号** — signs a Google account in and keeps it in the account list (see
+  below).
 - **浏览器** — a list of the browsers installed here (Edge, Chrome, Firefox, Brave, …)
   with the one that opens https links right now selected. Each entry carries a
   coloured tag saying which browser it is: **firefox purple**, **edge green**,
   **chrome yellow**, **brave red** (read off the ProgId, the name and the exe, so
-  a browser installed anywhere is still tagged). Pick another and it is
-  asked to take the job over. Windows has not let a program set this
-  association silently since Windows 8 (the choice sits in `UserChoice` behind a
-  signature only the shell can make — Chrome's, Edge's and Firefox's own "make
-  default" only reach Settings too), so the page says plainly whether the switch
-  happened or whether it opened Windows' **默认应用** page, where one click
-  finishes it.
+  a browser installed anywhere is still tagged). Pick another and it becomes
+  the https handler: the plugin writes the `UserChoice` key itself, with the
+  hash Windows requires. That hash is no secret signature — it is computed from
+  the scheme, the user's SID, the ProgId and the key's last-write minute (the
+  algorithm SetUserFTA / PS-SFTA reverse-engineered, and what Firefox's own
+  `-setDefaultBrowser` writes). Chrome, Edge and Brave's own "make default"
+  only reach Settings, which is why switching to them used to look impossible;
+  with the hash written by hand they switch like Firefox does. When the key
+  refuses the write (Windows 11's UCPD driver running, or a protected key) the
+  page says so and falls back: it asks the browser itself, then opens Windows'
+  **默认应用** page where one click finishes it.
 - **打码** — masks every account name on the page (`as•••t@gmail.com`), the
   current account included. The choice is remembered, so a screenshot taken
   afterwards is masked too. Click again to show the names again.
@@ -51,6 +57,35 @@ The toolbar has a browser picker and three buttons:
 Save unsaved work first. An app with a visible window is only asked to close;
 the plugin never force-closes one, and it stops with a message if a save dialog
 is in the way.
+
+A switch that says **Antigravity 没有退出（窗口还开着…）** while the app is in
+front usually means Antigravity is running as administrator: Properties →
+Compatibility → **Run this program as administrator** (the `RUNASADMIN` flag
+under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`).
+A magpie running as the normal user cannot close or end an elevated app —
+Windows blocks the close message and the process kill. Clear that compatibility
+setting (or run magpie as administrator) and switching works again.
+
+## Adding and managing accounts
+
+The plugin owns the accounts: one folder per account under
+`%USERPROFILE%\.local\state\agy-bridge\accounts` (the same layout agy and
+magpie's `agy-cli` plugin use, so accounts already there — added by either —
+show up as they are; `AGSWITCH_ACCOUNTS_ROOT` overrides the folder).
+
+- **添加账号** — starts a real Google sign-in, run by `agy acp --login` in a fresh
+  account folder: the dialog shows the sign-in link (opened in the default
+  browser, or copied into whichever browser is signed in to the account), and
+  what the page shows afterwards — the authorization code or the whole address
+  it landed on — is pasted back into the dialog. agy trades the code and
+  writes the sign-in into that account's folder; the account joins the list.
+  Cancelling, or a link that waits past 15 minutes, removes the half-made
+  folder; nothing is left behind.
+- **重新登录** — the same sign-in again: log in to that account and its old
+  folder is replaced by the fresh sign-in (one folder per account, not two).
+  Use it for an account whose sign-in Google no longer takes (`需登录`).
+- **移除** — deletes the account's folder(s) from this computer, and with them
+  every sign-in saved for that account. The Google account itself is untouched.
 
 ## Tags and usage
 
@@ -124,20 +159,31 @@ lock file beside it so two plugin hosts cannot both switch.
 - Windows 10/11.
 - Antigravity desktop 2.x at the default install path
   `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`.
-- magpie's `agy-cli` plugin with accounts under
-  `%USERPROFILE%\.local\state\magpie-agy-bridge\accounts`.
-- `agy` CLI for the usage reads, normally `%LOCALAPPDATA%\agy\bin\agy.exe`
-  (the copy magpie's `agy-cli` plugin installs is found too); an account must
-  have a usable sign-in (or its saved refresh token). agy 1.5.22 or newer is
-  used through its own `agy usage`, older builds through `agy -p /usage`.
+- `agy` CLI, normally `%LOCALAPPDATA%\agy\bin\agy.exe` (the copy magpie's
+  `agy-cli` plugin installs is found too): it does the Google sign-in for a new
+  account and the usage reads. agy 1.5.22 or newer is used through its own
+  `agy usage`, older builds through `agy -p /usage`.
 - magpie `>= 0.1.1340`.
 
 ## How it works
 
-Antigravity's `language_server.exe` reads the shared Google OAuth token from
-the Windows generic credential `gemini:antigravity` at startup, with
-`~/.gemini/antigravity-cli/antigravity-oauth-token` as a fallback. Each agy-cli
-account home stores the same JSON shape.
+Antigravity's `language_server.exe` reads the shared Google OAuth token from a
+Windows generic credential at startup. Since language server 2.43 (Antigravity
+44.x) it signs in on a **unified** track: the entry `gemini:antigravity-unified`
+while the empty flag `~/.gemini/antigravity-unified-session` is in the user's
+home, the old `gemini:antigravity` while it is not. `language_server.exe` writes
+that flag itself the moment a sign-in on the unified track succeeds, and from
+then on it never looks at the old entry again — so a switch that only wrote
+`gemini:antigravity` left the app signed out (or still on the previous
+account), which is what made switching stop working after the update.
+
+Under the keyring the file fallback is `~/.gemini/antigravity-cli/antigravity-oauth-token`
+for the old track and `…-oauth-token-unified` for the unified one. Each
+account home stores a sign-in the same way: `antigravity-oauth-token` in
+`<home>/.gemini/antigravity-cli/`, or `antigravity-oauth-token-unified` with
+the empty flag `antigravity-oauth-token-unified-session` beside it on the
+unified track (agy 1.5.30 and later). The unified sign-in is the same JSON
+with `"unified": true` (and the `writer_id` of whatever saved it before).
 
 The page runs a local HTTP service on `127.0.0.1` (the port magpie passes). On a
 switch it:
@@ -146,8 +192,11 @@ switch it:
    windowless leftover;
 2. ends a `language_server` left behind by a crash, so the app cannot re-attach
    to the previous account;
-3. writes the chosen account's token JSON to `gemini:antigravity`;
-4. writes the CLI fallback token file;
+3. writes the chosen account's token JSON to `gemini:antigravity` **and**, with
+   `"unified": true`, to `gemini:antigravity-unified` — whichever track the app
+   is on finds its account, and the other slot is ready if the track changes;
+4. writes the CLI fallback token file, and the `-unified` one while the unified
+   flag is there;
 5. updates `agy.onboarding.lastLoginUsername` in
    `%APPDATA%\Antigravity\app_storage.json`, touching only that value;
 6. starts Antigravity and asks its language server (`GetUserStatus`) which
@@ -167,9 +216,23 @@ signed-in account comes from the running app, not from the credential:
   when the app is not running. The page labels it 上次登录账号.
 
 The shared credential is deliberately not used for this: magpie's agy-cli plugin
-rewrites `gemini:antigravity` whenever it rotates accounts, so a credential
-match does not mean the desktop is on that account. A switch therefore only
-short-circuits as "已经是当前账号" when the *running app* confirms it.
+rewrites the stored sign-in (`gemini:antigravity`, or `gemini:antigravity-unified`
+on the unified track) whenever it rotates accounts, so a credential match does
+not mean the desktop is on that account. A switch therefore only short-circuits
+as "已经是当前账号" when the *running app* confirms it.
+
+### Signing an account in
+
+`agy acp --login` does the Google sign-in. The service starts it for a fresh
+account folder with `HOME`/`USERPROFILE` pointing at that folder and
+`SSH_CONNECTION` set — agy reads that as a session over SSH and keeps the
+sign-in in the folder's own token file instead of the one keyring entry every
+account would share. agy prints the sign-in link; the dialog hands it to the
+browser and sends the pasted code (or the whole address the sign-in page
+landed on) to agy's stdin. agy trades the code and writes the token; the
+service reads the email out of it and the account is on the list. `重新登录` is
+the same flow — a successful sign-in for an email that is already there
+replaces its old folder.
 
 ### Reading usage
 
@@ -218,7 +281,7 @@ may violate the provider's terms.
 ## Uninstall
 
 ```powershell
-magpie plugin rm github:iron-water/magpie-page-agswitch
+magpie plugin rm github:iron-water/magpie-agswitch
 ```
 
 (or remove the local path/folder install in magpie's Plugins page).
@@ -231,6 +294,8 @@ The repository is the installed plugin source:
 index.mjs          starts the local service
 server.mjs         HTTP API, account scan, usage read, static UI
 server/agy.mjs     finding, starting and stopping the agy CLI
+server/accounts.mjs  account homes: token files, new home, drop home
+server/signin.mjs  the Google sign-in (`agy acp --login`): link, code, finish
 server/usage.mjs   the quota read: command choice, isolation, refusal wording
 server/screenshot.ps1  the 截图 button: window picture into Downloads
 server/browsers.ps1   which browser opens https, and switching it
@@ -249,7 +314,10 @@ No build step and no runtime dependencies.
 ```powershell
 node test/selftest.mjs                                        # parsing, refusals, version gate
 node test/auto.mjs                                            # the quota watcher's guards
+node test/accounts.mjs                                        # add / sign in again / remove, fake agy
+node test/browsers.mjs                                        # the https UserChoice hash validates
 powershell -NoProfile -ExecutionPolicy Bypass -File test\consent.ps1   # app_storage rewrite
+powershell -NoProfile -ExecutionPolicy Bypass -File test\unified.ps1   # unified track and payload
 node test/smoke.mjs [email]                                   # live service, real agy probe
 ```
 
@@ -269,14 +337,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File server\switch.ps1 -Status -J
 ```
 
 reports what the app (`live`), the credential and `app_storage.json` each say,
-plus the resolved `Antigravity.exe`, without changing anything. `-List -Json`
-prints the stored accounts.
+plus the resolved `Antigravity.exe`, without changing anything. `credential` is
+the slot the app reads now, `credentialLegacy` / `credentialUnified` the two
+slots themselves and `unified` whether the unified flag file is there.
+`-List -Json` prints the stored accounts.
 
 These environment variables override paths for testing or a non-default layout:
 `AGSWITCH_ACCOUNTS_ROOT`, `AGSWITCH_APP_STORAGE`, `AGSWITCH_AGY_TOKEN`,
-`AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`, `AGSWITCH_CRED_TARGET`,
-`AGSWITCH_CRED_USER`; `AGSWITCH_USAGE_TIMEOUT_MS` bounds one account's usage
-read (default 60000).
+`AGSWITCH_AGY_UNIFIED_TOKEN`, `AGSWITCH_DAEMON`, `AGSWITCH_APP_EXE`, `AGSWITCH_AGY`,
+`AGSWITCH_CRED_TARGET`, `AGSWITCH_CRED_USER`, `AGSWITCH_UNIFIED_CRED_TARGET`,
+`AGSWITCH_UNIFIED_CRED_USER`, `AGSWITCH_UNIFIED_FLAG`; `AGSWITCH_USAGE_TIMEOUT_MS`
+bounds one account's usage read (default 60000).
 
 ## License
 
