@@ -182,7 +182,8 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   字节，并给出续读用的精确 `offset`，除非它自己有读文件或命令行工具（Claude Code、Codex、OpenCode）。抓取调用
   Magpie 本机回环地址的 `/mcp/magpie/web-search`：回环调用无需也不发送网关密钥，不读取 `caller-keys.json`；
   非本机地址必须用 `AGY_BRIDGE_SEARCH_URL` 显式指定，且只发送显式设置的 `AGY_BRIDGE_SEARCH_KEY`。
-  `allowed_domains` / `blocked_domains` 只检查请求的网址，不检查跳转后的地址；`web_fetch` 可以读模型写出的任何
+  `allowed_domains` / `blocked_domains` 既检查请求的网址，也检查实际读到的网址：跳转到名单不允许的网站时，
+  内容不会交给模型，但 Magpie 已经向那个网站发过请求。没有这两个名单时，`web_fetch` 可以读模型写出的任何
   公网网址（Magpie 的抓取会拒绝私网和回环地址）。
 - **批量联网搜索已移除（0.1.213）**：「批量联网搜索」开关（`hosted_search`、`AGY_BRIDGE_HOSTED_SEARCH`）原本让
   Magpie 自己的搜索服务一次回答多条查询；模型现在用 `agy` 自己的 `search_web` 搜索，这个开关不再需要。之前开着

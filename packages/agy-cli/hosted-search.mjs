@@ -146,11 +146,15 @@ export function isHostedWebFetchTool(tool) {
   )
 }
 
+// A list of sites as sent. What is no name of a site (or no list at all) is
+// kept as one that can't be read: nothing is allowed by it, and everything
+// shut out (matchesDomain), rather than the page reader let loose.
+const UNREAD_SITE = "?"
 function cleanDomainList(value) {
-  if (!Array.isArray(value)) return []
-  return value
-    .filter((item) => typeof item === "string" && item.trim())
-    .map((item) => item.trim())
+  if (value === undefined || value === null) return []
+  return (Array.isArray(value) ? value : [value])
+    .map((item) => (typeof item === "string" ? item.trim() : UNREAD_SITE))
+    .filter(Boolean)
 }
 
 // Converts an Anthropic hosted web_fetch_* tool declaration into:
@@ -225,25 +229,89 @@ export function buildHostedTool(tool, { fetchBatch = NATIVE_FETCH_MAX_URLS } = {
   return null
 }
 
-// Anthropic domain matching: host + subdomains, plus optional path prefix.
-export function matchesDomain(rawUrl, domain) {
-  let parsed
+// A host as it is compared: lower case, punycode, no dot at its end; "" for
+// what is no host's name.
+function plainHost(host) {
   try {
-    parsed = new URL(rawUrl)
+    const h = new URL("http://" + host).hostname.replace(/\.$/, "")
+    return /^([a-z0-9_.-]+|\[[0-9a-f:.]+\])$/.test(h) ? h : ""
   } catch {
-    return false
+    return ""
   }
-  const slash = domain.indexOf("/")
-  const host = (slash < 0 ? domain : domain.slice(0, slash)).replace(/^\*\./, "").toLowerCase()
-  const prefix = slash < 0 ? "" : domain.slice(slash)
-  const h = parsed.hostname.toLowerCase()
-  return (h === host || h.endsWith("." + host)) && (!prefix || parsed.pathname.startsWith(prefix))
+}
+
+// A URL's path as it is compared: its ASCII decoded, and no empty, "." or
+// ".." part left in it. "" is the whole site's.
+function plainPath(path) {
+  const kept = []
+  const decoded = new URL("http://x/" + path.replace(/^\/+/, "")).pathname
+    .replace(/%([0-9a-f]{2})/gi, (raw, hex) => (parseInt(hex, 16) < 0x80 ? String.fromCharCode(parseInt(hex, 16)) : raw.toUpperCase()))
+  for (const part of decoded.split("/")) {
+    if (part === "..") kept.pop()
+    else if (part && part !== ".") kept.push(part)
+  }
+  return kept.length ? "/" + kept.join("/") : ""
+}
+
+// A site as allowed_domains and blocked_domains name one: its host, and the
+// path under it; null for what names none.
+function readSite(said) {
+  const s = said.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[?#].*$/s, "")
+  const slash = s.indexOf("/")
+  const host = plainHost((slash < 0 ? s : s.slice(0, slash)).replace(/^\*\./, ""))
+  return host ? { host, path: slash < 0 ? "" : plainPath(s.slice(slash)) } : null
+}
+
+// Whether text is pattern, where "*" stands for anything; when open, only
+// begins with it.
+function starMatch(text, pattern, open) {
+  const parts = pattern.split("*")
+  if (!text.startsWith(parts[0])) return false
+  if (parts.length === 1) return open || text === pattern
+  const last = open ? "" : parts.pop()
+  let at = parts[0].length
+  for (const part of parts.slice(1)) {
+    const i = text.indexOf(part, at)
+    if (i < 0) return false
+    at = i + part.length
+  }
+  return text.length - at >= last.length && text.endsWith(last)
+}
+
+// Whether a page is on a site, as magpie's own search reads the two lists: a
+// host is its subdomains too, "www." or not, and a path is what is below it.
+// A site shut out is read wide: whatever its path goes on with, in either
+// case of letters, and a page or a site that can't be read is on it.
+export function matchesDomain(rawUrl, domain, { shut = false } = {}) {
+  const site = readSite(domain)
+  let page
+  try {
+    page = new URL(rawUrl)
+  } catch {
+    return shut
+  }
+  const h = plainHost(page.hostname)
+  if (!site || !h) return shut
+  if (h !== site.host && !h.endsWith("." + site.host) && "www." + h !== site.host) return false
+  if (!site.path) return true
+  const path = plainPath(page.pathname)
+  if (shut) return starMatch(path.toLowerCase(), site.path.toLowerCase(), true)
+  const parts = path.split("/")
+  return site.path.split("/").every((part, i) => i < parts.length && starMatch(parts[i], part, false))
 }
 
 export function domainAllowed(rawUrl, allowedDomains = [], blockedDomains = []) {
   if (allowedDomains.length && !allowedDomains.some((d) => matchesDomain(rawUrl, d))) return false
-  if (blockedDomains.length && blockedDomains.some((d) => matchesDomain(rawUrl, d))) return false
+  if (blockedDomains.some((d) => matchesDomain(rawUrl, d, { shut: true }))) return false
   return true
+}
+
+// Whether the page Magpie read is one the lists let through: its answer
+// begins with the URL it was read from after redirects, and one that
+// doesn't say isn't taken for one of theirs.
+function readWithin(pageText, config) {
+  if (!config.allowedDomains?.length && !config.blockedDomains?.length) return true
+  return domainAllowed(/^URL: (\S+)/.exec(pageText)?.[1] ?? "", config.allowedDomains, config.blockedDomains)
 }
 
 function nonNegativeInt(value, fallback = 0) {
@@ -792,6 +860,17 @@ export async function executeHostedWebFetch(config, args, {
         offset: item.offset,
       }, { signal, env, fetchImpl, timeoutMs: taskTimeoutMs, userAgent })
       if (signal?.aborted) return { url: item.url, ok: false, text: "Fetch cancelled." }
+      if (!readWithin(pageText, config)) {
+        emit?.({
+          type: "server_tool_result",
+          id,
+          resultType: "web_fetch_tool_result",
+          content: { type: "web_fetch_tool_result_error", error_code: "url_not_allowed" },
+          counted: false,
+          kind: "web_fetch",
+        })
+        return { url: item.url, ok: false, text: "Web fetch failed (url_not_allowed): it redirects to a site this request doesn't allow." }
+      }
       if (!canReadSpilled) {
         pageText = fitMagpieFetchOutput(pageText, item.url, item.offset, perUrlByteBudget, config.name)
       }
