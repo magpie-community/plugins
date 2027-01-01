@@ -1,0 +1,44 @@
+{
+  "name": "@magpie-community/gateway-everos",
+  "version": "0.1.0",
+  "description": "EverOS long-term memory for every agent behind magpie: recall before each turn, optional saving after it",
+  "type": "module",
+  "files": [
+    "everos.hooks.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-gateway",
+    "everos",
+    "memory",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/everos"
+  },
+  "magpie": {
+    "hooks": "./everos.hooks.mjs",
+    "options": {
+      "apiKeyEnv": "EVEROS_API_KEY",
+      "serverUrl": "https://api.evermind.ai",
+      "userId": "magpie-user",
+      "projectId": "default",
+      "recall": true,
+      "capture": false,
+      "topK": 5,
+      "flushEvery": 5,
+      "requestTimeoutMs": 4000,
+      "recallBackoffMs": 30000
+    }
+  },
+  "scripts": {
+    "check": "bun test ./*.test.mjs"
+  },
+  "engines": {
+    "bun": ">=1.4.2"
+  }
+}
