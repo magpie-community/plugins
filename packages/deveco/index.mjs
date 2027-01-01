@@ -494,6 +494,118 @@ function endsThen(res, done) {
 const isRateLimit = (body) =>
   body?.error?.type === "UserSessionLimitExceeded" || body?.type === "UserSessionLimitExceeded"
 
+// DevEco's upstream refuses an oversized request in ways a caller cannot read
+// as a limit: an nginx 413 HTML page, a 400/422 body naming
+// OverLimitRequestBody, or an error frame inside an SSE stream. Handed on as it
+// came, the agent retries the same request or fails the turn instead of
+// compacting the conversation.
+//
+// A 413 that names no token/context limit is the proxy's byte cap, not the
+// model's window: it goes back as HTTP 413 request_too_large so Magpie can
+// learn the cap and drop the oldest images, and OpenCode/Pi compact on it. A
+// body that names the conversation (OverLimitRequestBody, prompt too long) or
+// an SSE overflow frame becomes HTTP 400 context_length_exceeded so the agent
+// compacts.
+const OVERFLOW_WORDS = [
+  /OverLimitRequestBody/i,
+  /prompt (?:is )?too long/i,
+  /(?:maximum|max) (?:input|context|prompt) length/i,
+  /context[_ ]length[_ ]exceeded/i,
+  /context (?:window|length) (?:exceeded|is too)/i,
+  /too many tokens/i,
+  /token limit/i,
+  /input (?:is )?too long/i,
+  /(?:上下文|输入|请求体|请求内容)[^。\n]{0,20}(?:超限|超出|过长|过大|上限)/i,
+]
+
+export const isOverflowText = (text) => typeof text === "string" && text.length > 0 && OVERFLOW_WORDS.some((re) => re.test(text))
+
+// overflowBody says a parsed JSON body is an over-limit error, not an answer
+// that happens to mention the words. A body with choices is a completion.
+const overflowBody = (body) => {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false
+  if (Array.isArray(body.choices)) return false
+  if (body.error === undefined && body.code === undefined && body.type === undefined && body.message === undefined && body.msg === undefined && body.errorMsg === undefined && body.status === undefined && body.detail === undefined) return false
+  try {
+    return isOverflowText(JSON.stringify(body))
+  } catch {
+    return false
+  }
+}
+
+// overflowDetail is the short, printable reason kept beside the rewritten
+// status: a JSON message or code when there is one, else an HTML page's
+// heading. A proxy's style/script blocks are dropped before tags are stripped,
+// or the stylesheet becomes the error message.
+const overflowDetail = (text) => {
+  const raw = String(text ?? "")
+  if (/OverLimitRequestBody/i.test(raw)) return "OverLimitRequestBody"
+  let body
+  try {
+    body = JSON.parse(raw)
+  } catch {}
+  if (body && typeof body === "object") {
+    for (const v of [body?.error?.message, body?.error, body?.message, body?.msg, body?.errorMsg, body?.detail]) {
+      if (typeof v === "string" && v.trim()) return v.trim().slice(0, 160)
+    }
+  }
+  const clean = raw
+    .replace(/<(style|script|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+  const heading = (clean.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || clean.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+  const flat = clean.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()
+  const detail = heading || flat
+  if (!detail || /^(?:an?\s+)?error(?:\s+occurred)?\.?$/i.test(detail)) return ""
+  return detail.slice(0, 160)
+}
+
+const detailFor = (status, text) => {
+  const said = overflowDetail(text)
+  if (!said) return `HTTP ${status}`
+  // An OpenResty page says "413 Request Entity Too Large"; don't repeat 413.
+  if (status === 413 && /^413\b/.test(said)) return `HTTP 413: ${said.replace(/^413\s*/, "")}`
+  return `HTTP ${status}: ${said}`
+}
+
+const contextLimitPayload = (detail) => ({
+  error: {
+    type: "invalid_request_error",
+    code: "context_length_exceeded",
+    message: `DevEco upstream context_length_exceeded: the conversation is too long${detail ? ` (${detail})` : ""}. Please compact the conversation.`,
+  },
+})
+
+const contextLimitResponse = (status, text) =>
+  new Response(JSON.stringify(contextLimitPayload(detailFor(status, text))), {
+    status: 400,
+    statusText: "Bad Request",
+    headers: { "content-type": "application/json" },
+  })
+
+// request_too_large is the byte-cap refusal OpenAI and Magpie read: the body
+// is over what the upstream accepts, not the model's token window. The
+// message deliberately avoids context-length wording so Magpie keeps it a
+// byte cap (internal/gateway/body_cap.go).
+const tooLargePayload = (detail) => ({
+  error: {
+    type: "request_too_large",
+    code: "request_too_large",
+    message: `DevEco upstream request_too_large: the request body is too large${detail ? ` (${detail})` : ""}. Remove old images or start a new conversation.`,
+  },
+})
+
+const tooLargeResponse = (status, text) =>
+  new Response(JSON.stringify(tooLargePayload(detailFor(status, text))), {
+    status: 413,
+    statusText: "Payload Too Large",
+    headers: { "content-type": "application/json" },
+  })
+
+const contextLimitFrame = () => `data: ${JSON.stringify(contextLimitPayload("SSE error"))}\n\n`
+
 const refusalStatus = (body) => {
   if (isRateLimit(body)) return 429
   const code = Number(body?.error?.code)
@@ -516,31 +628,44 @@ const suspendedIn = (body) => !!body && typeof body === "object" && !body.choice
 // one to hand on: the same answer, its body read and put back.
 export async function refusalOf(res) {
   const pass = () => ({ pass: res })
-  if (!res.ok && res.status !== 403) return pass()
-  if (!/application\/json/i.test(res.headers.get("content-type") ?? "")) return pass()
+  const type = res.headers.get("content-type") ?? ""
+  const json = /application\/json/i.test(type)
+  const textish = !type || json || /^text\//i.test(type) || /html/i.test(type)
+  // 413 is the body being too large however the proxy says it — an HTML page,
+  // plain text or no body; 400/422 and a 200's JSON error can name it.
+  const maybeOverflow = res.status === 413 || ((res.status === 400 || res.status === 422) && textish) || (res.ok && json)
+  if (!res.ok && res.status !== 403 && !maybeOverflow) return pass()
+  if (!maybeOverflow && !json) return pass()
   let text
   try {
     text = await res.text()
   } catch {
     return pass()
   }
+  const again = () => new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+  // A 413 is a byte cap unless the body names a token/context limit. A
+  // proxy's HTML page names neither ("413" is the status line), so it stays
+  // 413 request_too_large for Magpie's byte-cap handling.
+  if (res.status === 413) return { refused: isOverflowText(text) ? contextLimitResponse(413, text) : tooLargeResponse(413, text) }
+  if ((res.status === 400 || res.status === 422) && isOverflowText(text)) return { refused: contextLimitResponse(res.status, text) }
   let body
   try {
     body = JSON.parse(text)
   } catch {
     body = undefined
   }
+  if (overflowBody(body)) return { refused: contextLimitResponse(res.status, text) }
   if (!res.ok) {
     if (isRateLimit(body)) {
       return { refused: new Response(text, { status: 429, statusText: "", headers: refusalHeaders(res) }) }
     }
-    return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
+    return { pass: again() }
   }
   const status = refusalStatus(body) || (suspendedIn(body) ? 403 : 0)
   if (status) {
     return { refused: new Response(text, { status, statusText: "", headers: refusalHeaders(res) }) }
   }
-  return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
+  return { pass: again() }
 }
 
 // Huawei suspends an account for a while, and says until when (plugins#2822,
@@ -663,6 +788,20 @@ const payloadsOf = (frame) =>
     .map((l) => l.slice(5).trim())
     .filter((p) => p && p !== "[DONE]")
 
+const frameOverflow = (frame) => {
+  for (const p of payloadsOf(frame)) {
+    if (p[0] !== "{") continue
+    let body
+    try {
+      body = JSON.parse(p)
+    } catch {
+      continue
+    }
+    if (overflowBody(body)) return true
+  }
+  return false
+}
+
 const frameRefusal = (frame) => {
   for (const p of payloadsOf(frame)) {
     if (p[0] !== "{") continue
@@ -672,6 +811,7 @@ const frameRefusal = (frame) => {
     } catch {
       continue
     }
+    if (overflowBody(body)) return contextLimitResponse(400, JSON.stringify(body))
     const status = refusalStatus(body) || (suspendedIn(body) ? 403 : 0)
     if (!status) continue
     const text = JSON.stringify(body)
@@ -763,6 +903,60 @@ export async function streamRefusal(res) {
     stop()
     return { pass: again() }
   }
+}
+
+// A stream that has already answered can still end in an over-limit error
+// frame (Huawei sends it where a delta belongs). Rewrite that frame to the
+// standard context_length_exceeded error and end the stream there, so the
+// agent sees the overflow instead of hanging on a stream that will not answer.
+export function overflowStream(res) {
+  if (!res.ok || !res.body || !/text\/event-stream/i.test(res.headers.get("content-type") ?? "")) return res
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let pending = ""
+  const body = new ReadableStream({
+    async pull(c) {
+      try {
+        for (;;) {
+          const { done: end, value } = await reader.read()
+          if (end) {
+            if (pending) c.enqueue(encoder.encode(frameOverflow(pending) ? contextLimitFrame() : pending))
+            c.close()
+            return
+          }
+          pending += decoder.decode(value, { stream: true })
+          let wrote = false
+          for (;;) {
+            const m = FRAME_END.exec(pending)
+            if (!m) break
+            const block = pending.slice(0, m.index + m[0].length)
+            pending = pending.slice(m.index + m[0].length)
+            if (frameOverflow(block)) {
+              c.enqueue(encoder.encode(contextLimitFrame()))
+              reader.cancel().catch(() => {})
+              c.close()
+              return
+            }
+            c.enqueue(encoder.encode(block))
+            wrote = true
+          }
+          if (wrote) return
+          if (pending.length > PROBE_MAX) {
+            c.enqueue(encoder.encode(pending))
+            pending = ""
+            return
+          }
+        }
+      } catch (e) {
+        c.error(e)
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
 export function createPlugin({
@@ -909,7 +1103,7 @@ export function createPlugin({
       exitQueue(access, model, session, chatId, task)
       return refusedAs(streamed.pass)
     }
-    return endsThen(streamed.pass, () => exitQueue(access, model, session, chatId, task))
+    return endsThen(overflowStream(streamed.pass), () => exitQueue(access, model, session, chatId, task))
   }
 
   const usageOf = async (access) => {
@@ -1112,4 +1306,4 @@ export function createPlugin({
 
 export const DevEcoCodePlugin = async () => createPlugin()
 
-export const _internal = { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, suspensionOf, ENDPOINTS, PORTS, CLIENT_VERSION }
+export const _internal = { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, suspensionOf, refusalOf, streamRefusal, overflowStream, isOverflowText, ENDPOINTS, PORTS, CLIENT_VERSION }

@@ -698,6 +698,163 @@ describe("chat refusals", () => {
     expect(text).toContain("chunk-2")
     expect(text).toContain("[DONE]")
   })
+
+  const sseError = (text) => {
+    const lines = text
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim())
+      .filter((p) => p && p !== "[DONE]")
+    return JSON.parse(lines.at(-1)).error
+  }
+
+  test("HTTP 413 HTML is answered as 413 request_too_large, not context overflow", async () => {
+    const html = "<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>openresty</center></body></html>"
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => new Response(html, { status: 413, headers: { "content-type": "text/html" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(413)
+    const body = await res.json()
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.code).toBe("request_too_large")
+    expect(body.error.message).toContain("HTTP 413: Request Entity Too Large")
+    expect(body.error.message).not.toContain("context_length_exceeded")
+    expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+  })
+
+  test("HTTP 413 with an empty body is answered as 413 request_too_large", async () => {
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => new Response("", { status: 413 }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(413)
+    const body = await res.json()
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.code).toBe("request_too_large")
+  })
+
+  test("a generic proxy 413 page keeps no CSS or duplicate error text", async () => {
+    const html = `<html><head><title>Error</title><style>body { width: 35em; margin: 0 auto; font-family: Tahoma, Verdana, Arial, sans-serif; }</style></head><body><h1>An error occurred.</h1><p>An error occurred.</p></body></html>`
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => new Response(html, { status: 413, headers: { "content-type": "text/html" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(413)
+    const body = await res.json()
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.message).toContain("HTTP 413")
+    expect(body.error.message).not.toMatch(/width: 35em|font-family|An error occurred/i)
+  })
+
+  test("HTTP 413 that names OverLimitRequestBody stays a 400 context_length_exceeded", async () => {
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(413, { code: "OverLimitRequestBody", message: "request body is too large" }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error.type).toBe("invalid_request_error")
+    expect(body.error.code).toBe("context_length_exceeded")
+    expect(body.error.message).toContain("OverLimitRequestBody")
+  })
+
+  test("HTTP 400 OverLimitRequestBody is rewritten to a 400 context_length_exceeded", async () => {
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(400, { code: "OverLimitRequestBody", message: "request body is too large" }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error.code).toBe("context_length_exceeded")
+    expect(body.error.message).toContain("OverLimitRequestBody")
+  })
+
+  test("HTTP 422 plain-text prompt is too long is rewritten", async () => {
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => new Response("prompt is too long: maximum input length exceeded", { status: 422, headers: { "content-type": "text/plain" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.code).toBe("context_length_exceeded")
+  })
+
+  test("HTTP 200 JSON naming OverLimitRequestBody is rewritten to 400", async () => {
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, { error: { message: "OverLimitRequestBody", type: "OverLimitRequestBody" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.code).toBe("context_length_exceeded")
+  })
+
+  test("an SSE overflow error in the first frame is answered 400 context_length_exceeded", async () => {
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () =>
+        new Response(`data: ${JSON.stringify({ error: { message: "OverLimitRequestBody: too long", code: "OverLimitRequestBody" } })}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.code).toBe("context_length_exceeded")
+  })
+
+  test("an SSE overflow error after a delta is rewritten and ends the stream", async () => {
+    const chunk = `data: ${JSON.stringify({ id: "c1", choices: [{ index: 0, delta: { content: "he" } }] })}\n\n`
+    const overflow = `data: ${JSON.stringify({ error: { message: "OverLimitRequestBody", type: "OverLimitRequestBody" } })}\n\n`
+    const tail = `data: ${JSON.stringify({ id: "c2", choices: [{ index: 0, delta: { content: "llo" } }] })}\n\n`
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () => new Response(chunk + overflow + tail, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain("he")
+    expect(text).not.toContain("c2")
+    const error = sseError(text)
+    expect(error.type).toBe("invalid_request_error")
+    expect(error.code).toBe("context_length_exceeded")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+  })
+
+  test("401, 429, 500 and a non-overflow 400 are not rewritten", async () => {
+    for (const [status, body] of [
+      [401, { error: { message: "unauthorized" } }],
+      [429, { error: { message: "too many requests" } }],
+      [500, { error: { message: "upstream error" } }],
+      [400, { error: { message: "model not found" } }],
+    ]) {
+      const studio = fakeStudio({
+        "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(status, body),
+      })
+      const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+      expect(res.status).toBe(status)
+      expect(await res.json()).toEqual(body)
+    }
+  })
+
+  test("a normal completion that mentions context length is not rewritten", async () => {
+    const answer = { id: "chatcmpl-1", choices: [{ index: 0, message: { role: "assistant", content: "context length exceeded is a common error" } }] }
+    const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, answer) })
+    const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(answer)
+  })
+
+  test("a stream that mentions context length in a delta is not rewritten", async () => {
+    const frames = [
+      `data: ${JSON.stringify({ id: "c1", choices: [{ index: 0, delta: { content: "context length exceeded" } }] })}\n\n`,
+      "data: [DONE]\n\n",
+    ].join("")
+    const studio = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const res = await sent(studio, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain("context length exceeded")
+    expect(text).toContain("[DONE]")
+  })
 })
 
 describe("paste-a-JWT sign-in", () => {
