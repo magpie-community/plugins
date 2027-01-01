@@ -1195,6 +1195,8 @@ export const MclawAuthPlugin = async (input, options) => {
           return renewing.get(scope)
         }
         const pinned = typeof auth?.metadata?.browser === 'string' && auth.metadata.browser.trim() ? auth.metadata.browser.trim() : undefined
+        // 同一张票没换时，按 15 分钟起步、翻倍到 4 小时的退避，别再开浏览器（#1904）。
+        if ((Number(auth?.metadata?.browserRefreshAfter) || 0) > Date.now()) return {}
         if (pinned) {
           try {
             await browserDefault.validateBrowserExecutable(pinned)
@@ -1212,6 +1214,15 @@ export const MclawAuthPlugin = async (input, options) => {
         }
         const expires = basicExpiryMs(token) ?? (cookie.expiresMs || auth.expires)
         const metadata = { ...(auth.metadata ?? {}) }
+        if (token === auth.access) {
+          if (!(expires > Date.now())) throw expired('续期后仍是同一张已过期的票，请重新登录该账号')
+          const delay = Math.min((Number(metadata.browserRefreshDelayMs) || 15 * 60e3) * 2, 4 * 3600e3)
+          metadata.browserRefreshAfter = Date.now() + delay / 2
+          metadata.browserRefreshDelayMs = delay
+        } else {
+          delete metadata.browserRefreshAfter
+          delete metadata.browserRefreshDelayMs
+        }
         if (!metadata.profile && profilePath) metadata.profile = profilePath
         if (token !== auth.access) {
           try {
