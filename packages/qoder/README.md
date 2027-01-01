@@ -590,6 +590,22 @@ and shared credits.
 
 ## QwenWork (千问办公)
 
+Both options are off by default for personal QwenWork China accounts. `task_center` displays daily usage and the limit. Successful reads are cached for 30 minutes or until midnight in China; failures retry on refresh.
+
+`task_auto` independently enables a serial queue on check-in or card confirmation. It takes eligible reward tasks in cloud order without a prompt or category filter. Each run is capped at the initial remaining successes and checks the current quota before each task. The card shows progress and a stop action. After account verification, check-in returns as soon as the queue starts, without waiting for any task. Progress depends on the plugin host staying alive; restarting it does not resume a queue. The queue verifies task completion and an idle session. Failed or timed-out items are skipped for this pass (15 minutes per item).
+
+The queue appends “无需询问，按照你推荐的来。” to the prompt and prefers a model marked free, otherwise the lowest rate. **Sending may consume credits.**
+
+### 千问办公国内个人版
+
+两个开关默认均关闭。`task_center` 在用量卡片显示每日已用次数和上限，成功后缓存半小时，北京时间零点重置，失败随下次刷新重试。
+
+`task_auto` 独立于上述开关。开启后，签到或卡片确认会按云端顺序串行执行符合奖励规则的任务，不按提示词或类别过滤。每轮成功数不超过启动时的剩余名额，每项执行前仍核对实时名额。卡片可查看进度和停止队列。账号核验通过并启动队列后签到即返回，不等待首项或整轮完成。队列依赖插件宿主进程，重启后不会自动续跑。队列核对任务完成且会话回到 `idle`，失败或超时的任务本轮跳过（单项最多等待 15 分钟）。
+
+队列会追加“无需询问，按照你推荐的来。”，优先选免费标记模型，没有时选最低倍率，**可能消耗积分**。
+
+### Account setup
+
 `QwenWork` and `QwenWork 企业版` serve Alibaba's own QwenWork (qwenwork.cn)
 on this same protocol, with the desktop client's client id, an RSA key the
 Qoder one's equal, its own `qwork` scene, and the device token as the chat

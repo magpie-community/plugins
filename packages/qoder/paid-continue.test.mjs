@@ -147,7 +147,7 @@ test("the switch is declared off on Qoder and Qoder CN, with a confirmation, and
     expect(o.labels.zh).toBeTruthy()
     expect(o.confirms.zh).toBeTruthy()
   }
-  expect(await opts(QwenWorkAuthPlugin)).toBeUndefined()
+  expect((await opts(QwenWorkAuthPlugin)).map(o => o.key)).toEqual(["task_center", "task_auto"])
 })
 
 test("failure marks 145 and 146 as a quota that asks to confirm, and nothing else", () => {
