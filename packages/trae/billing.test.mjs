@@ -575,3 +575,94 @@ test("a stream waiting on billing has a keepalive soon after keepEvery of quiet"
     _internal.tune.keepEvery = was
   }
 }, 15000)
+
+test("continued v5 turns share one user_message_id record and report each step's delta", async () => {
+  f = fakeTrae()
+  const billSessions = []
+  const totals = [0.05, 0.11, 0.15]
+  f.route("POST /api/agent/v5/generate", (r) => {
+    const n = f.seen.filter((x) => x.path === "/api/agent/v5/generate").length
+    return sse([
+      ["context_config", { context_id: "ctx_v5_track" }],
+      ["history", { history: { history_id: "hist_track_" + n } }],
+      ["output_text_delta", { delta: "OK" }],
+      ["token_usage", { prompt_tokens: 3000, completion_tokens: 20, total_tokens: 3020, cache_read_input_tokens: 0 }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  f.route("POST /api/v1/commercial/get_session_usage", (r) => {
+    billSessions.push(r.json.session_id)
+    const n = Math.min(billSessions.length, totals.length)
+    const c = totals[n - 1].toFixed(5)
+    return json({
+      user_usage_group_by_session: {
+        credits_float: totals[n - 1],
+        credits_by_source: { trae: c },
+        // v5 commercial input_token is well above stream prompt_tokens, so ownCharge() is false
+        extra_info: { cache_read_token: 0, input_token: 9999 * n, output_token: 40 },
+        usage_group_details: [{ group_key: "default", credits_by_source: { trae: c } }],
+      },
+    })
+  })
+  const u1 = { role: "user", content: "remember ZEBRA-9" }
+  const conversations = [
+    [u1],
+    [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next question 1" }],
+    [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next question 1" }, { role: "assistant", content: "OK" }, { role: "user", content: "next question 2" }],
+  ]
+  const credits = []
+  for (const messages of conversations) {
+    const usage = await usageOf(await ask({ model: "glm-5.3-flash", messages }, { session: "ses_v5_track_delta" }))
+    credits.push(usage.credit)
+  }
+  // all three were continuations on one v5 user_message_id: one commercial record
+  expect(billSessions.length).toBe(3)
+  expect(new Set(billSessions).size).toBe(1)
+  expect(credits[0]).toBeCloseTo(0.05, 6)
+  expect(credits[1]).toBeCloseTo(0.06, 6)
+  expect(credits[2]).toBeCloseTo(0.04, 6)
+  expect(credits.reduce((a, b) => a + b, 0)).toBeCloseTo(0.15, 6)
+})
+
+test("a continuation Trae turns away is billed as the whole request asked in its place", async () => {
+  f = fakeTrae()
+  let asked = 0
+  const billed = []
+  f.route("POST /api/agent/v5/generate", () => {
+    asked++
+    // the first turn's context is gone when the second asks to go on from it
+    if (asked === 2) return json({ code: 4000, message: "context not found" }, 400)
+    return sse([
+      ["context_config", { context_id: "ctx_gone_" + asked }],
+      ["history", { history: { history_id: "hist_gone_" + asked } }],
+      ["output_text_delta", { delta: "OK" }],
+      ["token_usage", { prompt_tokens: 3000, completion_tokens: 20, total_tokens: 3020, cache_read_input_tokens: 0 }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  f.route("POST /api/v1/commercial/get_session_usage", (r) => {
+    billed.push(r.json.session_id)
+    // the first request's record keeps its 0.05; the one asked whole has its own
+    const c = r.json.session_id === billed[0] ? 0.05 : 0.07
+    return json({
+      user_usage_group_by_session: {
+        credits_float: c,
+        credits_by_source: { trae: c.toFixed(5) },
+        extra_info: { cache_read_token: 0, input_token: 9999, output_token: 40 },
+        usage_group_details: [{ group_key: "default", credits_by_source: { trae: c.toFixed(5) } }],
+      },
+    })
+  })
+  const u1 = { role: "user", content: "remember ZEBRA-9" }
+  const credits = []
+  for (const messages of [[u1], [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next question" }]]) {
+    const usage = await usageOf(await ask({ model: "glm-5.3-flash", messages }, { session: "ses_v5_turned_away" }))
+    credits.push(usage.credit)
+  }
+  // the first turn, the continuation turned away, the whole request
+  expect(asked).toBe(3)
+  expect(billed.length).toBe(2)
+  expect(billed[1]).not.toBe(billed[0])
+  expect(credits[0]).toBeCloseTo(0.05, 6)
+  expect(credits[1]).toBeCloseTo(0.07, 6)
+})

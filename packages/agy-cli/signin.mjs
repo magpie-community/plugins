@@ -13,8 +13,10 @@ import { accountsDir, currentHome, dropHome, homeOf, newHome, onUnified, readTok
 // Manager. agy 1.5.30 and later sign in on a "unified" track under user
 // "antigravity-unified", and read that entry while the empty flag file
 // ~/.gemini/antigravity-unified-session is there, the old one while it
-// isn't (plugins#2578; keyringUsers). The value is JSON (on macOS behind
-// "go-keyring-base64:"):
+// isn't (plugins#2578; keyringUsers). On a Linux desktop the entry is in
+// the Secret Service, and agy keeps a file as well, which it reads only
+// where it can't use the keyring (linuxKeyring). The value is JSON (on
+// macOS behind "go-keyring-base64:"):
 //   {"token":{"access_token","refresh_token","expiry","expires_in","token_type"},
 //    "auth_method":"consumer","id_token_email":…, "unified":true on the new track}
 //
@@ -38,6 +40,11 @@ const SERVICE = "gemini"
 const USER = "antigravity"
 const UNIFIED = "antigravity-unified"
 const READ_TIMEOUT_MS = 10_000
+// agy that waited for the Linux keyring in vain leaves this file, and goes
+// by its own sign-in file for an hour ("a keyring timeout was recorded
+// within the last 1h0m0s", its log says)
+const KEYRING_GONE = path.join(".gemini", "antigravity-cli", "cache", "antigravity-keyring-unavailable")
+const KEYRING_GONE_MS = 60 * 60_000
 // A sign-in is read again after this long; reading it on Windows starts
 // PowerShell, so a burst of requests and listings shares one read.
 const CACHE_MS = 30_000
@@ -97,11 +104,45 @@ function run(file, args) {
   return new Promise((resolve) => {
     try {
       execFile(file, args, { timeout: READ_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" },
-        (error, stdout) => resolve({ code: error ? (typeof error.code === "number" ? error.code : -1) : 0, stdout: String(stdout ?? "") }))
+        (error, stdout, stderr) => resolve({
+          code: error ? (typeof error.code === "number" ? error.code : -1) : 0,
+          stdout: String(stdout ?? ""),
+          stderr: String(stderr ?? ""),
+        }))
     } catch {
-      resolve({ code: -1, stdout: "" })
+      resolve({ code: -1, stdout: "", stderr: "" })
     }
   })
+}
+
+// linuxKeyring says whether agy goes by the Secret Service here, as agy
+// itself decides it: not over SSH, not in WSL, not without a D-Bus
+// session, and not in the hour after the keyring didn't answer it.
+function linuxKeyring(env, home, now) {
+  if (!env.DBUS_SESSION_BUS_ADDRESS || env.SSH_CONNECTION || env.WSL_DISTRO_NAME || env.WSL_INTEROP) return false
+  try {
+    return !home || now - fs.statSync(path.join(home, KEYRING_GONE)).mtimeMs >= KEYRING_GONE_MS
+  } catch {
+    return true
+  }
+}
+
+// readSecretService reads agy's entry from the Secret Service: { raw },
+// { locked: true } when it is there and its keyring is locked, or null when
+// there is none or the service couldn't be asked. `secret-tool search`
+// never asks the user to unlock a keyring, as `lookup` does: this runs in
+// the background.
+async function readSecretService({ exec, users }) {
+  for (const user of users) {
+    const r = await exec("secret-tool", ["search", "service", SERVICE, "username", user])
+    const secret = /^secret = (.+)$/m.exec(r.stdout)
+    if (secret) return { raw: secret[1] }
+    const said = (r.stderr ?? "").trim()
+    if (r.stdout.trim() || /locked/i.test(said)) return { locked: true }
+    // nothing found, in the words of any version: none, and exit 0 or 1
+    if (said || (r.code !== 0 && r.code !== 1)) return null
+  }
+  return null
 }
 
 // decodeStored is a stored value's JSON as go-keyring wrote it, or null
@@ -325,7 +366,7 @@ export function emailOf(raw) {
 // readStoredValue reads agy's keyring value on this computer: { raw }, or
 // { state } when there is none ("missing"), it can't be read ("unknown"),
 // or this process can't reach the keychain it is in ("unreachable").
-async function readStoredValue({ platform = process.platform, exec = run, env = process.env, home = currentHome() } = {}) {
+async function readStoredValue({ platform = process.platform, exec = run, env = process.env, home = currentHome(), now = Date.now() } = {}) {
   // an account with a home of its own (account.mjs): agy keeps its
   // sign-in in a file there, the same JSON
   if (home) {
@@ -363,10 +404,19 @@ async function readStoredValue({ platform = process.platform, exec = run, env = 
     // go-keyring on Windows stores the value's bytes as they are (UTF-8)
     return { raw: Buffer.from(out.slice(3), "base64").toString("utf8") }
   }
+  const own = env.HOME || (env === process.env ? os.homedir() : "")
+  // a Linux desktop: agy reads its keyring entry first. Its file stays
+  // behind when agy is signed in to another account, so it can be of the
+  // one before (#3170)
+  if (platform === "linux" && users && linuxKeyring(env, own, now)) {
+    const kept = await readSecretService({ exec, users })
+    if (kept?.locked) return { state: "unknown" }
+    if (kept) return kept
+  }
   // Linux and the rest: with no keyring to reach (Docker, a NAS, a
   // headless box) agy keeps its sign-in in the same file an account's own
-  // home has (#1502). No file says nothing: it may be in a keyring.
-  const own = env.HOME || (env === process.env ? os.homedir() : "")
+  // home has (#1502). No file says nothing: it may be in a keyring that
+  // couldn't be asked.
   if (own) {
     try {
       return { raw: readTokenText(own) }

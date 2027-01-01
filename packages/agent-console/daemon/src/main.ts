@@ -55,6 +55,8 @@ async function main(): Promise<void> {
   const attachments = new AttachmentStore(join(cfg.dataDir, "attachments"));
   const { bindAttachmentStore } = await import("./util/attachmentRefs.js");
   bindAttachmentStore(attachments);
+  const { keepDshPatchesIn } = await import("./providers/acp/dsh.js");
+  keepDshPatchesIn(join(cfg.dataDir, "dsh"));
   const settings = new SettingsStore(cfg.dataDir);
   const projects = new ProjectsStore(cfg.dataDir);
   const threads = new ThreadsStore(cfg.dataDir);

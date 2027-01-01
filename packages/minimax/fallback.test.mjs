@@ -66,13 +66,13 @@ test("the check-in is claimed on agent.minimax.cn when agent.minimaxi.com can't 
   f = fakeMiniMax()
   const bad = untrusted()
   china().agent = bad.origin
-  f.route("GET /minimax-cloud/api/v1/signin/status", () => json({ base_resp: { status_code: 0 }, data: { days: Array.from({ length: 7 }, (_, i) => ({ day_no: i + 1, points: 10, status: i === 0 ? 2 : 1, is_today: i === 0 })) } }))
+  f.route("GET /minimax-cloud/api/v1/signin/status", () => json({ base_resp: { status_code: 0 }, data: { days: Array.from({ length: 7 }, (_, i) => ({ day_no: i + 1, points: 10, status: i === 0 ? (f.seen.some((r) => r.path.endsWith("/signin/claim")) ? 3 : 2) : 1, is_today: i === 0 })) } }))
   f.route("POST /minimax-cloud/api/v1/signin/claim", () => json({ base_resp: { status_code: 0 }, data: { claim_result: 1, points: 10 } }))
   const hooks = await MiniMaxCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
   const c = await hooks.auth.checkin(async () => ({ ...auth, realUserID: "u-42" }))
   expect(c).toEqual({ outcome: "claimed", credit: 10, streak: 1 })
   expect(bad.seen).toEqual([])
-  expect(f.seen.filter((r) => r.path === "/minimax-cloud/api/v1/signin/status").length).toBe(1)
+  expect(f.seen.filter((r) => r.path === "/minimax-cloud/api/v1/signin/status").length).toBe(2)
 })
 
 test("a call both hosts fail names both", async () => {

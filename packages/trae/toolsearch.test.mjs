@@ -110,6 +110,40 @@ test("an agent with a ToolSearch of its own gets the call it takes", async () =>
   expect(got.asks).toHaveLength(1)
 })
 
+// WorkBuddy has its own ToolSearch and DeferExecuteTool for its deferred tools
+// (MCP tools its agent cli runs only through them). A native call to them is
+// the client's own, as a text-form one already is: unwrapping it to the tool
+// it names reached the client as a tool outside its active list and failed
+// with "Tool ... not found (deferred: false)" (2026-12-31, trae-cn/
+// DeepSeek-V4.1-Flash-1214-max).
+test("an agent with its own DeferExecuteTool gets that call, not the tool it names", async () => {
+  const own = tool("DeferExecuteTool", { type: "object", properties: { toolName: { type: "string" }, params: { type: "object" } } })
+  const got = await turn([[made("DeferExecuteTool", { toolName: "mcp__dbx__dbx_list_connections", params: { limit: 1 } }), "tool_calls"]], { tools: [TIME, own] })
+  expect(got.calls).toEqual(["DeferExecuteTool"])
+  expect(got.asks).toHaveLength(1)
+})
+
+test("an agent with its own ToolSearch gets a native ToolSearch call too", async () => {
+  const ownSearch = tool("ToolSearch", { type: "object", properties: { tool_names: { type: "array" }, queries: { type: "array" } } })
+  const ownDefer = tool("DeferExecuteTool", { type: "object", properties: { toolName: { type: "string" }, params: { type: "object" } } })
+  const got = await turn([
+    [made("ToolSearch", { tool_names: ["mcp__dbx__dbx_list_connections"] }), "tool_calls"],
+    [made("DeferExecuteTool", { toolName: "mcp__dbx__dbx_list_connections", params: {} }), "tool_calls"],
+  ], { tools: [TIME, ownSearch, ownDefer] })
+  expect(got.calls).toEqual(["ToolSearch"])
+  expect(got.asks).toHaveLength(1)
+})
+
+test("a native ToolSearch naming tool_names stays Trae's when the client's own takes query", async () => {
+  const own = tool("ToolSearch", { type: "object", properties: { query: { type: "string" } } })
+  const got = await turn([
+    [made("ToolSearch", { tool_names: ["get_time"] }), "tool_calls"],
+    [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"],
+  ], { tools: [TIME, own] })
+  expect(got.calls).toEqual(["get_time"])
+  expect(got.asks).toHaveLength(2)
+})
+
 test("a model that only ever writes the search ends as a failure, not a call", async () => {
   const got = await turn([[says(written["DeepSeek's markers"]), "stop"]])
   expect(got.status).toBe(502)
@@ -130,3 +164,22 @@ test("a request with no tools keeps the form as text", async () => {
   expect(got.text).toBe(`ToolSearch(${SEARCH})`)
   expect(got.asks).toHaveLength(1)
 })
+
+test("a client's own tool_search gets the call under the name it declares", async () => {
+  const own = tool("tool_search", { type: "object", properties: { query: { type: "string" } } })
+  const got = await turn([[made("ToolSearch", { query: "calendar" }), "tool_calls"]], { tools: [TIME, own] })
+  expect(got.calls).toEqual(["tool_search"])
+  expect(got.asks).toHaveLength(1)
+})
+
+for (const [spelling, args] of [["names", { names: ["get_time"] }], ["tool_name", { tool_name: "get_time" }]]) {
+  test(`a native ToolSearch asking by ${spelling} stays Trae's too`, async () => {
+    const own = tool("ToolSearch", { type: "object", properties: { query: { type: "string" } } })
+    const got = await turn([
+      [made("ToolSearch", args), "tool_calls"],
+      [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"],
+    ], { tools: [TIME, own] })
+    expect(got.calls).toEqual(["get_time"])
+    expect(got.asks).toHaveLength(2)
+  })
+}

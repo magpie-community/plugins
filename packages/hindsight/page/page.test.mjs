@@ -95,6 +95,7 @@ test("workbench response has scoped CSP, a nonce and no unresolved assets", asyn
   const csp = response.headers.get("content-security-policy");
   assert.match(csp, /default-src 'none'/);
   assert.doesNotMatch(csp, /unsafe-inline/);
+  assert.ok(csp.endsWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`), csp);
   const html = await response.text();
   assert.doesNotMatch(html, /%%/);
   for (const id of ["bank-state", "agent-rows", "unsupported-rows", "activity-totals", "activity-chart", "agent-breakdown", "sim-form", "sim-panel", "check-draft", "mode-help", "save", "web-toggle", "web-open", "update", "confirm-update", "local-maint-cmd", "local-copy-status", "dialog-maint-box", "dialog-maint-cmd", "dialog-copy-maint", "dialog-copy-status", "mem-tag", "mem-budget", "mem-profile", "mem-filter-chips", "memory-dialog", "refresh-activity", "event-summary", "recall_budget", "recall_tags_match", "retain_observation_scopes"]) {

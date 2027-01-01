@@ -156,17 +156,67 @@ function normalizeToolCallObject(parsed) {
   return parsed
 }
 
+// The tags are read piece by piece. One pattern for a whole parameter goes back
+// over the text for every way it could be split, and a few thousand characters
+// of a model's text then hold the plugin host for minutes.
+
+// nameAttr is the last name="…" that starts in text from i up to end, and
+// where it ends; its value may hold a >. null when there is none, or none
+// before the end of the value of the one before.
+function nameAttr(text, i, end) {
+  const starts = [...text.slice(i, end).matchAll(/\bname\s*=\s*["']/gi)]
+  for (let k = starts.length - 1; k >= 0; k--) {
+    const from = i + starts[k].index + starts[k][0].length
+    const value = /[^"']*/y
+    value.lastIndex = from
+    value.exec(text)
+    if (value.lastIndex > from && value.lastIndex < text.length) return { name: text.slice(from, value.lastIndex), end: value.lastIndex + 1 }
+  }
+  return null
+}
+
+function toolCallName(text) {
+  const open = /<tool_call\b/gi
+  for (let m; (m = open.exec(text)); ) {
+    const gt = text.indexOf(">", open.lastIndex)
+    const end = gt < 0 ? text.length : gt
+    const attr = nameAttr(text, open.lastIndex, end)
+    if (attr) return attr.name
+    open.lastIndex = end
+  }
+  return ""
+}
+
+function parameters(block) {
+  const out = []
+  const open = /<parameter\b/gi
+  const close = /<\/parameter>/gi
+  for (let m; (m = open.exec(block)); ) {
+    const gt = block.indexOf(">", open.lastIndex)
+    if (gt < 0) break
+    const attr = nameAttr(block, open.lastIndex, gt)
+    const end = attr ? block.indexOf(">", attr.end) : -1
+    if (end < 0) {
+      open.lastIndex = gt
+      continue
+    }
+    close.lastIndex = end + 1
+    const last = close.exec(block)
+    if (!last) break
+    out.push([attr.name, block.slice(end + 1, last.index)])
+    open.lastIndex = close.lastIndex
+  }
+  return out
+}
+
 function parseXmlParameters(openTag, block, tools) {
-  const attrName = `${openTag}\n${block}`.match(/<tool_call\b[^>]*\bname\s*=\s*["']([^"']+)["']/i)?.[1] || ""
-  const tagName = block.match(/<name>([\s\S]*?)<\/name>/i)?.[1]?.trim() || ""
-  const fnTag = block.match(/<function\s*=\s*["']?([^"'>\s]+)["']?\s*>/i)?.[1] || ""
+  const attrName = toolCallName(`${openTag}\n${block}`)
+  const nameAt = block.search(/<name>/i)
+  const tagName = nameAt < 0 ? "" : block.slice(nameAt + 6).match(/^([\s\S]*?)<\/name>/i)?.[1]?.trim() || ""
+  const fnTag = block.match(/<function\s*=\s*["']?([^"'<>\s]+)["']?\s*>/i)?.[1] || ""
 
   const args = {}
-  const paramRe = /<parameter\b[^>]*\bname\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/parameter>/gi
-  let match
-  while ((match = paramRe.exec(block)) !== null) {
-    args[match[1]] = coerceParameterValue(match[2])
-  }
+  for (const [key, value] of parameters(block)) args[key] = coerceParameterValue(value)
 
   let name = decodeXmlEntities(attrName || tagName || fnTag)
   if (!name && Object.keys(args).length > 0 && Array.isArray(tools)) {
@@ -261,11 +311,12 @@ export class StreamingToolParser {
 
     while (this.buffer.length > 0) {
       if (!this.insideTool) {
-        const openMatch = /<tool_call\b[^>]*>/i.exec(this.buffer)
-        if (openMatch) {
-          text += this.buffer.slice(0, openMatch.index)
-          this.currentOpenTag = openMatch[0]
-          this.buffer = this.buffer.slice(openMatch.index + openMatch[0].length)
+        const openAt = this.buffer.search(/<tool_call\b/i)
+        const openEnd = openAt < 0 ? -1 : this.buffer.indexOf(">", openAt)
+        if (openEnd >= 0) {
+          text += this.buffer.slice(0, openAt)
+          this.currentOpenTag = this.buffer.slice(openAt, openEnd + 1)
+          this.buffer = this.buffer.slice(openEnd + 1)
           this.insideTool = true
           continue
         }

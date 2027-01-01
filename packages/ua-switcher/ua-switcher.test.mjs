@@ -235,7 +235,7 @@ test("enforces POST + JSON, strict port origin check, and embedded frame-ancesto
 
   const embedded = await fetch(`${base}/?embedded=1`)
   const csp = embedded.headers.get("content-security-policy") || ""
-  expect(csp).toContain("frame-ancestors 'self' wails://localhost http://wails.localhost http://127.0.0.1:4321 http://localhost:4321")
+  expect(csp).toContain(`frame-ancestors 'self' ${process.platform === "win32" ? "http://wails.localhost" : "wails://localhost"} http://127.0.0.1:4321 http://localhost:4321`)
 })
 
 test("rejects Claude Code impersonation in POST /config and hand-edited ua-switcher.json", async () => {

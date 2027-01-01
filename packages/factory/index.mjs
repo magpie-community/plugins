@@ -1755,7 +1755,7 @@ function invokedSkillsMatch(text) {
 function invokedSkills(text) {
   const match = invokedSkillsMatch(text)
   if (!match) return text
-  const quoted = quotedToolText(match[1], "Skill text encoded as a JSON string. Decode the JSON string to recover the exact original text before using it:\n")
+  const quoted = quotedToolText(match[1], "Skill text")
   const head = text.slice(0, text.length - match[1].length - "\n</system-reminder>".length)
   return head.replace(INVOKED_SKILLS_OPENING, INVOKED_SKILLS_COMPAT) + quoted + "\n</system-reminder>"
 }
@@ -1790,7 +1790,7 @@ function compactContext(text, quoteChangedFiles = true) {
   if (text.startsWith(COMPACT_HEADER, prefix.length)) {
     const context = text.slice(prefix.length + COMPACT_HEADER.length)
     const header = prefix + COMPACT_HEADER.replace(COMPACT_OPENING, "Earlier conversation context is summarized below.")
-    const quoted = quotedToolText(context, "Conversation context encoded as a JSON string. Decode the JSON string to recover the exact original context before continuing:\n")
+    const quoted = quotedToolText(context, "Conversation context")
     return header + (quoted === context ? context : "\n\n" + quoted)
   }
   const summary = piSummary(text)
@@ -1875,13 +1875,8 @@ function changedFileContext(text) {
   return parts.join("\n\n")
 }
 
-// Factory also refuses these fixed client phrases when they are quoted in
-// tool output, e.g. while reading this adapter's source. Keep the original
-// text recoverable: a JSON string with explicit decoding instructions,
-// rather than deleting or rewriting the file's contents. Other output and
-// the tool's id, error/cache markers and non-text blocks stay untouched.
-const QUOTED_TOOL_PREFIX = "Tool output encoded as a JSON string. Decode the JSON string to recover the exact original text before using it:\n"
-// the phrases Factory refuses wherever they appear
+// The fixed client phrases that can occur in a tool's output, for example
+// when the tool reads this adapter's source.
 const REFUSED_PHRASES = [
   ...CLIENT_PHRASES.anywhere,
   ...CLIENT_PHRASES.toolOnly,
@@ -1892,13 +1887,17 @@ const REFUSED_PHRASES = [
 // escaped before its own prefix (escaping the prefix first would hide it).
 const ESCAPE_IN_TOOL = [...new Set([...REFUSED_PHRASES, COMPACT_OPENING, GLOBAL_INSTRUCTIONS, "system-reminder", "You have", "You are", "x-anthropic-billing-header"])]
   .sort((a, b) => b.length - a.length)
-function quotedToolText(text, prefix = QUOTED_TOOL_PREFIX) {
+
+// Keep the original text recoverable as a JSON string. The extra sentence
+// telling the model how to decode it could itself cause a refusal, even
+// when the string was just "OK" (#3201).
+function quotedToolText(text, label = "Tool output") {
   if (!REFUSED_PHRASES.some((phrase) => text.includes(phrase))) return text
   let encoded = JSON.stringify(text)
   for (const phrase of ESCAPE_IN_TOOL) {
     encoded = encoded.replaceAll(phrase, "\\u" + phrase.charCodeAt(0).toString(16).padStart(4, "0") + phrase.slice(1))
   }
-  return prefix + encoded
+  return label + " encoded as a JSON string:\n" + encoded
 }
 
 // Factory refuses these phrases anywhere in the body, not only in tool

@@ -287,6 +287,8 @@ export async function startServer({ port, configDir: given } = {}) {
         const mode = String(req.headers["sec-fetch-mode"] || "")
         if (mode && mode !== "navigate") return send(res, 403, { error: "cross-origin page read not allowed" }, undefined, false)
         const html = data.toString("utf8").replace("<head>", `<head>\n<meta name="magpie-quota-key" content="${KEY}">`)
+        // 只有 magpie 的窗口能把这页放进框架，别的网站不行：页面自带口令
+        res.setHeader("content-security-policy", `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
         return send(res, 200, html, type, false)
       }
       return send(res, 200, data, type, false)

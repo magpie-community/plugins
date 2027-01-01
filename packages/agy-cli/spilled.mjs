@@ -376,7 +376,7 @@ const CODE_PREAMBLE = /^\s*(?:import\s+[\w.]+(?:\s+as\s+\w+)?|from\s+[\w.]+\s+im
 
 // What code that only reads file gives, null for any other code.
 function codeRead(agyDir, code, real, sessions) {
-  const body = code.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#") && !CODE_PREAMBLE.test(line))
+  const body = code.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#") && !(line.length <= 1000 && CODE_PREAMBLE.test(line)))
   if (body.length !== 1) return null
   const statement = body[0].trim()
   const m = PY_READ.exec(statement) || JS_READ.exec(statement)

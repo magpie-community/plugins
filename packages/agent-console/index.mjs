@@ -30,7 +30,7 @@ import {
 } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGate } from "./lib/gate.mjs";
 import { processAlive } from "./lib/proc.mjs";
@@ -123,8 +123,9 @@ function ping(port, token) {
 
 async function killPid(pid) {
   if (process.platform === "win32") {
+    const root = win32.isAbsolute(process.env.SystemRoot ?? "") ? process.env.SystemRoot : "C:\\Windows";
     await new Promise((resolve) =>
-      execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve()),
+      execFile(win32.join(root, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve()),
     );
     return;
   }

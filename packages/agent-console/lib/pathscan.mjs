@@ -61,13 +61,17 @@ export function extraBinDirs({ platform = process.platform, env = process.env, h
   return dirs;
 }
 
-/** PATH's directories followed by extraBinDirs; deduped (case-insensitive on Windows). */
+/**
+ * PATH's directories followed by extraBinDirs; deduped (case-insensitive on Windows). A relative one is left out: agents
+ * are started in the project's folder, and it would be looked for there.
+ */
 export function searchDirs({ platform = process.platform, env = process.env, home = homedir(), extra = true } = {}) {
+  const p = platform === "win32" ? path.win32 : path.posix;
   const sep = platform === "win32" ? ";" : ":";
   const raw = String(envGet(env, "PATH") ?? "")
     .split(sep)
     .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
-    .filter(Boolean);
+    .filter((d) => p.isAbsolute(d));
   const all = extra ? [...raw, ...extraBinDirs({ platform, env, home })] : raw;
   const seen = new Set();
   const out = [];

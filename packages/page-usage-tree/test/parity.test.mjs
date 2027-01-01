@@ -149,6 +149,16 @@ function gatewayReachable(gateway) {
   });
 }
 
+function ledgerPathForCurrentHome(ledgerPath) {
+  const text = String(ledgerPath || "").trim();
+  if (!text) return "";
+  if (text === "~" || text.startsWith("~/") || text.startsWith("~\\")) {
+    const home = process.env.HOME || process.env.USERPROFILE || "";
+    return home ? join(home, text.slice(2)) : "";
+  }
+  return text;
+}
+
 // The gateway's account rows must be the rows `magpie usage 7d` prints,
 // except API-key calls: magpie's Accounts table leaves those out by design.
 // A live 7d ledger plus the per-account requests read can exceed Bun's
@@ -169,6 +179,13 @@ test("matches magpie's own usage tables", { timeout: 15_000 }, async (t) => {
   // either side of the CLI read: a call made during the test must be in the
   // inclusive range, while a real accounting difference still fails.
   const before = await usageSnapshot(gateway);
+  // Skip when the CLI runs against a different HOME (such as CI's temp HOME)
+  // than the running gateway, or when the gateway omits its local ledger path.
+  const gatewayLedger = ledgerPathForCurrentHome(before.path);
+  if (!gatewayLedger || !existsSync(gatewayLedger)) {
+    t.skip("magpie CLI home does not contain the running gateway's usage ledger");
+    return;
+  }
 
   const { stdout } = await execFileAsync(binary, ["usage", "7d"], {
     encoding: "utf8",

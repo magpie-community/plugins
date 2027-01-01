@@ -12,7 +12,7 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH, V3_PROMPT_SEEN } from "./agentv3.mjs"
+import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 import { V5Text, v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
@@ -817,13 +817,27 @@ const quotaCode = (code) => QUOTA.includes(code)
 // limit is not ruled out. Trae Global's 4011 has no such reports and is
 // left as it was.
 const REFUSED = [4011, "4011"]
+// overlong: the refusal was of the request's length. 4026 is Trae's code for
+// it: measured on a Trae CN account, 1,400,000 characters of dense text came
+// back from the agent task as "your context length has exceeded the maximum
+// limit" in a 200's stream, where a prompt of 844,783 tokens was answered
+// (#3168). The number of characters says nothing: 650,000 were 178,967 tokens
+const OVERLONG = [4026, "4026"]
+const overlongWords = /context_length_exceeded|context length has exceeded|prompt is too long/i
+const overlong = (code, message) => OVERLONG.includes(code) || overlongWords.test(String(message ?? ""))
+// taskOverlong: the same of the agent task, whose 4011 has two forms. [U002]
+// is the account being turned away, whatever it is asked; [U001] is reported
+// by others to be the length (#3168), not measured here
+const taskOverlong = (w) => !!w && (overlong(w.code, w.message) || (REFUSED.includes(w.code) && /\[U001\]/i.test(String(w.message ?? ""))))
 // taskRefusedRequest: the agent task's refusal (askV3's v3Why) was of the
 // request, not the account: Trae named a code, and it is no 4011, quota
 // or sign-in code, nor a 401, 429 or server error, nor a 403 whose words
 // say the sign-in or a quota. A 4001 for a model the task doesn't take is
-// one. A 4011 or 4008 from the task is taken as the account's, and the
-// chat's 4011 goes out as before
+// one, and so is a prompt too long for it (taskOverlong). Any other 4011 or a
+// 4008 from the task is taken as the account's, and the chat's 4011 goes out
+// as before
 const taskRefusedRequest = (w, site) =>
+  taskOverlong(w) ||
   !!w && w.code !== "" && w.code != null && !REFUSED.includes(w.code) && !quotaCode(w.code) && !lapsedCode(w.code, site) &&
   w.status !== 401 && w.status !== 429 && w.status < 500 && !(w.status === 403 && (lapsedWords.test(w.message) || quotaWords.test(w.message)))
 // V3_HOLD is how long an account whose llm_utils_chat answered 4011 and
@@ -3099,7 +3113,11 @@ function ownCharge(record, usage) {
 // is asked again within the wait, and a turn that never moved reports nothing
 // rather than a false 0: its share is then taken with the next turn's, which
 // is what keeps a real cache hit from reading as a 0% miss.
-async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false } = {}) {
+// track keeps the baseline of a turn whose fresh first share is reported in
+// full: a v5 user turn's first request and its continuations share one record
+// (keyed by user_message_id), so the first share is reported whole and each
+// later request takes its delta from the reading before it.
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false, track = false } = {}) {
   if (!session) return null
   const key = accountWho(a) + "|" + session
   const before = fresh ? null : (readings.get(key) ?? null)
@@ -3144,10 +3162,10 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // half-written becomes the baseline, so the next turn has one to take
     // its share from (what is still to come of this turn goes into it), and
     // this turn reports nothing.
-    if (!fresh && saw === null && moved(record)) remember(key, record)
+    if ((!fresh || track) && saw === null && moved(record)) remember(key, record)
     return null
   }
-  if (!fresh) remember(key, record)
+  if (!fresh || track) remember(key, record)
   const asked = Number(usage?.prompt_tokens) || 0
   const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
@@ -3190,13 +3208,28 @@ class TextTools {
     this.sent = "" // the text given out so far, to tell a block in code from a call
     this.bad = new Set() // where the waiting block's JSON was tried and not read, not tried again
     this.mark = 0 // where in sent the text after the last call starts
+    this.copied = false // a call in flatten's own words was read (plugins#3176)
+    this.over = false // the rest is the model's made-up conversation
   }
   push(s, end = false) {
+    if (this.over) return { text: "", calls: [], reasoning: "" }
     this.buf += s
     let text = ""
     let reasoning = ""
     const calls = []
     for (;;) {
+      if (this.copied) {
+        // after such a call only another one is read: what else the model
+        // writes, the call's result first, it made up (plugins#3176)
+        this.buf = this.buf.replace(/^\s*\]?\s*/, "")
+        if (!this.buf) break
+        if (!COPIED_CALL.test(this.buf)) {
+          if (!end && copiedStart(this.buf)) break
+          this.buf = ""
+          this.over = true
+          break
+        }
+      }
       if (this.after) {
         const m = this.buf.match(LEFTOVER)
         if (m) this.buf = this.buf.slice(m[0].length)
@@ -3212,10 +3245,37 @@ class TextTools {
       const i = om ? om.index : -1
       const d = this.buf.search(DSML_AT)
       const r = this.buf.search(REASON_AT)
-      const sm = this.buf.match(STRAY_AT)
+      const sm = strayAt(this.buf)
       const s = sm ? sm.index : -1
       const x = this.buf.search(XML_AT)
       const j = jsonCallAt(this.buf, this.sent + text)
+      const c = this.tools.length ? copiedAt(this.buf, this.sent + text) : -1
+      if (c >= 0 && [i, d, r, x, s, j].every((y) => y < 0 || c < y)) {
+        // flatten's own words for a call or its result, which a model copies
+        // from the conversation it was sent as text (plugins#3176)
+        const head = this.buf.slice(0, c)
+        const at = this.buf.slice(c)
+        const b = quoted(this.sent + text + head) ? { text: true } : this.copiedCall(at, end)
+        text += head
+        this.buf = at
+        if (b.wait) break
+        if (b.text && !this.copied) {
+          text += at[0]
+          this.buf = at.slice(1)
+          continue
+        }
+        if (!b.call) {
+          this.buf = ""
+          this.over = true
+          this.sent += text
+          return b.error ? { text, calls, reasoning, error: b.error } : { text, calls, reasoning }
+        }
+        calls.push(b.call)
+        this.mark = this.sent.length + text.length
+        this.buf = b.rest
+        this.copied = true
+        continue
+      }
       if (j >= 0 && [i, d, r, x, s].every((y) => y < 0 || j < y)) {
         // OpenAI's own wire shape written as text, {"tool_calls":[{…}]} on
         // a line of its own (plugins#1114): whole and readable, its calls;
@@ -3417,20 +3477,40 @@ class TextTools {
       this.buf = ""
     } else {
       // keep back an opened block, or what may be the start of one
-      const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text)].filter((x) => x >= 0)
+      const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text), ...(this.tools.length ? [copiedAt(this.buf, this.sent + text), copiedHoldAt(this.buf, this.sent + text)] : [])].filter((x) => x >= 0)
       let keep = at.length ? this.buf.length - Math.min(...at) : 0
       if (!keep) for (let k = Math.min(MARK_MAX - 1, this.buf.length); k > 0; k--) if (MARKS.some((m) => m.startsWith(this.buf.slice(-k)))) { keep = k; break }
       // and DeepSeek's <｜tool invokes>, which goes with a call after it
       const pt = this.buf.slice(0, this.buf.length - keep).match(PIPE_HOLD)
       if (pt) keep = this.buf.length - pt.index
       // and braces, brackets, quotes or a > a close may still come after
-      const sh = this.buf.slice(0, this.buf.length - keep).match(STRAY_HOLD)
-      if (sh) keep = this.buf.length - sh.index
+      const sh = strayHold(this.buf.slice(0, this.buf.length - keep))
+      if (sh >= 0) keep = this.buf.length - sh
       text += this.buf.slice(0, this.buf.length - keep)
       this.buf = this.buf.slice(this.buf.length - keep)
     }
     this.sent += text
     return { text, calls, reasoning }
+  }
+
+  // copiedCall reads one line of the conversation as flatten writes it, s
+  // starting at it: {call, rest} for a call to a tool the request declared,
+  // {over} for a result, which only the client can have, {wait} while the
+  // arguments are still coming, {text} for no call, {error} for one that is
+  // cut short or can't be read.
+  copiedCall(s, end) {
+    const m = s.match(COPIED_CALL)
+    if (!m) return { over: true }
+    const name = toolNamed(m[1], this.tools)
+    if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+    const body = s.slice(m[0].length)
+    // a call without arguments
+    if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
+    const o = objectEnd(body, 0)
+    if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
+    if (o < 0) return { text: true }
+    const v = repairedJSON(body.slice(0, o).trim())
+    return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
   }
 
   // xmlCall reads a call written in Anthropic's tags (<function_calls>
@@ -3583,6 +3663,36 @@ const JSON_CALL_AT = /(^|\n)[ \t]*\{\s*"tool_calls"\s*:\s*\[\s*\{/g
 const JSON_CALL_KEY = '{"tool_calls":[{'
 const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n") + 1))
 
+// The words agentv3's flatten gives a call and its result, at a line's
+// start. On the agent task the conversation goes as one text, and Kimi K3
+// went on writing it: a call as such a line, a result and a user's turn it
+// made up, and no call for the client (plugins#3176).
+const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):)/g
+const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
+
+// copiedStart says line may still grow into one
+const copiedStart = (line) => !line.includes("\n") && line.length < 400 && COPIED_KEYS.some((k) => k.startsWith(line) || line.startsWith(k))
+
+// copiedAt is where in buf the first such line starts, or -1; before is what
+// came before buf
+function copiedAt(buf, before) {
+  for (const m of buf.matchAll(COPIED_AT)) {
+    const at = m.index + m[0].length
+    if (m[1] || atLineStart(before)) return at
+  }
+  return -1
+}
+
+// copiedHoldAt is where buf's last line starts when it may still grow into
+// one, or -1
+function copiedHoldAt(buf, before) {
+  const k = buf.lastIndexOf("\n") + 1
+  if (k === 0 && !atLineStart(before)) return -1
+  const line = buf.slice(k).trimStart()
+  return line && copiedStart(line) ? k : -1
+}
+
 // jsonCallAt is where in buf the line holding such an object starts, or -1
 function jsonCallAt(buf, before) {
   for (const m of buf.matchAll(JSON_CALL_AT)) {
@@ -3629,9 +3739,25 @@ const OPEN_HOLD = /<tool_?call(?:\s[^<>{}\n]{0,200})?$/
 const TAIL_JUNK = /^[\s}\]"'>]*/
 // a close with no call open, and that leftover before it: the tail of a
 // call Trae's service read itself, or of one already read (magpie#1945)
-const STRAY_AT = /[}\]"'>]*\s*<\/tool_?calls?>/
-// the end of text that may be such a tail still being written
-const STRAY_HOLD = /[}\]"'>][\s}\]"'>]*$/
+// read back from the close: a pattern that starts with what may come before
+// it tries every place in a long run of blanks
+const STRAY_CLOSE = /<\/tool_?calls?>/
+const STRAY_MARK = /[}\]"'>]/
+function strayAt(s) {
+  const m = STRAY_CLOSE.exec(s)
+  if (!m) return null
+  let i = m.index
+  while (i > 0 && /\s/.test(s[i - 1])) i--
+  while (i > 0 && STRAY_MARK.test(s[i - 1])) i--
+  return { index: i, 0: s.slice(i, m.index + m[0].length) }
+}
+// where the end of text may be such a tail still being written, or -1
+function strayHold(s) {
+  let i = s.length
+  while (i > 0 && /[\s}\]"'>]/.test(s[i - 1])) i--
+  while (i < s.length && !STRAY_MARK.test(s[i])) i++
+  return i < s.length ? i : -1
+}
 // closeAt is where the next close is from i, </tool_call> or </toolcall>,
 // and its length: [-1, 0] when there is none
 function closeAt(s, i = 0) {
@@ -3642,8 +3768,8 @@ function closeAt(s, i = 0) {
 }
 // DeepSeek's half-and-half call: {"name":"x"} (or its brace or > left
 // out), then <parameter name="k">v</parameter> or Qwen's <parameter=k>
-const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*\}?\s*>?\s*(?=<parameter\b)/
-const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"(?:\s+\w+\s*=\s*"[^"]*")*|=([^\s>]+))\s*>/g
+const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*(?:\}\s*)?(?:>\s*)?(?=<parameter\b)/
+const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"(?:\s+\w+\s*=\s*"[^"]*")*|=([^\s<>]+))\s*>/g
 
 // quoted says text ends inside a code fence, inline code or a block quote:
 // what comes next is shown, not done
@@ -3777,7 +3903,23 @@ function quoteFix(s) {
 
 // GLM's call template: the tool's name, then each argument as
 // <arg_key>k</arg_key><arg_value>v</arg_value>
-const GLM_ARG = /<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/g
+const GLM_SEP = /<\/arg_key>\s*<arg_value>/g
+
+// glmArgs lists the arguments s writes as [name, value]. Read tag by tag:
+// one pattern over the lot takes time with the cube of a run of spaces the
+// model writes (4,000 of them held every plugin for 13 seconds).
+function glmArgs(s) {
+  const out = []
+  for (let k = s.indexOf("<arg_key>"); k >= 0; ) {
+    GLM_SEP.lastIndex = k + "<arg_key>".length
+    const sep = GLM_SEP.exec(s)
+    const end = sep ? s.indexOf("</arg_value>", GLM_SEP.lastIndex) : -1
+    if (end < 0) break
+    out.push([s.slice(k + "<arg_key>".length, sep.index).trim(), s.slice(sep.index + sep[0].length, end)])
+    k = s.indexOf("<arg_key>", end)
+  }
+  return out
+}
 
 // glmCall is a call GLM wrote in its template ({name, arguments}), null
 // when s isn't one. A value is its text where the tool's schema says
@@ -3792,16 +3934,15 @@ function glmCall(s, tools = []) {
   if (k < 0 && !tools.some((t) => (t.function ?? t)?.name === name)) return null
   const props = (tools.find((t) => (t.function ?? t)?.name === name)?.function ?? {}).parameters?.properties ?? {}
   const args = {}
-  for (const m of s.matchAll(GLM_ARG)) {
-    const raw = m[2]
-    if (props[m[1]]?.type === "string") {
-      args[m[1]] = raw
+  for (const [arg, raw] of glmArgs(s)) {
+    if (props[arg]?.type === "string") {
+      args[arg] = raw
       continue
     }
     try {
-      args[m[1]] = JSON.parse(raw.trim())
+      args[arg] = JSON.parse(raw.trim())
     } catch {
-      args[m[1]] = raw
+      args[arg] = raw
     }
   }
   if (k >= 0 && !Object.keys(args).length) return null
@@ -3819,6 +3960,25 @@ const NAMECALL = /^\s*\{\s*"name"\s*:\s*"([^"\\]*)"\s*,\s*"(?:arguments|input|pa
 // the same shape, wherever it starts
 const NAMEHEAD = /\{\s*"name"\s*:\s*"([^"\\]*)"\s*,\s*"(?:arguments|input|parameters)"\s*:\s*\{/
 const NAMETAG = /<\/?arg_(?:key|value)\s*>/
+
+// cutNameCall is a call Trae's service handed on cut at its parameter tag:
+// the tool's name, the invoke tag's close, then the model's parameter tags
+// with the opening of the first cut away — `Bash"> parameter name="command"
+// string="true">ls -la` (DeepSeek's DSML parameters, seen on
+// trae-cn/DeepSeek-V4.1-Flash-1214-max, 2026-12-31). The tool must be one
+// the request has and a parameter must be read from it.
+const CUTNAME = /^([A-Za-z_][\w.:-]*)"\s*>\s*((?:<\s*)?parameter\s+name\s*=\s*"[^"]+"(?:\s+\w+\s*=\s*"[^"]*")*\s*>)/
+function cutNameCall(s, tools = []) {
+  const text = String(s ?? "")
+  const m = CUTNAME.exec(text)
+  if (!m) return null
+  const name = toolNamed(m[1], tools)
+  if (!tools.some((t) => (t.function ?? t)?.name === name)) return null
+  const at = m[0].length - m[2].length
+  const rest = (m[2].trimStart().startsWith("<") ? "" : "<") + text.slice(at)
+  const p = paramArgs(rest, name, tools)
+  return Object.keys(p.args).length && Object.values(p.args).some((v) => String(v ?? "").trim() !== "") ? { name, arguments: p.args } : null
+}
 
 // nameCall is the call a name holds when it is one the model wrote there
 // ({name, arguments}), null when it isn't: a name without the wrapper, one
@@ -3889,7 +4049,7 @@ function nameFields(body) {
       value = rest.slice(0, stop).replace(/^[\s,:]+/, "")
       // the field's own close: the structure that follows it, and a quote
       // the service cut it at where an escape isn't what stands before it
-      value = value.replace(/[\s,}\]]+$/, "").replace(/(?<!\\)"$/, "").replace(/[\s,}\]]+$/, "")
+      value = bareEnd(bareEnd(value).replace(/(?<!\\)"$/, ""))
       i += stop
       // nothing introduced a value (no colon, no quote, no tag) and none
       // stands: the wrapper is cut at the key, and an empty call read out
@@ -3899,6 +4059,13 @@ function nameFields(body) {
     out.push([key.text, value])
   }
   return out
+}
+
+// bareEnd is s without the structure and the blanks at its end
+function bareEnd(s) {
+  let i = s.length
+  while (i > 0 && /[\s,}\]]/.test(s[i - 1])) i--
+  return s.slice(0, i)
 }
 
 // endsValue is what may stand after a string's closing quote: the structure
@@ -3914,7 +4081,7 @@ function endsValue(rest) {
 // model's own (sed -n 1,9p), so only a brace or a bracket closes a field.
 function valueEnd(rest) {
   const stops = [
-    rest.search(/"(?:(?:[^"\\<>]*)"\s*(?::|,|\s*<\/?[a-z_]+\s*>)|[^"\\<>]*<\/?[a-z_]+\s*>)/),
+    rest.search(/"(?:(?:[^"\\<>]*)"\s*(?::|,|<\/?[a-z_]+\s*>)|[^"\\<>]*<\/?[a-z_]+\s*>)/),
     rest.search(/<\/?[a-z_]+\s*>/),
     rest.search(/[}\]]/),
   ].filter((x) => x >= 0)
@@ -4199,7 +4366,8 @@ class NativeCalls {
       // like any other
       const w = name.trimStart().startsWith("{") ? looseJSON(name) ?? nameCall(name, tools)
         : NAMEHEAD.test(name) ? nameCall(name, tools)
-        : name.includes("<arg_key>") ? glmCall(name, tools) : null
+        : name.includes("<arg_key>") ? glmCall(name, tools)
+        : cutNameCall(name, tools)
       if (w?.name) {
         name = String(w.name)
         // the name's own arguments are the model's; what the name read fills
@@ -4664,6 +4832,14 @@ async function* chain(held, it) {
   }
 }
 
+// tooLong is the response for a request refused for its length: a 400 in the
+// words and code an agent compacts on. A 5xx is asked of the next account and
+// a 429 rests this one, and neither makes the prompt shorter
+function tooLong(site, status, code, message, ctx = "") {
+  const said = `${site.realm}: prompt is too long: ${message || statusLine(status)}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`
+  return errorResponse(400, said, undefined, {}, { type: "invalid_request_error", code: "context_length_exceeded" })
+}
+
 // failure is the response for an error Trae answered with
 // ctx, when given, says what was asked: an error that isn't a lapse or a
 // quota names it, so a 502 says which model, where and through what
@@ -4672,6 +4848,7 @@ function failure(site, status, code, message, ctx = "") {
   if (status === 401 || lapsedCode(code, site) || (status === 403 && lapsedWords.test(message))) {
     return errorResponse(401, `${site.realm}'s sign-in has expired (${message}); sign in again`, "expired")
   }
+  if (overlong(code, message)) return tooLong(site, status, code, message, ctx)
   if (status === 429 || quotaCode(code) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
@@ -5955,7 +6132,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
     // (yetone/magpie#808). Other pages go with the chat's headers.
     const ug = ugPage(url)
     let sent = method === "GET" || method === "HEAD" ? undefined : typeof body === "string" ? body : "{}"
-    if (ug && sent !== undefined && /^\s*(\{\s*\})?\s*$/.test(sent)) sent = JSON.stringify({ req_source: 1 })
+    if (ug && sent !== undefined && /^(?:\{\s*\})?$/.test(sent.trim())) sent = JSON.stringify({ req_source: 1 })
     // the account this machine's own Trae CN client is signed in as checks
     // in on the client's device, the one Trae registered: on one account
     // the client's own claim went through while the plugin's, on a device
@@ -6718,9 +6895,6 @@ const makePlugin = (site) => async ({ client, magpie }) => {
             // didn't go up leaves it unasked, which says nothing of whether
             // it answers the account
             let v3Asked = false
-            // v3Long: the length of a prompt the task answered with a 4011,
-            // when it is longer than any it is known to answer; else 0
-            let v3Long = 0
             const askV3 = async () => {
               triedV3 = true
               v3Why = null
@@ -6745,13 +6919,8 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               }
               const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", flat, imageIds })
               if (!task) return null
-              // the task's refusal. It answers what it finds too long with the
-              // 4011 it has for an account it turns away, so past the longest
-              // prompt it is known to answer, a 4011 is taken as the length
               const refused = (status, code, message) => {
                 v3Why = { status, code, message }
-                const n = JSON.parse(task.render_context.variables).input.length
-                if (REFUSED.includes(code) && n > V3_PROMPT_SEEN) v3Long = n
               }
               const sealed = seal(JSON.stringify(task))
               v3Asked = true
@@ -6794,7 +6963,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               if (out?.ok) return out
               // the task refusing this request (a model it doesn't have)
               // says nothing of the account: it still goes to the task first
-              if (v3Asked && !v3Long && !taskRefusedRequest(v3Why, site)) onV3.delete(who)
+              if (v3Asked && !taskRefusedRequest(v3Why, site)) onV3.delete(who)
             }
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
@@ -6905,6 +7074,8 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                   return parts(v5Events(body, { dev, site, v5, req: asked, tools, text, signal: ac.signal, log: v5say }), tools, text)
                 }
                 let v5on = !!v5
+                // the v5 request Trae answered: its record is the one to bill
+                let v5sent = v5
                 let ask = v5
                   ? await askTrae(v5.url, {
                       method: "POST",
@@ -6925,6 +7096,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                     body: v5.fresh.body,
                     signal: ac.signal,
                   }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, whole5) })
+                  v5sent = whole5
                 }
                 // a host without the v5 endpoint (a service that predates it,
                 // the tests' fake) answers 404: its v3 chat still answers
@@ -7087,8 +7259,15 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                 // turn's cache read and credits are named: v5's token_usage
                 // answers cache_read_input_tokens 0 while Trae bills the turn
                 // at its cache price
-                const billSession = v5on ? (v5?.obj?.turn?.user_message_id ?? "") : sent.session_id
-                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on })
+                const billSession = v5on ? (v5sent?.obj?.turn?.user_message_id ?? "") : sent.session_id
+                // a v5 turn's first request opens user_message_id and
+                // continuations on it reuse that same id (0.2.106): their
+                // record's credits grow over the turn, so the first request
+                // reports its charge and stores the baseline (track), and
+                // each continuation diffs against it. A continuation Trae turned
+                // away was asked again whole, under an id of its own: that one
+                // is a first request too
+                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on && !v5sent?.cont, track: !!v5on })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 // a working reply proves the sign-in (even when the refresh
                 // fell back to the token already held and signIn is "kept",
@@ -7163,15 +7342,8 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               // request: the task's refusal is the one that says why, and
               // it is no rate limit, so magpie doesn't take it for the
               // account's limit
-              last = failure(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
-            }
-            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code) && v3Long) {
-              // llm_utils_chat answers this account 4011 and so does its
-              // agent task, for a prompt longer than any it is known to
-              // answer: told as too long, in the words and code an agent
-              // compacts on, and no rate limit of the account's. If it was
-              // the account after all, the shorter one says so
-              last = errorResponse(400, `${site.realm}: prompt is too long: this account's chats go through Trae CN's agent task, which refused this conversation of ${v3Long} characters (the longest it is known to answer is ${V3_PROMPT_SEEN}); compact it, or use another account or model (llm_utils_chat answered code ${why.code})`, undefined, {}, { type: "invalid_request_error", code: "context_length_exceeded" })
+              const refusal = taskOverlong(v3Why) ? tooLong : failure
+              last = refusal(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
             }
             else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
               // Trae CN's 4011: Trae's words and its code, until the run

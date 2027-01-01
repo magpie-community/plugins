@@ -29,7 +29,12 @@ beforeAll(async () => {
   await writeFile(join(dir, 'outside.txt'), 'not served');
   service = await startServer({ port: 0, dataDir: dir, uiDir: join(dir, 'ui'), demo: true });
   base = `http://127.0.0.1:${service.port}`;
-  const html = await (await fetch(base)).text();
+  const page = await fetch(base);
+  // only magpie's window may put the page, token and all, in a frame
+  expect(page.headers.get('content-security-policy')).toEndWith(
+    `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
+  );
+  const html = await page.text();
   token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
 });
 afterAll(async () => {

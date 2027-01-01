@@ -336,9 +336,9 @@ sentences and rephrases only the first in user strings and text blocks,
 including summaries without a `Summary:` label. The generated artifact
 provenance marker and note stay verbatim. If the summary itself quotes any
 of the refused client phrases handled in tool output, the context after the
-two opening sentences is encoded as a JSON string with explicit decoding
-instructions. Decoding restores the exact summary, transcript path and
-continuation instructions; context without those phrases stays verbatim.
+two opening sentences is encoded as a JSON string with a short label.
+Decoding restores the exact summary, transcript path and continuation
+instructions. Context without those phrases stays verbatim.
 Complete generated reminders for restored Read calls and omitted files are
 adapted too. Read arguments and file paths are preserved; quoted or incomplete
 reminders are left alone.
@@ -346,10 +346,10 @@ Claude Code (2.1.291 and later) also restores skills invoked before compaction
 as one generated reminder. Factory refuses that fixed opening, and the restored
 skill text can quote the same client phrases as tool output. A complete
 reminder has its opening sentence rephrased. When its skill text quotes a
-refused phrase, that text is encoded as a JSON string with explicit skill-text
-decoding instructions; decoding restores the skill text exactly. Skill text
-without those phrases stays verbatim inside the rephrased reminder. Pasted
-fragments and incomplete reminders are left untouched.
+refused phrase, that text is labeled and encoded as a JSON string.
+Decoding restores the skill text exactly. Skill text without those phrases
+stays verbatim inside the rephrased reminder. Pasted fragments and
+incomplete reminders are left untouched.
 Claude Code can also combine reminders into a token-prefixed `system` turn
 without the reminder wrappers. The adapter handles the known metadata
 paragraphs in that form, including skill-list updates and complete
@@ -388,8 +388,9 @@ Factory can also refuse fixed client phrases quoted in tool results, such as
 the identity/environment definitions printed when inspecting this plugin's
 source, the compaction opening embedded in a historical session JSONL
 record, or pi's opening sentence in a model snapshot of its own system
-prompt. Those text results are represented as JSON strings with explicit
-decoding instructions and Unicode escapes for the fixed phrases. Decoding
+prompt. Those text results go under a short label as JSON strings with
+Unicode escapes for the fixed phrases. The adapter omits the extra decoding
+instruction that could itself trigger a refusal (#3201). Decoding
 the string recovers the exact original output, including quotes, backslashes
 and Unicode; the plugin does not delete the output or replace its identities
 with different ones. Tool ids, cache/error markers and non-text blocks stay

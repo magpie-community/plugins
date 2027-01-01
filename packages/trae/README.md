@@ -358,9 +358,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     the model's text (a quote left unescaped read as the quote it is, a
     comma inside a value kept, a field's closing tag ending the value before
     it), and the fields the native call did carry are kept beside the ones
-    the name's own text fills in. A name whose tool the request doesn't
-    have, or one no field can be read from, goes on as written, as any other
-    unknown tool does.
+    the name's own text fills in. A name cut at the parameter tag of a DSML
+    call — `Bash"> parameter name="command" string="true">ls -la` — is read
+    too, its parameters parsed as `<parameter name="k">v</parameter>` ones
+    (2026-12-31, trae-cn/DeepSeek-V4.1-Flash-1214-max). A name whose tool the
+    request doesn't have, or one no field can be read from, goes on as
+    written, as any other unknown tool does.
   - A block is read as models get it wrong too: every quote escaped
     (`{\"name\":…}`), quotes or backslashes in a string left unescaped, an
     opener with the name as an attribute (`<tool_call name="bash">` with
@@ -369,6 +372,13 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     or is cut short, is never sent on as the answer: the reply ends with an
     error (a 502 without a stream), so the gateway can try again
     (plugins#38). A `<tool_call>` in backticks or a code fence is text.
+  - On the agent task the conversation goes as one text, and Kimi K3
+    sometimes goes on writing it: a line
+    `[Assistant called tool name (call_id=…) with arguments: {…}]`, then a
+    tool result and a user's turn it made up (#3176). Such a line, for a tool
+    the request has, is read as the call; what follows it, or a made-up
+    `Tool result (call_id=…):`, is dropped. In code it stays text, and one
+    cut short is an error as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or
@@ -392,7 +402,11 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     TRAE's own agent sends one (plugins#161). A model marked false gets
     "[an image, which this model can't see]" in its place. A model whose
     list hasn't been read is sent its images, unless the fallback list
-    says it takes none.
+    says it takes none. A picture is uploaded to the account's own host:
+    the billing host (`api5-normal`) for a consumer sign-in, the
+    enterprise console (`console.enterprise.trae.cn`) for a seat signed
+    in there, whose token the billing host turns away (401, code 1001;
+    plugins#3161). The console answers the same upload calls.
     A tool result's images go in a `user` message after the whole run of
     results, not in the `tool` turn: measured on the live endpoint, an
     `image_url` part in a `tool` turn reaches Kimi K2.6 but not
@@ -639,11 +653,18 @@ in it twice, so about 120 KB of text reaches it. The model reads neither copy,
 only the task's `render_context.variables.input`, which isn't held to 256 KiB:
 another contributor had 600,000 characters there answered and read to the end.
 So since 0.2.115 a longer conversation goes with its last 1,000 characters in
-`user_input` and the whole of it in `variables.input`. Where that ends isn't
-known. When the task and `llm_utils_chat` both answer 4011 to a prompt of more
-than 600,000 characters, the reply is a 400 `context_length_exceeded` that says
-the prompt is too long, which agents compact on, not a 429 that rests the
-account.
+`user_input` and the whole of it in `variables.input`.
+
+That ends at the model's own context, counted in tokens and not in characters:
+650,000 characters of English were answered (178,967 tokens), and so were
+345,316 of dense Chinese and Korean (844,783 tokens), while 1,400,000 dense
+characters came back as a code 4026, "your context length has exceeded the
+maximum limit", in the stream of a 200 (plugins#3168). Since 0.2.116 that goes
+out as a 400 `context_length_exceeded`, which agents compact on, not a 502 that
+is asked of the next account. A 4011 with `[U002]` is the account's refusal
+however long the prompt is, and goes out as a 429 so that another account or
+model of the group is asked; 0.2.115 took it for the length past 600,000
+characters. A 4011 with `[U001]` is taken as the length, as others report it.
 
 A host still on 0.2.82 or older answers the same 4011: it needs this
 release or newer. Magpie holds a plugin's automatic update while requests
@@ -772,6 +793,9 @@ tools are filled in per request). `reasoning_effort_level` takes `light` /
 `high` / `extra_high` for low/minimal, medium/high and max/xhigh; the
 client's tools go as the MCP server `client`'s deferred tools, which the
 model loads through `ToolSearch` and calls through `DeferExecuteTool`. The
+`available_tool_list` holds those two names plus placeholder slots up to 16
+entries, as on the task, since fewer than 10 are refused with 4011 (`U002`),
+and a call to a placeholder slot is dropped (0.2.121). The
 bridge answers each `ToolSearch` round itself and continues the turn with
 the stream's `context_id` and `history_id_list`, and unwraps the calls as
 the task's are (0.2.98). Text and reasoning reach the agent as their deltas
@@ -789,9 +813,17 @@ or DeepSeek's blocks or as the prompt shows them (`1. ToolSearch({…})`). They
 are read as the calls they are: a written `ToolSearch` is answered on the same
 context like a native one and a written `DeferExecuteTool` is unwrapped, unless
 the request declares a tool of that name. Before, the client was handed a
-`ToolSearch` it doesn't have (#3103, 0.2.108). A model that writes only the
-search three times ends as an error. In a code block or inside a sentence the
-prompt's form stays text. The v3 agent task unwraps a written
+`ToolSearch` it doesn't have (#3103, 0.2.108). A native call to either is the
+client's own too when the request declares it with the argument the call uses
+(`tool_names` for `ToolSearch`, `toolName` for `DeferExecuteTool`): it is
+passed on as it is, so a client with its own deferred-tool pair (WorkBuddy's,
+for MCP tools its agent cli runs only through them) runs them itself, under
+the name it declares (Codex's `tool_search`). Before,
+a native `DeferExecuteTool` was unwrapped to the tool it named, which for a
+deferred MCP tool failed in the client with `Tool … not found (deferred:
+false)` (2026-12-31, trae-cn/DeepSeek-V4.1-Flash-1214-max). A model that writes
+only the search three times ends as an error. In a code block or inside a
+sentence the prompt's form stays text. The v3 agent task unwraps a written
 `DeferExecuteTool` too, and drops a written call to another of Trae's own loop
 tools, as it does a native one.
 v5 routes by the agent the request is asked as (`solo_agent`, `chat_v3`,
@@ -848,6 +880,14 @@ cache read and credits are — v5's `token_usage` answers
 `cache_read_input_tokens` 0 while Trae bills the turn at its cache price — so
 the hit rate and the credits a v5 turn reports come from the record, as
 v3's do (0.2.99).
+
+A v5 user turn's first request (`user_message`) and its continuations on the
+same server context (`tool_results`, `user_followup`, 0.2.106) reuse one
+`user_message_id`, and Trae's record for it accumulates over the turn. Since
+0.2.124 the bridge tracks that record's baseline from the first request on
+(reported whole) and reports each continuation's delta (`turnBilling`'s
+`track`), so summing a turn's steps matches the turn's settled total instead of
+repeating its running total on every step.
 
 A model the plugin's list gives the Max window — a `-max` variant, or a base
 entry measured serving it (`WIDENED`) — is asked in it: the agent's

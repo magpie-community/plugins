@@ -223,6 +223,13 @@ const DEFAULT_IDLE_TIMEOUT_MS = 4 * 60_000
 // comment every 15s), so a downstream idle cutoff is no reason to fail a
 // live turn sooner.
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 4 * 60_000
+// How long agy's drawing alone keeps such a step alive. Its spinner and its
+// tip move whether the model writes or its answer has stopped coming, so
+// they can't be told apart, and a stalled step used to wait out the whole
+// turn (plugins#3173: 15 minutes, four times). In a month of answered
+// turns the longest went on for 7m37s after its first token, and the
+// longest that wrote one tool call for 5m27s, 52,000 tokens of it.
+const DEFAULT_DRAW_IDLE_TIMEOUT_MS = 8 * 60_000
 // A turn waiting for its call's result keeps its agy, and with it the
 // conversation's id and folders, which agy writes into the model's
 // instructions ahead of the chat. A result that comes after the turn gave
@@ -339,6 +346,24 @@ export function idleTimeout() {
 export function streamIdleTimeout() {
   const n = Number(process.env.AGY_TUI_STREAM_IDLE_TIMEOUT_MS)
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_STREAM_IDLE_TIMEOUT_MS
+}
+
+export function drawIdleTimeout() {
+  const n = Number(process.env.AGY_TUI_DRAW_IDLE_TIMEOUT_MS)
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_DRAW_IDLE_TIMEOUT_MS
+}
+
+// stepIdleLimit is when a step is given up for idling, and the length of
+// the limit it ran into. A step with nothing in it at all is judged on the
+// progress it made. One that streamed and whose TUI keeps drawing is at
+// work (plugins#2611), for as long as drawing alone may count
+// (plugins#3173).
+export function stepIdleLimit({ streamed, progressAt, drawnAt }) {
+  if (!streamed) return { at: progressAt + idleTimeout(), ms: idleTimeout() }
+  const idle = streamIdleTimeout()
+  const drawing = Math.max(idle, drawIdleTimeout())
+  const at = Math.max(progressAt, drawnAt) + idle
+  return at > progressAt + drawing ? { at: progressAt + drawing, ms: drawing } : { at, ms: idle }
 }
 
 // How long agy may stay in an upstream retry countdown ("Model unavailable
@@ -4642,15 +4667,9 @@ async function launch({ agy, home, model, tools = [], search = false, helper = m
             // agy declined at its prompt calls the model no more
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
           }, () => {
-            const idleMs = stepStreamed ? streamIdleTimeout() : idleTimeout()
-            // a step that streamed and whose TUI keeps drawing is at work:
-            // the drawing is the last progress it made (plugins#2611). A
-            // step with nothing in it at all is judged on the progress it
-            // made, not on what agy draws.
-            const since = stepStreamed ? Math.max(progressAt, drawnAt) : progressAt
+            const idle = stepIdleLimit({ streamed: stepStreamed, progressAt, drawnAt })
             let best = { at: until, what: "answer", secs: Math.round(turnTimeout() / 1000) }
-            const idleAt = since + idleMs
-            if (idleAt < best.at) best = { at: idleAt, what: stepStreamed ? "stream progress" : "progress", secs: Math.round(idleMs / 1000) }
+            if (idle.at < best.at) best = { at: idle.at, what: stepStreamed ? "stream progress" : "progress", secs: Math.round(idle.ms / 1000) }
             // Only apply fast retry abort before first output (!stepStreamed),
             // when magpie can still fail over cleanly without truncating a reply.
             // Acts as a fallback behind retryQuotaFailure for countdowns with no

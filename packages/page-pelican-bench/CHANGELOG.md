@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8
+
+- Allow `http://wails.localhost` in `frame-ancestors` on Windows only, where it is Magpie's window. On macOS and Linux that name is any page's, so only `wails:` is sent there.
+
 ## 0.2.7
 
 - Allow Magpie desktop (`wails:`, `http://wails.localhost`, `https://wails.localhost`) and local loopback hosts in `frame-ancestors` so the page renders inside the Magpie desktop window instead of appearing blank.

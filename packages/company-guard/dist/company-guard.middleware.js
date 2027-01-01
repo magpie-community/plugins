@@ -883,9 +883,9 @@ function sessionWorkspace(body, ctx) {
     if (!["user", "developer", "system"].includes(item?.role)) continue;
     const texts = typeof item.content === "string" ? [item.content] : (Array.isArray(item.content) ? item.content : []).filter((p) => ["text", "input_text", "output_text"].includes(p?.type)).map((p) => p.text || "");
     for (const text of texts) {
-      for (const block of text.matchAll(/<environment_context>[\s\S]*?<\/environment_context>/g)) {
-        const cwd = /<cwd>\s*([^<\n]+?)\s*<\/cwd>/.exec(block[0])?.[1];
-        if (cwd?.startsWith("/")) workspace = cwd.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\/$/, "") || "/";
+      for (const block of text.slice(0, text.lastIndexOf("</environment_context>") + 22).matchAll(/<environment_context>[\s\S]*?<\/environment_context>/g)) {
+        const cwd = /<cwd>([^<]*)<\/cwd>/.exec(block[0])?.[1].trim();
+        if (cwd?.startsWith("/") && !cwd.includes("\n")) workspace = cwd.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\/$/, "") || "/";
       }
     }
   }

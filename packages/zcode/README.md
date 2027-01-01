@@ -28,6 +28,10 @@ over Anthropic's Messages API. Provider id: `zcode`.
     plan and uses that team project's `zcode-team-api-key`.
   - Failing both, it uses ZCode's free **Start Plan**, served by zcode.z.ai
     with ZCode's session token.
+  - An account with none of the three is kept as well (since 0.1.94): its
+    card says "No plan", it lists no model and sends no request, and the
+    daily gift claim runs for it. Once its balance holds a gift, or its key
+    a coding plan, the card and the model list show it.
   - zcode.z.ai serves the Start Plan only to requests that look like the
     ZCode client's own, and refuses others with HTTP 405 "request has been
     blocked due to unusual activity". So a Start Plan request goes as

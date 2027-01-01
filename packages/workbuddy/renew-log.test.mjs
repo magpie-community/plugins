@@ -87,7 +87,7 @@ test("a refused chat's renewal is said: what asked for it, whose, how old, no to
   expect(spent).toEqual(["secret-refresh"])
   expect(m.logs.length).toBe(1)
   expect(m.logs[0]).toMatchObject({ service: "workbuddy", level: "info" })
-  expect(m.logs[0].message).toMatch(/^renewed the WorkBuddy sign-in: a new access token, a new refresh token \(a chat was refused \(401\); sign-in [0-9a-f]{8}, its access token issued 14\.2 h ago\)$/)
+  expect(m.logs[0].message).toMatch(/^renewed the WorkBuddy sign-in: a new access token, a new refresh token \(a chat was refused \(401\) with invalid_token; sign-in [0-9a-f]{8}, its access token issued 14\.2 h ago\)$/)
   noSecrets(m)
 })
 
@@ -100,7 +100,7 @@ test("a refused usage read's renewal, refused too, is said with WorkBuddy's word
   expect(spent).toEqual(["secret-refresh"])
   expect(m.logs.length).toBe(1)
   expect(m.logs[0]).toMatchObject({ service: "workbuddy", level: "warn" })
-  expect(m.logs[0].message).toContain("a usage read was refused (401)")
+  expect(m.logs[0].message).toContain("a usage read was refused (401) with invalid_token")
   expect(m.logs[0].message).toContain("refresh token revoked")
   expect(m.logs[0].message).toMatch(/sign-in [0-9a-f]{8}, its access token issued 14\.2 h ago/)
   await usage()

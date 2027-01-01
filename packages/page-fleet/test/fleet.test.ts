@@ -569,6 +569,7 @@ describe("server lifecycle", () => {
       const htmlRes = await fetch(`http://127.0.0.1:${handle.port}/`);
       expect(htmlRes.status).toBe(200);
       expect(htmlRes.headers.get("access-control-allow-origin")).toBeNull();
+      expect(htmlRes.headers.get("content-security-policy")).toEndWith(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`);
       const html = await htmlRes.text();
       const m = html.match(/name="magpie-page-token"\s+content="([0-9a-f]{64})"/);
       expect(m).toBeTruthy();
