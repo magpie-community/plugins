@@ -382,6 +382,21 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     text is dropped; a reply that goes on to a `User:` line ends before the
     result; with neither, the text is sent at the end of the turn. In code
     such lines stay text, and a call cut short is an error as above.
+  - A model may copy only the bracket head of that line and write the arguments
+    in the client's `<parameter name="k">v</parameter>` tags, closing with
+    `</invoke>` (#3219). Such a line is read as a call too, for a tool the
+    request has; its head may close with a bare > where flatten wrote a quoted
+    `">`, and a head with no parameters at all is a call with empty arguments once
+    its invoke close arrives, the way the tags form reads one. Anthropic's
+    `antml:parameter` tags work here too, as they do in the tags form, with either
+    an `antml:invoke` or a plain invoke close. A parameter the tool does not
+    declare is ignored — only the schema's own properties are kept, so an
+    inherited name like `toString` is never mistaken for a declared field. One
+    cut short or unreadable is an error as above, unless a call was already read
+    in this round: once a tool-call chunk has gone out, a copied-call parse
+    failure (truncated or unparseable arguments) simply ends the answer instead
+    of mixing an error into that stream. Errors in the other call formats still
+    fail as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or

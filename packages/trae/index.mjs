@@ -3211,6 +3211,20 @@ class TextTools {
     this.copied = false // a call in flatten's own words was read (plugins#3176)
     this.over = false // the rest is the model's made-up conversation
     this.made = null // what follows a result the model made up with no call before it (plugins#3233)
+    this.hadCall = false // a call has already been read this round, across push() chunks
+  }
+  // Once a call has been read this round, a copied-call parse error — CUT_SHORT
+  // or UNREADABLE (complete but unparseable arguments) — must not mix an error
+  // into a stream whose call chunk has already gone out: end the answer there
+  // as the copied-call rule does. Genuine errors in the other call formats
+  // still surface (xmlcall.test.mjs). askTrae only retries before its first
+  // event, never after a stream started.
+  failCopied(err, text, calls, reasoning) {
+    if (this.hadCall || calls.length) err = null
+    this.buf = ""
+    this.over = true
+    this.sent += text
+    return err ? { text, calls, reasoning, error: err } : { text, calls, reasoning }
   }
   push(s, end = false) {
     if (this.over) return { text: "", calls: [], reasoning: "" }
@@ -3225,7 +3239,7 @@ class TextTools {
         // writes, the call's result first, it made up (plugins#3176)
         this.buf = this.buf.replace(/^\s*\]?\s*/, "")
         if (!this.buf) break
-        if (!COPIED_CALL.test(this.buf)) {
+        if (!COPIED_HEAD(this.buf)) {
           if (!end && copiedStart(this.buf)) break
           this.buf = ""
           this.over = true
@@ -3276,12 +3290,8 @@ class TextTools {
           const r = this.afterMade(at.slice(line.length), end)
           return { ...r, text: text + r.text, calls: [...calls, ...r.calls], reasoning: reasoning + r.reasoning }
         }
-        if (!b.call) {
-          this.buf = ""
-          this.over = true
-          this.sent += text
-          return b.error ? { text, calls, reasoning, error: b.error } : { text, calls, reasoning }
-        }
+        if (!b.call) return this.failCopied(b.error, text, calls, reasoning)
+        this.hadCall = true
         calls.push(b.call)
         this.mark = this.sent.length + text.length
         this.buf = b.rest
@@ -3313,6 +3323,7 @@ class TextTools {
           continue
         }
         text += head
+        this.hadCall = true
         calls.push(...got)
         this.mark = this.sent.length + text.length
         this.buf = this.buf.slice(o)
@@ -3386,6 +3397,7 @@ class TextTools {
           this.sent += text
           return { text, calls, reasoning, error: b.error }
         }
+        this.hadCall = true
         calls.push(b.call)
         this.mark = this.sent.length + text.length
         this.buf = b.rest
@@ -3428,6 +3440,7 @@ class TextTools {
           if (!end) break
           stop = body.length
         }
+        this.hadCall = true
         calls.push({ name: inv[1], arguments: dsmlArgs(body.slice(0, stop)) })
         this.mark = this.sent.length + text.length
         this.buf = body.slice(c && c.index === stop ? stop + c[0].length : stop)
@@ -3470,6 +3483,7 @@ class TextTools {
         this.sent += text
         return { text, calls, reasoning, error: b.error }
       }
+      this.hadCall = true
       calls.push(b.call)
       this.mark = this.sent.length + text.length
       this.buf = b.rest
@@ -3545,18 +3559,46 @@ class TextTools {
   // arguments are still coming, {text} for no call, {error} for one that is
   // cut short or can't be read.
   copiedCall(s, end) {
-    const m = s.match(COPIED_CALL)
+    let m = s.match(COPIED_CALL)
+    if (m) {
+      const name = toolNamed(m[1], this.tools)
+      if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+      const body = s.slice(m[0].length)
+      // a call without arguments
+      if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
+      const o = objectEnd(body, 0)
+      if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
+      if (o < 0) return { text: true }
+      const v = repairedJSON(body.slice(0, o).trim())
+      return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
+    }
+    // a model that copied flatten's bracket head but wrote the arguments in the
+    // client's <parameter name="k">v</parameter> tags, ending with </invoke>
+    // (plugins#3219): read it with the same parameter reader xmlInvoke uses
+    m = s.match(COPIED_PARAMS)
     if (!m) return { over: true }
     const name = toolNamed(m[1], this.tools)
-    if (!this.tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
+    const tool = this.tools.find((t) => (t.function ?? t)?.name === name)
+    if (!tool) return { text: true }
     const body = s.slice(m[0].length)
-    // a call without arguments
-    if (/^\s*\]/.test(body)) return { call: { name, arguments: "{}" }, rest: body }
-    const o = objectEnd(body, 0)
-    if (o === -1) return end ? { error: CUT_SHORT } : { wait: true }
-    if (o < 0) return { text: true }
-    const v = repairedJSON(body.slice(0, o).trim())
-    return v ? { call: { name, arguments: JSON.stringify(v) }, rest: body.slice(o) } : { error: UNREADABLE }
+    const stop = invokeStop(body, COPIED_INVOKE_END, COPIED_NEXT, end)
+    if (!stop && !end) return { wait: true }
+    // the region may use Anthropic's antml:parameter tags, as xmlInvoke's does
+    const region = body.slice(0, stop?.at).replace(/<(\/?)antml:parameter\b/g, "<$1parameter")
+    const p = paramArgs(region, name, this.tools)
+    // a complete invoke close ends the call even with no parameter (empty args), just as
+    // xmlInvoke reads a whole <invoke> with none; only an invoke the stream ends inside,
+    // with a parameter left open, is cut short — a bare head with no parameter is prose
+    if (!stop?.len && !p.closed) {
+      if (!/<parameter\b/.test(region)) return { text: true }
+      return { error: CUT_SHORT }
+    }
+    // keep only the schema's own properties, on a null prototype so a special name
+    // (__proto__, constructor, toString) neither pollutes the result nor passes as declared
+    const props = (tool.function ?? tool).parameters?.properties ?? {}
+    const args = Object.create(null)
+    for (const k of Object.keys(p.args)) if (Object.hasOwn(props, k)) args[k] = p.args[k]
+    return { call: { name, arguments: JSON.stringify(args) }, rest: stop ? body.slice(stop.at + stop.len) : "" }
   }
 
   // xmlCall reads a call written in Anthropic's tags (<function_calls>
@@ -3593,24 +3635,17 @@ class TextTools {
     const name = toolNamed(m[1].trim(), this.tools)
     if (!declared.includes(name)) return { text: true }
     const body = s.slice(m[0].length)
-    const c = body.match(closeRe)
-    const n = body.search(XML_NEXT)
-    let stop = c ? c.index : -1
-    if (n >= 0 && (stop < 0 || n < stop)) stop = n
-    if (stop < 0) {
-      if (!end) return { wait: true }
-      stop = body.length
-    }
-    const whole = !!c && c.index === stop
-    const region = body.slice(0, stop).replace(/<(\/?)antml:parameter\b/g, "<$1parameter")
+    const stop = invokeStop(body, closeRe, XML_NEXT, end)
+    if (!stop && !end) return { wait: true }
+    const region = body.slice(0, stop?.at).replace(/<(\/?)antml:parameter\b/g, "<$1parameter")
     const p = paramArgs(region, name, this.tools)
-    if (!whole && !p.closed) {
+    if (!stop?.len && !p.closed) {
       // no parameter and no close: a tag named in passing; a parameter
       // left open: the call cut short (plugins#38)
       if (!/<parameter\b/.test(region)) return { text: true }
       return { error: CUT_SHORT }
     }
-    return { call: { name, arguments: JSON.stringify(p.args) }, rest: whole ? body.slice(stop + c[0].length) : body.slice(stop) }
+    return { call: { name, arguments: JSON.stringify(p.args) }, rest: stop ? body.slice(stop.at + stop.len) : "" }
   }
 
   // block reads what follows a <tool_call> opener: {call, rest} for a
@@ -3714,9 +3749,14 @@ const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n")
 // went on writing it: a call as such a line, a result and a user's turn it
 // made up, and no call for the client (plugins#3176).
 const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
-const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):)/g
+// the same bracket head, but with the argument tags it also sees on the client
+// side of the conversation, and no (call_id=…) with arguments: tail (plugins#3219)
+const COPIED_PARAMS = /^\[Assistant called tool ([^\s">]+)"?>/
+const COPIED_HEAD = (s) => COPIED_CALL.test(s) || COPIED_PARAMS.test(s)
+const COPIED_INVOKE_END = /<\/(?:antml:)?invoke\s*>/
 const COPIED_RESULT = /^Tool result \(call_id=[^)\n]*\):/
 const MADE_USER = /(^|\n)[ \t]*User:/
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):|\[Assistant called tool [^\s">]+(?:")?>)/g
 const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
 
 // copiedStart says line may still grow into one
@@ -3825,6 +3865,36 @@ function quoted(text) {
   if ((text.match(/```/g)?.length ?? 0) % 2 || (text.match(/^[ \t]*~~~/gm)?.length ?? 0) % 2) return true
   const line = text.slice(text.lastIndexOf("\n") + 1).replace(/```/g, "")
   return /^\s*>./.test(line) || (line.match(/`/g)?.length ?? 0) % 2 === 1
+}
+
+// PARAM_TAG and PARAM_END are a parameter's tags as the model wrote them
+const PARAM_TAG = new RegExp(PARAM_OPEN.source.replace("<", "<(?:antml:)?"))
+const PARAM_END = /<\/(?:antml:)?parameter>/
+
+// invokeStop is where a call's parameters end in body: {at, len} of its
+// closing tag, or of the next call with len 0, whichever comes first outside
+// a parameter's value. A command may hold either one itself, and a call cut
+// there ran half of it (plugins#3219). null while neither is there, and
+// while the value they stand in may still be closed; once the answer has
+// ended, a value left open ends at them.
+function invokeStop(body, closeRe, nextRe, end) {
+  const find = (re, from) => {
+    const m = body.slice(from).match(re)
+    return m && { at: from + m.index, len: m[0].length }
+  }
+  for (let from = 0; ; ) {
+    const close = find(closeRe, from)
+    const next = find(nextRe, from)
+    const stop = close && (!next || close.at <= next.at) ? close : next && { at: next.at, len: 0 }
+    const open = stop && find(PARAM_TAG, from)
+    if (!open || open.at > stop.at) return stop
+    const value = open.at + open.len
+    const ends = find(PARAM_END, value)
+    const more = find(PARAM_TAG, value)
+    if (ends && (!more || ends.at < more.at)) from = ends.at + ends.len
+    else if (more && more.at < stop.at) from = more.at
+    else return more || end ? stop : null
+  }
 }
 
 // paramArgs reads <parameter name="k">v</parameter> (or <parameter=k>)
@@ -4242,6 +4312,8 @@ const XML_AT = /<(?:antml:)?(?:function_calls>|invoke\s+name\s*=|function=)/
 const XML_HOLD = /<(?:antml:)?(?:invoke\s[^<>]{0,300}|function=[^<>]{0,300})$/
 const XML_STARTS = ["<invoke ", "<antml:invoke ", "<function="]
 const XML_NEXT = /<(?:antml:)?invoke\s+name\s*=|<function=/
+// what ends a copied call that has no </invoke>: the next one, or its result
+const COPIED_NEXT = new RegExp(`${COPIED_AT.source}|${XML_NEXT.source}`)
 // a DeepSeek tag other than DSML's before a call in Anthropic's tags,
 // <｜tool invokes> on a line of its own, whole or still being written
 const PIPE_TAIL = /<[|｜][^<>\n]{0,60}>\s*$/

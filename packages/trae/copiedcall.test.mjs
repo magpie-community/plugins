@@ -85,6 +85,9 @@ test("a call after a result the model made up still reaches the client, in every
     GLOB,
     '<tool_call>{"name":"glob","arguments":{"pattern":"**/*"}}</tool_call>',
     '<function_calls>\n<invoke name="glob">\n<parameter name="pattern">**/*</parameter>\n</invoke>\n</function_calls>',
+    // a copied hybrid (plugins#3219): bracket head, client's parameter tags.
+    // Guards the merged path: afterMade's reader still reads it (plugins#3233).
+    '[Assistant called tool glob">\n<parameter name="pattern">**/*</parameter>\n</invoke>',
   ])
     for (const size of SIZES)
       expect(read(`接着看。\n\n${ORPHAN}\n再查一下目录。\n${call}`, size)).toEqual({ text: "接着看。\n\n", calls: [["glob", { pattern: "**/*" }]], error: null })
