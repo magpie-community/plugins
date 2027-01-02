@@ -214,7 +214,10 @@ test('a browser whose host is killed is asked to leave first, and a kept profile
   assert.ok(existsSync(profile), 'a profile that is kept was removed')
 })
 
-test('a browser that will not leave is killed, and its throwaway profile goes with it', { skip: process.platform === 'win32' }, async (t) => {
+// The guard gives a browser five seconds after SIGINT before it kills it, so
+// this one takes over five every time: its own waits are what bound it, not
+// bun test's default of five.
+test('a browser that will not leave is killed, and its throwaway profile goes with it', { skip: process.platform === 'win32', timeout: 60000 }, async (t) => {
   const profile = mkdtempSync(join(tmpdir(), "browser's one off "))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const { hostProcess, pid } = await hostWithBrowser(t, 'kill', { profile, script: `process.on('SIGINT', () => {}); setInterval(() => {}, 1000);` + started(join(profile, 'up')) })
