@@ -242,3 +242,65 @@ test("the host reads the session files while live.js is read, and not while it i
   }
   expect(out).toEqual({ first: "s1", unread: "s1", read: "s1,s2", unreadAgain: "s1,s2", idle: "s1,s2,s3", peekUnread: "s1,s2,s3", peekRead: "s1,s2,s3,s4", peekReading: "s1,s2,s3,s4" })
 }, 20_000)
+
+// Two timers that fall due together still wake a resting host each, so one
+// does both: a look every half second, and the tick at every third.
+test("one timer looks for the page's read and ticks", async () => {
+  const root = tmp()
+  const home = join(root, "home")
+  const pkgDir = join(root, "pkg")
+  mkdirSync(join(pkgDir, "page"), { recursive: true })
+  cpSync(join(dir, "lib"), join(pkgDir, "lib"), { recursive: true })
+  cpSync(join(dir, "office.hooks.mjs"), join(pkgDir, "office.hooks.mjs"))
+  cpSync(join(dir, "package.json"), join(pkgDir, "package.json"))
+  const project = join(home, ".claude", "projects", "-tmp-watch")
+  mkdirSync(project, { recursive: true })
+  const live = join(pkgDir, "page", "live.js")
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache") }
+  delete env.MAGPIE_AGENT_OFFICE_PAGE
+  // the clock and the timers are the test's own: nothing here waits
+  const code = `
+    import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
+    import { join } from "node:path"
+    let now = Date.now()
+    Date.now = () => now
+    const timers = new Map()
+    let made = 0
+    globalThis.setInterval = (f, every) => { const t = { unref() {} }; made++; timers.set(t, { f, every, at: now + every }); return t }
+    globalThis.clearInterval = (t) => { timers.delete(t) }
+    const pass = (ms) => {
+      for (const end = now + ms; now < end;) {
+        now++
+        for (const t of timers.values()) if (now >= t.at) { t.at += t.every; t.f() }
+      }
+    }
+    const live = ${JSON.stringify(live)}, project = ${JSON.stringify(project)}, ts = new Date(now).toISOString()
+    const h = await import(${JSON.stringify(pathToFileURL(join(pkgDir, "office.hooks.mjs")).href)})
+    h.start()
+    const out = { timers: [...timers.values()].map((t) => t.every) }
+    const own = () => { const st = statSync(live); const b = readFileSync(live, "utf8"); utimesSync(live, st.atimeMs / 1000, st.mtimeMs / 1000); return b }
+    const ids = () => JSON.parse(own().replace(/^[^=]*= /, "").replace(/;\\s*$/, "")).sessions.map((s) => s.session).sort().join(",")
+    const session = (id) => writeFileSync(join(project, id + ".jsonl"), JSON.stringify({ type: "user", sessionId: id, cwd: "/tmp/watch", timestamp: ts, message: { role: "user", content: "hi" } }) + "\\n")
+    pass(30_000)
+    session("s1"); pass(6000)                 // nobody reads
+    out.unread = ids()
+    readFileSync(live); pass(500)             // the page opened
+    out.opened = ids()
+    h.stop()
+    out.left = timers.size
+    h.start()
+    out.again = [...timers.values()].map((t) => t.every)
+    console.log(JSON.stringify(out))
+    process.exit(0)
+  `
+  // A cold Bun can take longer than the default test timeout (#2459, #2460).
+  const child = Bun.spawn({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe", timeout: 15_000, killSignal: "SIGKILL" })
+  const [exitCode, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()])
+  expect(stderr).toBe("")
+  expect(exitCode, stderr).toBe(0)
+  const out = JSON.parse(stdout.trim())
+  const atimes = createReadWatch(live)
+  atimes.seen()
+  // a disk without access times reads at every tick
+  expect(out).toEqual({ timers: [500], unread: atimes.works ? "" : "s1", opened: "s1", left: 0, again: [500] })
+}, 20_000)

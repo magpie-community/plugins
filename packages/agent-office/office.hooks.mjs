@@ -66,10 +66,17 @@ let lastJumpPromise = null
 let watch = process.env.MAGPIE_AGENT_OFFICE_PAGE ? null : createReadWatch(LIVE)
 let scannedAt = -Infinity
 let readAt = -Infinity
-let peeking = null
 // with nobody reading, live.js's times are looked at this often, so a page
 // opened finds the files read within this of its first load
 const PEEK = 500
+// One timer does both: every PEEK a look, and the look an EVERY has passed
+// at is the tick. Two timers would each wake a host that is otherwise asleep.
+const LOOKS = EVERY / PEEK
+let looked = 0
+function look() {
+  if (++looked % LOOKS) peek()
+  else write()
+}
 
 // whether the page read live.js since the last tick (or that can't be told)
 function reading(now) {
@@ -224,12 +231,9 @@ export function start(opts = {}) {
   started = true
   if (!ticking) {
     write()
-    ticking = setInterval(write, EVERY)
+    looked = 0
+    ticking = watch ? setInterval(look, PEEK) : setInterval(write, EVERY)
     ticking.unref?.()
-  }
-  if (!peeking && watch) {
-    peeking = setInterval(peek, PEEK)
-    peeking.unref?.()
   }
 }
 
@@ -244,8 +248,6 @@ export function waitForJump() {
 export function stop() {
   if (ticking) clearInterval(ticking)
   ticking = null
-  if (peeking) clearInterval(peeking)
-  peeking = null
   started = false
   if (catching) clearTimeout(catching)
   catching = null

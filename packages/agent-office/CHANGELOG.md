@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.30 · 2027-01-03
+
+### Performance
+
+- **The page wakes the computer less often while nobody uses it.** It kept two timers, one that looks every half second whether the page is open and one that brings it up to date every second and a half. Now one timer does both. The page comes alive as soon after you open it as before.
+
+  | Wakeups of the plugin process in a minute, nobody using magpie | 0.3.29 | 0.3.30 | Change |
+  | --- | --- | --- | --- |
+  | This page alone | 284 | 207 | **−27%** |
+  | With 15 other plugins | 300 | 225 | **−25%** |
+
+  Memory and CPU time of the plugin process show no clear change.
+
 ## 0.3.29 · 2027-01-02
 
 ### Performance
