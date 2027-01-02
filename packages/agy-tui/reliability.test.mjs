@@ -27,7 +27,7 @@ import {
 } from "./index.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 import * as snapshotMod from "./snapshot.mjs"
-import { experimented, experimentsState, logMarks, turnLog } from "./seed.mjs"
+import { experimented, experimentsState, logMarks, resumed, turnLog } from "./seed.mjs"
 
 // these start processes, which take longer than bun's 5 s on a busy machine
 setDefaultTimeout(30_000)
@@ -394,6 +394,40 @@ describe("seed log scanning", () => {
       expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("")
       fs.appendFileSync(logA, "E later line\n")
       expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("E later line\n")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("before.logFile reads a dedicated log directly (surviving same-second name collisions) and falls back on ENOENT", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-logfile-"))
+    try {
+      const logDir = path.join(dir, ".gemini", "antigravity-cli", "log")
+      fs.mkdirSync(logDir, { recursive: true })
+      const wsA = path.join(dir, "agy-tui-wsA")
+      const wsB = path.join(dir, "agy-tui-wsB")
+      const dedicated = path.join(logDir, "cli-turn-a.log")
+      const other = path.join(logDir, "cli-20270102_170530.log")
+      // Simulate the file existing in `before` (as in a same-second collision)
+      // and even lacking workspaceDirs in its head (truncated/interleaved).
+      const before = new Set(["cli-turn-a.log", "cli-20270102_170530.log"])
+      before.logFile = dedicated
+      fs.writeFileSync(other, `I workspaceDirs=[${wsB}]\nI Resuming conversation c-other\n`)
+      // Missing dedicated file falls back cleanly to directory scan.
+      expect(experimentsState(dir, wsA, before)).toBeNull()
+      // Once written, dedicated file is read directly despite being in `before`
+      // and even if workspaceDirs names another workspace or is absent.
+      fs.writeFileSync(dedicated, "I starting\n")
+      expect(experimentsState(dir, wsA, before)).toBeNull()
+      fs.appendFileSync(dedicated, "I Experiments refreshed after login\n")
+      expect(experimentsState(dir, wsA, before)).toBe("ready")
+      const mark = logMarks(dir, wsA, before)
+      expect(mark.get("cli-turn-a.log")).toBe(fs.statSync(dedicated).size)
+      expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("")
+      fs.appendFileSync(dedicated, "I Resuming conversation c-mine\n")
+      expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toContain("c-mine")
+      expect(resumed(dir, "c-mine", Date.now(), dedicated)).toBe(true)
+      expect(resumed(dir, "c-other", Date.now(), dedicated)).toBeNull()
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

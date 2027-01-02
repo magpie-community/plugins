@@ -449,13 +449,18 @@ function writeJSON(file, value) {
 // id, says in its log that it took it: true when it is resuming it, false
 // when it ignored it (and started one of its own), null while its log
 // says neither.
-export function resumed(home, id, since) {
+export function resumed(home, id, since, logFile = null) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
+  const direct = typeof logFile === "string" && logFile && fs.existsSync(logFile)
   let names = []
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log")) } catch { return null }
+  if (direct) {
+    names = [path.basename(logFile)]
+  } else {
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log")) } catch { return null }
+  }
   let took = null
   for (const name of names) {
-    const file = path.join(dir, name)
+    const file = direct ? logFile : path.join(dir, name)
     let text
     try {
       if (fs.statSync(file).mtimeMs < since - 2000) continue
@@ -543,10 +548,16 @@ export function logMarks(home, ws, before) {
 // growing files after "failed" so a subsequent refresh is observed.
 function ownLogs(home, ws, before, { max = Infinity, scan = null, since = null, sizes = false } = {}) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
+  const logFile = typeof before?.logFile === "string" && before.logFile ? before.logFile : null
+  const direct = Boolean(logFile && fs.existsSync(logFile))
   const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
   let names = []
-  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return scan ? null : [] }
+  if (direct) {
+    names = [path.basename(logFile)]
+  } else {
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return scan ? null : [] }
+  }
   let seen = before && typeof before === "object" ? logScanCache.get(before) : null
   if (!seen && before && typeof before === "object") {
     seen = new Map()
@@ -555,7 +566,7 @@ function ownLogs(home, ws, before, { max = Infinity, scan = null, since = null, 
   const out = []
   let scanned = null
   for (const name of names) {
-    const file = path.join(dir, name)
+    const file = direct ? logFile : path.join(dir, name)
     let st
     try { st = fs.statSync(file) } catch { continue }
     const cacheKey = `${ws}\0${name}`
@@ -566,28 +577,32 @@ function ownLogs(home, ws, before, { max = Infinity, scan = null, since = null, 
     let head = null
     let headFull = false
     if (!entry || entry.mine !== true) {
-      const headLen = Math.min(st.size, LOG_HEAD_BYTES)
-      try { head = headLen ? readSlice(file, 0, headLen) : "" } catch { continue }
-      headFull = headLen === st.size
-      if (named.test(head)) {
+      if (direct) {
         entry = { mine: true, size: st.size, checkedSize: -1, state: null }
-      } else if (/workspaceDirs=\[[^\]]+\]/.test(head)) {
-        seen?.set(cacheKey, { mine: false, size: st.size, checkedSize: st.size, state: null })
-        continue
-      } else if (st.size > headLen) {
-        let full
-        try { full = fs.readFileSync(file, "utf8") } catch { continue }
-        if (named.test(full)) {
+      } else {
+        const headLen = Math.min(st.size, LOG_HEAD_BYTES)
+        try { head = headLen ? readSlice(file, 0, headLen) : "" } catch { continue }
+        headFull = headLen === st.size
+        if (named.test(head)) {
           entry = { mine: true, size: st.size, checkedSize: -1, state: null }
-          head = full
-          headFull = true
+        } else if (/workspaceDirs=\[[^\]]+\]/.test(head)) {
+          seen?.set(cacheKey, { mine: false, size: st.size, checkedSize: st.size, state: null })
+          continue
+        } else if (st.size > headLen) {
+          let full
+          try { full = fs.readFileSync(file, "utf8") } catch { continue }
+          if (named.test(full)) {
+            entry = { mine: true, size: st.size, checkedSize: -1, state: null }
+            head = full
+            headFull = true
+          } else {
+            seen?.set(cacheKey, { mine: /workspaceDirs=\[[^\]]+\]/.test(full) ? false : null, size: st.size, checkedSize: st.size, state: null })
+            continue
+          }
         } else {
-          seen?.set(cacheKey, { mine: /workspaceDirs=\[[^\]]+\]/.test(full) ? false : null, size: st.size, checkedSize: st.size, state: null })
+          seen?.set(cacheKey, { mine: null, size: st.size, checkedSize: st.size, state: null })
           continue
         }
-      } else {
-        seen?.set(cacheKey, { mine: null, size: st.size, checkedSize: st.size, state: null })
-        continue
       }
       seen?.set(cacheKey, entry)
     }
