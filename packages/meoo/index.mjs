@@ -327,7 +327,18 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
         async authorize(inputs) {
           const jar = String(inputs?.cookie || "").trim();
           if (!jar) return { type: "failed", error: "没有输入 Cookie" };
-          return cookieAccount(jar, http);
+          // 宿主把 oauth 方法的 authorize() 当作「开始登录」：它要拿到
+          // {url, method, callback}，再调 callback() 收账号。直接返回账号时
+          // 没有 callback，magpie 以 "gave nothing to finish it with" 结束，
+          // Cookie 校验通过了也登不上（plugins#3156）。失败原因照旧直接返回。
+          const account = await cookieAccount(jar, http);
+          if (account?.type !== "success") return account;
+          return {
+            url: "",
+            instructions: "已读取粘贴的 Cookie，确认即完成登录。",
+            method: "auto",
+            callback: async () => account,
+          };
         },
       },
 
