@@ -305,6 +305,7 @@ A gateway hook package is a folder under `packages/<name>/` with:
 
 - **`package.json`**: name `@magpie-community/gateway-<name>`, `"magpie": {"hooks": "./<name>.hooks.mjs", "options": {…}}`, no `main`.
 - **`<name>.hooks.mjs`**: exports async `onRequest(body, ctx)` to add context. Optional `onResponse(reply, ctx)` observes a completed reply through a bounded, best-effort notification. The hooks share request-local `ctx.state`. Client tool declarations and execution loops remain client-owned.
+- **`"hooksRead": "last"`** beside `hooks`, when `onRequest` reads only the last item of the conversation (the newest message, or the newest tool results), returns nothing and `onResponse` doesn't read `ctx.request`. magpie then sends the plugin process that item instead of the whole conversation; an older magpie ignores the line. `packages/agent-office` declares it, and `hooks-last.test.mjs` there holds the hook to it.
 - tests that call the hooks the way the gateway does, with any service they talk to faked.
 
 ## Agents

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.29 · 2027-01-02
+
+### Performance
+
+- **Long conversations no longer go through the plugin process twice.** The page follows each request through a hook that reads only the newest message and the list of tools, yet magpie handed it the whole conversation before the request went out, and all of it again after the answer. The page now says what it reads (`"hooksRead": "last"`), and a magpie that knows this sends it just that.
+
+  | Eight requests of 4 MB at once, this page alone | 0.3.28 on magpie v0.1.8268 | 0.3.29 on magpie v0.1.8285 |
+  | --- | --- | --- |
+  | Plugin process, highest memory | 179 MB | **64 MB** |
+  | Plugin process, CPU time for 24 requests | 292 ms | **96 ms** |
+
+Needs magpie v0.1.8285 or newer. With an older one the page works as before.
+
 ## 0.3.28 · 2027-01-02
 
 ### Performance
