@@ -26,15 +26,16 @@ Then connect **MusePi** on the Agents page and pick a model. In the desktop app,
 
 ### What it writes
 
-- **`~/.musepi/agent/models.yml`** — writes provider `magpie` with the gateway URL, the key magpie keeps for MusePi, `headers: { "User-Agent": "musepi" }`, and `compat.promptCacheSessionHeader: x-session-affinity` (pins a session to the upstream holding its cached prefix; in tests the same session read 8–13% from cache without it vs. ~80% with it). Models written under `magpie`:
+- **`~/.musepi/agent/models.yml`** — writes provider `magpie` with the gateway URL, `auth: apiKey`, the key magpie keeps for MusePi, `headers: { "User-Agent": "musepi" }`, and `compat.promptCacheSessionHeader: x-session-affinity` (pins a session to the upstream holding its cached prefix; in tests the same session read 8–13% from cache without it vs. ~80% with it). Explicit `auth: apiKey` keeps custom `anthropic-messages` models out of MusePi's implicit OAuth request shaping, preserving `User-Agent: musepi` and standard API-key headers. Models written under `magpie`:
   - **Chat models** — window, output budget, per-million pricing, image input, thinking ladder, and the native wire API magpie relays each model on:
     - `/v1beta/models*` → `google-generative-ai` at `<gateway>/v1beta` (preserves Gemini thought signatures; Gemini 1.x/2.x use `budget`, Gemini 3+ use `google-level`).
     - `/v1/messages` → `anthropic-messages` (keeps Claude thinking signatures across tool turns).
     - `/v1/responses` → `openai-responses` at `<gateway>/v1`.
     - Fallback → `openai-completions`.
   - **Decision models** (`decisionModels`) — written with `kind: decision` and `api: openai-decisions` (`/v1/decisions`) or `system-one` (`/v1/systemone`) at `<gateway>/v1`.
-  - **Image & video models** (`imageModels`, `videoModels`) — written with `kind: image` (`api: openai-images`, plus `input: ["text", "image"]` when image editing/input is supported) and `kind: video` (`api: openai-videos`) at `<gateway>/v1`.
+  - **Image & video models** (`imageModels`, `videoModels`, forward-compatible) — written with `kind: image` (`api: openai-images`, plus `input: ["text", "image"]` when image editing/input is supported) and `kind: video` (`api: openai-videos`) at `<gateway>/v1` when a magpie build passes them (upstream `yetone/magpie` does not currently send `imageModels` or `videoModels` to JS agent plugins).
 - **`~/.musepi/agent/config.yml`** — sets `modelRoles.default` (the default model for new sessions) to `magpie/<provider>/<model>`.
+- **Agent setting (`default-thinking-level`, Advanced)** — optional choice in magpie's Agent Settings panel that writes `defaultThinkingLevel` (`auto` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`) in `~/.musepi/agent/config.yml` for new MusePi sessions, separate from the row's gateway-side `effort` override.
 - **Library paths** — declares MusePi's instructions (`~/.musepi/agent/AGENTS.md`), MCP config (`~/.musepi/agent/mcp.json`, format `omp`), and skills directory (`~/.musepi/agent/skills`) for magpie's library management.
 
 Disconnecting restores the previous values in those files; an empty table created by magpie stays.
@@ -77,15 +78,16 @@ magpie plugin add npm:@musepi/magpie-agent-musepi
 
 ### 写入与同步内容
 
-- **`~/.musepi/agent/models.yml`** — 写入 `magpie` 供应商配置，包含网关地址、magpie 为 MusePi 分配的密钥、`headers: { "User-Agent": "musepi" }`，以及 `compat.promptCacheSessionHeader: x-session-affinity`（将同一会话固定到已缓存前缀的上游；实测不带该头时缓存命中率约 8–13%，带上后可达约 80%）。同步写入的模型包括：
+- **`~/.musepi/agent/models.yml`** — 写入 `magpie` 供应商配置，包含网关地址、`auth: apiKey`、magpie 为 MusePi 分配的密钥、`headers: { "User-Agent": "musepi" }`，以及 `compat.promptCacheSessionHeader: x-session-affinity`（将同一会话固定到已缓存前缀的上游；实测不带该头时缓存命中率约 8–13%，带上后可达约 80%）。显式 `auth: apiKey` 可避免自定义 `anthropic-messages` 模型被 MusePi 隐式当作 OAuth 形态处理，从而保留 `User-Agent: musepi` 与标准 API key 请求头。同步写入的模型包括：
   - **对话模型** — 上下文窗口、最大输出、每百万 token 价格、图像输入能力、思考等级阶梯，以及 magpie 中继所对应的原生协议：
     - `/v1beta/models*` → `google-generative-ai`（指向 `<gateway>/v1beta`，保留 Gemini 思考签名；Gemini 1.x/2.x 使用 `budget`，Gemini 3+ 使用 `google-level`）。
     - `/v1/messages` → `anthropic-messages`（保留 Claude 工具轮次间的思考签名）。
     - `/v1/responses` → `openai-responses`（指向 `<gateway>/v1`）。
     - 其余回退到 `openai-completions`。
   - **决策/审批模型（`decisionModels`）** — 写入 `kind: decision`，按网关暴露的端点选择 `openai-decisions`（`/v1/decisions`）或 `system-one`（`/v1/systemone`），指向 `<gateway>/v1`。
-  - **图像与视频模型（`imageModels`、`videoModels`）** — 分别写入 `kind: image`（`api: openai-images`，支持图生图/图像输入时附加 `input: ["text", "image"]`）和 `kind: video`（`api: openai-videos`），均指向 `<gateway>/v1`。
+  - **图像与视频模型（`imageModels`、`videoModels`，前向兼容）** — 当 magpie 传入这两个字段时，分别写入 `kind: image`（`api: openai-images`，支持图生图/图像输入时附加 `input: ["text", "image"]`）和 `kind: video`（`api: openai-videos`），均指向 `<gateway>/v1`（注意：上游 `yetone/magpie` 目前尚未向 JS agent 插件透传 `imageModels` / `videoModels`）。
 - **`~/.musepi/agent/config.yml`** — 将新会话默认模型 `modelRoles.default` 设为 `magpie/<provider>/<model>`。
+- **Agent 设置项（`default-thinking-level`，高级）** — 在 magpie 的 Agent 设置面板中可选设置 MusePi 新会话默认思考等级（写入 `~/.musepi/agent/config.yml` 的 `defaultThinkingLevel`，支持 `auto` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`），与行上的 magpie 网关侧 `effort` 覆盖相互独立。
 - **库路径声明（`library`）** — 向 magpie 声明 MusePi 的指令文件（`~/.musepi/agent/AGENTS.md`）、MCP 配置（`~/.musepi/agent/mcp.json`，格式 `omp`）与技能目录（`~/.musepi/agent/skills`）。
 
 断开连接后会自动恢复上述文件原有的配置；由 magpie 新建的空表会保留。

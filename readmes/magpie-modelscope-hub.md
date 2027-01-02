@@ -14,6 +14,13 @@
 测过就不再探。源码里没有手写的模型表。画图模型（`/v1/models` 不列）同样靠免费的公开
 接口发现，结果缓存在 learned 的 `media` 里（带 `version` 发现版本号），见下文。
 
+## 📌 登录什么、怎么登录、存哪里、有哪些模型
+
+- **登录什么**：魔搭（ModelScope）国内站 `modelscope.cn` / 国际站 `modelscope.ai` 的访问令牌（形如 `ms-…`），两站令牌互不通用；国际站账号需先绑定阿里云。
+- **怎么登录**：`magpie plugin login modelscope-cn` / `magpie plugin login modelscope-ai`，粘贴站点个人中心生成的令牌；同一 provider 可放多个账号，各自独立签到与查余额。
+- **登录信息存哪里**：令牌由 magpie 保存在配置目录（`~/.config/magpie` 或 `$XDG_CONFIG_HOME/magpie`）的 `plugin-auth.json`（权限 600，格式与 OpenCode 的 `auth.json` 相同）；插件不另外保存令牌，只把探测结论写进 `learned.json`。
+- **有哪些模型**：两站 `/v1/models` 的聊天模型（`catalog.json` 补齐上下文、模态、档位、倍率；当前主要来自 deepseek-ai、Qwen、MiniMax、moonshotai、ZhipuAI、stepfun-ai、mistralai、XingChen-AGI 等），加动态发现的开源画图模型（Qwen-Image、Z-Image、FLUX.2 等）；具体 id 以 `catalog.json` 和账号实际权限为准。
+
 ## 安装
 
 ```powershell
@@ -260,10 +267,14 @@ sync 每测完 3 个模型落盘一次，rate 每测成一个就写回；中途�
 
 ## 用量卡
 
-- **今日发放**：今日到账 / 今日已花，带 `resetsAt`
-- **长期魔粒**：钱包窗口（`balance`），不画进度条
-- **合计**：`balance` 钱包窗口，参与路由；余额归零时停用到下一个北京时间 00:35，签到到账后自动恢复
-- **过期提示**：只挂在合计的 `runsOutAt` 上，不重复堆叠
+- **今日发放**：今日到账 / 今日已花（`aside`）；只报今天这份的用量，不带 `resetsAt`
+- **长期魔粒**：钱包窗口（`balance`），有当日发放时为「总可用 − 今日剩余」，包含历史长期批次；不画进度条
+- **合计**：有余额时是 `balance` 钱包窗口；余额归零时改报 `used:100`，不写 `resetsAt`（等下一次签到到账后自动恢复）；参与路由
+- **过期提示**：只挂在合计的 `runsOutAt` 上（取账单里当日发放的 `expire_at`），不重复堆叠
+
+ModelScope 不公布固定的每日刷新时刻：每日 200 的 `daily_active`（以及绑定阿里云的 50）是在
+网页登录（`login/info`，即签到）成功时到账，账单的 `expire_at` 是到账后 24 小时。所以插件
+不写任何 `resetsAt`，也不把本机调度时刻（旧版曾硬编码北京时间 00:35）当成厂商刷新时间。
 
 余额和当日账单各按自己的时钟刷新；两次读之间用插件亲眼看见的调用做估算，每笔按旗舰档
 2 魔粒算，只会高估消耗——最坏是提前问一次厂商，不会「以为还有、实际见底」。
@@ -279,7 +290,8 @@ ModelScope 没有签到接口。`GET /api/v1/users/login/info` 本身就是一�
 4. 账本读得到但今天没有发放行 → `inactive`
 5. 账本压根读不到 → `failed`，宿主半小时后重试
 
-签到节奏由 magpie 调度（每个账号每个北京日一次），插件不加节流，也不处理验证码。
+签到节奏由 magpie 调度（每个账号每个北京日一次），插件不加节流，也不处理验证码；宿主多久
+重试一次、几点重试由本机调度决定（实测随进程启动时刻错开），插件不假设具体时刻。
 
 ## 账号名
 
@@ -304,7 +316,7 @@ ModelScope 没有签到接口。`GET /api/v1/users/login/info` 本身就是一�
 node --test
 ```
 
-52 个用例。单元测试覆盖北京时间换算、账单汇总与分桶、用量卡三种形态、状态映射、窗口
+53 个用例。单元测试覆盖北京时间换算、账单汇总与分桶、用量卡三种形态、状态映射、窗口
 优先级、档位顺序（各家 400 枚举格式与模型卡两条路）、倍率差值归因、learned 合并与
 `probeV` 重测判定、`:auto` 别名归一与旧 learned 记录迁移、兜底筛选和两个 provider 的钩子形状；画图部分覆盖候选过滤、发现与成本
 /改图识别、种子模型、`modelsFor` 合并与刷新、catalog 兜底、异步任务轮询与队列/退避、

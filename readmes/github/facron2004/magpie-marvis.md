@@ -16,9 +16,9 @@
 - **免 key 登录** —— QQ / 微信 扫码授权，也能直接从本机 Marvis 客户端导入
 - **可读模型名** —— 模型列表直接用可读模型名（如 `Hy 4.1 Flash`、`Deepseek V4.1 Flash 1214`），不带 `marvis-` 前缀；上游槽位照旧按真实 id 路由
 - **思考三挡** —— `reasoning_effort` 支持 low / high / max，`reasoning_content` 原样透出
-- **工具调用 + 识图** —— 2027-01-02 起上游 `/v1/chat/completions` 按请求形状校验：`system` 只放行字面量 `Hello`（或完整官方模板），任何非空 `tools` 字段一律 403 `4100406`。插件出网前统一走文本桥接：`system` 固定 `Hello`，你的 system 文本与完整工具目录折进首条 user 消息，历史 `tool_calls` / `tool` 结果摊平成文本；响应里的 `<tool_call>` 还原成标准 `tool_calls`——兼容约定 JSON、`<tool_call name="…">` 命名标签、`<parameter>`、DSML 变体、未闭合块与只有开标签的残片，调用不丢、标记不漏进正文。满足形状后各真实模型槽位都恢复 200，流式逐片透传
-- **偶发回复自动重问** —— 上游只回 reasoning 就 stop（空回复）或过早以 `length` 截断时，桥接层用同一请求自动重问（保留已下发 reasoning、只发一次 finish），不用手动重试；重问失败仍按原样透出
-- **system 提示词可用** —— 调用方的 system / developer 文本会原样保留并折进首条 user 消息（上游只认 `system="Hello"`），不再需要官方 Marvis 模板前缀
+- **工具调用 + 识图** —— 自适应双通道：`/v1/chat/completions` 开放时走官方模板文本桥接（保留你选的原生 DeepSeek / 混元槽位与长上下文）；该入口被上游收紧封禁（`4100406`）时，**同一请求内自动切到 `/v1/messages` 原生 `tools` 内部槽通道**（不折文本工具目录、原生 `tool_calls`、原生识图、带缓存），通道恢复后自动切回。原生通道内置稳定器：①上游流式参数分片偶发丢块（`apply_patch` 缺 `input`、少闭括号等）时聚合校验 `JSON` 与 `required` 字段并自动转非流式补发完整参数（正文 `content` 照常实时流式）；②上游把 `<tool_call>` 标签碎片当正文返回时，在插件侧直接截留或本地还原成真实 `tool_calls`，还原不了或为空白时自动非流式换槽补问，**绝不让 Magpie `textcalls` 把标签吞成空响应导致 DSH `EMPTY_RESPONSE`**，也不给客户端发半截 JSON。文本桥接侧兼容 `<tool_call>`/`<toolcall>`、`<parameter>`、DSML 多 `<invoke>` 拆分、裸 `<invoke>`、`[Tool Call: …]`、严格裸参数 JSON，并自动拆 `arguments` 套娃、清洗历史坏参数
+- **反代稳定性（双通道互切 + 原生槽次备 + 上下文溢出压缩）** —— 原生内部槽优先 `qwen-memory-compression-int8`（~256k 上下文、无思考空耗、支持识图与缓存），故障自动换 `observation-compress-model`；严格归一上游参数雷区（合并多条 `system`/`developer`、剔 `developer`、`required` 转 `auto` 防重复调用死循环、出口原生重复 `tool_calls` 去重）；文本桥接保留空回复/过早截断/坏工具块/`should_compress` 重问与正文示例零宽保护；`ECONNRESET` 自动换新 uskey 快重试 1 次；会话超出当前通道窗口时回标准 `context_length_exceeded` 让 DSH 自动压缩上下文（不冷却账号），两通道同时被上游拒时回明确说明的 `upstream_policy`（非密钥失效、不冷却账号、路由组可切换）
+- **system 提示词可用** —— 调用方的 system / developer 文本原样保留并折进首条 user 的 `[System Instructions]` 块（`system` 字段本身留给上游白名单要求的官方 `read_file` 模板原文）
 - **额度条准确** —— 读 `/v3/marvis_get_wallet` 的四个字段，空号就显示空
 - **多账号** —— 每个账号独立额度，额度耗尽按路由策略切号；同一客户端设备只保留一个有效登录态（见下方登录说明）
 - **可换上游** —— `MARVIS_UPSTREAM_BASE_URL` 可指向本机网关或中转
@@ -90,13 +90,13 @@ magpie plugin list
 
 **报 `403 4100404` 风控？** 设备身份没过：2027-01-02 起只有官方客户端真机设备（svid + 客户端 qimei36 成对）被接受。请优先用官方 Marvis 客户端登录后「从本机 Marvis 导入」，或直接点 QQ / 微信登录（检测到本机客户端时会自动用客户端设备，不再造虚拟设备死号）。需要手动指定指纹时可放 36 位 hex 的 qimei36 到 `native/qimei36.txt` 或环境变量 `MARVIS_QIMEI36`；不想联网申请配对可设 `MARVIS_QIMEI36_ONLINE=0`（虚拟设备登录时会被明确拒绝并给出提示）。
 
-**想走本机网关或中转？** 设 `MARVIS_UPSTREAM_BASE_URL`（要含版本路径，如 `http://127.0.0.1:18080/v1`），可选 `MARVIS_UPSTREAM_API_KEY` / `MARVIS_UPSTREAM_MODEL` / `MARVIS_UPSTREAM_ACCOUNT_HEADER` / `MARVIS_UPSTREAM_ACCOUNT_FIELD`。这条路径按 OpenAI 兼容惯例原样转发（保留原生 system / tools，不做 Hello 文本桥接），不发 Marvis 专用头，也不出 uskey。
+**想走本机网关或中转？** 设 `MARVIS_UPSTREAM_BASE_URL`（要含版本路径，如 `http://127.0.0.1:18080/v1`），可选 `MARVIS_UPSTREAM_API_KEY` / `MARVIS_UPSTREAM_MODEL` / `MARVIS_UPSTREAM_ACCOUNT_HEADER` / `MARVIS_UPSTREAM_ACCOUNT_FIELD`。这条路径按 OpenAI 兼容惯例原样转发（保留原生 system / tools，不做模板文本桥接），不发 Marvis 专用头，也不出 uskey。
 
 **旧配置里的模型会不会断？** 不会。旧显示名（含 `marvis-*`）与旧数字下标 `0`…`14` 都归一成当前槽位；实测 400 的旧槽位（`kimi-k2.5`、`claude-*`、`gpt-5.4` 等）在**本地**直接 404，不出网、不拖累账号。
 
 **微信登录用的是谁的 appid？** 官方客户端自带的公开值，已内置。要换设 `MARVIS_WX_APP_ID`。
 
-**为什么上游一直 403 / 4100406？** 2027-01-02 起 `/v1/chat/completions` 只接受 `system` 为字面量 `Hello`（或完整官方模板）且不能带非空 `tools` 字段；插件已自动改成 Hello 文本桥接，无需手动处理。若仍失败，多半是上游规则又变了，带上 system 首行与工具数量到 QQ 群 451129479 反馈。
+**为什么还会遇到 4100406？** 上游入口在 2027-01-02 经历了多波收紧（18:40 `Hello` 灰度失效 → 20:00 全量失效，Observation `read_file` 短暂放行后 **21:25 起 `/v1/chat/completions` 全形状失效**）。0.3.23 起插件采用双通道自适应：桥接入口回 `4100406` 会立即无缝切到 `/v1/messages` 原生内部槽通道，并在冷却期后自动回探恢复。只有当**两条通道同时**回 `4100406`（上游把备用入口也收紧）时才会看到 `400 upstream_policy` 提示——它不代表密钥失效，也不会给账号记冷却；若在路由组里使用，Magpie 会切到组内其他模型成员。
 
 ## 参考源
 
@@ -105,6 +105,8 @@ magpie plugin list
 | 来源 | 用在哪 |
 |---|---|
 | [MYCF711/magpie-marvis](https://github.com/MYCF711/magpie-marvis)（MIT） | 0.2.57 的协议、登录与模型目录基础，本仓库在其之上继续 |
+| [@pigman18/magpie-marvis](https://www.npmjs.com/package/@pigman18/magpie-marvis)（MIT） | 0.3.22 官方 Observation `read_file` 模板原文与身份续写、残留标记零宽保护思路 |
+| [zhuweiyou/magpie-marvis](https://github.com/zhuweiyou/magpie-marvis)（MIT） | 0.3.22 Observation 白名单多账号复测结论、裸参数 JSON 严格兜底判据 |
 | [xiaofan6ya/MiraiHub](https://github.com/xiaofan6ya/MiraiHub)（MIT） | uskey 生成算法（`src/marvis/local-uskey.mjs`），JS 版取自 [try2223/magpie-marvis-2api](https://github.com/try2223/magpie-marvis-2api)（MIT） |
 | [@zhuweiyou/magpie-marvis-fallback](https://www.npmjs.com/package/@zhuweiyou/magpie-marvis-fallback)（MIT） | 在线 qimei36 申请的协议实现 |
 | [magpie-community/plugins](https://github.com/magpie-community/plugins)（MIT） | SSE 折叠、OAuth state 校验、refresh 单飞等工程模式 |

@@ -35,7 +35,7 @@ OpenAI 兼容接口的 Agent 使用。
 ## 安装
 
 ```bash
-magpie plugin add "E:\aiwork\插件\github\Quark账号插件"
+magpie plugin add github:Johorion/magpie-quark-kbot
 ```
 
 安装后 provider 名为 `quark`，模型 ID 形如 `quark/qwen3.8-flash`。
@@ -66,6 +66,23 @@ magpie plugin login quark 2   # 复用本机夸克浏览器（需先完全退出
 
 - 需要先**完全退出夸克浏览器**（运行中 Cookie 数据库被锁定）。
 - 导入的是 Web Cookie，没有夸克原生账号，**不支持 `kbot-agent`**。
+
+### 3. 扫码 / 手机号登录（纯 HTTP，本地登录页）
+
+插件起本地登录页（`lib/up/login-page.mjs`），
+浏览器打开后可用夸克 App 扫码或手机号 + 短信验证码登录；拿到 `serviceTicket` 后用
+`basicInfoByTicket` 取账号信息。之后聊天/额度走纯 HTTP harness 通道（`lib/up/harness.mjs`），
+不需要启动夸克浏览器。
+
+### 4. 从本机导入（夸克浏览器扩展日志）
+
+读取本机夸克浏览器的扩展本地存储日志
+（`<User Data>/Default/Local Extension Settings/<扩展>/*.log`），解析出已登录账号的
+`nickname / uId / utdId / kps_wg / sign_wg / vcode / service_ticket`，直接走纯 HTTP harness 通道。
+
+- 需要本机夸克浏览器里登录过 Kbot（扩展日志里要有这些字段）。
+- 可批量导入：日志里所有账号都会加入 Magpie；重名时用「昵称 + uid 后 6 位」区分。
+- 续期 = 重读扩展日志，不发网络请求。
 
 
 ## 模型
@@ -104,6 +121,9 @@ Magpie 会自动把第一个账号存为 `quark`，后续账号存为 `quark#xxx
 
 - **可用额度**：例如 `2,000 可用`（体验额度 / 套餐剩余）；
 - **5 小时限额**、**7 天限额**：各窗口剩余百分比和重置/计时说明。
+- **套餐名**：`member_name` 为空或含宿主免费套餐字样（`free` / `trial` / `免费` / `试用` / `体验`）时
+  上报「积分用户」，其它套餐名原样上报。宿主 `provider.FreePlan()` 遇到这些字样会把席位当免费套餐
+  （显示「免费 · 不花额度」并隐藏额度条），而 Kbot 每次调用实际扣 5 小时 / 7 天积分。
 
 采集方式：插件按需短暂启动一个无头夸克，新开一个 `chrome://quark-settings` 标签页，
 点开「额度管理」读取渲染后的数字（背后的 `agent-member` 接口是 wg 加密的，直接调

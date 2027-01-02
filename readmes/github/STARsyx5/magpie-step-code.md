@@ -1,5 +1,8 @@
 # Step Code · 喜鹊插件
 
+**建议还是使用step-code，因为 step 提供这些鸡蛋就是想通过用户完善step-code；如果可以如果使用step自身模型时可以留在step-code。**
+
+
 在喜鹊（Magpie）里通过浏览器登录 Step Code，直接选模型聊天，查看**套餐、赠额和 DeepSeek** 的剩余金额。保留本机安装的 Step Code 即可，桌面端完全退出后仍可对话和自动领取福利。
 
 ![套餐、赠额和 DeepSeek 三环示意图，使用模拟金额](preview.png)

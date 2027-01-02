@@ -5,7 +5,7 @@
 - 包名（机器标识）：`tabbit-local-task-provider`
 - Provider ID（机器标识）：`tabbit-local-task`
 - 插件显示名称：`Tabbit 本地任务模式`
-- 当前正式版本：`0.3.0`（许可证：MIT；零第三方 npm 运行时依赖）
+- 当前正式版本：`0.3.1`（许可证：MIT；零第三方 npm 运行时依赖；默认 `full_access=true` + `auto_approve=true` 开箱即用）
 - 开源仓库：https://github.com/arkhyyu-afk/tabbit-local-task-provider
 
 > [English README](./README.en.md)
@@ -65,18 +65,18 @@
 ### 全新安装
 
 1. 从本仓库 **GitHub Releases**（`https://github.com/arkhyyu-afk/tabbit-local-task-provider/releases`）下载正式资产：
-   - `tabbit-local-task-provider-0.3.0.tgz`
-   - `tabbit-local-task-provider-0.3.0.tgz.sha256`
+   - `tabbit-local-task-provider-0.3.1.tgz`
+   - `tabbit-local-task-provider-0.3.1.tgz.sha256`
 2. （可选但推荐）核对 SHA-256：Windows PowerShell 执行
-   `Get-FileHash .\tabbit-local-task-provider-0.3.0.tgz -Algorithm SHA256`
+   `Get-FileHash .\tabbit-local-task-provider-0.3.1.tgz -Algorithm SHA256`
    确认哈希值与 `.sha256` 文件一致。
 3. 打开 Agent2API 面板 → **插件** → **从文件安装**，选择该 `.tgz` 文件完成安装。
 4. 安装后插件显示名称为 **Tabbit 本地任务模式**。带有 `magpie-plugin` Topic 的 GitHub 仓库也会被 Agent2API 社区插件目录自动巡检收录（收录/更新由官方巡检调度，推送正式版后如社区目录尚未刷新属正常同步延迟）。
 
-### 从旧版本升级（0.2.0-local.2 / 0.2.1 / 0.3.0-rc.1 / 0.3.0-rc.2 → 0.3.0）
+### 从旧版本升级（0.2.x / 0.3.0 及更早预览 → 0.3.1）
 
 1. **无需删除已有账号，也不需要重新填写 Cookie/Token**：插件包名与 Provider ID 不变；已有账号的凭据与备注保留。
-2. 直接在面板「从文件安装」导入 `0.3.0` 的 `.tgz` 覆盖即可（或从社区目录/GitHub 来源更新）。
+2. 直接在面板「从文件安装」导入 `0.3.1` 的 `.tgz` 覆盖即可（或从社区目录/GitHub 来源更新）。
 3. **旧桥接器（Bridge）驻留自动处理**：
    - `0.2.x`（旧协议）以及 `0.3.0-rc.1` / `0.3.0-rc.2`（虽然 `protocolVersion` 同为 `1`，但缺少 `0.3.0` 功能位）的桥接器，会被插件通过 `/health` 的 **`features` 功能位清单**识别出来，不再只看 `protocolVersion`。
    - 默认 `bridge_autostart` 开启时，若旧桥接器**当前没有正在运行的本地任务**（`activeTurns === 0`），插件会自动让它安全退出并用系统 Node.js 拉起 `0.3.0` 新桥接器。
@@ -145,7 +145,7 @@
 
 ### 高级连接设置（保留给进阶用户）
 
-入口：**「高级连接设置（Bridge 地址 / 运行时路径 / 确认绑定）」**。可自定义受信任的本机回环 Bridge 地址（仅允许 `http://127.0.0.1:端口` 或 `http://localhost:端口`）、指定 `endpoint.json` 路径、Profile 目录名，需勾选「确认绑定」后保存，同样执行专业版与运行时归属核验。
+入口：**「高级连接设置（Bridge 地址 / 运行时路径 / 确认绑定）」**。可自定义受信任的本机回环 Bridge 地址（仅允许纯 origin：`http://127.0.0.1:端口` 或 `http://localhost:端口`，端口 1–65535，不接受路径、查询参数或 `#` 片段；非规范写法由 `customFetch` 直接以 400 `untrusted_bridge_url` 拒绝）、指定 `endpoint.json` 路径、Profile 目录名，需勾选「确认绑定」后保存，同样执行专业版与运行时归属核验。
 
 ---
 
@@ -209,7 +209,14 @@ Agent2API 账号记录（记录 id / 备注 / 优先级，与宿主落库模型�
 
 ## 9. 本地工具、工作目录与执行权限
 
-- **权限默认只读（安全默认）**：面板选项「允许本地任务读写文件与执行命令（完整权限）」（`full_access`）默认 **关闭**（`read_only`）。开启时会弹出风险确认提示；该开关是最终权限上限，外部请求参数无法把只读提升为完整权限。
+- **权限分层与默认策略（0.3.1 正式版）**：
+  - **默认开箱即用：`full_access=true` + `auto_approve=true`**：面板 `full_access` 默认开启；未显式保存 `metadata.permissionPreset` 的账号（含由 `0.3.0` 升级的存量账号）跟随面板开关：面板开启默认 `full_access`，面板关闭默认 `project` 沙箱；已显式保存 `read_only` / `project` / `auto_review` 的账号仍按自身保存档位运行并遵守「只缩不扩」。
+  - **添加账号权限预设默认值**：表单默认选中 `full_access`（面板 `full_access` 关闭时默认 `project`），需确认后保存；保留全部 4 个预设选项与风险说明。
+  - **自动始终允许授权（`auto_approve`，默认 `true`）**：外部客户端发起本地任务时，对属于本插件活跃任务且 `owned` 的命令执行/文件修改、权限请求、v1 审批请求自动以「本次会话始终允许」（`acceptForSession` / `scope:"session"` / `approved_for_session`）应答，避免切回 Tabbit 点弹窗或任务卡死；**`item/tool/requestUserInput` 绝不自动伪造答案**，仍会人工提醒；若自动应答失败/未被接受则降级为正常人工提醒且不循环重试。`auto_approve=false` 时完全恢复 Tabbit 原生弹窗 + 人工提醒 + 15 分钟保活预算 + 断线保留。
+  - **安全风险与关闭方式**：`full_access` 允许本地任务在任意目录读写文件并执行 Shell 命令；`auto_approve` 自动放行授权弹窗。请只向可信客户端/可信任务开放。如需恢复沙箱与人工确认：在插件设置中关闭 `full_access`（未设预设账号回落 `project`，已存 `full_access` 账号安全压回 `project`）并关闭 `auto_approve`。
+  - **面板 `full_access` 关闭时**：`full_access` 请求被拒/收敛；已存 `full_access` 账号压回 `project`；请求 `metadata.permission_preset` 只能收窄或维持上限；**`auto_review` 仅账号已显式保存 `auto_review` 才保持**，其余请求 `auto_review` 压回 `read_only`；`advanced` 与 `permissionProfile` 不绕过上限；被收敛时响应头带 `x-tabbit-permission-capped: 1`，`x-tabbit-effective-permission` 给出真实生效预设。
+  - **未登记工作目录自动注册（`ensureProject`）**：新任务 `workdir` 非空且未在已登记项目列表命中时，页面控制器先调用 `agent.ensureProject({ path: targetWd })` 让 `workingDirectory` 真正对准目标目录（如「测试目录」）；调用失败或不支持时才静默回退 `ensureDefaultProject` 并在正文附加 `<tabbit_local_context>` 目录提示。
+  - **模型刷新与旧桥安全**：`provider.models` 在端口无服务且面板 `bridge_autostart`（默认开）时自动拉起 Bridge，`/v1/models` 超时放宽到 25 秒；Bridge 内部首次 `refreshModels` 失败约 800ms 后重试一次。已有旧 Bridge 时 `provider.models` 与 `auth.usage` 绝不 `/admin/close` 或自动替换；仅 `customFetch` 对话所需功能位不匹配且旧桥空闲时才安全替换。
 - **默认工作目录**：添加账号时可指定默认 `workingDirectory`（需为存在的文件夹），也可留空让运行时按客户端目录规则处理；Bridge 会校验目录有效性并做 Windows 路径保护。
 - **防重复执行与断线恢复**：内置 `startKey` 幂等与链哈希多轮续接、断线重连与回执对账恢复；若任务启动回执丢失且无法确认未执行，拒绝盲目重发写操作（避免重复修改本地文件）。
 - **自动归档**：`auto_archive` 默认开启，仅归档本插件创建且确认空闲（`onlyIfIdle`）超过 30 分钟的房间，绝不动你在 Tabbit 手动创建的任务。
@@ -226,7 +233,7 @@ Agent2API 账号记录（记录 id / 备注 / 优先级，与宿主落库模型�
 | 「导入凭据所属 Tabbit 账号与所选客户端 Profile 当前网页登录的账号不一致」 | 粘贴的 Cookie/JWT 属于账号 A，而所选 Profile 在浏览器里当前登录的是账号 B。请在客户端该 Profile 登录账号 A（或改选账号 A 所在的 Profile），插件不会替你改浏览器登录状态。 |
 | 「Cookie / JWT 凭据未通过官方接口核验（…HTTP 401 / 已过期…）」 | 粘贴的凭据不完整或已过期。请回到 `https://web.tabbit.ai` 重新登录，重新复制完整的 `Cookie`（含 `token` 和 `user_id`）或最新 JWT。 |
 | 「导入凭据所属账号与绑定账号不一致 / 当前 Profile 网页实际登录账号与绑定账号不一致」 | 绑定后在浏览器里切换了该 Profile 的登录账号。为防止串号已主动拒绝查询，请重新确认绑定或切回原账号。 |
-| 「端口驻留的是旧版桥接器…缺少 0.3.0 功能位」 | 后台还有 `rc.1` / `rc.2` / `0.2.x` 的旧 Bridge 进程在运行。若你没有正在跑的本地任务，保持 `bridge_autostart` 开启即可自动替换；若提示你手动处理，请在确认无本地任务运行后结束旧 `tabbit-local-task-bridge.mjs` 进程再查询。 |
+| 「端口驻留的是旧版桥接器…缺少所需功能位」 | 后台还有旧版本（如 `0.2.x` 或缺少 `approval-awareness-v1` / `responses-native-v1` / `auto-approve-v1` 等 `CHAT` 功能位的 `0.3.x` 预览版）的旧 Bridge 进程在运行。`provider.models` 与余额查询只读复用旧桥不杀桥；对话时若旧桥空闲且保持 `bridge_autostart` 开启，会自动安全替换。若提示手动处理，请在确认无本地任务运行后结束旧 `tabbit-local-task-bridge.mjs` 进程再查询。 |
 | 「未找到可用的系统 Node.js 20+」或找不到 `tabbit-cli.exe` | 请安装 Node.js 20+（并设置 `TABBIT_NODE_PATH` 如需要），同时确认已安装官方 Tabbit 国际版客户端（含 `LocalAgent/bin/tabbit-cli.exe`）。 |
 | 模型管理列表显示 `tabbit-local-task/gpt-6.3-astra` 而不是纯 `gpt-6.3-astra` | 这是 Agent2API 宿主对 `auth.cli` 本地类插件自动加的路由 `id` 前缀；模型的 `name` 与发往本地运行时的模型名都是原始 `gpt-6.3-astra`。保留此前缀是为了不关闭失败禁止换号重放的安全保护（详见第 7 节）。 |
 | 提示限流（HTTP 429）或暂时无法获取套餐 | 上游查询接口被临时限流或网络波动。插件有有界退避冷却且不会被标成登录失效，请稍后手动刷新。 |
@@ -235,7 +242,7 @@ Agent2API 账号记录（记录 id / 备注 / 优先级，与宿主落库模型�
 
 ## 参考项目与致谢
 
-本插件（版本 `0.3.0`）以 MIT License 开源。以下项目与作者在协议事实或清单结构上提供了公开参考（完整许可证与借鉴形式说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）：
+本插件（版本 `0.3.1`）以 MIT License 开源。以下项目与作者在协议事实或清单结构上提供了公开参考（完整许可证与借鉴形式说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）：
 
 感谢以下开源项目与其维护者。本项目为非官方独立实现，与各参考项目作者无官方合作或背书关系；详细的许可证义务说明见随包分发的 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
 
@@ -277,3 +284,88 @@ Agent2API 账号记录（记录 id / 备注 / 优先级，与宿主落库模型�
 4. **本地 tgz 安装卡片的简介显示**：Agent2API 当前前端对已安装脚本插件卡片的说明文字优先读取官方社区目录的 `summary`（本地从文件安装来源不读包内 `magpie.summary` 而显示通用接入说明）；插件包内的 `package.json` 简介、`magpie.summary`、Provider 名称、登录方式说明与社区目录源（GitHub `main`）均已更新为正式文案。
 5. **凭据续期**：手动粘贴的 Cookie/JWT 到期后需重新登录网页并重新导入（上游令牌续期机制不适用于纯手动导入会话）；Profile 登录模式随浏览器内登录态自动使用当前会话。
 6. **浏览器会话耦合**：本地任务运行时与余额查询依赖对应 Profile 的网页会话有效（页面需处于 `https://web.tabbit.ai` 域下；若未打开会自动复用或创建控制页连接本地运行时，不发起模型推理）。
+
+## 附录 A：权限模式、「自动始终允许」与「等待授权」实时感知说明（0.3.1 正式版）
+
+### A.1 四种官方权限预设怎么选、何时弹人工审批
+
+Tabbit 本地任务运行时是客户端内嵌的 Codex 运行时（0.170.0），权限由 `permissionPreset` 决定底层沙箱与审批策略（`approvalPolicy` 不在 `TaskSettings` 字段中，由客户端按预设映射）：
+
+| 预设 key | 官方中文名 | 沙箱与网络 | 谁审批 | 哪些操作触发人工弹窗 | 建议场景 |
+|---|---|---|---|---|---|
+| `project`（面板 `full_access` 关闭时的默认档） | 项目读写 | `workspace-write`（沙箱限制在项目目录内，`networkAccess` 按设置传递） | 人工用户（`approvalsReviewer=user`，`approvalPolicy=on-request`） | 越出工作目录写文件/执行沙箱外命令、或命中执行策略 `prompt` 规则的操作 | 希望在项目目录沙箱内运行、或关闭 `full_access` 后恢复的默认档 |
+| `auto_review` | 智能审批 | `workspace-write`（同项目读写沙箱） | **Tabbit AI 审查子代理先审**（`approvalsReviewer=auto_review`），仅判为潜在风险才升级人工 | 被 AI 审查判定为有潜在风险的操作，或 AI 审查超时/无法判定的情形（插件仍会监听并提醒） | 希望减少重复人工点击、又不想关闭沙箱与审批的使用者 |
+| `read_only` | 只读 | `read-only` 沙箱且强制 `networkAccess=false` | 人工用户（`on-request`） | 文件修改、写命令及多数需脱离只读限制的 Shell 命令（例如部分查询进程端口命令也会被要求授权） | 纯代码审查/分析；不适合无人值守执行修改类任务 |
+| `full_access`（0.3.1 默认开启） | 完全访问 | `danger-full-access`（无目录沙箱限制） | 不审批（`approvalPolicy=never`） | 不弹人工审批——也因此最高风险 | 0.3.1 默认档，配合 `auto_approve=true` 实现免弹窗；请只用于可信客户端与可信任务，可通过关闭面板 `full_access` 切回 `project` 沙箱 |
+
+- **权限上限与账号级持久化**：权限解析顺序为「账号显式保存 `metadata.permissionPreset`，未保存则跟随面板开关（开启 → `full_access`，关闭 → `project`） → 已存 `full_access` 受面板开关上限约束（关闭压回 `project`） → 单次请求 `metadata.permission_preset` 只缩不扩」。响应头 `x-tabbit-effective-permission` 返回真实生效预设，`x-tabbit-permission-capped: 1` 表示发生过收敛。
+- **请求级选择预设**：外部客户端可在请求体传 `metadata.permission_preset`（值 `"project"` / `"auto_review"` / `"read_only"` / `"full_access"`）选择或收窄本次任务预设（别名 `workspace_write` → `project`、`danger_full_access` → `full_access` 兼容识别），但**不能通过请求参数把账号提升为 `full_access`，也不能在未选 `auto_review` 的账号上开启 `auto_review`**。
+- **工作目录与权限范围**：请求中的 `workdir`（或 `metadata.magpie_workdir`）仅作为任务目录提示与显式重接校验依据，**不会静默扩大原 Tabbit 会话房间的工作目录或权限授权范围**；链式续接保留原房间 `workingDirectory`。从 `advanced` 预设切出时自动清除 `permissionProfile`。
+- **默认自动始终允许（`auto_approve=true`）与安全关闭**：0.3.1 默认由插件对属于本插件活跃任务的审批请求自动调用 `respondToServerRequest`，以会话级始终允许（`acceptForSession` / `scope:"session"` / `approved_for_session`）应答，因此外部客户端通常无需切回 Tabbit 手动点弹窗；成功时会推精简脱敏的 `server_request_auto_approved` 诊断事件，不再把该请求推成阻塞 `waiting_approval`。`item/tool/requestUserInput` 绝不自动伪造答案，仍进入人工等待提醒与保活；自动应答失败或 `accepted===false` 时降级为正常 `server_request` 人工提醒（不循环重试）。若你希望**完全恢复人工审批**：在插件设置中关闭 `auto_approve`（保留 `full_access` 时仍免审批；如需沙箱+弹窗请同时关闭 `full_access` 使账号回落到 `project` 沙箱）——关闭后插件恢复「只检测与提醒、绝不自动调用 `respondToServerRequest` 批准」，仍保留超时/取消安全终止、15 分钟保活预算与断线保留。
+
+### A.2 为什么以前会卡在弹窗直到 300 秒断流，现在如何解决
+
+- **过去**：插件页面只放行 7 类文本/终态事件，完全不监听 `ServerRequest` 审批队列；默认 `read_only` 又让每条命令都弹审批。任务在 Tabbit 窗口等人点击时，外部流一个字节也没有，300 秒后宿主判定「流式响应空闲超时(300秒)」并下发 `proxy_error` 关流（`: keepalive` 注释不算有效载荷），外部 Codex 报 `stream disconnected before completion` 并可能自动重试。
+- **现在**：
+  1. 插件实时监听并核对 `onServerRequest` 与 `listPendingServerRequests({surfaceId})`（只跟踪本插件发起的 `local_<uuid>` 任务），精确区分 `running`、`waiting_approval`、`waiting_user_input`、`executing_tool`、`rejected`、`completed`、`interrupted`、`failed`，**绝不用「没文字输出」猜授权等待**。
+  2. **仅真实审批/提问挂起才保活**：一旦确认处于 `waiting_approval` / `waiting_user_input`，立即并在心跳周期提醒你去 Tabbit 国际版客户端处理；**普通 `running` / `executing_tool` 没有挂起审批时绝不发送周期性 `tabbit.local_task.status` 或状态文字**（普通任务真卡死超过 300 秒仍会触发宿主与 Codex 的空闲超时保护，不会被假保活掩盖）：
+     - **原生 Responses 直通路径（H05 新宿主）**：`approval_notice=true`（默认）时提醒在 Codex 思考过程区实时显示，使用**临时状态 reasoning 项**承载（从不发它的 `output_item.done`，也绝不放进 `response.completed.output`，不写入会话历史。若提醒触发时已有未闭合正文段：为遵守 Codex `OutputItemAdded` 会覆盖 `active_item` 的状态机约束，审批等待/拒绝/当前 pending 提醒会先按协议闭合当前正文段（`output_text.done` + `output_item.done`），再发临时状态 reasoning 项；模型随后续写的正文自动开启新 message 段，下一轮由 `preparePromptContext` 合并相邻 assistant 保证链哈希续接。非紧急的中性恢复确认在正文流式输出中跳过文字提醒，机器状态帧仍照常发送）。同时仅在有未决审批时发送 `tabbit.local_task.status` 非注释 JSON 数据事件刷新宿主 `SseActivityScanner` 与 Codex 非空 `data` 事件计时（Codex 对未知 `type` 返回 `Ok(None)` 忽略，不进正文/历史）。
+     - **旧官方原版宿主或 Chat 接口降级路径**（如未开启 `localBridgeRawModels` 的官方宿主，包括现生产 `17b2f9ca`）：宿主用 `ChatFromResponsesStream` 把插件 Responses SSE 转回 Chat SSE，人类提醒进入 `delta.reasoning_content`（不进 `content` 正文）从而刷新宿主 300s 计时。如实说明两个边界：
+       1. 非原生降级路径下，自定义 `tabbit.local_task.status` 机器帧会被宿主 Chat 转换器丢弃，**非注释保活依赖 `reasoning_content` 思考文字**。
+       2. 当 `approval_notice=false` 时插件不发任何人类提醒文字：**原生 Responses 路径仍有 `tabbit.local_task.status` 机器状态帧保活；但非原生 Chat 降级路径没有可穿透宿主的非正文机器帧，超过宿主 300 秒空闲阈值仍会被宿主正常超时断开**（插件绝不伪造保活掩盖此边界）。
+     - **Codex 顺序思考摘要模式（待真机确认项）**：Codex（`codex-turn.rs` 中 `uses_sequential_cutoff_reasoning_summaries`）开启时，`ReasoningSummaryDelta` 分支会 `continue` 跳过流式增量、改由 `ReasoningSummaryDone` 汇总展示，且若状态 reasoning 项未及时闭合可能表现为思考区暂时折叠。默认网关自定义提供商下该开关通常为 `false`（即时展示），但是否在你的 Codex CLI / Desktop 版本与配置组合中开启，**列入真机验收核对项**，不以离线推断替代。
+  3. **用户点「允许一次 / 始终允许」**：原生运行时在原 turn 内继续执行（不会重发 prompt、不会重复执行命令），插件自动恢复 `running` 并继续把结果流式送给客户端。
+  4. **用户点「拒绝」（`decline`）**：原生 turn **不会立刻结束**（模型会换方案或给出解释），插件识别到原生拒绝证据时发出 `rejected` 状态提醒但**保持流继续**，随后把模型的说明与后续终态如实传给客户端；若点的是「取消」（`cancel`），原生会中断 turn 并返回中断终态。
+
+### A.3 断线、孤儿任务与超时预算协同
+
+- **授权等待期间客户端断开**：处于 `waiting_approval` / `waiting_user_input` 的任务断开后**不适用普通 30 秒孤儿中断**，改走独立的审批保留窗口（默认 15 分钟，有界）：
+  - 你完全有时间去 Tabbit 客户端点击允许或拒绝，任务不会在 30 秒后被悄悄杀掉；
+  - 审批交互一旦发生，页面/运行时以首次审批设定的绝对保留截止时间 `approvalOrphanDeadline`（默认 15 分钟有界，不随中间切回 running 重置）保护窗口；因此**审批通过后进入长命令执行或二次审批空窗，也不会被普通 30 秒孤儿定时器误杀**。
+  - 客户端稍后重连有两种可靠方式：携带同一显式 `Idempotency-Key`（或 `metadata.session_id` / 显式 `x-tabbit-session` 会话头组成的会话键）；或直接携带 **`x-tabbit-reattach-turn: <turnId>`**（或 `metadata.reattach_turn_id`）**显式重接**。显式重接**无需重新发送非空 prompt**，强校验运行时 `runtimeId`、账号 `accountUid` 与工作目录一致（任一不符返回 HTTP 409 `session_invalid`），通过后从头回放完整历史事件且**绝不重新 `startTask`**。
+  - 重连/回放已解决的历史审批提醒不会刷屏重播；若追平后仍有未决审批只输出一次当前最新状态提醒；弹窗处理后提示为中性「授权/输入弹窗已处理，正在等待本地运行时反馈…」，若随后任务被取消/中断不会先播「本地任务继续执行」。
+  - 若一直无人接管且超过审批保留窗口，才安全取消本地任务（不自动批准）。
+- **非审批状态断线**：从未进入过审批等待的普通运行/工具执行任务断开且无人接管，仍按 `orphanGraceMs`（默认 30 秒）规则回收；用户显式取消（`client_abort`）立即中断，不等孤儿窗口。
+- **会话与幂等键分离**：`prompt_cache_key` 是上游缓存亲和键（宿主常自动合成 UUID），**绝不再被当作会话合并键**。没有显式 `Idempotency-Key` 也没有显式会话头 / `metadata.session_id` 的请求一律视为独立任务，即使并发发送完全相同的文本（或同会话不同上下文进度的重复「继续」）也不会合并进正在等待审批的旧任务。
+- **审批等待预算**：单次连续等待授权上限默认 15 分钟（可在添加账号下拉选 5/15/30 分钟，或请求 `metadata.approval_budget_ms` 指定 1 分钟～30 分钟，外部参数统一收敛到 1～30 分钟区间；单次预算起点不因重连/重复事件刷新）。此外单轮任务还有**累计审批等待总预算**（不超过 30 分钟与整体 `TURN_TIMEOUT_MS`），防止多次审批无限续期。超预算时插件安全取消本地任务并返回 `approval_timeout` 明确错误（原生 Codex 非重试码，不触发外部客户端 5 次自动重放）；终态失败还会写入 60 秒防重缓存，同幂等键 60 秒内重试直接回放同一失败结果，绝不二次 `startTask`。
+
+### A.4 宿主兼容矩阵
+
+| 环境 | 模型对外 ID | `/v1/responses`（Codex）路径 | 审批提醒与超时表现 | 结论 |
+|---|---|---|---|---|
+| **H05 候选宿主**（含 `localBridgeRawModels` / `pluginContext` / `Symbol.for("magpie.fellBack")` 识别）+ 本版本 Bridge | `gpt-6.3-astra` 原始 ID（`record.id`/`name`/`api.id` 均原始；旧前缀幂等兼容） | `script::native::forward` 原生 Responses SSE 直通 | `approval_notice=true`：思考区临时 reasoning 提醒（不进 `output_item.done`/`response.output`）+ `tabbit.local_task.status` 机器帧；`approval_notice=false`：无人类提醒，机器帧照常保活 | 功能最完整；**Codex CLI/Desktop 审批 UI、rollout 与 >320s 真实弹窗仍列真机验收项** |
+| **现生产 `17b2f9ca` 宿主 / 官方原版宿主**（未含 H05 原生直通开关） | map key 与 `record.id` 带 `tabbit-local-task/` 前缀，`name` 与 `api.id` 保持原始；Bridge 调用仍用原始模型 ID | 宿主把请求转 Responses body 并用 `ChatFromResponsesStream` 把插件 Responses SSE 转回 Chat，再转下游 | `approval_notice=true`：提醒走 `reasoning_content`（不进正文）刷新宿主 300s 计时；`approval_notice=false`：无提醒文字且机器帧被 Chat 转换丢弃，长审批等待受宿主 300s 空闲限制 | 安全降级可用；`provider.models` 离线兜底带 `magpie.fellBack` 防止缓存 10 分钟 |
+| **旧版宿主**（仅基础模型/凭据 Hook，无 `localBridgeRawModels` 等） | 走宿主原生模型名规则（可能有 `tabbit-local-task/` 前缀） | 走宿主支持的 Chat/Responses 转换路径 | 权限 `read_only` 安全继承、`options:{}` 思考档、模型只读探活兜底均可用；无原生直通增强 | 基础可用，建议升级 H05 获得完整体验 |
+| **驻留旧版 `0.3.0` Bridge**（具 3 个 `BASE` 功能位，缺 `approval-awareness-v1` / `responses-native-v1` / `auto-approve-v1`） | `provider.models` / `auth.usage` 只读复用旧桥（绝不 `/admin/close`、不替换；空端口才按 `bridge_autostart` 自启） | 对话需 `CHAT` 功能位：仅 `customFetch` 在旧桥 `activeTurns=0` 且 `bridge_autostart=true` 时安全关闭并拉起新 Bridge；活跃任务报 `bridge_busy` 拒绝强杀，`autostart=false` 明确报错不替换 | 消除后台模型刷新/余额预热杀桥风险；升级后对话空闲自动替换以启用默认自动授权 | 平滑升级 |
+
+## 附录 B：其他 LLM 客户端接入指南（Codex / Claude Code / Cherry Studio / Chatbox / OpenCode / 直连 OpenAI SDK）
+
+本插件的「模型回答」来自 Tabbit 账号模型，但**文件读写、Shell 命令与本地工具全部由 Tabbit 客户端内置 LocalAgent 运行时在 Tabbit 本机执行**（不向外部客户端返回 `tool_calls`）。因此任何支持 OpenAI-compatible 协议的客户端都可接入，同时请留意：
+
+### B.1 两种接入路径
+
+1. **经 Agent2API（推荐）**：客户端把 Provider 配置为 Agent2API 网关（`baseURL: http://<Agent2API地址>:<端口>/v1`，API Key 使用宿主生成的密钥），模型选择本插件映射模型（如 `tabbit-local-task/gpt-6.3-astra` 或原始名 `gpt-6.3-astra`，以宿主模型列表为准）。此路径继承插件默认 `full_access=true` + `auto_approve=true` 的开箱即用设置，`customFetch` 始终强制向上游 `stream=true`。
+2. **直连本机 Bridge**：`baseURL: http://127.0.0.1:17831/v1`（或面板自定义的 `bridge_url`），API Key 可填任意占位串（如 `tabbit-local-task`；Bridge 仅监听本机回环，严禁暴露公网）。直连请求未携带 `x-tabbit-full-access` 头时 Bridge 按 `project` 沙箱基线处理（未设账号预设且无头时 `allowFullAccess=false` → 归一到 `project`），仍默认 `auto_approve` 开启（未带 `x-tabbit-auto-approve` 头也默认 `"1"`）。直连 Bridge **支持流式 SSE 与 `stream: false` 非流式**两种模式；如直连需要完全访问可在受信客户端显式加 `x-tabbit-full-access: 1` 与（可选）`x-tabbit-auto-approve: 1/0`。
+
+### B.2 常见客户端配置要点
+
+| 客户端 | 推荐协议 / 配置 | 注意事项 |
+|---|---|---|
+| **Codex CLI / Desktop** | OpenAI Provider `base_url` 指向 Agent2API `/v1`（或直连 Bridge `http://127.0.0.1:17831/v1`）；模型填 `gpt-6.3-astra`；原生走 `/v1/responses` 流式 | 默认自动授权链路下审批由插件自动应答，不弹窗；`tool_choice` 仅支持 `auto` / `none`（可带 `disable_parallel_tool_use` 布尔），不支持 `required` 或强制指定工具 |
+| **Claude Code** | 通过支持 OpenAI-compatible / 自定义模型端点的网关或接入层指向 Agent2API 或 Bridge 的 `/v1`；模型名填本插件模型 | Claude Code 自身工具不会在这里被调用——请用自然语言让模型在 Tabbit 本地执行命令/改文件；建议使用支持 `stream: false` 或标准 SSE 的网关 |
+| **Cherry Studio** | 新建 OpenAI-compatible Provider：API 地址填 Agent2API 或 `http://127.0.0.1:17831/v1`，模型手动添加 `gpt-6.3-astra`（可点「获取模型」从 Bridge `/v1/models` 拉取） | 非编程客户端建议在账号设置里配置默认工作目录，或在对话中明确写「在 D:\测试目录 中…」；Bridge 直连可按客户端能力选择流式或 `stream: false` |
+| **Chatbox** | 同上 OpenAI-compatible 配置；API 域名填网关或 `http://127.0.0.1:17831/v1`；模型手填或用目录刷新 | 不要期待客户端收到工具调用事件；本地工具由 Tabbit 运行时执行，回答回到 Chatbox |
+| **OpenCode** | 配置为自定义 Provider（`baseURL` 指向 Agent2API `/v1` 或直连 Bridge `/v1`），模型 `gpt-6.3-astra` 等；也可直接安装本插件由宿主 `auth.loader` 提供 | OpenCode 若要求工具调用协议，请把本插件当纯文本本地任务代理使用；必要时指定工作目录 |
+| **直连 OpenAI SDK（Node/Python）** | `new OpenAI({ baseURL: "http://127.0.0.1:17831/v1", apiKey: "tabbit-local-task" })`；`chat.completions.create({ model: "gpt-6.3-astra", messages, stream: true/false })` 或 `responses.create({ model, input, stream: true/false })` | 非流式 `stream: false` 返回标准 `chat.completion` 或 `responses` 的 `response` 对象；错误返回对应 HTTP 状态码 + `{ error: { message, type, code } }`；`tool_choice` 支持 `{ type: "auto" | "none", disable_parallel_tool_use?: boolean }` |
+
+### B.3 通用提示与边界
+
+- **工作目录**：非编程/聊天客户端（Cherry Studio、Chatbox、普通 SDK 脚本）通常只发聊天消息，不携带编辑器工作目录。请在账号里配置默认 `workingDirectory`，或在提示词中明确写目标目录（例如「请在 D:\测试目录 中读取并修改文件…」）。新建任务在未命中已登记项目时会先调用 `ensureProject({ path })` 把 `workingDirectory` 对准该目录；如该目录不可注册则回退默认项目并附带 `<tabbit_local_context>` 提示。
+- **`stream: false` 与 `tool_choice`**：插件经 Agent2API 时固定 `stream=true`；Bridge 直连支持 `body.stream === false` 以适配不支持 SSE 的客户端或脚本。`tool_choice` 放行 `auto` / `none` 对象（含布尔 `disable_parallel_tool_use`），其余（`required`、强制指定函数工具、未知字段）返回 400 `unsupported_tool_choice`。
+- **默认权限与风险**：直连 Bridge 不经过插件面板，默认按 `project` 沙箱基线 + 默认自动授权；经 Agent2API 使用插件默认 `full_access=true` + `auto_approve=true`（会话级自动允许本插件任务审批）。无论哪条路径，`item/tool/requestUserInput` 的用户输入提问都不会被自动作答。请仅在可信机器、可信客户端与可信工作目录使用。
+
+## 附录 C：默认完全访问与自动始终允许授权（为什么默认开启、风险与如何关闭）
+
+- **为什么默认开启**：0.3.0 及更早默认 `read_only` 且完全人工弹窗，外部客户端（Codex 等）在 Tabbit 弹窗等待期间容易卡住或切回点击，实机体验差。0.3.1 默认 `full_access=true` + `auto_approve=true`，同时未设权限预设的存量账号跟随面板默认 `full_access`，命令/文件/权限请求自动按会话级「始终允许」应答，实现外部客户端零弹窗、不卡死。
+- **安全风险（必读）**：`full_access` 的 `danger-full-access` 无沙箱限制，本机任意路径可读写并执行 Shell 命令；`auto_approve` 默认放行本插件活跃任务的审批请求，不再逐项人工确认（但绝不自动回答 `requestUserInput` 提问）。请只把网关/Bridge 提供给可信客户端，避免在含敏感凭据的任意目录执行不可信提示词。
+- **如何切回严格模式**：在 Agent2API 插件设置中关闭 `full_access`（未设预设账号回落到 `project` 沙箱；已存 `full_access` 账号被压回 `project`），并关闭 `auto_approve`（恢复 Tabbit 原生弹窗 + 人工审批提醒 + 15 分钟保活预算 + 断线保留）；两项均为动态读取，下一次请求生效。直连 Bridge 客户端可通过不发送 `x-tabbit-full-access: 1`（默认按 `project` 基线）与发送 `x-tabbit-auto-approve: 0`（或 `metadata.auto_approve: false`）回到人工确认模式。

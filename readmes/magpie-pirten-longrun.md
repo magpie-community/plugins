@@ -21,31 +21,42 @@
 
 模型：
 
-- `pirten-longrun/gpt-6.3-astra`（客户端窗口 256K，输出 128K）
-- `pirten-longrun/gpt-6.2-sol`（客户端窗口 256K，输出 128K）
-- `pirten-longrun/gemini-4-neon-high`（OpenCode、Gemini CLI，文本和工具调用）
+- `pirten-longrun/gpt-6.3-astra`（默认窗口 250K，输出 128K）
+- `pirten-longrun/gpt-6.2-sol`（默认窗口 250K，输出 128K）
+- `pirten-longrun/gemini-4-neon-high`（默认窗口 1M，OpenCode、Gemini CLI，文本和工具调用）
 
 插件在 `config` 钩子里强制设置 `passthrough: true`，这样 Magpie 会保留 Codex 的原始 Responses 请求以及 `session-id`、`thread-id`、`x-codex-*`、`client_metadata` 等载体，插件才能完整轮换它们。
 
 ## 它如何处理会话边界与恢复
 
-### 轮次交接与 100 次累计调用
+### 轮次交接与累计调用
+
+| 模型 | 单会话轮数 / 调用上限 | 单次输入上限 | 默认提前交接轮数 / 调用次数 | 默认输入预算 | 黄金加分区间 |
+| --- | --- | --- | --- | --- | --- |
+| GPT | 100 / 100 | 250K | 85 / 85 | 212.5K | 75–100 轮 |
+| Gemini | 140 / 140 | 1M | 130 / 130 | 850K | 85–140 轮 |
+
+黄金区间含两端。GPT 每场最多加分一次（+10%）。工具调用与重发也可能消耗调用次数。GPT 按公告的 85% 预警线交接，Gemini 默认预留 10 轮和 10 次调用。
+
+Gemini 原生生成请求带会话 ID 时，插件按当前段的 `model` 消息计轮，在完整工具回传或真实续问时检查交接。轮数或调用次数提前交接时，用户续问要求旧段已有 2 条真实用户消息和 15 轮模型输出。达到上限或输入超预算时可直接交接。新段保留系统指令、当前请求或最后一组完整的工具调用、签名和结果，旧历史转为本地摘要。`countTokens` 查询不计入会话。
+
+#### GPT Responses
 
 - 每个账号和线程独立复用上游会话别名，并记录当前会话的本地请求预留次数；压缩保留计数，该计数可能与上游计费或限额统计有差异。远程质量记录缺少可靠的会话 ID，插件不会按轮数或结算时间推断 `pass` 并切换会话。
-- 已生成匹配的压缩摘要、已累计 90 次请求，或已累计 80 轮模型输出时，插件在下一条真实用户请求到来时检查交接条件。旧会话须已有至少 2 条真实用户消息和 15 轮助手输出，且工具调用与结果已配对。当前请求只计入实际接收它的会话。
+- 已生成匹配的压缩摘要，或达到任一交接阈值（默认 85 次请求或 85 轮模型输出）时，插件在下一条真实用户请求到来时检查交接条件。提前交接要求旧会话已有至少 2 条真实用户消息和 15 轮助手输出。达到会话上限（默认 100 轮或 100 次请求）后，下一条真实续问直接交接。两种情况都要求工具调用与结果完整配对。当前请求只计入实际接收它的会话。
 - 主会话和已启用的编码子代理都按上游会话分段检查。每段第 50～60 次请求期间，若有 0～1 条用户消息且已有至少 15 轮助手输出，插件在首次完整工具回传后附一条 `developer` 提示，提醒核对目标、验证结果和待办。每个别名最多一次，重启后仍去重。自动审批跳过。
 - 工具交接到新段时，插件在最后一组工具结果后附接续提示，提醒复用摘要和验证结果，从待办继续。后续重放复用同一前缀。两类提示都随客户端请求发送，不增加用户轮次。Codex 标记 `turn_trigger=goal` 时，阶段检查还会提醒在阶段已验收且仍有待办时由客户端自然续跑。
-- 如果当前续问是第二条真实用户消息，原会话先回答它。第 70 次请求时，插件为单用户会话记录交接预警，工具执行遵循客户端的工具策略。
-- 连续工具任务在当前上游会话可见模型输出达到 80 轮，或累计 90 次请求后，在下一组完整工具结果处交接；旧会话冻结，后续请求落到新会话。若在这之前收到新的真实用户提问且旧段满足 2 条真实用户消息和 15 轮助手输出，仍按用户边界干净交接。自动审批仅在收到上限错误时尝试交接。
-- 收到 100 次调用或 100 轮上限时，尚未输出且工具配对完整的请求可交接一次。真实续问携带摘要和新问题。工具回传携带本地任务摘要和最后一组调用及结果，保留指令与并行结果顺序。摘要作为历史上下文，独立于真实提问计数。
+- 在会话上限内，如果当前续问是第二条真实用户消息，原会话先回答它。达到交接请求次数（默认 85 次）时，插件为单用户会话记录交接预警，工具执行遵循客户端的工具策略。
+- 连续工具任务达到任一交接阈值后，在下一组完整工具结果处交接；旧会话冻结，后续请求落到新会话。若在这之前收到新的真实用户提问且旧段满足 2 条真实用户消息和 15 轮助手输出，仍按用户边界干净交接。自动审批仅在收到上限错误时尝试交接。
+- 收到调用次数或轮数上限错误时，尚未输出且工具配对完整的请求可交接一次。真实续问携带摘要和新问题。工具回传携带本地任务摘要和最后一组调用及结果，保留指令与并行结果顺序。摘要作为历史上下文，独立于真实提问计数。
 - 客户端重放历史时，工具交接指纹忽略 JSON 字段顺序、临时消息引用和空推理。匹配后只追加新内容。交接点失配时，若历史包含原任务、模型输出和配对完整的工具记录，且真实续问位于旧交接点之后，插件会用当前历史摘要和续问开启新段。单独的工具回传、旧压缩摘要、截短到交接点之前的历史和自动审批请求遇到失配时返回 400，并提示核对交接点。旧版状态缺少归一化 `replay` 指纹，或客户端从 rollout 重建历史时丢失空工具输出块导致 `replay` 也失配时，可显式开启 `allowLegacyHandoffRecovery`；它只放开指纹失配，仍要求交接下标指向完整配对的工具记录且历史含真实用户轮或摘要。
 - 同步改写 headers、`prompt_cache_key`、`client_metadata`、`metadata` 和嵌套的 `x-codex-turn-metadata`。
 - 保留独立请求 ID、`installation_id` 等无关字段；轮换时移除 `x-codex-turn-state`。
 - 并发请求同时撞限时，只有交接内容一致的请求才能复用同一个新别名。
 
-### 80 轮交接与折叠兜底
+### 轮数交接与折叠兜底
 
-- 可见历史达到 80 轮模型输出后，满足上述条件的用户请求或完整工具回传触发交接并轮换到新上游会话。只有无法轮换的请求（固定节点、没有既有会话的首包等）才在原会话内折叠兜底；交接延后时当次真实用户续问不做轮数折叠，仍按预算裁剪。折叠按固定指令分段，将旧历史归档为 `user` 检查点；默认目标为最近 15 轮，遇到指令边界或交错工具调用时可能保留更多。
+- 可见历史达到交接轮数后，满足上述条件的用户请求或完整工具回传触发交接并轮换到新上游会话。只有无法轮换的请求（固定节点、没有既有会话的首包等）才在原会话内折叠兜底；交接延后时当次真实用户续问不做轮数折叠，仍按预算裁剪。折叠按固定指令分段，将旧历史归档为 `user` 检查点；默认目标为最近 15 轮，遇到指令边界或交错工具调用时可能保留更多。
 - 同一会话追加消息时，插件校验上次折叠或裁剪时整份脱敏输入的 SHA-256，复用匹配的归档前缀。预算按已发送的工具摘录和新增内容估算，阶段检查只计入当次请求。编辑原输入、再次达到轮数或预算上限、强制恢复时重新计算。
 - 超预算时优先保留最近 15 轮，按归档和原生消息的合计大小争取将每段压到预算的 72%。先保留用户记录，剩余空间最多拿一半给后续追加。预留空间时保留最近 3 轮和已识别的失败诊断。重建检查点后，较早的成功工具输出合计可节省至少 8,000 token 时才使用预览。
 - 离线测试统计相邻请求可复用的输入前缀。实际命中率以 `node scripts/cache-metrics.mjs --live` 汇总的上游用量为准。
@@ -56,22 +67,23 @@
 - `system`、固定的 `developer`、前置对齐后的首次 Codex `# AGENTS.md instructions` 指令消息和展开的旧摘要保持原位，在长会话折叠与预算裁剪中均不被揉进检查点。插件会检查固定指令前后各段的轮数和预算。指令插在工具调用和结果之间时，优先保留整组。若分段折叠后仍超出轮数阈值，已完成的旧调用和结果会在各自原位转为历史记录，未完成的调用继续保留。
 - 归档记录会移除 `encrypted_content`、`encrypted_function_args`、`installation_id`、`x-codex-installation-id`、`internal_chat_message_metadata_passthrough` 等不透明或内部字段，并把 `pirten_ref:v1:` 文本引用替换为占位符；旧 checkpoint 再次经过插件时也会清理，近期原生 reasoning 的有效字段保持不变。
 
-### 250K 上下文
+### 上下文预算
 
-- 发送前按 200K 输入 token 预算估算，对中文和代码留出余量。超过预算时展开旧检查点重新归档，压缩旧推理摘要、工具参数、输出和 `tool_search_output` 工具定义。最近 15 轮优先保留，必要时先摘录工具输出，再缩短超长文本回复并保留首尾。
+- 发送前按指令、工具定义和实际发送的历史估算输入量，默认预算为 212.5K token。即使还没到轮数或请求次数阈值，只要旧段已有至少 2 条真实用户消息和 15 轮助手输出，超预算的真实续问或完整工具回传就优先交接（日志原因 `input_budget`）。本次续问只计入新段。
+- 旧段未达标、无法交接或新段首包仍超预算时，插件展开旧检查点重新归档，压缩旧推理摘要、工具参数、输出和 `tool_search_output` 工具定义。最近 15 轮优先保留，必要时先摘录工具输出，再缩短超长文本回复并保留首尾。
 - 固定指令两侧的历史共用一份预算。归档时优先保留首末任务和最近的用户消息，必要时截取超长文本的首尾，并记录省略条数。原生工具调用与结果成对保留。
 - 旧 reasoning 密文、内联图片/媒体和体积过大的内联文本不会继续堆在预算归档里；发往 Pirten 前所有媒体块都会替换为文本占位，避免「本站只收文本」400。
-- 撞到 250K 错误时只为当前请求收紧预算，在原会话中重新折叠并最多再试 2 次。下一条请求恢复正常出站预算。原历史仅追加时，复用成功重试的归档前缀。流式请求收到 `response.completed` 后才保存前缀，且只接受同一会话最新请求的结果。
+- 收到上下文超限错误时只为当前请求收紧预算，在原会话中重新折叠并最多再试 2 次。下一条请求恢复正常出站预算。原历史仅追加时，复用成功重试的归档前缀。流式请求收到 `response.completed` 后才保存前缀，且只接受同一会话最新请求的结果。
 - 确定性恢复耗尽返回 HTTP 400 `invalid_request`。网络异常和首字前读流异常返回 503 `upstream_unavailable`。
 
 ### 上下文压缩、无效引用与推理完整性
 
 - **选择压缩模型**。要使用插件的交接模型，在 Magpie 的 Agent → Codex → 压缩模型中选择默认（跟随会话），再在插件里设置 `compactionMode: "model"` 和 `compactionModel`。若在 Magpie 单独指定其他模型或路由组，网关会直接交给它生成摘要，插件的交接模型和尾部缓存不会参与这次压缩。
-- 已有交接点的线程遇到这种外部压缩时，若旧交接点失配、没有待核对的插件摘要，LongRun 可用一份新的标准 Codex 摘要自动开启新段（`external_compaction`）。已卡住的线程可在原线程直接发下一步要求。仅工具回传、自动审批、指定节点、已归档或混杂多份摘要的失配请求仍返回 400。
+- 已有交接点的线程遇到这种外部压缩时，若旧交接点失配、没有待核对的插件摘要，LongRun 可用一份新的标准 Codex 摘要自动开启新段（`external_compaction`）。摘要与环境说明合并在同一条消息时也能识别。已卡住的线程可在原线程直接发下一步要求。仅工具回传、自动审批、指定节点、已归档或混杂多份摘要的失配请求仍返回 400。
 - Magpie 的 unary `/responses/compact` 端点不交给插件 provider；使用默认压缩路由时，Magpie 让 Codex 在普通 `/responses` 上用 `compaction_trigger` 或标准摘要提示压缩，再由插件接管。`compaction_trigger` 会被放进 `tools: []` 的摘要请求，插件在没有顶层或内联工具声明时识别这类请求；若 loader 直接收到 `/responses/compact`，也走同一处理，不转发给 Pirten。Pirten 不支持原生上下文压缩，因此默认 `compactionMode: "local"` 在本地生成确定性交接摘要；设为 `compactionMode: "model"` 时，会先清理全部压缩元数据、媒体、旧压缩项和工具声明，按条稳定摘录成功的大工具输出、保留失败输出，再把历史编码成文本检查点并通过本机 Magpie 网关的普通 `POST /v1/responses` 调用配置的非 Pirten `<provider>/<model>`。模型成功后，返回内容会与最多 12000 字符的本地确定性锚点合并，保留首条任务、最新要求、关键结论和诊断行；上游失败、空回复、不完整响应或异常时回退完整本地摘要。路由组或 fallback 回落到本插件时只返回本地摘要，不再转发给 Pirten。生成摘要后记录待交接指纹，按上方轮次交接条件判断是否轮换。普通指令中的摘要相关文字按常规对话处理。
 - 历史回放里的 `type: "compaction"` / `compaction_summary` 会展开为纯文本用户消息（支持 `magpie1:` 摘要），`context_management` 中的 compaction 配置和 `x-codex-turn-metadata` 里的压缩标记在出站前移除。
 - 客户端回传本插件刚生成的摘要时，仅在账号、会话别名和摘要正文全部匹配时补回最近的真实问答及已配对工具记录，跳过客户端已保留的尾部；该恢复路径用于压缩后仍在工具循环或等待交接条件满足的会话。若压缩请求的历史形态与上次交接边界不一致，插件仍登记本次生成的摘要指纹和轮次基线（不缓存未核验尾部），后续只接受该摘要，旧摘要仍被拒绝。每个插件实例在内存中最多保留 16 份脱敏记录，每份最多 48K 估算 token，有效期 2 小时。重启后可校验交接指纹，原始问答只能从客户端提供的历史中取得。
-- Codex 按实际加载的模型目录和客户端设置决定何时压缩。例如，`magpie-models.json` 列出 256,000 tokens、有效比例 95% 时，回合后阈值 `model_post_turn_compact_threshold_percent = 80` 对应约 194,560 tokens。其他自动压缩上限也可能提前触发。插件出站预算单独按 200K 估算。
+- Codex 按实际加载的模型目录和客户端设置决定何时压缩。例如，`magpie-models.json` 列出 250,000 tokens、有效比例 95% 时，回合后阈值 `model_post_turn_compact_threshold_percent = 80` 对应约 190,000 tokens。其他自动压缩上限也可能提前触发。插件出站预算默认按 212.5K 估算。
 - 撞到 `invalid_vault_reference` / `历史上下文引用无效` 时，清理所有历史引用后沿用原 alias 重试一次；撞到 `Incomplete reasoning settings...` 时，清理 reasoning 项后沿用原 alias 重试一次。每次错误类型最多重试一次，耗尽返回 400 `invalid_request`。
 - 上游拦截敏感内容时，插件在原会话先加强脱敏，仍被拦截时再省略旧工具输出（含检查点内的输出）。每步只在正文有变化时重试一次。多次提问时保留最近一次提问后的工具结果，单次长任务保留最后一组工具结果，调用与结果的配对关系始终保留。
 - 恢复成功后，插件用会话别名和历史指纹校验后续请求，只对匹配的前缀复用处理方式。恢复记录在内存中最多保留 16 条，有效期 2 小时。仍失败时返回 400 `invalid_request`，列出至多 5 个本地命中的字段、规则和长度。上游实际命中原因需另行核实。可在 Magpie 切换模型继续，插件选项 `redactSecrets: false` 仅关闭本地内置文本规则。
@@ -114,7 +126,7 @@ GPT 模型声明 `multiAgentVersion: "v1"`。当领队使用 Astra 或 Sol 时�
 
 LongRun 根据 Magpie 的子代理标记和请求体元数据识别来源。Codex 可发送 `x-openai-subagent: collab_spawn`、`thread_spawn` 或 `agent_job`，Claude Code 使用 `x-claude-code-agent-id`。请求体中的 `thread_source: "subagent"` 也能识别。Magpie 会删除客户端自填的 `x-magpie-subagent`，仅由宿主向插件补发。仅在请求头中写 `thread_source: "subagent"` 或只传线程 ID 时，宿主可能按主请求处理。
 
-发往 Pirten 的编码子代理改用 `subagentModel`（默认 `auto/deepseek-v4.1-flash`），可选外部的 `供应商/模型` 或纯外部分组。`subagentEffort` 只影响改派请求。显式选择其他外部模型时保留原模型和推理强度。T3 Code 的 `t3-thread` 根据同一网关键和会话最近的主模型判断，插件重启后需先有一次主请求。
+发往 Pirten 的编码子代理改用 `subagentModel`（默认 `auto/deepseek-v4.1-flash`），可选外部的 `供应商/模型` 或纯外部分组。`subagentEffort` 只影响改派请求。显式选择其他外部模型时保留原模型和推理强度。T3 Code 的 `t3-thread` 根据同一网关键和会话最近的主模型判断，插件重启后需先有一次主请求。T3 Code 的 `delegate_task` 会在子线程创建前由 LongRun 补写 `target.model`：省略、空值、`t3-thread` 或指向 Pirten 时使用 `subagentModel` 并写入 `subagentEffort`，显式选择其他外部模型或其他供应商时保留原参数。
 
 投递前，插件读取本机 Magpie 的供应商、回落及适用的子代理设置，按需查询本机模型目录和 `/v1/magpie/plan`。发现 Pirten 候选、目标不存在、分组计划不可用或达到 64 行截断上限时返回 400。Codex 强制跟随领队（`lead`）时，插件无法核实父线程，需将 Magpie 的子代理设置改为由客户端指定或固定外部模型。已投递的外部服务错误由 Magpie 返回原状态码。回落到 LongRun 的编码子代理会在本地返回 400。
 
@@ -239,6 +251,10 @@ node scripts/quality-orchestrator.mjs mission init <repo> --goal "<目标>" --wo
 
 ## 插件参数
 
+在 **供应商 → Magpie Pirten 长程 LongRun → 编辑 → LongRun 设置 → 上下文与交接阈值** 修改数值，点击「保存 LongRun 设置」。刷新模型目录后，客户端可读取新窗口。GPT 和 Gemini 的窗口、输入预算、轮数上限、请求次数上限和两项提前交接阈值可分别设置。已有自定义值优先。若只设置了预算或交接阈值，且它超出了新版默认上限允许的范围，该项使用新版默认值。插件根据本地统计提前交接，上游实际限制由 Pirten 决定。
+
+遇到「拒绝跨 key 路由」时，Magpie 可能因限流或上游不可用自动切换了账号。可以等原账号恢复后重试，或新开会话。要允许同一任务跨账号继续，在 **LongRun 设置 → 多账号会话** 关闭「同一会话固定 API Key」并保存。不同账号会分别记录该任务。
+
 在 **供应商 → Magpie Pirten 长程 LongRun → 编辑 → LongRun 设置 → 交接摘要** 中选择「模型交接摘要」。在「交接模型」中可以选预设、选「自定义模型…」填写非 Pirten 的 `供应商 ID/模型 ID`，或选 **「Magpie 路由组…」**。
 
 使用路由组时，插件宿主会从本机 Magpie 网关（`MAGPIE_ADDR`）读取 `GET /v1/models`，筛出 `group/…` 和 `auto/…` 后填充「从列表选择」。也可以把 Magpie 路由页上显示的完整 ID（如 `group/summary` 或 `auto/deepseek-v4.1-flash`）填入「路由组 ID」，离开输入框即可自动保存。列表为空时可点「刷新路由组列表」重新读取宿主生成的目录；仍为空时在供应商页刷新一次模型列表后再刷新。也可以粘贴 `magpie groups`、`magpie models` 输出、网关 JSON 或路由组分享文本作为回退。Windows PowerShell 可直接运行 `magpie groups | Set-Clipboard`。
@@ -262,7 +278,18 @@ magpie plugin options magpie-pirten-longrun off
 | `compactionModel` | `"openkodo/deepseek-v4.1-flash-1214"` | 直接模型必须是非 Pirten 的 `<provider>/<model>`；也支持自建路由组 `group/<id>` 或自动路由组 `auto/<model>`，仅 `model` 模式生效 |
 | `compactionEffort` | `""` | 可选的摘要模型推理档位；空字符串时不发送 `reasoning` |
 | `compactionPrompt` | Codex 标准压缩提示 | 交接摘要请求末尾的用户提示，可替换为自定义交接要求 |
-| `maxInputTokens` | `200000` | 普通请求与摘要请求共用的出站输入预算（正整数） |
+| `gptContextTokens` | `250000` | GPT 系列上下文窗口，最小 4000 tokens |
+| `maxInputTokens` | `212500` | GPT 出站输入预算，最小 4000，不能超过 GPT 窗口 |
+| `maxTurns` | `100` | GPT 会话模型输出轮数上限，最小 3 |
+| `maxRequests` | `100` | GPT 会话累计请求次数上限，最小 2 |
+| `triggerTurns` | `85` | GPT 提前交接和历史折叠的轮数阈值，至少 2 且小于 `maxTurns` |
+| `handoffAfterRequests` | `85` | GPT 提前交接的请求次数阈值，至少 1 且小于 `maxRequests` |
+| `geminiContextTokens` | `1000000` | Gemini Neon 上下文窗口，正整数 |
+| `geminiMaxInputTokens` | `850000` | Gemini 输入预算，正整数且不超过窗口 |
+| `geminiMaxTurns` | `140` | Gemini 会话模型输出轮数上限，最小 3 |
+| `geminiMaxRequests` | `140` | Gemini 会话累计请求次数上限，最小 2 |
+| `geminiTriggerTurns` | `130` | Gemini 提前交接轮数，至少 2 且小于 `geminiMaxTurns` |
+| `geminiHandoffAfterRequests` | `130` | Gemini 提前交接请求次数，至少 1 且小于 `geminiMaxRequests` |
 | `qualityRepairModel` | `"pirten-longrun/gpt-6.3-astra"` | 质量补全使用的 Pirten 模型；只接受 Pirten 自有模型 |
 | `qualityRepairEffort` | `"low"` | 质量补全推理档位，需被所选模型支持 |
 | `qualityRepairPrompt` | 默认池首条短提示 | 单条自定义质量补全提示（未设置 `qualityRepairPrompts` 且修改该项时优先使用） |
@@ -288,6 +315,8 @@ magpie plugin options magpie-pirten-longrun off
 `redactPatterns` 与 `redactTerms` 修改后由 Magpie 热重载生效，不需要改源码或重新发包：审阅到上游拦截的新写法时，直接把对应正则加进 `redactPatterns` 即可（自定义规则先于内置规则执行，因此也能覆盖内置规则的替换结果）；需要完全自定义规则集时把 `redactSecrets` 设为 `false` 并只配置自己的规则与词表。
 
 插件将阶段检查（`stage_check`）、交接预警（`handoff_warning`）、延后交接（`handoff_deferred`）和实际轮换（`handoff`）写入 `session_handoff` 日志。通过 `session` 关联同一线程，通过 `previousAlias` 和 `alias` 区分新旧会话。会话、账号和别名仅记录摘要前 12 位。
+
+压缩后提示“无法核对本次历史”时，查 `action=handoff_mismatch` 的 `reason`。`pending_summary` 表示与待核对摘要不符，`unrecognized_summary` 表示未识别为标准外部摘要，`archived_summary` 表示摘要已归档，`invalid_summary_prefix` 表示摘要为空、位置有误或混入多份摘要。公开反馈时只需提供时间、插件版本、压缩模型设置、`action` 和 `reason`。
 
 ```powershell
 magpie log -n 100 | Select-String '"event":"session_handoff"'
@@ -323,7 +352,7 @@ npm run pirten-quality -- --locate --status 不计入 --judged-at "2026-12-30 00
 
 ## 质量补轮次脚本
 
-长任务结束后可用 `node scripts/quality-repair.mjs --scan-local --client codex --since-hours 24` 预览。脚本按本地线程统计，跨多次交接的线程可能掩盖末段轮次不足。质量接口修复默认直接自动匹配唯一 `task_complete` / `token_usage_record` 时间点，无需先逐条 `--locate`；一次扫描同时完成匹配、预检和补轮。`sessions.json` 保存 alias 节点链：默认 `fork` 会把当前或历史节点 lineage 复制到临时 `CODEX_HOME`，通过 `x-pirten-longrun-node` 固定原节点 alias，原 rollout 和当前节点头保持不变；仅当当前节点在失败记录之后已有后续完成的助手轮次，或显式传 `--rewind-at <ISO>` 时，才自动选择 `rewind`，在最近 `task_complete` 处截断快照后续接。分页长会话按 meta 会话 ID 聚合主会话 lineage，子代理页不会混入，截断时只保留目标页及其前置页。
+长任务结束后可用 `node scripts/quality-repair.mjs --scan-local --client codex --since-hours 24` 预览。脚本按本地线程统计，跨多次交接的线程可能掩盖末段轮次不足。质量接口修复默认直接自动匹配唯一 `task_complete` / `token_usage_record` 时间点，无需先逐条 `--locate`；一次扫描同时完成匹配、预检和补轮。`sessions.json` 保存 alias 节点链：默认 `fork` 会把当前或历史节点 lineage 复制到临时 `CODEX_HOME`，通过 `x-pirten-longrun-node` 固定原节点 alias，原 rollout 和当前节点头保持不变；仅当当前节点在失败记录之后已有后续完成的助手轮次，或显式传 `--rewind-at <ISO>` 时，才自动选择 `rewind`，在最近 `task_complete` 处截断快照后续接。历史 handoff 节点（默认 85 轮 / 85 次请求交接）若节点内没有 `task_complete`，按节点链在节点结束边界截断快照并固定原 alias 续接；节点修复的未配对工具调用、孤儿输出与活跃任务只按目标节点段检查，同一会话不同节点的记录按「会话 + 节点 alias」去重。分页长会话按 meta 会话 ID 聚合主会话 lineage，子代理页不会混入，截断时只保留目标页及其前置页。
 
 `scripts/quality-repair.mjs` 用于把 Pirten 质量页里 `few_user_turns` / `short_trajectory` 的失败会话（以及传 `--include-pending` 时原因相同的判定中会话）补到至少一条新的真实用户轮次。脚本默认干跑，只有 `--apply` 才会调用对应的本地 CLI（仅 Codex / Claude）：
 
@@ -340,6 +369,8 @@ npm run quality-repair -- --provider pirten --model gpt-6.3-astra --effort mediu
 npm run quality-repair -- --plugin-options-file /path/to/magpie/plugins.json --apply
 npm run quality-repair -- --session 01a2bbd6-1da6-7d73-b79a-e13b64a12ae5 --recorded-at 2026-12-28T09:13:55Z --apply
 ```
+
+敏感中止诊断：`npm run diagnose-sensitive -- --session <Codex 会话 ID 或 T3 线程 ID> --magpie-data <Magpie Data 目录>` 会读取本地 Codex rollout、`sessions.json` 与 Magpie `routing/*.jsonl`，定位触发节点（消息/工具调用/工具输出）、alias 节点和最近可回退的 `task_complete` 边界，并直接输出 `quality-repair --direct --rewind-at ...` 命令；`--json` 输出机器可读结果。
 
 - **仅支持 Codex / Claude**：`--client` 默认为 `codex,claude`，也可传 `codex` 或 `claude`；`all` / `resumable` 仅作为二者别名，其他客户端会直接报错。路径通过 `--codex-home` / `--claude-home` 覆盖，续跑只使用 `codex exec resume` 或 `claude -p --resume`。
 - **事前本地精准模式（推荐，零模糊匹配）**：`--scan-local` 不访问质量接口也不需要令牌，默认扫描 Codex / Claude 中使用过 Pirten 模型的 `user` 主会话（自动排除子代理、`isSidechain`、`guardian_review`、续写页与分叉会话）。脚本会按每轮生效模型逐段统计 `pirtenUsers` / `pirtenAssistants`——**即使会话中途切换到了其他模型（例如先用 Pirten 跑 1 轮用户 + 20 轮助手，后续切去 OpenKodo/DeepSeek 发第 2 轮）也能精准检出并标出 `switched=yes`**。本地解析使用工作线程池、`mtime` 预剪枝、模型预筛、大块推理/工具输出快速跳过与 `scan-cache.json` 增量缓存。按最近活跃时间列出风险会话（支持 `--since-hours <H>`、`--min-assistants <N>`、`--max-assistants <N>`、`--min-users <N>`、`--max-users <N>`），并在 `--apply` 时按来源自动调用 `codex exec resume` 或 `claude -p --resume` 补只读追问。
@@ -546,7 +577,7 @@ npm run quality-orchestrator -- track stop owner/repo --reason "maintenance"
 
 - 插件运行时只有 API key 登录；没有 OAuth、刷新令牌、额度查询、签到或浏览器登录。本地质量脚本可只读读取本机浏览器中 `free.pirten.com` 的既有 `auth_token`，不写回、不刷新、不读取其它站点凭据。
 - 模型表是静态的；新增模型需要更新 `src/context.mjs` 并升版本。
-- 上游上下文错误边界约为 250K。200K 预算是保守估算值，固定指令和不可拆分的工具组可能使出站请求超过预算，撞到 250K 时会自动为当前请求收紧预算并零输出重试。
+- GPT 默认 212.5K 输入预算为估算值，固定指令和不可拆分的工具组可能使出站请求超过预算，上游报告上下文超限时会自动为当前请求收紧预算并零输出重试。
 - Pirten 不支持原生压缩，插件侧模型摘要与本地回退摘要都保留用户任务、旧摘要、助手结论和部分工具证据；摘要与预算裁剪都有信息损失。`model` 模式会把脱敏后的指令与会话历史发送到所配置的 Magpie 模型供应商。
 - 会话改写只影响发往 Pirten 的请求，不修改客户端的会话文件或服务端已保存的历史。
 
@@ -561,7 +592,7 @@ npm run quality-repair
 npm pack --dry-run
 ```
 
-测试覆盖插件选项归一化、交接摘要模型经本机 Magpie 网关调用、显式压缩路径带工具时接管、Pirten 压缩配置拒绝、子代理压缩拒绝、外指网关回退、自引用防递归、模型摘要脱敏/检查点/回退、质量补全 Pirten 白名单、损坏状态保护、检查点折叠与旧检查点清理、重复 developer 与 `tool_search` 配对、预算压缩与旧归档丢弃、跨固定指令工具组保护、深层不透明引用清理、媒体占位、无效引用/压缩/推理错误恢复、本地交接摘要与 Unicode 安全截断、字符串压缩提示识别、无 Node `Buffer` 解码、完整 Codex 载体轮换、状态持久化、压缩与 80 轮 alias 交接轮换、80 轮工具边界交接、延后交接不原地折叠、累计 90 次请求交接、第 70 次请求预警、工具循环 90 次请求兜底、待交接状态重启恢复、100 次/100 轮/250K 重试、并发去重、SSE 首帧宽限、停止后续解析、零输出 EOF、读流异常、已输出后不重放，以及批量切片的注入过滤、工具配对、续写/子代理/fork 跳过、幂等与共享输出保护。`task-runner` 另覆盖仓库身份归一化与相对本地 remote、跨轮台账去重、真实双进程仓库锁与失效锁接管、原项目自动提交与树校验、失败后原任务续跑、双质量门模式及 `strict`/`lenient` 边界、远端歧义/超时与失败重试质量门、默认产物隔离和工程任务提交。`quality-orchestrator` 覆盖多轮替换与续轮、账号门禁恢复、容器显式授权、在途 PID 持久化、实例锁与过期锁回收、停止统计与累计状态、双质量门模式与宽松模式无远程探针、远端待核退避/耗尽暂停、账号错配暂停、会话 owner 校验、空闲仓库与临时副本回收。
+测试覆盖插件选项归一化、交接摘要模型经本机 Magpie 网关调用、显式压缩路径带工具时接管、Pirten 压缩配置拒绝、子代理压缩拒绝、外指网关回退、自引用防递归、模型摘要脱敏/检查点/回退、质量补全 Pirten 白名单、损坏状态保护、检查点折叠与旧检查点清理、重复 developer 与 `tool_search` 配对、预算压缩与旧归档丢弃、跨固定指令工具组保护、深层不透明引用清理、媒体占位、无效引用/压缩/推理错误恢复、本地交接摘要与 Unicode 安全截断、字符串压缩提示识别、无 Node `Buffer` 解码、完整 Codex 载体轮换、状态持久化、压缩与 85 轮 alias 交接轮换、85 轮工具边界交接、延后交接不原地折叠、累计 85 次请求交接、第 85 次请求预警、工具循环 85 次请求兜底、待交接状态重启恢复、100 次/100 轮/250K 重试、自定义阈值与分段工具回传、并发去重、SSE 首帧宽限、停止后续解析、零输出 EOF、读流异常、已输出后不重放，以及批量切片的注入过滤、工具配对、续写/子代理/fork 跳过、幂等与共享输出保护。`task-runner` 另覆盖仓库身份归一化与相对本地 remote、跨轮台账去重、真实双进程仓库锁与失效锁接管、原项目自动提交与树校验、失败后原任务续跑、双质量门模式及 `strict`/`lenient` 边界、远端歧义/超时与失败重试质量门、默认产物隔离和工程任务提交。`quality-orchestrator` 覆盖多轮替换与续轮、账号门禁恢复、容器显式授权、在途 PID 持久化、实例锁与过期锁回收、停止统计与累计状态、双质量门模式与宽松模式无远程探针、远端待核退避/耗尽暂停、账号错配暂停、会话 owner 校验、空闲仓库与临时副本回收。
 
 ## 许可
 

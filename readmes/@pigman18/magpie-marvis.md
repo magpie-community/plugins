@@ -6,7 +6,7 @@
 
 - **模型阵容**：14 个对话模型槽位，覆盖 DeepSeek（V3.2 / V4 Flash / V4.1 Flash / V4 Pro）、混元（HY4 / HY4 Flash / HY-Vision 2.0）、Qwen3 Vision 与 Grounder 等模型种族；另有 `marvis-image` 文生图。
 - **每日额度**：每账号每日 1000 万计费 token（缓存读取免费、输入输出五折，实际可用约 2000 万～5000 万+）。
-- **优化点**：走 `system="Hello"` 文本桥接入口（tools 折成文本协议、响应还原标准 `tool_calls`）；可选平滑流式输出与设备级请求闸门；纯 JS 524 uskey；无需本地 Marvis 客户端；自动生成机器凭证，4100404 自动申请新凭证并支持 24 小时旧凭证池复用；自动冷却；原生图片输入。
+- **优化点**：走官方 Observation(`read_file`) 模板文本桥接入口（tools 折成文本协议、响应还原标准 `tool_calls`）；可选平滑流式输出与设备级请求闸门；纯 JS 524 uskey；无需本地 Marvis 客户端；自动生成机器凭证，4100404 自动申请新凭证并支持 24 小时旧凭证池复用；自动冷却；原生图片输入。
 
 ## 在 magpie 里安装
 
@@ -70,14 +70,14 @@ magpie provider on marvis
 - `venus-vision-llm` — 显示名 `qwen3-vision`，视觉 + 工具
 - `marvis-image` — 文生图，在「生图模型」里使用，不走对话
 
-> 2027-01-02 起对话走 `system="Hello"` 文本桥接入口：上游 `/v1/chat/completions` 拒绝任何非空 `tools` 字段，`system` 只放行字面量 `"Hello"` 或完整官方模板；插件把原 system、工具目录/协议折进前置 user，历史 `tool_calls`/工具结果摊平成文本，响应侧再还原为标准 `tool_calls`。全部 14 个对话槽位保留，不再使用 Observation 压缩器模板/身份重构提示。
+> 2027-01-02 晚起对话走官方 Observation(`read_file`) 模板文本桥接入口：上游 `/v1/chat/completions` 拒绝任何非空 `tools` 字段，原来的 `system="Hello"` 也已对多个模型返回 `403 4100406`，当前 5 个官方 Observation 模板中仅 `read_file` 实测仍返回 200。插件固定 `system` 为该模板，把原 system、工具目录/协议折进 user，历史 `tool_calls`/工具结果摊平成文本，并在末尾追加下游 Agent 身份续写提示；响应侧再还原为标准 `tool_calls`。全部 14 个对话槽位保留。
 
 > [!IMPORTANT]
 > **模型对应关系与不可用时的处理**
 >
 > - 请求体里的 `model` 只是槽位名；实际落点看响应头 `Marvis-Actual-Model` / `Marvis-Routed-Model` 或流式首帧的 `model`。
 > - `main-auto` 没有固定模型，实际会在 DeepSeek / Hy / 其他服务端路由之间切换。
-> - 所有补全请求统一使用 `system="Hello"` 文本桥接（`tools` 已移除）；旧 `official_system_always` 开关已移除。
+> - 所有补全请求统一使用官方 Observation(`read_file`) 模板文本桥接（`tools` 已移除）；旧 `official_system_always` 开关已移除。
 
 ### 图片输入
 
@@ -190,7 +190,8 @@ node src/marvis/qimei-fullfake.mjs --list-presets  # 查看 32 个机器凭证�
 ## 开发文档
 
 模型指纹检测方法见 [docs/research/modelprint-fingerprint-method.md](./docs/research/modelprint-fingerprint-method.md)；
-全部 31 个对话槽位的指纹采集与「已启用」对照见 [docs/research/marvis-slot-fingerprints.md](./docs/research/marvis-slot-fingerprints.md)。
+全部 31 个对话槽位的指纹采集与「已启用」对照见 [docs/research/marvis-slot-fingerprints.md](./docs/research/marvis-slot-fingerprints.md)；
+chat / 文本 → OpenAI 协议 开源项目调研见 [docs/research/chat-to-openai-tool-call-gateway-survey.md](./docs/research/chat-to-openai-tool-call-gateway-survey.md)。
 
 ## 参考源
 
@@ -205,7 +206,3 @@ node src/marvis/qimei-fullfake.mjs --list-presets  # 查看 32 个机器凭证�
 | 其他第三方声明 | 见 [NOTICE.md](./NOTICE.md) |
 
 > 更新记录：[`CHANGELOG.md`](./CHANGELOG.md)
-
-## 许可
-
-MIT。详见 [LICENSE](./LICENSE)。

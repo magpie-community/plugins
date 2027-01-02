@@ -18,6 +18,7 @@
 
 - **按推理强度自适应的上游超时保护**：内置建连（60s）与按 `effort` 自适应的首字/流中空闲超时（`off` **150s / 75s**，`low`/`medium`/默认 **180s / 90s**，`high` **240s / 120s**，`xhigh`/`max` **270s / 150s**，贴合 Pascal 服务端 ~275–300s 实际窗口，也可通过 `PASCAL_WEB_CONNECT_TIMEOUT_MS` / `PASCAL_WEB_FIRST_EVENT_TIMEOUT_MS` / `PASCAL_WEB_IDLE_TIMEOUT_MS` 覆盖）；按真实输出进度计时（不被状态/空事件续命），并在遇到 `ECONNRESET` 断流时输出清晰的排查提示；收到 `[DONE]` 立即结束流。
 - **工具参数实时流式输出与单轮单文件引导**：识别 `{"tool": "...", "parameters": {...}}` 后边收边推 `tool_calls.arguments` 分片（自动修复非法换行、尾逗号并还原 `hxxps://` 链接），并在中途截断时明确报错；同时在工具指令中引导**单轮最多写/大改 1 个文件（总代码 ≤180 行）**（只读工具照常并行），防止一轮并行写多个文件撞穿 Pascal 服务端断线红线。
+- **凭证热重载与真实 401/403 诊断**：在 Magpie 中重新导入新 Cookie / Project ID 后无需重启即自动热读取最新凭证；拆开上游 `401`（会话过期）与 `403`（权限/项目/套餐受限）并透传 Pascal 原始报错正文，同时补全浏览器标准的 `Origin` / `Referer` 请求头。
 - **可选 Pascal 专属推理上限开关 `cap_effort_high`（默认关闭）**：可在 Magpie 插件选项中随时开启（或设 `PASCAL_WEB_CAP_EFFORT_HIGH=1`），仅对 Pascal 网页端将 `xhigh`/`max` 映射为 `high`，不影响客户端其他渠道的全局推理强度设置。
 - **批量旧图清理保缓存**：超过 4.4 MB 请求体上限时一次性将旧图淘汰至 ~55% 水位并保留最新图片，减少连续读图导致的 Prompt Cache 雪崩。
 - **UI 杂活 0 积分本地拦截**：可选开关 `intercept_housekeeping`（默认开启，`PASCAL_WEB_INTERCEPT_HOUSEKEEPING=0` 可关），本地直接响应提示词预测、话题分类和标题生成，**绝不拦截安全分类器**。
