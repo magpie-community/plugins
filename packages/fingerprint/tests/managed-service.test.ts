@@ -164,3 +164,41 @@ test('simultaneous hosts elect one owner without touching another application', 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// plugins#3204: during a plugin-host handover the outgoing host can still hold
+// the socket while its health check answers too slowly for the probe. That made
+// startServer fail EADDRINUSE and the load fail for good, because the recovery
+// loop was only started after the first reconcile succeeded. The load must not
+// fail: the loop binds once the port is free.
+test('a port still held at load does not fail it, and the service binds once free', async () => {
+  const net = await import('node:net');
+  const dir = await mkdtemp(join(tmpdir(), 'fingerprint-held-'));
+  const opts = { demo: true, dataDir: dir, uiDir: join(dir, 'ui') };
+  await mkdir(opts.uiDir);
+  await writeFile(join(opts.uiDir, 'index.html'), '<head></head>');
+  // a silent listener: accepts TCP but never answers, as a draining host may
+  const sockets = new Set<import('node:net').Socket>();
+  const held = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve) => held.listen(0, '127.0.0.1', resolve));
+  const port = (held.address() as import('node:net').AddressInfo).port;
+  let host: Awaited<ReturnType<typeof startManagedService>> | undefined;
+  try {
+    host = await startManagedService({ ...opts, port }, 20);
+    expect(host.role).toBe('attached');
+    expect(host.port).toBe(port);
+    // the holder lets go; the loop takes the port over
+    for (const s of sockets) s.destroy();
+    await new Promise<void>((resolve) => held.close(() => resolve()));
+    for (let i = 0; i < 150 && host.role !== 'owner'; i++) await Bun.sleep(20);
+    expect(host.role).toBe('owner');
+    expect((await fetch(`http://127.0.0.1:${port}/_fingerprint/health`)).ok).toBe(true);
+  } finally {
+    for (const s of sockets) s.destroy();
+    held.close();
+    await host?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

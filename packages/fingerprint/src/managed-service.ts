@@ -61,7 +61,13 @@ export async function startManagedService(input: Options = {}, pollMs = 1000) {
       owned = await startServer(opt);
     } catch (error) {
       // Another host may have won between discovery and bind.
-      if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE' && (await probe())) return;
+      if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+        if (await probe()) return;
+        // The port is still held — often the outgoing host of a handover, whose
+        // health check answers too slowly for the probe. Don't fail the load:
+        // the loop below tries again and binds once the port is free (#3204).
+        return;
+      }
       throw serviceBindError(error, opt.port);
     }
     if (closed) {
