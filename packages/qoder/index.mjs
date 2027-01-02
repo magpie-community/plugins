@@ -953,6 +953,34 @@ const MODELS = [
   { id: "mmodel", name: "MiniMax-M3", context: 180_000 },
 ].map((m) => ({ images: true, ...m }))
 
+// The upstream's real input walls on qoder.com (measured 2027-01-02 by
+// pushing unique-hanzi prompts through a signed-in international account
+// until Qoder refused; the upstream self-reports the exact number on
+// refusal). Qwen3.8 answers "Range of input length should be [1, 983616]"
+// (Alibaba publishes 983616 as the thinking-mode input cap and 991808
+// without thinking); Kimi K3 and DeepSeek "maximum context length is
+// 1048576 tokens" (Moonshot publishes 1,048,576 for the K3 series); GLM-5.3,
+// GLM-5.3-Flash, MiniMax-M3 and DeepSeek-Flash passed at 1,041,808 and
+// 1,048,306 tokens, 270-6,768 short of 2^20, and were refused past 2^20
+// (~1,069K) without naming a number — the pass/refusal pair brackets the
+// same 2^20 wall. smodel, cmodel and qmodel were never measured (the
+// account's listing turned every request for them away). These are declared
+// context only: modelInfo uses them when a listing names no window, while
+// context_length is still sent as max_input_tokens (windowFor). Measured for
+// the international site only, so Qoder CN's CN_MODELS is left alone.
+const INTL_WALLS = {
+  efficient: 983_616,
+  qmodel_38max: 983_616,
+  qfmodel: 983_616,
+  kmodel_latest: 1_048_576,
+  kmodel: 1_048_576,
+  gmodel: 1_048_576,
+  gfmodel: 1_048_576,
+  dmodel: 1_048_576,
+  dfmodel: 1_048_576,
+  mmodel: 1_048_576,
+}
+
 // Qoder CN's list when the account's can't be asked: the tiers Qoder CN's
 // CLI names (auto routes inside Qoder and isn't one model). The account's
 // own list, read once signed in, takes over from it.
@@ -1070,16 +1098,22 @@ function windowsOf(raw) {
 // modelInfo reads one entry of the account's listing: its efforts and
 // default from thinking_config (is_reasoning alone when it has none), and
 // its context: the largest window it offers (windowsOf), since a request
-// that needs more than the default is sent a larger one (windowFor).
+// that needs more than the default is sent a larger one (windowFor). A
+// listing with no windows declares the measured upstream wall for the
+// international site (INTL_WALLS), or max_input_tokens elsewhere; the
+// request still sends max_input_tokens, not the declared wall, because
+// asking for a larger context may change Qoder's rate.
 function modelInfo(raw, site) {
   const { windows, defaultWindow } = windowsOf(raw)
   const enterprise = site?.enterpriseModels && raw.source === "organization"
+  const wall = site?.intlWalls && Object.hasOwn(INTL_WALLS, raw.key) ? INTL_WALLS[raw.key] : 0
   const m = {
     key: raw.key,
     source: raw.source ?? "",
     name: raw.display_name || raw.key,
     images: !!raw.is_vl,
-    context: windows.length ? windows[windows.length - 1] : raw.max_input_tokens || 0,
+    context: windows.length ? windows[windows.length - 1] : wall || raw.max_input_tokens || 0,
+    sentContext: raw.max_input_tokens > 0 ? raw.max_input_tokens : 0,
     windows,
     defaultWindow,
     thinks: !!raw.is_reasoning,
@@ -1461,8 +1495,8 @@ function qoderMessages(msgs, opts = {}) {
 // conversation of 180K asking 32K for the reply is sent 400K, not the 200K
 // it would overflow while magpie says the model takes 1M (yetone/magpie#700).
 function windowFor(chat, m, reply = 0) {
-  const base = m.defaultWindow || (m.config?.max_input_tokens > 0 ? m.config.max_input_tokens : 0) || m.context
-  if (!m.windows?.length) return m.context
+  const base = m.defaultWindow || m.sentContext || (m.config?.max_input_tokens > 0 ? m.config.max_input_tokens : 0) || m.context
+  if (!m.windows?.length) return base
   const need = Math.ceil(Buffer.byteLength(JSON.stringify({ m: chat.messages ?? [], t: chat.tools ?? [] })) / 3) + Math.max(0, reply)
   if (base > 0 && need <= base) return base
   return m.windows.find((w) => w >= need) ?? m.windows[m.windows.length - 1]
@@ -4164,6 +4198,7 @@ const SITES = {
     // installed, instead of leaving it in the tab while this polls (#276)
     redirect: "",
     models: MODELS,
+    intlWalls: true,
     enterpriseModels: true,
     enterpriseQuotaPath: "/api/v2/quota/usage",
     freeCredits: { who: "Pro trials and paid personal plans", page: "https://docs.qoder.com/events/100credits" },
