@@ -168,6 +168,60 @@ test("usage enriches an older sign-in with its organization and keeps each org's
   ])
 })
 
+test("usage syncs metadata.plan on downgrade/upgrade without clobbering a prefixed plan with bare planName", async () => {
+  const saved = []
+  const hooks = await DevinAuthPlugin({
+    client: {
+      auth: {
+        set: async (opts) => {
+          saved.push(opts)
+        },
+      },
+    },
+  })
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/GetCliModelConfigs")) return new Response("", { status: 503 })
+    const apiKey = JSON.parse(init.body).metadata.apiKey
+    if (apiKey === "key-downgraded") {
+      return Response.json({
+        userStatus: {
+          email: "u@x.dev",
+          teamId: "devin-team$account-1",
+          teamsTier: "TEAMS_TIER_DEVIN_FREE",
+          planStatus: { planInfo: { planName: "Free", teamsTier: "TEAMS_TIER_DEVIN_FREE", devinInfo: { orgId: "org_1", accountDisplayName: "Team" } } },
+        },
+      })
+    }
+    return Response.json({
+      userStatus: {
+        email: "p@x.dev",
+        teamId: "devin-team$account-2",
+        planStatus: { planInfo: { planName: "Pro", devinInfo: { orgId: "org_2", accountDisplayName: "Team" } } },
+      },
+    })
+  }
+  await hooks.auth.usage(async () => ({
+    type: "api",
+    key: "key-downgraded",
+    metadata: { email: "u@x.dev · Team", plan: "Devin Max", orgId: "org_1", teamId: "devin-team$account-1" },
+  }))
+  await hooks.auth.usage(async () => ({
+    type: "api",
+    key: "key-same-bare",
+    metadata: { email: "p@x.dev · Team", plan: "Devin Pro", orgId: "org_2", teamId: "devin-team$account-2" },
+  }))
+  expect(saved).toEqual([
+    {
+      path: { id: "devin" },
+      body: {
+        type: "api",
+        key: "key-downgraded",
+        metadata: { email: "u@x.dev · Team", plan: "Devin Free", orgId: "org_1", teamId: "devin-team$account-1" },
+      },
+    },
+  ])
+})
+
 // a refused key marks the account signed out, so magpie passes over it
 // and its row offers Sign in again (blue12345655 on Discord); a 500 keeps it
 test("a refused key says to sign in again, the account signed out", async () => {

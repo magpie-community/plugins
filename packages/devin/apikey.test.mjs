@@ -63,7 +63,7 @@ test("usage reads a typed key's plan and names its account", async () => {
   expect(u.signIn).toBe("renewed")
   expect(u.error).toBeUndefined()
   expect(seen[0].metadata.apiKey).toBe("cog_usage_test")
-  expect(sets).toEqual([{ path: { id: "devin" }, body: { type: "api", key: "cog_usage_test", metadata: { email: "svc@example.com", orgId: "org-1", teamId: "team-1" } } }])
+  expect(sets).toEqual([{ path: { id: "devin" }, body: { type: "api", key: "cog_usage_test", metadata: { email: "svc@example.com", plan: "Teams", orgId: "org-1", teamId: "team-1" } } }])
 })
 
 test("OpenCode 2 offers a key method, and its credential is read as an API key", async () => {
