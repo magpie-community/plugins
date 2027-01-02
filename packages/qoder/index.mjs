@@ -4765,7 +4765,19 @@ const makePlugin = (site) => async (input) => {
       }
       const { env, token, site: s } = await usageEnv(getAuth, cred)
       const quota = env.displayMode === "enterprise" ? await fetchEnterpriseQuota(s, cred, token) : undefined
-      return { ...(await spareFree(cred, parseUsage(env, quota))), signIn, ...who }
+      const out = await spareFree(cred, parseUsage(env, quota))
+      // The plan shown beside the quotas: the usage envelope's `userType` is
+      // not the plan (plugins#1926, #3247: qoder.com says personal_standard
+      // for a paid personal_lite account, and Qoder desktop's own read of
+      // that page says "invalid"), so the plan page names it, as
+      // #3246 made the check-in do. An Enterprise card names its plan itself
+      // and is left as it was. A plan page that can't be read leaves the
+      // envelope's word: the quotas are still what they read.
+      if (out.plan !== undefined && env.displayMode !== "enterprise") {
+        const plan = await planOf(getAuth, cred, s)
+        if (plan) out.plan = plan === FREE_PLAN ? "Free" : plan
+      }
+      return { ...out, signIn, ...who }
     } catch (e) {
       return { error: e?.message ?? String(e), signIn: e?.expired ? "expired" : signIn }
     }
@@ -4791,6 +4803,32 @@ const makePlugin = (site) => async (input) => {
     const s = siteOf(site, cred)
     const read = async (token) => ({ env: await fetchUsage(s, token), token, site: s })
     return accountRead(getAuth, cred, read)
+  }
+
+  // plans are the plan each sign-in is on, as the plan page names it. The
+  // usage read runs often and a plan changes when the account's subscription
+  // does, so an hour of not asking again is the point of the map — as
+  // cursor's GetPlanInfo cache is (packages/cursor/index.mjs:594 and
+  // PLAN_TTL there). A sign-in renewed keeps its device token and its entry;
+  // one signed in again has another device token, so its plan is asked
+  // again, not carried over from the sign-in that ended.
+  const plans = new Map()
+  const PLAN_TTL = 60 * 60 * 1000
+
+  // planOf is the plan the page names, "" when it names none: a plan read
+  // for this sign-in before its age is kept, as it beats no word at all.
+  const planOf = async (getAuth, cred, s) => {
+    const key = `${cred.uid}|${cred.deviceToken || cred.access || ""}`
+    const had = plans.get(key)
+    if (had && Date.now() - had.at < PLAN_TTL) return had.plan
+    let plan = ""
+    try {
+      plan = planType(await accountRead(getAuth, cred, (token) => fetchPlan(s, token)))
+    } catch {}
+    if (!plan) return had?.plan ?? ""
+    plans.set(key, { at: Date.now(), plan })
+    while (plans.size > 32) plans.delete(plans.keys().next().value)
+    return plan
   }
 
   // creditsSpent is the credits the account has used of what it has
