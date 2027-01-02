@@ -382,6 +382,40 @@ function appDataDir(home, platform, env) {
   return String(env.XDG_CONFIG_HOME ?? "").trim() || join(home, ".config")
 }
 
+// ---- Task request identity --------------------------------------------------
+//
+// The desktop client also sends task requests (titled "Box-Agent") through the
+// same chat completions endpoint. Those carry the installation's device id and,
+// for an organization seat, its org code. The device id is read from the file
+// the desktop app writes: resolveDesktopDeviceIdentityDataPath() joins
+// app.getPath("appData") with "office-raccoon" (desktop 1.3.9), a different
+// directory from the agent profile under ~/.office-raccoon that holds auth.json.
+// It is never invented or cached: on a new install the file appears only once
+// the app has created it.
+const RACCOON_TASK_TITLE = "Box-Agent"
+const DEVICE_ID_RE = /^[!-~]{8,128}$/
+const ORG_CODE_RE = /^[ -~]{1,256}$/
+
+function desktopDeviceId({ home = homedir(), platform = process.platform, env = process.env } = {}) {
+  const supplied = typeof env.RACCOON_DEVICE_ID === "string" ? env.RACCOON_DEVICE_ID.trim() : ""
+  if (DEVICE_ID_RE.test(supplied)) return supplied
+  try {
+    const file = join(appDataDir(home, platform, env), "office-raccoon", "desktop-device-identity.json")
+    const st = statSync(file)
+    if (!st.isFile() || st.size <= 0 || st.size > 16 * 1024) return ""
+    const saved = JSON.parse(readFileSync(file, "utf8"))
+    const id = typeof saved?.clientDeviceId === "string" ? saved.clientDeviceId.trim() : ""
+    if (DEVICE_ID_RE.test(id)) return id
+  } catch {}
+  return ""
+}
+
+function raccoonOrgCode(credential) {
+  const raw = typeof credential?.office_identity === "string" ? credential.office_identity.trim() : ""
+  if (!raw || raw === "personal" || !ORG_CODE_RE.test(raw)) return ""
+  return raw
+}
+
 function desktopAuthCandidates(home = homedir(), platform = process.platform, env = process.env) {
   for (const envKey of ["RACCOON_BOX_AGENT_CONFIG_DIR", "BOX_AGENT_CONFIG_DIR"]) {
     const v = String(env[envKey] ?? "").trim()
@@ -425,6 +459,7 @@ function readDesktopAuth() {
       uid,
       name: name || (uid ? `Raccoon-${uid}` : PROVIDER_NAME),
       source: "desktop",
+      ...(typeof raw?.office_identity === "string" && raw.office_identity ? { office_identity: raw.office_identity } : {}),
     }
   } catch {
     return null
@@ -2481,6 +2516,7 @@ function desktopSignIn() {
         accountId: d.name || PROVIDER_NAME,
         ...(phone ? { phone, cardName: phone } : {}),
         uid: d.uid || "",
+        ...(d.office_identity ? { office_identity: d.office_identity } : {}),
       }
     },
   }
@@ -2766,14 +2802,18 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               if (changed) bodyText = JSON.stringify(out)
             }
 
-            const sendOnce = (cred) => {
+            const requestIdentity = () => ({ deviceId: desktopDeviceId() })
+            const sendOnce = (cred, identity) => {
               // the conversation is read from what the host sent; what goes
               // to Raccoon is the desktop client's own headers, never the
               // host's or the agent's (an agent's User-Agent, a stray x-api-key)
               const session = sessionFor(new Headers(init?.headers ?? req?.headers), parsedBody, cred?.uid || cred?.accountId || "")
               const headers = new Headers(clientChatHeaders())
               headers.set("Authorization", "Bearer " + cred.access)
-              headers.set("X-RACCOON-Call-Kind", "session_turn")
+              if (identity.deviceId) headers.set("x-client-device-id", identity.deviceId)
+              const orgCode = raccoonOrgCode(cred)
+              if (orgCode) headers.set("X-Org-Code", orgCode)
+              headers.set("X-RACCOON-Title", RACCOON_TASK_TITLE)
               if (session) {
                 headers.set("X-RACCOON-Session-ID", session)
                 const turn = turnOf(session, parsedBody)
@@ -2791,14 +2831,18 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // generated: the recursion is cut in what was sent (the model,
             // level and output limit it was given stay) and asked once more.
             const send = async (cred) => {
-              const res = await sendOnce(cred)
+              // Read the identity file once for each delivery attempt, not once
+              // per response: a retry after cutting a cyclic schema sends the
+              // same device id.
+              const identity = requestIdentity()
+              let res = await sendOnce(cred, identity)
               if (!chatPath || res.status !== 400) return res
               const said = await res.clone().text().catch(() => "")
               const cut = CYCLIC_REF.test(said) ? uncycledTools(bodyText) : null
               if (cut === null) return res
               CYCLELESS.add(requestedModel)
               bodyText = cut
-              return sendOnce(cred)
+              return sendOnce(cred, identity)
             }
             if (chatPath && CYCLELESS.has(requestedModel)) bodyText = uncycledTools(bodyText) ?? bodyText
 
@@ -2986,6 +3030,8 @@ export const _internal = {
   desktopPlatform,
   clientChatHeaders,
   clientPlatform,
+  desktopDeviceId,
+  raccoonOrgCode,
   desktopOnboardingSettled,
   maskSaid,
   replySaid,
