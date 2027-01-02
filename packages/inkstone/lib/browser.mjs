@@ -236,15 +236,23 @@ export async function waitForToken(session, { timeoutMs = 8 * 60_000, pollMs = 7
 export function windowTitleOf(pid, platform = process.platform) {
   if (platform !== "win32" || !pid) return ""
   try {
-    const r = spawnSync(
-      "powershell",
-      ["-NoProfile", "-Command", `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).MainWindowTitle`],
-      { encoding: "utf8", windowsHide: true, timeout: 5000 },
-    )
+    const r = spawnSync("powershell", ["-NoProfile", "-Command", windowTitleCommand(pid)], { encoding: "utf8", windowsHide: true, timeout: 5000 })
     return String(r.stdout ?? "").trim()
   } catch {
     return ""
   }
+}
+
+/**
+ * The PowerShell command that reads the window title (#3237). Windows
+ * PowerShell 5.1 writes stdout in the console OEM code page (GBK/936 on
+ * zh-CN), not UTF-8: read as utf8 the Chinese title comes back as mojibake,
+ * so /用户认证|登录/ never matches the SSO page (上海…用户认证体系) and
+ * sawLogin stays false — the sign-in then never counts as finished. Making
+ * PowerShell write UTF-8 first keeps the title readable.
+ */
+export function windowTitleCommand(pid) {
+  return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).MainWindowTitle`
 }
 
 // Windows needs WM_CLOSE before the runtime escalates to taskkill.
