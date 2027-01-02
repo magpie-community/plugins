@@ -134,3 +134,27 @@ test("#777: whole replies with <thinking> and <thought>", () => {
   expect(mod.onResponse({ choices: [{ message: { content: "<thinking>never closed" } }] }, ctx)).toBeUndefined()
   expect(mod.onResponse({ choices: [{ message: { content: "<thinking>a </think> b" } }] }, ctx)).toBeUndefined()
 })
+
+// #3191: consecutive leading thinking blocks are all stripped, whole and streamed
+const consecutive = [
+  ["two blocks back to back", "<think>A</think><think>B</think>\n\nanswer", "answer"],
+  ["three blocks with mixed tags", "<think>A</think>\n<thinking>B</thinking><thought>C</thought>\n\nanswer", "answer"],
+  ["block followed by fenced code", "<think>A</think>\n```js\n<think>keep</think>\n```", "```js\n<think>keep</think>\n```"],
+  ["empty block before second block", "<think></think><thinking>B</thinking>ok", "ok"],
+  ["code fence state resets between blocks", "<think>```\n</think>\n```\n</think><think>use `</think>` here</think>ok", "ok"],
+]
+for (const [name, text, want] of consecutive) {
+  test("#3191: " + name, () => {
+    const ctx = { protocol: "chat", options: {}, state: {}, status: 200 }
+    expect(mod.onResponse({ choices: [{ message: { content: text } }] }, ctx).choices[0].message.content).toBe(want)
+    expect(mod.onResponse({ content: [{ type: "text", text }] }, ctx).content[0].text).toBe(want)
+    expect(mod.onResponse({ output: [{ type: "message", content: [{ type: "output_text", text }] }] }, ctx).output[0].content[0].text).toBe(want)
+    expect(streamed([text])).toBe(want)
+    expect(anthropic([text])).toBe(want)
+    expect(streamed(chars(text))).toBe(want)
+    expect(anthropic(chars(text))).toBe(want)
+    expect(utf8(streamed(bytes(text)))).toBe(want)
+    expect(utf8(anthropic(bytes(text)))).toBe(want)
+  })
+}
+
