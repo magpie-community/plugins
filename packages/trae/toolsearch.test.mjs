@@ -134,6 +134,40 @@ test("an agent with its own ToolSearch gets a native ToolSearch call too", async
   expect(got.asks).toHaveLength(1)
 })
 
+// WorkBuddy 5.13.2's own pair takes the arguments the prompt asks Trae for
+// (#3239). Asked about a tool the request declares, it answers "already loaded
+// directly ... call it directly", Trae refuses the bare call, and every turn
+// went round that until the step limit.
+const PAIR = [
+  tool("ToolSearch", { type: "object", properties: { queries: { type: "array" }, tool_names: { type: "array" }, top_k: { type: "number" } } }),
+  tool("DeferExecuteTool", { type: "object", properties: { toolName: { type: "string" }, params: { type: "object" } } }),
+]
+const CALLED = [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"]
+for (const [form, first] of Object.entries({
+  "a native ToolSearch": [made("ToolSearch", { tool_names: ["get_time"] }), "tool_calls"],
+  "a ToolSearch written as text": [says(`ToolSearch(${SEARCH})`), "stop"],
+  "a ToolSearch asked for through DeferExecuteTool": [made("DeferExecuteTool", { toolName: "ToolSearch", params: { tool_names: ["get_time"] } }), "tool_calls"],
+})) for (const stream of [false, true]) {
+  test(`${form} for a declared tool is Trae's beside a pair of the same arguments (stream ${stream})`, async () => {
+    const got = await turn([first, CALLED], { tools: [TIME, ...PAIR], stream })
+    expect(got.calls).toEqual(["get_time"])
+    expect(got.text).toBe("")
+    expect(got.asks).toHaveLength(2)
+  })
+}
+
+test("a ToolSearch for a declared tool and one the client holds back is the client's", async () => {
+  const got = await turn([[made("ToolSearch", { tool_names: ["get_time", "mcp__dbx__dbx_list_connections"] }), "tool_calls"]], { tools: [TIME, ...PAIR] })
+  expect(got.calls).toEqual(["ToolSearch"])
+  expect(got.asks).toHaveLength(1)
+})
+
+test("a ToolSearch by words alone is the client's", async () => {
+  const got = await turn([[made("ToolSearch", { queries: ["get_time"] }), "tool_calls"]], { tools: [TIME, ...PAIR] })
+  expect(got.calls).toEqual(["ToolSearch"])
+  expect(got.asks).toHaveLength(1)
+})
+
 test("a native ToolSearch naming tool_names stays Trae's when the client's own takes query", async () => {
   const own = tool("ToolSearch", { type: "object", properties: { query: { type: "string" } } })
   const got = await turn([

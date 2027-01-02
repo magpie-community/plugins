@@ -839,7 +839,12 @@ client's own too when the request declares it with the argument the call uses
 (`tool_names` for `ToolSearch`, `toolName` for `DeferExecuteTool`): it is
 passed on as it is, so a client with its own deferred-tool pair (WorkBuddy's,
 for MCP tools its agent cli runs only through them) runs them itself, under
-the name it declares (Codex's `tool_search`). Before,
+the name it declares (Codex's `tool_search`). That pair takes the very
+arguments the prompt asks for, so the tool named decides (#3239, 0.2.128): one
+the request declares is loaded in the client already, whose pair only answers
+"call it directly", which Trae refuses, and every turn went round that until
+the step limit. Such a call is Trae's step; one naming any tool the request
+doesn't declare, or only words to look for, stays the client's. Before,
 a native `DeferExecuteTool` was unwrapped to the tool it named, which for a
 deferred MCP tool failed in the client with `Tool … not found (deferred:
 false)` (2026-12-31, trae-cn/DeepSeek-V4.1-Flash-1214-max). A model that writes

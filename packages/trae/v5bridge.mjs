@@ -668,6 +668,11 @@ const TRAE_ARGS = { toolsearch: ["tool_names", "names", "tool_name"], deferexecu
 // for its deferred tools — MCP tools that its agent cli runs only through
 // them). A call to a name the client doesn't declare is Trae's, and so is
 // one that names an argument only Trae's tool takes (TRAE_ARGS).
+// WorkBuddy's pair takes the very arguments Trae's does (tool_names,
+// toolName), so there the tool named decides: one this request declares is
+// loaded already, and its own pair only answers "call it directly", which
+// Trae refuses (#3239), so the call is Trae's step towards it. One the
+// request doesn't declare is a tool WorkBuddy holds back.
 // A call that is the client's own is passed on as it is: a native call
 // that was unwrapped to the tool it names reached WorkBuddy as a tool
 // outside its active list and failed with "not found (deferred: false)".
@@ -675,7 +680,10 @@ function traeOwned(tools, name, args) {
   const own = resolveDeclared(tools, name)
   if (!own) return true
   const a = args && typeof args === "object" ? args : {}
-  return (TRAE_ARGS[normName(name)] ?? []).some((arg) => a[arg] !== undefined && !own.parameters?.properties?.[arg])
+  const given = (TRAE_ARGS[normName(name)] ?? []).filter((arg) => a[arg] !== undefined)
+  if (given.some((arg) => !own.parameters?.properties?.[arg])) return true
+  const named = given.flatMap((arg) => a[arg])
+  return named.length > 0 && named.every((n) => typeof n === "string" && resolveDeclared(tools, n))
 }
 
 // clientName is the client's own spelling of a tool it declares (its
@@ -1152,7 +1160,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       // a search asked for through DeferExecuteTool is still Trae's own
       if (c.name === "DeferExecuteTool" && args && typeof args === "object" && traeOwned(tools, c.name, args)) {
         const d = deferred(args, tools)
-        if (normName(d.name) === "toolsearch" && !tools.has(d.name)) return { id: c.id, name: "ToolSearch", made: c.name, target: c.target, args: d.args }
+        if (normName(d.name) === "toolsearch" && traeOwned(tools, d.name, d.args)) return { id: c.id, name: "ToolSearch", made: c.name, target: c.target, args: d.args }
       }
       return { id: c.id, name: c.name, target: c.target, args }
     })
