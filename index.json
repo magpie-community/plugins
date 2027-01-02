@@ -5959,9 +5959,78 @@
               }
             }
           }
+        },
+        "0.1.1": {
+          "file": "tgz/magpie-community-hooks-mail-watch-0.1.1.tgz",
+          "integrity": "sha512-52tWGe5JCQXcdEGa/hgg2bmVcEhap5YzFf1fHbp4N1r99AMHdcrtKI4Qp+6bnQSrMH1VboHgLMjlIJlbXfRkrQ==",
+          "time": "2027-01-02T12:08:43.427Z",
+          "manifest": {
+            "name": "@magpie-community/hooks-mail-watch",
+            "version": "0.1.1",
+            "description": "Email alerts from the gateway: provider errors and exhausted quotas, with your own recipients, templates and watch list",
+            "type": "module",
+            "files": [
+              "mail-watch.hooks.js",
+              "smtp.js",
+              "watch.js",
+              "digest.js",
+              "template.js",
+              "paths.js",
+              "README.md",
+              "icon.svg"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-hooks",
+              "mail",
+              "smtp",
+              "alerts",
+              "quota",
+              "errors"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/mail-watch"
+            },
+            "magpie": {
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPCEtLSBtYWlsLXdhdGNoOiBtYWlsIGFsZXJ0cyBmcm9tIHRoZSBnYXRld2F5LiBJbmRpZ28gdGlsZSwgd2hpdGUKICAgICAgIGVudmVsb3BlLCBhbWJlciBhbGVydCBiYWRnZSB3aXRoIGEgY2h1bmt5IGV4Y2xhbWF0aW9uIG1hcmsuCiAgICAgICBGbGF0IHNoYXBlcyBvbmx5OyB0aGUgYmFkZ2Ugc3RheXMgcmVhZGFibGUgZG93biB0byAxNiBweC4gLS0+CiAgPHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjYwIiBoZWlnaHQ9IjYwIiByeD0iMTQiIGZpbGw9IiM0ZjQ2ZTUiLz4KICA8cmVjdCB4PSIxMiIgeT0iMjAiIHdpZHRoPSI0MCIgaGVpZ2h0PSIyNiIgcng9IjQiIGZpbGw9IiNmZmZmZmYiLz4KICA8cGF0aCBkPSJNMTQgMjMgTDMyIDM3IEw1MCAyMyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNGY0NmU1IiBzdHJva2Utd2lkdGg9IjMuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iNDkiIGN5PSIxNyIgcj0iMTAiIGZpbGw9IiNmNTllMGIiLz4KICA8cmVjdCB4PSI0Ny41IiB5PSIxMS41IiB3aWR0aD0iMyIgaGVpZ2h0PSI3IiByeD0iMS41IiBmaWxsPSIjZmZmZmZmIi8+CiAgPGNpcmNsZSBjeD0iNDkiIGN5PSIyMS41IiByPSIxLjgiIGZpbGw9IiNmZmZmZmYiLz4KPC9zdmc+Cg==",
+              "hooks": "./mail-watch.hooks.js",
+              "hooksRead": "last",
+              "options": {
+                "smtp": {
+                  "host": "smtp.example.com",
+                  "port": 465,
+                  "secure": true,
+                  "user": "me@example.com",
+                  "pass": "the app password",
+                  "from": "magpie@example.com"
+                },
+                "to": [
+                  "me@example.com"
+                ],
+                "watch": {
+                  "errors": true,
+                  "quotaExhausted": true,
+                  "quotaLow": false,
+                  "quotaLowPct": 90,
+                  "providers": []
+                },
+                "cooldownMinutes": {
+                  "error": 10,
+                  "quota": 240
+                },
+                "template": {
+                  "subject": "[magpie] {{kind}} · {{provider}}{{window}}",
+                  "body": "What: {{kind}}\nProvider: {{provider}}{{account}}\n{{modelLine}}{{windowLine}}When: {{time}}\n\n{{detail}}"
+                }
+              }
+            }
+          }
         }
       },
-      "latest": "0.1.0",
+      "latest": "0.1.1",
       "readme": "# @magpie-community/hooks-mail-watch\n\nEmail alerts from [magpie](https://usemagpie.ai)'s gateway: a provider error the user should know about, a subscription quota close to or past its line — sent as plain mail through your own SMTP account, with your own words in it.\n\nInstall it from magpie's **Plugins › Discover**, or with `magpie plugin add @magpie-community/hooks-mail-watch`. It has no page and no tab; it watches from beside the gateway.\n\n## What it watches\n\nTwo signals, both from files magpie already keeps, read after an exchange finishes:\n\n- **Provider errors** — a model call that ended in a 4xx/5xx (`usage.jsonl`'s own row for the call: status, the vendor's error type and words, provider, model, agent). A try the gateway handed on to another provider is skipped: the request was answered on a later try, so it was no failure of the request.\n- **Quota windows** — a subscription account's allowance windows (`quotas.json`), each one a percentage used: exhausted at 100%, or over the low line you set.\n\n## Options\n\nSet them in magpie's plugin options for this package. All of it is yours: the mailbox, the words, and what to watch.\n\n```jsonc\n{\n  \"smtp\": {\n    \"preset\": \"gmail\",             // or host/port/secure by hand; a preset fills all three\n    \"host\": \"smtp.example.com\",   // a hand-set host wins over the preset\n    \"port\": 465,                  // default: 465 with TLS, 587 without\n    \"secure\": true,               // default true: TLS from the first byte; false = plain relay\n    \"user\": \"me@example.com\",     // omit on a plain relay that wants no sign-in\n    \"pass\": \"the app password\",\n    \"from\": \"magpie@example.com\"  // default: user\n  },\n  \"to\": [\"me@example.com\"],       // recipients; a comma string works too\n  \"watch\": {\n    \"errors\": true,               // provider call failures\n    \"quotaExhausted\": true,       // a window at 100%\n    \"quotaLow\": false,            // a window over quotaLowPct (but under 100)\n    \"quotaLowPct\": 90,\n    \"providers\": []               // empty: every provider; else only these\n  },\n  \"cooldownMinutes\": { \"error\": 10, \"quota\": 240 },  // one mail per key per window\n  \"maxMailsPerHour\": 20,          // the whole hour's budget, on top of the per-key cooldowns\n  \"report\": { \"hours\": 6 },       // opt-in only: a periodic usage digest; unset means none\n  \"template\": {\n    \"subject\": \"[magpie] {{kind}} · {{provider}}{{window}}\",\n    \"body\": \"What: {{kind}}\\nProvider: {{provider}}{{account}}\\n{{modelLine}}{{windowLine}}When: {{time}}\\n\\n{{detail}}\"\n  }\n}\n```\n\nA note on `secure`: it defaults to `true` — TLS from the first byte, the usual submission port (465), which every major mailhost offers. A plain relay must say so explicitly (`\"secure\": false`): a localhost or LAN mailhost that wants no sign-in. A user/password on a plain wire is refused, because AUTH PLAIN is the password in base64 and a plaintext port would broadcast it. STARTTLS (an upgrade offered on a plain port, port 587's habit) is not supported: the runtime's TLS upgrade dies mid-session on some platforms, so rather than a send that breaks at random, use your mailhost's 465 port instead. TLS is verified against your system's certificate store; `smtp.insecure: true` turns that off for a mailhost with a self-signed certificate you know.\n\nPresets name the mailhosts people actually forward mail through, so the options can just name one and add an address plus an app password: `qq` (smtp.qq.com), `163` (smtp.163.com), `126` (smtp.126.com), `gmail` (smtp.gmail.com), `zoho` (smtp.zoho.com), `yahoo` (smtp.mail.yahoo.com) — all TLS on 465. QQ/163/126 call the password an 授权码， Gmail an app password. A hand-set host or port wins over the preset; an unknown preset is ignored.\n\nThe cooldown keys are `provider` + error type (or status), and `provider` + account + window: one mail per key per window of minutes, so a vendor's bad hour is one mail, not four hundred. The cooldown marks the send before it is attempted — a broken SMTP server collects no backlog; the next matching event tries again after the window. On top of that, `maxMailsPerHour` (default 20) caps the whole hour: a bad hour across many keys still stops at N mails. Sent-marks older than the longest cooldown in force are pruned, so the state file doesn't grow without bound.\n\n## Usage digest (opt-in)\n\nSet `report.hours` and the plugin mails a periodic summary of the window since the last digest: calls (ok/failed), credits, tokens in/out, sessions (first 8 characters of the id), agents, providers, models — the shape of your own usage, in English by default (`template.reportSubject` / `template.reportBody` / `template.reportHtml` override the words). It is off unless you set it: filling in SMTP alone never starts a digest. An empty window sends nothing. The digest honours the same `watch.providers` list as the alerts — allow-listed providers only, not the whole gateway — and its timer is armed once per window, so it fires on schedule even while exchanges keep coming (the schedule only moves when you change the hours, or turn the report off).\n\nQuota windows are read as magpie wrote them: the key is `provider/account` (the account lowercased), and a window whose reset time already passed is a stale last reading, not a window still full, so it is skipped rather than re-alerted every cooldown.\n\n## Template variables\n\n| Variable | Fills with |\n| --- | --- |\n| `{{kind}}` | `error`, `quota exhausted`, `quota low` |\n| `{{provider}}`, `{{account}}` | where the call went / whose subscription |\n| `{{model}}`, `{{agent}}` | the model asked, the agent that asked |\n| `{{status}}`, `{{errType}}`, `{{endpoint}}` | HTTP status, the vendor's error type, the path called |\n| `{{window}}`, `{{used}}`, `{{resetsAt}}` | the quota window's name, % used, when it resets |\n| `{{time}}` | ISO time the alert was made |\n| `{{modelLine}}`, `{{windowLine}}` | ready-made lines, empty when they'd say nothing |\n| `{{detail}}` | the whole story: status + error, or window + % + reset |\n\nA `{{name}}` the event doesn't carry becomes empty; braces that aren't a variable (`{{not a var}}`) are left alone. The subject is UTF-8 encoded for the header (RFC 2047), so any language works.\n\n## How it runs\n\nThe package is one of magpie's asynchronous gateway hooks (`magpie.hooks`): magpie's Bun host calls `onResponse` once an exchange with a model is over — successfully or not. The hook waits a moment (1.5 s, so a burst of parallel calls is one scan), reads magpie's own log and quota files, and mails what is new through a queue that sends one mail at a time. It never awaits any of this — the bounded hook returns at once, and a broken send must not touch the request or magpie's log. Nothing is imported from npm; the SMTP client is hand-rolled over Bun's own socket API (implicit TLS or a plain relay, full reply-code validation).\n\nState (how far the log was read, what was sent when) sits in `mail-watch-state.json` beside magpie's own config files, written atomically — one file shared with the digest's cursor, so neither walker disturbs the other's place. Its first run starts from the log as it is — a fresh install does not replay every past failure.\n\nWhere the files are is decided in one place: a plugin installed from the registry lives under magpie's config dir, so the plugin walks up from its own folder to the folder holding magpie's files — which also finds a portable install's data folder — and otherwise reads `$XDG_CONFIG_HOME/magpie`, else `~/.config/magpie`, the same rule magpie itself follows.\n\n## Privacy\n\nWhat a call's error said stays between you and your own mailbox: the mail carries the provider, model, agent, status and the vendor's own error words, cut to 400 characters, and nothing else — no conversation content, no prompt text. The hook reads only magpie's own files and your SMTP server; it sends to no third party. The digest, when you turn it on, carries only counts — sessions as id prefixes, agents, providers, models, tokens and credits — and only for the providers on your list, if you set one.\n\n## Test\n\n```sh\nbun test packages/mail-watch\n```\n"
     },
     "@magpie-community/inferyard": {
@@ -111782,9 +111851,108 @@
               "agent-office": "bin/agent-office.mjs"
             }
           }
+        },
+        "0.3.29": {
+          "file": "tgz/magpie-community-page-agent-office-0.3.29.tgz",
+          "integrity": "sha512-5djnRdOoI962o1ecq8CUFVKCZbKUWHl0q9GquydFYsh2dQMyktUUKPgLKYYzOlwQE8wFng6CcSgZnvNZTLD8BQ==",
+          "time": "2027-01-02T12:08:42.799Z",
+          "manifest": {
+            "name": "@magpie-community/page-agent-office",
+            "version": "0.3.29",
+            "description": "我的 Agent 在干嘛：读取本机 Claude Code、Codex、Copilot CLI、Kimi Code、DeepSeek Harness、Gemini CLI、Qwen Code、Pi、omp、Qoder、WorkBuddy、CodeBuddy、Grok Build、Cursor 的会话文件，把每个会话画成真 3D / 等距 / 2D 办公室里的小人，或分组工作台。Live agent activity dashboard for magpie, with a real WebGL office and eleven scenes.",
+            "type": "module",
+            "files": [
+              "page/index.html",
+              "page/style.css",
+              "page/agents.js",
+              "page/model.js",
+              "page/icons.js",
+              "page/avatar.js",
+              "page/scene.js",
+              "page/app.js",
+              "page/icon.svg",
+              "page/scene3d.js",
+              "page/three.min.js",
+              "page/icons",
+              "lib",
+              "office.hooks.mjs",
+              "CHANGELOG.md",
+              "lib/proc.mjs",
+              "README.md",
+              "LICENSE",
+              "bin",
+              "SKILL.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "magpie-page",
+              "agents",
+              "status",
+              "office",
+              "dashboard",
+              "opencode",
+              "3d",
+              "threejs",
+              "webgl",
+              "scenes"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/agent-office"
+            },
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/agent-office#readme",
+            "engines": {
+              "magpie": ">=0.1.1318"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "magpie": {
+              "page": {
+                "title": "Agent Office",
+                "titles": {
+                  "zh": "Agent 办公室",
+                  "zh-TW": "Agent 辦公室",
+                  "ja": "エージェントオフィス",
+                  "de": "Agent-Büro"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg"
+              },
+              "hooks": "./office.hooks.mjs",
+              "hooksRead": "last",
+              "permissions": [],
+              "options": {
+                "mode": "office",
+                "dim": "3d",
+                "demo": false,
+                "showDone": true,
+                "hideAfter": "6h",
+                "text": true,
+                "remote": false,
+                "interchat": false,
+                "scene": "office",
+                "quality": "medium",
+                "agents": [],
+                "showSub": true,
+                "showIdle": true,
+                "side": false,
+                "lang": "auto"
+              }
+            },
+            "bin": {
+              "agent-office": "bin/agent-office.mjs"
+            }
+          }
         }
       },
-      "latest": "0.3.28",
+      "latest": "0.3.29",
       "readme": "# Agent Office · 我的 Agent 在干嘛\n\n[![Latest release](https://img.shields.io/github/v/release/QingJ01/magpie-agent-office)](https://github.com/QingJ01/magpie-agent-office/releases)\n[![magpie ≥ 0.1.1318](https://img.shields.io/badge/magpie-%E2%89%A5%200.1.1318-4f46e5)](https://usemagpie.ai)\n[![Tests](https://img.shields.io/badge/tests-237%20passing-22a35a)](#test)\n[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)\n\n**一个住在 magpie 窗口里的实时 Agent 办公室。** 直接读取各 Agent 自己的会话记录，把正在思考、执行工具、等待批准或已经完成的工作，变成真 3D 办公室里的小人；也可以切到等距画布、俯视 2D 或分组列表。\n\nA live activity dashboard for your coding agents inside [magpie](https://usemagpie.ai). Every session becomes a worker in a real WebGL office, an isometric canvas room, or a grouped workbench — driven by the agent's own session files, not guesses from network traffic.\n\n![Agent Office in magpie's window](https://raw.githubusercontent.com/QingJ01/magpie-agent-office/main/docs/in-magpie.png)\n\n![The real 3D office, eleven scenes, orbit camera](https://raw.githubusercontent.com/QingJ01/magpie-agent-office/main/docs/office-3d.png)\n\n## 快速开始 · Quick start\n\n**magpie 插件（推荐）**\n\n```sh\nmagpie plugin add @magpie-community/page-agent-office\n```\n\n安装后打开 **插件 › Agent 办公室**。第一次没有会话时会看到空办公室；想预览完整效果，可在 **设置 › 示例 Agent** 临时打开示例。\n\n**独立运行（没有 magpie 时）**\n\n```sh\nbun bin/agent-office.mjs          # 本地页面，默认 127.0.0.1:4545\nbun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天里汇报\n```\n\n独立服务会打印带随机访问令牌的完整 URL，请用该 URL 打开；固定的 `/live.js` 和数据 API 不公开。服务拒绝不匹配的 Host、跨站请求和缺少同源 Origin 的写入。端口占用时会报错，可用 `--port 0` 自动选择空闲端口。\n\n仓库也带 `SKILL.md`，可放进 Claude Code / Codex 的 skills 目录，用 `/agent-office` 启动。\n\n### 主要功能\n\n- **真 3D（WebGL）**：等距相机、拖拽旋转、滚轮缩放、实时光照与阴影；办公室、空间站、咖啡店、城堡、海盗湾、幽灵谷、图书馆、赛博实验室、温室、极地、雨夜十一种程序化场景。\n- **ISO / 2D**：不依赖 WebGL 的等距画布与俯视图；相机拖拽、滚轮缩放、昼夜窗光、办公室猫和五个活动点。\n\n![The isometric canvas office, with venues and the cat](https://raw.githubusercontent.com/QingJ01/magpie-agent-office/main/docs/office-iso.png)\n- **分组工作台**：按 **需要你 → 工作中 → 已结束** 分组；可按 Agent、子 Agent、摸鱼 Agent 过滤。\n- **今日面板**：今天的轮次、tokens、按 Agent 与目录汇总，以及上下文使用率条（60% 黄、85% 红）。\n\n![Today usage and context](https://raw.githubusercontent.com/QingJ01/magpie-agent-office/main/docs/today.png)\n- **最近对话**：点击 Agent 查看任务、当前步骤、最近消息、模型、目录、上下文和续接命令。\n- **一键跳回终端**：在 macOS 上自动识别活跃会话所在的终端标签页、分屏或桌面窗口（Terminal.app、iTerm2、tmux、Herdr、Otty、Claude Desktop、Cursor、VS Code），支持面板点击（多宿主并排切换）或双击小人/名牌/列表行直接切回。\n- **页内提醒**：新出现的「需要你」或错误会在页面右下角弹出提示；标题栏显示需要你的数量。magpie 的 iframe 没有系统通知权限，所以不调用浏览器通知。\n- **9 种语言**：English、简体中文、繁體中文、日本語、한국어、Español、Français、Deutsch、Português。自动按最近提问的语言选择，也可手动指定。\n- **画中画**：可拖动、可缩放的页内悬浮小窗，✕ 或 Esc 放回。\n\n## 支持哪些 Agent\n\n直接读取会话文件：\n\n| Agent | 文件 |\n|---|---|\n| Claude Code | `~/.claude/projects/*/*.jsonl`（以及 `subagents/*.jsonl`；`sessions/*.json` 只用来判断进程是否还在） |\n| Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`（+ `session_index.jsonl`） |\n| Copilot CLI | `~/.copilot/session-state/*/events.jsonl` |\n| Kimi Code | `~/.kimi-code/sessions/*/*/agents/*/wire.jsonl` |\n| DeepSeek Harness | `~/.dsh/sessions/*/*/session.v4.jsonl[.zstd]` |\n| Gemini CLI · Qwen Code | `~/.gemini/tmp/*/chats/session-*`, `~/.qwen/tmp/*/chats/session-*` |\n| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（+ `conversation_summaries.db`） |\n| Pi · omp | `~/.pi/agent/sessions/*/*.jsonl`, `~/.omp/agent/sessions/*/*.jsonl`（含子 Agent `*/*/*.jsonl`），以及 `~/.omp/profiles/*/agent/sessions` |\n| Grok Build | `~/.grok/sessions/*/*/updates.jsonl` + `summary.json` |\n| Qoder | `~/.qoder/projects/*/*.jsonl`, `~/.qoder-cn/projects/*/*.jsonl`（Claude Code 格式） |\n| WorkBuddy · CodeBuddy | `~/.workbuddy/projects/*/*.jsonl`（海外版 WorkBuddy AI 为 `~/.workbuddy-ai`）, `~/.codebuddy/projects/*/*.jsonl`（Claude Code 的目录与标题，消息和工具调用是 OpenAI Agents 格式） |\n| Cursor（编辑器 · CLI） | `~/.cursor/projects/*/agent-transcripts/*/*.jsonl`；有 `chats/*/*/meta.json` 的是 Cursor CLI，其余是编辑器 |\n\n`*_HOME` / `*_CONFIG_DIR` 覆盖变量都支持（`agy` 支持 `AGY_APP_DATA_DIR` / `AGY_HOME`）。Claude 子 Agent、omp 子 Agent、Kimi 子 Agent、Grok 子 Agent、agy 子 Agent 会标为子 Agent，并带父会话；OMP profiles 带 profile 名。其他 Agent（OpenCode 等）在通过 magpie 的模型工作时，仍会由异步网关钩子看到。\n\n## 状态与办公室\n\n| 状态 | 在哪里 | 标记 |\n|---|---|---|\n| Thinking · 思考中 | 白板前 | … |\n| Running tools · 执行中 | 看在跑什么工具：命令去终端，读文件和搜索去书架，联网去地球仪，改文件和其他工具回自己的工位 | 工具名、已运行时间 |\n| Replying · 回复中 | 发件柜 | 正在写入的回复 |\n| Waiting for you · 等你回应 | 紫色区域，挥手 | **!** |\n| Done · 已完成 | 沙发、书架、咖啡台、乒乓球、街机、白板或电话亭 | ✓ / 摸鱼 |\n| Error · 错误 | 故障终端 | × |\n\n工具名按各 Agent 自己的叫法归类（Claude Code 的 Bash / Read / Edit / WebFetch，Codex 的 shell / apply_patch，Gemini 的 run_shell_command / read_file，agy 的 run_command / view_file / read_url_content 等，`mcp__` 前缀也认）。干活的人在工位之外的地方时，工位留给他回来；同一处站满了就在自己工位上做。两次工具调用之间的短暂思考不会让人来回跑：换地方要先稳定 1.5 秒。开了「减少动态效果」时人不走路，直接淡出、在新位置淡入（3D 中是一次短暂的切换）。\n\n工作 8 分钟没有新动静标 **No progress**，工具运行 10 分钟标 **No progress · 10m**，仍留在「工作中」；20 分钟后的完成会话进入摸鱼状态。办公室有五个活动点、可撸的猫、随本地时间变化的窗光，以及可拖拽缩放的相机。\n\n## 怎么知道\n\n每个 Agent 自己写在本机的会话文件是唯一事实来源。host 每 1.5 秒读取变化，页面每秒加载一次 `page/live.js`：\n\n- 工具有调用没结果 → **执行中**\n- 请求批准 / 提问（Codex、DSH、Gemini、Kimi 等）→ **需要你**\n- 本轮结束 → **完成**；中断 → **已结束**；错误 → **错误**\n- 会话文件 8 / 10 分钟没动 → **No progress**\n\n通过网关看到、没有本地文件的 Agent，按请求推断；它不会因为一次请求结束就冒充「完成」。hook 返回空 body，不修改任何请求。\n\n**它会读取什么：** 本机的会话文件，包括提问、回复、工具命令、最近 8 条消息和用量字段，并在插件目录生成 `page/live.js`。设置里关闭「显示提问和回复」后只保留状态与工具名，不写入提问、回复、消息或命令参数；配置读不到时默认关闭文本（fail closed）。\n\n## 隐私\n\n- 只读本机 Agent 会话；默认只看最近两天、最多 40 个会话，CLI 可放到 200 个。\n- `live.js` 保存在插件自己的目录，不发送到任何地方；页面 `permissions` 为空，不读 magpie 的会话 API。\n- `text:false` 同时由 host 和页面执行：标题回退到目录名，步骤只留工具名，最近对话整段清空。即使 `live.js` 是旧的，页面也不会把被关闭的文本画出来。\n- 独立 CLI 只监听 `127.0.0.1`；`--private` 与插件里的开关等价。\n\n## 设置\n\n```json\n{\n  \"mode\": \"office\",\n  \"dim\": \"3d\",\n  \"scene\": \"office\",\n  \"quality\": \"medium\",\n  \"demo\": false,\n  \"showDone\": true,\n  \"hideAfter\": \"6h\",\n  \"text\": true,\n  \"agents\": [],\n  \"showSub\": true,\n  \"showIdle\": true,\n  \"side\": true,\n  \"lang\": \"auto\",\n  \"remote\": false\n}\n```\n\n| Key | |\n|---|---|\n| `mode` | `office` 或 `list` |\n| `dim` | `3d`（WebGL）、`iso`（等距画布）或 `2d`（俯视） |\n| `scene` | `office`、`station`、`cafe`、`castle`、`pirate`、`graveyard`、`library`、`cyberlab`、`greenhouse`、`arctic`、`rainynight` |\n| `quality` | `low`、`medium`、`high`（3D 阴影与 DPR） |\n| `showDone` | 保留已完成的 Agent |\n| `hideAfter` | 完成后多久离开办公室：`1h`、`6h`、`24h`、`never`；列表不受影响，保留读到的全部会话 |\n| `text` | 保留提问、回复和最近对话（`false`：只留状态与工具名） |\n| `agents` | 只显示这些 Agent；空数组为全部 |\n| `showSub` / `showIdle` | 显示子 Agent / 摸鱼 Agent |\n| `side` | 显示分组侧栏 |\n| `lang` | `auto` 或九种语言代码 |\n| `cleared` | { 会话 key: 时间 }：被「清除」的会话，文件再动就回来 |\n| `remote` | 网关部分也记录其他电脑和网关密钥的请求（也可在页面右上角 **设置** 里直接勾选） |\n| `approvalAfterSec` | 只有网关记录时，工具运行多久算等你批准（90） |\n\n### Agent 头像\n\n每个 Agent 可以映射一个专属头像；未映射的 Agent 回落到颜色＋形状绘制或首字母。默认关闭：\n\n```json\n{\n  \"avatarEnabled\": true,\n  \"avatarImageRoots\": [\"/absolute/path/to/avatars\"],\n  \"avatarMap\": {\n    \"Alpha\": { \"color\": \"#2563EB\", \"shape\": \"bloom\" },\n    \"Beta\": { \"color\": \"#F43F85\", \"shape\": \"star\", \"imgPath\": \"/absolute/path/to/avatars/beta.png\" },\n    \"Gamma\": { \"img\": \"data:image/png;base64,…\" }\n  }\n}\n```\n\n| Key | |\n|---|---|\n| `avatarEnabled` | 头像映射总开关（默认 `false`） |\n| `avatarMap` | { Agent 显示名: 映射 }；键名与 Agent 会话标题精确匹配（忽略大小写和多余空格），或作为标题开头、后面紧跟 `·`、`\\|`、`:`、`—`、括号或带空格的 `-`（如 `Alpha · 项目群`），多个键都符合时取最长的 |\n| `color` / `shape` | 颜色与形状（办公室小人绘制用） |\n| `avatarImageRoots` | 允许 `imgPath` 读取的目录白名单（绝对路径数组）。**默认空数组＝`imgPath` 禁用**；路径必须位于白名单目录内（realpath 包含关系，符号链接逃逸会被拒绝） |\n| `imgPath` | 头像图片的本地 PNG 绝对路径；仅 PNG（魔数校验）、单图 24B–120KB；宿主校验后把图片写成 `page/avatars/<sha256>.png`，live.js 只携带文件名，页面不接触本地路径 |\n| `img` | 也可以直接内联 data URL，省去本地路径；接受 png/jpeg/webp/gif（按真实字节判定），单张 ≤160K base64 字符（约 120KB 解码后）；与 `imgPath` 一样落盘成 `page/avatars/` 下的文件 |\n\n图片规则：最多 16 条映射携带图片，**第 16 条之后的图片被静默丢弃**（条目回落颜色＋形状，没有任何提示）；宿主按 realpath+mtime+size 缓存，文件变更自动重读；读取失败、非法内容或超出白名单一律静默回落颜色＋形状。不再使用的图片文件（一小时后）由宿主清理。映射头像出现在办公室、会话列表、面板与标题标记；图例、今日与筛选按 Agent 程序显示原版图标，不跟随某个会话的映射。\n\n## 独立 CLI\n\n```sh\nbun bin/agent-office.mjs [--port 4545] [--hours 48] [--private] [--json] [--no-open]\n```\n\n`--json` 输出与页面相同的快照，方便 Agent 在聊天里总结；不带 `--json` 时启动同一个页面，数据来自同一个扫描器。需要 Bun（DSH 的 zstd 解码用到 `Bun.zstdDecompressSync`）。\n\n## What it cannot know\n\n- **完全不读文件、也不经过 magpie 的 Agent**：没有任何记录。\n- **逐 token 的模型进度**：会话文件按消息写入，回复中只表示文件在动。\n- **系统通知**：magpie 的页面 iframe 没有通知权限，本插件用页内提示取代。\n- **超过 40 个会话 / 两天**：默认不进入页面；CLI 可调大。\n- **3D 需要 WebGL**：不可用时自动退回 ISO 画布，功能不丢。\n\n## Files\n\n- `lib/readers.mjs` — 各 Agent 会话格式转成状态、步骤、消息、用量；无 I/O。\n- `lib/scan.mjs` — 找到会话文件，只重读变化；支持子 Agent、OMP profiles、DSH zstd 节流。\n- `lib/track.mjs` — 网关请求 / 回复的推断；无 I/O。\n- `office.hooks.mjs` — 插件 host：每 1.5 秒扫描、看网关请求、写 `page/live.js`。\n- `page/model.js` — 状态、分组、过滤、Today、九语言、续接命令、隐私裁剪。\n- `page/scene.js` — Canvas 等距 / 2D 办公室、五个活动点、猫、相机、昼夜。\n- `page/scene3d.js`, `page/three.min.js` — WebGL 真 3D、十一种场景、光照阴影；three.js r169，MIT。\n- `page/app.js`, `page/index.html`, `page/style.css`, `page/icons.js`, `page/icons/` — 页面、面板、侧栏、提醒和图标。\n- `bin/agent-office.mjs`, `SKILL.md` — 没有 magpie 时的独立页面、`--json` 和 skill 包装。\n\n## Test\n\n```sh\nbun test\n```\n\n237 项测试覆盖会话解析（含新客户端）、隐私、路径与朝向、沙发合成、2D 活动点、按工具走去的工作区、相机、昼夜、3D API、CLI 与独立服务。3D 回归测试执行随包 THREE 的真实场景、几何、动画和矩阵路径，仅替换 GPU 边界；另有真实 magpie 页面宿主的浏览器回归脚本 `test/browser.mjs`，覆盖 Retina 窄视口、菜单边界、标签碰撞、切换与关闭文本后的 DOM。\n\n```sh\n# 可选浏览器测试（另行安装 Playwright 与浏览器，先启动 magpie web）\nOFFICE_PLAYWRIGHT=/path/to/playwright/index.mjs \\\nOFFICE_HOST_URL=\"http://127.0.0.1:4571/?k=YOUR_LOCAL_KEY\" bun test/browser.mjs\n```\n\n在 macOS 15.7.9（24G830，arm64）、Playwright 1.56.1 的 WebKit 26.0（build 2215）上，测试的无协议数字主机 CSP 源会阻止脚本加载，补全 `http://` 后同一 sandbox 内可执行。维护者使用 Linux WebKit build 2336 未复现，因此这不是对所有 WebKit / Safari 的结论；原生 Safari / WKWebView 未自动化测试。受影响的 Mac 环境可显式设置 `OFFICE_NORMALIZE_WEBKIT_CSP=1`，仅规范化测试响应里的协议，保持原域名、目录白名单和 sandbox。可用 `OFFICE_PLAYWRIGHT=/path/to/playwright/index.mjs bun test/webkit-csp.mjs` 收集本机版本、实际 CSP 和控制台错误；详见 [后续验证](docs/follow-up-validation.md)。\n\nJSONL 首次打开会重放一次，后续轮询保留字节偏移、UTF-8/JSON 分帧和各 reader 的解析状态，只解析追加的完整记录。截断、替换和同尺寸重写会重建状态；每次增长额外检查最多 128 字节的前缀/旧末尾，识别常见的两次轮询间截断再增长。未变化时不读取日志。metadata/usage sidecar 仅在其版本变化时重读；Codex 标题索引也采用追加游标。\n\n可用合成数据复现实测（不会读取真实会话或调用模型）：\n\n```sh\nbun scripts/bench-scan.mjs 100 1 # 一份 100 MiB 日志\nbun scripts/bench-scan.mjs 100 4 # 四份并发日志\nbun scripts/bench-scan.mjs 100 1 1 # 每 30 条文本后包含 1 MiB base64 图片\n```\n\n普通 JSONL 按追加日志处理；任意修改中部、同时保留 inode 与两处检查片段又增长的非追加编辑无法在不重读整个文件的前提下完整识别。初次读取或重建仍有 O(文件大小) 成本，但完整记录即使跨读取块也直接解析，只有 EOF 未完成的记录需要词法分帧。完整 JSON 文档、压缩 DSH 和发生变化的 usage sidecar 仍按各自快照格式读取。\n\n修改页面资源后运行 `bun scripts/stamp-page.mjs` 更新内容指纹；`--check` 可验证没有旧指纹。画质切换调整像素比和阴影，抗锯齿在 WebGL 上下文创建时固定。人物使用 InstancedMesh 批量绘制，保留四肢动画与各 Agent 颜色。\n\n## Prior art\n\nThe office metaphor and several interaction ideas were inspired by\n[**whatsmyagentdoing**](https://github.com/Charonyuu/whatsmyagentdoing) by\n[Charonyuu](https://github.com/Charonyuu) — a standalone Claude Code / Codex\nskill that renders a live 3D office in the browser. It is an independent\nproject under the MIT license; this plugin is a magpie-native implementation\nwith its own renderer, session readers and privacy model. Thanks to its author\nfor showing how much life a small office can have.\n\n## License\n\nMIT. The bundled three.js is MIT; see the notice in `page/three.min.js` and\n`page/scene3d.js`.\n"
     },
     "@magpie-community/page-amp-usage": {
@@ -114708,9 +114876,78 @@
               "magpie": ">=0.1.6322"
             }
           }
+        },
+        "1.4.3": {
+          "file": "tgz/magpie-community-page-coding-daily-1.4.3.tgz",
+          "integrity": "sha512-m6vsJPueghLeaDK+w39Teiv8NESXbn6zbWKNOQstulq/+Qs9ghiKlf1h9Ggc+Fd94xDBb+YABRDQGsxRFNua4g==",
+          "time": "2027-01-02T12:08:43.117Z",
+          "manifest": {
+            "name": "@magpie-community/page-coding-daily",
+            "version": "1.4.3",
+            "description": "Coding Daily · AI 公司经营日报. Local day, week and month coding posters with team activity heatmaps and achievement medals.",
+            "type": "module",
+            "files": [
+              "daily.hooks.mjs",
+              "lib",
+              "page/index.html",
+              "page/icon.svg",
+              "page/style.css",
+              "page/period.js",
+              "page/model.js",
+              "page/app.js",
+              "page/city.js",
+              "page/press.js",
+              "page/sample.js",
+              "README.md",
+              "LICENSE"
+            ],
+            "scripts": {
+              "test": "node --test test/*.test.mjs"
+            },
+            "magpie": {
+              "page": {
+                "title": "Coding 日报",
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "titles": {
+                  "zh": "Coding 日报",
+                  "zh-TW": "Coding 日報",
+                  "en": "Coding Daily"
+                }
+              },
+              "hooks": "./daily.hooks.mjs",
+              "hooksRead": "last",
+              "permissions": [
+                "usage:day"
+              ],
+              "options": {
+                "date": "",
+                "refresh": 0
+              }
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/coding-daily"
+            },
+            "license": "MIT",
+            "author": "DemoChen",
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "magpie-page",
+              "coding",
+              "activity",
+              "daily",
+              "heatmap"
+            ],
+            "engines": {
+              "magpie": ">=0.1.6322"
+            }
+          }
         }
       },
-      "latest": "1.4.2",
+      "latest": "1.4.3",
       "readme": "# Coding Daily · Coding 日报\n\nCoding Daily is a Chinese-language page for Magpie. It turns local coding activity into daily, calendar-week and calendar-month PNG posters. You can explore activity by time of day and see the team, achievements and progress inferred from sessions. The built-in sample uses fictional data.\n\nThe page requests only `usage:day` for estimated costs. Its **Bun host also reads local files** on a page refresh. It uses `magpie sessions read` to check consent before requesting the session index. It processes Codex and Claude Code session files, including assistant replies and tool events, plus local usage, masking and plugin call records. No model calls, account sign-in, network listener or telemetry. No prompt or session text, working directory, account or project name is written to the page. The only generated file is an aggregate snapshot in `page/edition.js` (0600). It is replaced on refresh. Remove it after disabling the plugin to clear the cache.\n\nThe host exports a no-op `onSignIn` lifecycle hook to be loaded by Magpie. It ignores sign-in data and registers no request/response hooks. The page needs write access to its own installed directory for the aggregate snapshot. On macOS the host looks for an executable in `MAGPIE_EXE`, absolute `PATH` directories, `~/.local/bin`, then the user and system Applications folders. The consent check and session index use the same executable.\n\n## 使用\n\n在 Magpie 的插件页打开「Coding 日报」。日、周、月按本地日历切换，周一为一周的开始，当前周期截至今天。点击图片放大或还原。默认整图适配窗口，保存和复制始终使用高清 PNG。公开图片含估算金额，隐藏会话原文、路径、项目名称和账号。\n\n## 安装与更新\n\n插件无需登录或配置密钥。从源码试用时，在本目录执行 `magpie plugin add \"$PWD\"`。本地文件夹就地加载，移动前请留意安装路径。已验证 macOS 上的 Magpie 0.1.6322。页面使用 Magpie 的图片桥接和 `usage:day`，后端由宿主 Bun 加载，无需外部依赖。在源码目录使用 `bun test ./test` 运行测试。\n\n## 数据与规则\n\n本机日志按字节流读取。单条记录超过 2,000,000 字节时，立即释放已缓存的片段，从下一行继续统计。\n\n| 项目 | 来源与口径 |\n| --- | --- |\n| AI 员工 | 每种有活跃主会话的客户端计一位主力，每个活跃子代理线程计一人。周期内去重，非同时在线人数。 |\n| 工作与项目 | 仅在 Magpie 允许读取会话时使用索引和本机日志。Codex 和 Claude Code 依据有时戳的事件，其他客户端只使用可获取的索引。工作目录去重，子代理尽量归入父会话，未知目录不计项目数。 |\n| 项目推进率 | 本期至少有一条完成报告的项目数除以活跃项目数。按助手结论做本地关键词归类，不代表逐项人工验收。同项目重复摘要合并，存在误判和漏计可能。 |\n| 网关和路由 | 本机 usage.jsonl 的模型请求，按最终路由去重，转交中间记录单列。常用路由按分组请求数排序。Token 为输入与输出之和，缓存另列。 |\n| 经营账本 | Magpie 在本期已计价的美元估算总额除以同一来源的已计价请求数得到均价。此来源可能含其他设备、订阅折合标价，不能视为现金账单。 |\n| 团队足迹 | 依据本机网关请求，颜色越深或越亮表示越忙。日图每格 10 分钟，周图按星期和小时，月图按日期和 4 小时。未到时间不增加请求。 |\n| 插件、技能与 MCP | 仅统计可识别的调用、技能文件读取及供应商插件最后调用记录，尤其历史数据属于下限。 |\n| 脱敏 | masking 目录中 checked 汇总和按天的替换记录分别统计，替换次数含重复项。两者有缺口时在页面提示。 |\n\n规模等级只描述活动规模。员工、项目、非缓存 Token 分别最高 40、35、25 分。七个等级起点为 0、18、32、48、64、80、94 分。进度条展示所在等级区间内的进度。等级名称为娱乐称号。各项门槛可在「公司等级怎么算？」查阅。\n\n有活跃员工、活跃项目和有效的网关 Token 统计时，按已记录的数据评级。跳过的记录和其他采集提示可在「统计口径与数据来源」查看，不会取消评级。\n\n勋章按本期证据分别获得铜、银、金三个档次，只显示最高档。日图 12 类，周月图增加活跃天数。点击「勋章收藏」查看明细。\n\n周报可跨月。切换周期时，月报按选中日期所在的自然月统计。例如 11 月 30 日所在周包含 12 月 1 日到 6 日，这六天的员工不计入 11 月。\n\n## 隐私与实现\n\n页面只向 Magpie 申请按日用量。Bun 宿主另行读取本机插件选项、会话索引、已授权的 Codex 和 Claude Code 会话文件（含助手回复与工具事件）、网关用量、脱敏明细和插件调用时间。只在本机归类。宿主的空登录回调仅用于加载模块，不使用登录数据。生成的汇总文件权限为 0600，可在停用后删除。\n\n- 依据 [Magpie 插件文档](https://usemagpie.ai/docs/zh/plugins) 的页面沙盒开发。参考 [每日用量卡](https://github.com/magpie-community/plugins/tree/main/packages/day-card) 的图片导出与整图适配，以及 [Agent 办公室](https://github.com/magpie-community/plugins/tree/main/packages/agent-office) 的宿主与页面通信。\n- 仅在需要新数据时由页面通过插件选项发起刷新。宿主无请求和响应处理逻辑。页面持有的周期可直接切换，重新打开时最多复用 15 分钟内的本地汇总。点刷新可强制重算。文件 page/edition.js 仅保存最近一批汇总，已排除出 Git 和发布包。没有上传行为。\n- 文件字段和 Magpie 自带的图像桥接会随版本变化。当前只实测了 macOS。\n"
     },
     "@magpie-community/page-contributors": {
