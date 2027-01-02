@@ -26,7 +26,7 @@ import fs from "node:fs"
 import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
-import { browserCandidates, connectCDP, openBrowser, openIsolatedTab } from "./browser-runtime.mjs"
+import { browserCandidates, connectCDP, openBrowser, openIsolatedTab, throwawayProfile } from "./browser-runtime.mjs"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
@@ -360,7 +360,7 @@ async function browserExecutables({ browser, platform = process.platform, env = 
     .map(v => typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : "")
     .find(Boolean)
   const paths = browserCandidates({
-    explicit, platform, env, exists: file => stat(file) === "file",
+    explicit, platform, env, askSystem: true, exists: file => stat(file) === "file",
     defaultBrowser: !explicit && platform === "win32" ? await defaultBrowser?.() : undefined,
   })
   if (!explicit || paths.length) return paths
@@ -551,7 +551,7 @@ async function browserSignIn({
   const executables = await browserExecutables({ browser })
   if (!executables.length) throw new Error(NO_BROWSER)
   // A shared profile would silently sign the next account in as the last one.
-  const dir = profileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "magpie-bailucode-browser-"))
+  const dir = profileDir ?? await throwawayProfile("magpie-bailucode-browser-")
   let loginHandle
   let readerHandle
   try {
@@ -559,6 +559,7 @@ async function browserSignIn({
     loginHandle = await openBrowser({
       browser: executables[0],
       profile: dir,
+      throwaway: !profileDir,
       url,
       transport: "none",
       args: ["--disable-features=Translate", "--start-maximized", ...launchArgs],
@@ -599,6 +600,7 @@ async function browserSignIn({
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         readerHandle = await openBrowser({
+          throwaway: !profileDir,
           browser: executables[0],
           profile: dir,
           url: "about:blank",

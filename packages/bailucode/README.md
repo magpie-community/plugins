@@ -19,7 +19,7 @@ Three ways, all from the provider's own sign-in:
 - **Pasted portal cookie** — the same key prompt plus the `白鹿通行证` cookie
   (F12 → Network → the `auth/` request → `Cookie:`). It is kept on that
   account's metadata.
-- **Browser sign-in** — by default, the plugin opens Chrome against a throwaway profile
+- **Browser sign-in** — by default, the plugin opens a Chromium browser against a throwaway profile
   (created per sign-in, removed afterwards) on the portal's login page; you
   finish the email sign-in there, and it reads the cookies over CDP (httpOnly
   included), trades them for the key your account already holds
@@ -35,9 +35,9 @@ Three ways, all from the provider's own sign-in:
   The browser is the one you name first: the plugin's `browser` option
   (Plugins › BAILU（白鹿）› Options, `{"browser": "D:\\Apps\\Chrome\\chrome.exe"}`)
   or `BAILUCODE_CHROME_PATH`, the executable or the folder holding it. Without
-  one it is, on Windows, the default browser when that is Chrome, Edge or
-  Chromium (a portable Chrome++ registers itself there), then the usual install
-  paths. Chrome++ (`chrome++.ini` or `version.dll` beside `chrome.exe`) is
+  one it is the system's default browser when that is a Chromium one (on
+  Windows Chrome, Edge or Chromium; a portable Chrome++ registers itself there),
+  then the usual install paths. Chrome++ (`chrome++.ini` or `version.dll` beside `chrome.exe`) is
   started with `--portable`, so it runs in place instead of starting itself again.
 
 ### External Chromium over CDP

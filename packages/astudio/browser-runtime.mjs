@@ -1,10 +1,10 @@
 // Dist installs cannot resolve package dependencies; edit scripts/browser.mjs and run scripts/sync-browser.mjs.
 import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, posix, resolve, win32 } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { processExists } from './proc.mjs'
@@ -49,6 +49,65 @@ export function windowsBrowserPath(command) {
   return win32.isAbsolute(path) && /^(chrome|msedge|chromium|brave|thorium)\.exe$/i.test(win32.basename(path)) ? path : undefined
 }
 
+// What macOS opens https pages with. Asked through osascript, which every Mac
+// has: LaunchServices' own file names a bundle id, not where the app is.
+const MAC_DEFAULT_PROBE = `ObjC.import('AppKit')
+const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString('https://example.com/'))
+const bundle = app.isNil() ? app : $.NSBundle.bundleWithURL(app)
+bundle.isNil() ? '' : ObjC.unwrap(bundle.executablePath)`
+
+/**
+ * A Mac app's executable, if the app is a Chromium browser that takes
+ * Chromium's arguments. Chromium's own build names the framework after the
+ * executable (Google Chrome, Microsoft Edge, Vivaldi and so on). An app that
+ * wraps the engine in a shell of its own doesn't, nor does an Electron app.
+ */
+export function macBrowserPath(executable, exists = existsSync) {
+  const path = String(executable ?? '').trim()
+  const at = path.lastIndexOf('/Contents/MacOS/')
+  if (!posix.isAbsolute(path) || at < 0) return
+  const name = path.slice(at + '/Contents/MacOS/'.length)
+  if (name && !name.includes('/') && exists(`${path.slice(0, at)}/Contents/Frameworks/${name} Framework.framework`)) return path
+}
+
+const LINUX_BROWSER_RE = /^(?:google-chrome|chrome|chromium|brave|microsoft-edge|msedge|vivaldi|thorium)(?:-(?:browser|stable|beta|dev|unstable|nightly))*$/
+
+/** The executable of a .desktop entry, if it is a Chromium browser started directly (not through Flatpak). */
+export function linuxBrowserPath(entry, { env = process.env, exists = isFile } = {}) {
+  const exec = /^Exec=(?:"([^"]+)"|(\S+))/m.exec(String(entry ?? ''))
+  const command = exec?.[1] ?? exec?.[2] ?? ''
+  if (!LINUX_BROWSER_RE.test(posix.basename(command))) return
+  if (posix.isAbsolute(command)) return command
+  if (!command.includes('/')) return (env.PATH ?? '').split(':').filter(Boolean).map(dir => posix.join(dir, command)).find(exists)
+}
+
+function linuxDefaultEntry(env) {
+  const id = execFileSync('xdg-settings', ['get', 'default-web-browser'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  if (!/^[\w.-]+\.desktop$/.test(id)) return
+  const dirs = [env.XDG_DATA_HOME || posix.join(env.HOME || homedir(), '.local/share'), ...(env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':')]
+  for (const dir of dirs.filter(Boolean)) {
+    try { return readFileSync(posix.join(dir, 'applications', id), 'utf8') } catch {}
+  }
+}
+
+const SYSTEM_DEFAULT_TTL = 60_000
+let systemDefault
+
+// The browser this computer opens links with, when it is one that can be
+// driven. Kept for a minute: a plugin asks several times as it starts.
+function systemBrowser(platform, env) {
+  const now = Date.now()
+  if (systemDefault && now - systemDefault.at < SYSTEM_DEFAULT_TTL) return systemDefault.path
+  let path
+  try {
+    path = platform === 'darwin'
+      ? macBrowserPath(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_DEFAULT_PROBE], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }))
+      : linuxBrowserPath(linuxDefaultEntry(env), { env })
+  } catch {}
+  systemDefault = { at: now, path }
+  return path
+}
+
 export function browserCandidatePaths({ platform = process.platform, env = process.env } = {}) {
   if (platform === 'win32') {
     const roots = [env.PROGRAMFILES || env.ProgramFiles, env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean)
@@ -66,7 +125,15 @@ export function browserCandidatePaths({ platform = process.platform, env = proce
     '/usr/bin/microsoft-edge', '/snap/bin/chromium', '/opt/google/chrome/chrome', '/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave', '/usr/bin/thorium-browser']
 }
 
-export function browserCandidates({ explicit, preferred, edgeFirst = false, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
+/**
+ * The browsers to try, best first.
+ *
+ * With `askSystem` the system's default browser comes first on macOS and Linux
+ * too, if it is a Chromium one. Only a sign-in in a throwaway profile asks: a
+ * profile that is kept belongs to the browser that made it, and another one
+ * cannot read its cookies.
+ */
+export function browserCandidates({ explicit, preferred, edgeFirst = false, askSystem = false, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
   const path = platform === 'win32' ? win32 : posix
   if (explicit) {
     const file = explicit.trim().replace(/^"(.*)"$/, '$1')
@@ -78,14 +145,16 @@ export function browserCandidates({ explicit, preferred, edgeFirst = false, plat
     return names.map(name => path.join(one, name)).filter(exists)
   }
   const paths = browserCandidatePaths({ platform, env })
-  // defaultBrowser is the test seam for Windows default-browser discovery;
-  // absent that, keep #2462's real registry probe (only in the real process
-  // environment, so unit tests never read the host registry).
-  const registered = defaultBrowser === undefined
-    ? (platform === 'win32' && process.platform === 'win32' && env === process.env
-      ? (() => { try { return windowsBrowserPath(defaultCommand()) } catch {} })()
-      : undefined)
-    : (typeof defaultBrowser === 'string' ? windowsBrowserPath(defaultBrowser) : undefined)
+  // defaultBrowser is the test seam for default-browser discovery: a command
+  // on Windows, a path elsewhere. Absent that, keep #2462's real registry probe
+  // (only in the real process environment, so unit tests never read the host's
+  // own default).
+  const real = platform === process.platform && env === process.env
+  const registered = defaultBrowser !== undefined
+    ? (typeof defaultBrowser !== 'string' ? undefined : platform === 'win32' ? windowsBrowserPath(defaultBrowser) : askSystem ? defaultBrowser : undefined)
+    : !real ? undefined
+      : platform === 'win32' ? (() => { try { return windowsBrowserPath(defaultCommand()) } catch {} })()
+        : askSystem ? systemBrowser(platform, env) : undefined
   if (edgeFirst) {
     const x86 = env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)']
     const rank = file => (EDGE_RE.test(executableName(file)) ? 0 : 2) + (x86 && file.startsWith(x86) ? 0 : 1)
@@ -477,15 +546,29 @@ async function stopTree(child, done, cdp, transport) {
 }
 
 // A browser started here must not outlive the process that started it. On
-// macOS and Linux nothing reaps a child when its parent dies, so a plugin host
-// that is upgraded, crashes or is killed while a sign-in is open leaves the
-// browser orphaned: close() and every finally are gone with the parent, and
-// the temporary profile stays behind. Parent-side handlers cannot cover
-// SIGKILL, so a tiny detached shell holds the read end of a pipe whose write
-// end only the host has: whenever the host goes, the pipe reads EOF and the
-// shell kills the browser's process group (its process tree on Windows).
-const GUARD_SHELL = 'read -r line\n[ "$line" = stop ] && exit 0\nkill -9 -"$1" 2>/dev/null || kill -9 "$1" 2>/dev/null\n'
-const GUARD_POWERSHELL = (pid) => `if ([Console]::In.ReadLine() -eq 'stop') { exit 0 }; taskkill.exe /PID ${pid} /T /F 2>$null; exit 0`
+// macOS and Linux nothing ends a child when its parent dies, and the browser
+// leads a process group of its own, so magpie ending the plugin host's group
+// doesn't reach it: a host that is upgraded, crashes or is stopped while a
+// sign-in is open leaves the browser running and its temporary profile behind.
+// Handlers in the host cannot cover SIGKILL, so a small detached shell holds
+// the read end of a pipe whose write end only the host has: when the host
+// goes, the pipe reads EOF.
+//
+// The shell then ends the browser the way stopTree does. SIGINT to the browser
+// alone lets it write its cookies (#2518), which a kept profile needs; what is
+// left of the group after five seconds is killed. A throwaway profile goes too.
+//
+// Windows needs none of this: magpie runs the plugin host in a job that ends
+// every process in it, the browser included, when the host or magpie goes.
+const GUARD_SHELL = `read -r line
+[ "$line" = stop ] && exit 0
+kill -INT "$1" 2>/dev/null
+n=0
+while [ $n -lt 50 ] && kill -0 "$1" 2>/dev/null; do sleep 0.1; n=$((n + 1)); done
+kill -9 -"$1" 2>/dev/null || kill -9 "$1" 2>/dev/null
+[ -n "$2" ] || exit 0
+rm -rf -- "$2" 2>/dev/null || { sleep 1; rm -rf -- "$2"; }
+`
 
 /**
  * Ties a launched browser to this process's lifetime.
@@ -495,19 +578,17 @@ const GUARD_POWERSHELL = (pid) => `if ([Console]::In.ReadLine() -eq 'stop') { ex
  *
  * @param {number} pid the browser's pid, its process group when spawned detached
  * @param {object} [o]
+ * @param {string} [o.profile] a throwaway profile, removed once the browser is gone
  * @param {string} [o.platform] process.platform by default
  * @param {Function|null} [o.spawnProcess] spawn by default; null disables the guard
  * @returns {{stop: () => void}}
  */
-export function guardWithParent(pid, { platform = process.platform, spawnProcess = spawn } = {}) {
-  if (!spawnProcess || !Number.isSafeInteger(pid) || pid <= 0) return { stop() {} }
+export function guardWithParent(pid, { profile, platform = process.platform, spawnProcess = spawn } = {}) {
+  if (platform === 'win32' || !spawnProcess || !Number.isSafeInteger(pid) || pid <= 0) return { stop() {} }
   let guard
   try {
-    guard = platform === 'win32'
-      ? spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', GUARD_POWERSHELL(pid)],
-          { stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true })
-      : spawnProcess('/bin/sh', ['-c', GUARD_SHELL, 'magpie-browser-guard', String(pid)],
-          { stdio: ['pipe', 'ignore', 'ignore'], detached: true })
+    guard = spawnProcess('/bin/sh', ['-c', GUARD_SHELL, 'magpie-browser-guard', String(pid), profile ? resolve(profile) : ''],
+      { stdio: ['pipe', 'ignore', 'ignore'], detached: true })
     guard.on('error', () => {})
     guard.stdin?.on('error', () => {})
     guard.unref()
@@ -519,15 +600,68 @@ export function guardWithParent(pid, { platform = process.platform, spawnProcess
   const stop = () => {
     if (stopped) return
     stopped = true
-    // "stop" tells the shell this is not the host going away; it kills nothing.
-    try { guard.stdin?.write('stop\n') } catch {}
-    try { guard.stdin?.destroy() } catch {}
-    try { guard.kill() } catch {}
+    // "stop" tells the shell this is not the host going away. It has to arrive
+    // before the end of the pipe does, so it is written out, not cut off.
+    try { guard.stdin?.end('stop\n') } catch {}
   }
   return { stop }
 }
 
-export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, spawnProcess = spawn, guardProcess = spawn, env }) {
+// The longest any sign-in here waits is eight minutes.
+const LEFTOVER_AGE = 60 * 60 * 1000
+
+const commandLine = (pid) => execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] })
+
+// Whether a leftover profile is free to go. A browser still running on it is
+// ended first: its sign-in gave up long ago.
+async function freeProfile(dir) {
+  let owner
+  try { owner = Number(/-(\d+)$/.exec(await readlink(join(dir, 'SingletonLock')))?.[1]) } catch (error) { if (error.code === 'ENOENT') return true; throw error }
+  if (!Number.isSafeInteger(owner) || owner <= 1 || !processExists(owner)) return true
+  // The pid may be another program's by now.
+  if (!` ${commandLine(owner).trim()} `.includes(` --user-data-dir=${dir} `)) return true
+  const gone = async ms => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (!processExists(owner)) return true; return false }
+  process.kill(owner, 'SIGINT')
+  if (!await gone(5000)) { try { process.kill(-owner, 'SIGKILL') } catch { process.kill(owner, 'SIGKILL') } }
+  return gone(2000)
+}
+
+/**
+ * Clears the throwaway profiles that earlier sign-ins left in `root` under
+ * `prefix`, with the browsers still running on them. Anything it isn't sure of
+ * stays. Answers with the folders it removed.
+ */
+export async function sweepProfiles(prefix, { root = tmpdir(), olderThan = LEFTOVER_AGE, now = Date.now() } = {}) {
+  if (!/^[\w.-]{8,}-$/.test(prefix)) throw new TypeError('Expected a prefix of our own')
+  const removed = []
+  for (const name of await readdir(root).catch(() => [])) {
+    // exactly what mkdtemp makes of the prefix, or one a sweep couldn't finish
+    if (!name.startsWith(prefix) || !/^\w{6}(?:\.old)?$/.test(name.slice(prefix.length))) continue
+    const dir = join(root, name)
+    try {
+      const info = await lstat(dir)
+      if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) continue
+      if (now - (info.birthtimeMs || info.mtimeMs) < olderThan) continue
+      let gone = dir
+      if (process.platform === 'win32') {
+        // Windows refuses to rename a folder a browser has files open in.
+        if (!name.endsWith('.old')) await rename(dir, gone = `${dir}.old`)
+      } else if (!await freeProfile(dir)) continue
+      await rm(gone, { recursive: true, force: true, maxRetries: 3 })
+      removed.push(dir)
+    } catch {}
+  }
+  return removed
+}
+
+/** A new throwaway profile. What earlier sign-ins left behind is cleared meanwhile. */
+export async function throwawayProfile(prefix, { root = tmpdir() } = {}) {
+  const dir = await mkdtemp(join(root, prefix))
+  sweepProfiles(prefix, { root }).catch(() => {})
+  return dir
+}
+
+export async function openBrowser({ browser, profile, transport = 'port', headless = false, url = 'about:blank', args = [], timeout = 30000, lockTimeout = 0, lockRoot, throwaway = false, spawnProcess = spawn, guardProcess = spawn, env }) {
   if (!browser) throw fail('browser_missing', 'No Chromium executable configured')
   if (!isFile(browser)) throw fail('browser_launch_failed', 'Chromium executable not found')
   const command = browserArgs({ browser, profile, transport, headless, url, args })
@@ -556,7 +690,7 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
     })
     done = new Promise(resolve => { child.once('exit', resolve); child.once('error', resolve) })
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
-    guard = guardWithParent(child.pid, { spawnProcess: guardProcess })
+    guard = guardWithParent(child.pid, { profile: throwaway ? profile : undefined, spawnProcess: guardProcess })
     if (child.exitCode !== null || child.signalCode !== null) guard.stop()
     else child.once('exit', () => guard.stop())
     if (transport === 'pipe') cdp = pipeClient(child, timeout)

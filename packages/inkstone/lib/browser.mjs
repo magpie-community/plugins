@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
-import { browserCandidates as installed, cleanBrowserEnv, connectCDP, lockProfile, openBrowser, openIsolatedTab } from "../browser-runtime.mjs"
+import { basename, dirname, join } from "node:path"
+import { browserCandidates as installed, cleanBrowserEnv, connectCDP, lockProfile, openBrowser, openIsolatedTab, sweepProfiles } from "../browser-runtime.mjs"
 import { profileHasNewCookie, cookieBaseline } from "./cookieProbe.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -123,7 +123,10 @@ export function oneOffProfileDir(env = process.env, platform = process.platform)
   const keep = profileDir(env, platform)
   const parent = dirname(keep)
   if (!existsSync(parent)) mkdirSync(parent, { recursive: true, mode: 0o700 })
-  return mkdtempSync(`${keep}-login-`)
+  const dir = mkdtempSync(`${keep}-login-`)
+  // 顺手清掉以前登录中途退出留下的一次性 profile。
+  sweepProfiles(`${basename(keep)}-login-`, { root: parent }).catch(() => {})
+  return dir
 }
 
 export function browserOptions({ browser, profile, url, login }) {
@@ -347,9 +350,10 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
     const baseline = cookieBaseline(dir, "uaa-token", consoleDomain)
     try {
       // The interactive CAPTCHA requires a window without a debugging connection.
-      const login = await openBrowser(browserOptions({
-        browser: exe, profile: dir, url: LOGIN_URL, login: true,
-      }))
+      const login = await openBrowser({
+        ...browserOptions({ browser: exe, profile: dir, url: LOGIN_URL, login: true }),
+        throwaway: true,
+      })
       const { child } = login
       try {
         // waitForLogin is an injection point for tests: given it, the window
