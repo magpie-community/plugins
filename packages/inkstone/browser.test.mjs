@@ -18,6 +18,7 @@ import {
   tokenFresh,
   waitForConsoleWindow,
   waitForToken,
+  windowTitleCommand,
 } from "./lib/browser.mjs"
 
 test("uaa-token is read out of document.cookie and URL-decoded", () => {
@@ -330,4 +331,16 @@ test('the entry page, titled as the console, is not a finished sign-in (#2674)',
   } finally {
     try { child.kill() } catch {}
   }
+})
+
+// #3237: Windows PowerShell 5.1 writes stdout in the console OEM code page
+// (GBK/936 on zh-CN), not UTF-8. Read as utf8, the title windowTitleOf gets
+// back is mojibake, /用户认证|登录/ never matches the SSO page's
+// 「…用户认证体系」 title, sawLogin stays false, and the sign-in never ends.
+test('the Windows title probe has PowerShell write UTF-8 (#3237)', () => {
+  const cmd = windowTitleCommand(4321)
+  expect(cmd).toContain('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8')
+  // set before the title is read, or it does not apply to the output
+  expect(cmd.indexOf('OutputEncoding')).toBeLessThan(cmd.indexOf('Get-Process'))
+  expect(cmd).toContain('Get-Process -Id 4321')
 })
