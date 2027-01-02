@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { startLogin } from "./login.mjs"
+import { businessLoginTooOld, pickBusinessPlan, startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
@@ -597,16 +597,18 @@ export function agyEnv(home, parent = process.env, platform = process.platform) 
 // agy's first-run screens are the account home's own business: they were
 // passed once its sign-in took. `agy models`, run to list the models before
 // any turn, writes the file with every step not done, so a file that is
-// there is brought up too; its other keys are kept.
-export function settleHome(home) {
+// there is brought up too; its other keys are kept. A business account has
+// a first-run screen of its own, marked once, at its sign-in.
+export function settleHome(home, { business = false } = {}) {
   const file = path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
   let state = {}
   try {
     const read = JSON.parse(fs.readFileSync(file, "utf8"))
     if (read && typeof read === "object" && !Array.isArray(read)) state = read
   } catch {}
-  if (state.consumerOnboardingComplete === true && state.onboardingComplete === true) return
-  state = { ...state, consumerOnboardingComplete: true, onboardingComplete: true }
+  const passed = { consumerOnboardingComplete: true, ...(business ? { enterpriseOnboardingComplete: true } : {}), onboardingComplete: true }
+  if (Object.keys(passed).every((k) => state[k] === true)) return
+  state = { ...state, ...passed }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${process.pid}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 })
@@ -7730,7 +7732,9 @@ export function modelEntry(m, env = process.env) {
   }
 }
 
-function signIn(agy) {
+// signIn runs agy's sign-in in a home made for the account: the personal
+// one, or with pickPlan the business one (login.mjs).
+function signIn(agy, { pickPlan = null } = {}) {
   let account
   try {
     account = newHome()
@@ -7741,7 +7745,7 @@ function signIn(agy) {
     fs.rmSync(account.home, { recursive: true, force: true })
     return { type: "failed", error }
   }
-  return startLogin(agy, agyEnv(account.home)).then((login) => {
+  return startLogin(agy, agyEnv(account.home), { pickPlan }).then((login) => {
     if (login.error) return fail(login.error)
     return {
       url: login.url,
@@ -7754,11 +7758,12 @@ function signIn(agy) {
         try {
           listed = await listModels(agy, account.home)
           saveModelList(account.home, listed.list, listed)
+          if (pickPlan) settleHome(account.home, { business: true })
         } catch (error) {
           return fail(`agy signed in, but ${error.message}`)
         }
         const email = storedEmail(account.home)
-        const plan = tierPlan(listed.tier, listed.tierName)
+        const plan = done.plan || tierPlan(listed.tier, listed.tierName)
         return {
           type: "success",
           key: `agy-tui:${account.id}`,
@@ -7842,6 +7847,44 @@ export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
             const version = await agyVersion(agy)
             if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
             return signIn(agy)
+          },
+        },
+        {
+          // agy's sign-in for Google Workspace, Gemini Enterprise and Google
+          // Cloud plans (`agy login`), which the one above doesn't have
+          type: "oauth",
+          label: "Sign in with a business account (Workspace / Gemini Enterprise)",
+          labels: { zh: "企业版登录（Workspace / Gemini Enterprise）", "zh-TW": "企業版登入（Workspace / Gemini Enterprise）", ja: "ビジネスアカウントでサインイン（Workspace / Gemini Enterprise）" },
+          prompts: [
+            {
+              type: "select",
+              key: "planChoice",
+              message: "Which business plan?",
+              messages: { zh: "使用哪个企业套餐？", "zh-TW": "使用哪個企業方案？", ja: "どのビジネスプランを使いますか？" },
+              options: [
+                { label: "The account's only business plan", labels: { zh: "自动选择（账号只有一个企业套餐）", "zh-TW": "自動選擇（帳號只有一個企業方案）", ja: "自動（ビジネスプランが 1 つだけのアカウント）" }, value: "auto" },
+                { label: "Choose by name", labels: { zh: "按名称指定（账号有多个套餐）", "zh-TW": "按名稱指定（帳號有多個方案）", ja: "名前で指定（複数のプランがあるアカウント）" }, value: "named" },
+              ],
+            },
+            {
+              type: "text",
+              key: "planName",
+              message: "A part of the plan's name, such as its project ID",
+              messages: { zh: "套餐名称中的一部分，例如项目 ID", "zh-TW": "方案名稱中的一部分，例如專案 ID", ja: "プラン名の一部（プロジェクト ID など）" },
+              placeholder: "Gemini Enterprise",
+              when: { key: "planChoice", op: "eq", value: "named" },
+              validate: (v) => (String(v ?? "").trim() ? undefined : "enter a part of the plan's name"),
+            },
+          ],
+          authorize: async (inputs) => {
+            const { agy, why } = await agyOrInstall()
+            if (!agy) return { type: "failed", error: why }
+            const version = await agyVersion(agy)
+            if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
+            const old = businessLoginTooOld(version, agy)
+            if (old) return { type: "failed", error: old }
+            const named = inputs?.planChoice === "named" ? inputs.planName : ""
+            return signIn(agy, { pickPlan: (plans) => pickBusinessPlan(plans, named) })
           },
         },
       ],
