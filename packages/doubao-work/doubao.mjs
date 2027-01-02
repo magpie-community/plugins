@@ -487,7 +487,7 @@ export const STATE = js(`
   const sb = $("[data-testid=sidebar_bottom]");
   const login = sb ? $$("button, [role=button]", sb).some((b) => b.innerText.trim() === "登录") : false;
   const out = location.href.includes("from_logout");
-  return { url: location.href, signedIn: !!sb && !login && !out, name: sb ? sb.innerText.split("\\n")[0].trim() : "",
+  return { url: location.href, signedIn: !!sb && !login && !out, out: login || out, name: sb ? sb.innerText.split("\\n")[0].trim() : "",
     input: !!($(".ProseMirror") && $(".ProseMirror").editor), sends: $$("[data-testid=send_message]").length };
 `)
 
@@ -596,7 +596,11 @@ const escapeMenus = async (page) => {
 // sits at the top level; a model's submenu (推理强度, 上下文窗口) is narrower.
 const MAIN_MENU = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); return ms.reduce((a, b) => (!a || b.getBoundingClientRect().width > a.getBoundingClientRect().width ? b : a), null); })()'
 const EFFORT_ROW = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => e.innerText.includes("推理强度")); if (it) return it; } return null; })()'
-const levelExpr = (names) => `(() => { const NAMES = ${JSON.stringify(names)}; const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => NAMES.includes((e.innerText.split("\\n")[0] || "").trim())); if (it) return it; } return null; })()`
+// levelExpr is the row that sets one of names. Doubao 2.43.6 has rows of the
+// same names at the top of the model menu (较快 0.01x, 均衡, 深度) that only
+// open a submenu: one of those was clicked for a level, and every request
+// at 低 or 中 failed with "推理强度 stayed 高" (#3252).
+const levelExpr = (names) => `(() => { const NAMES = ${JSON.stringify(names)}; const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => e.getAttribute("aria-haspopup") !== "menu" && NAMES.includes((e.innerText.split("\\n")[0] || "").trim())); if (it) return it; } return null; })()`
 // centre gives the point in the page to click or hover for the element expr
 // finds; with scroll the element is first scrolled into view (a long model
 // list scrolls inside its own popup).
@@ -718,24 +722,28 @@ export const EFFORT = (name) =>
   if (now() === want) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
   const first = (e) => (e.innerText.split("\\n")[0] || "").trim();
+  const opens = (e) => e.getAttribute("aria-haspopup") === "menu";
   press(b);
   // the 推理强度 submenu of the older builds, or a row of the model menu
-  // itself: the 147 build moved the levels into the menu (#2618)
-  let row, it, open = false;
+  // itself: the 147 build moved the levels into the menu (#2618). A row of
+  // that name that opens a submenu is not the level (#3252): 推理强度 is in
+  // the hovered model's card then, which effortAt drives.
+  let row, it, open = false, card = false;
   for (let i = 0; i < 20 && !row && !it; i++) {
     await wait(100);
     const items = $$("[role=menu] [role=menuitem]");
     open = open || items.length > 0;
-    it = items.find((e) => NAMES.includes(first(e)));
-    if (!it) row = items.find((e) => e.getAttribute("aria-haspopup") === "menu" && e.innerText.includes("推理强度"));
+    it = items.find((e) => NAMES.includes(first(e)) && !opens(e));
+    if (!it) row = items.find((e) => opens(e) && e.innerText.includes("推理强度"));
+    card = card || items.some((e) => LEVELS.includes(first(e)) && opens(e));
   }
   if (!it) {
     // the menu never opened: the page opens it only on a trusted click, and
     // the caller drives it through DevTools then (#2618)
-    if (!row) { esc(); return open ? "no 推理强度 in the model menu" : "trusted"; }
+    if (!row) { esc(); return open && !card ? "no 推理强度 in the model menu" : "trusted"; }
     for (const t of ["pointerenter", "pointermove", "pointerover"]) row.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: "mouse" }));
     row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => NAMES.includes(first(e))); }
+    for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => NAMES.includes(first(e)) && !opens(e)); }
     if (!it) { esc(); return "no " + want + " under 推理强度"; }
   }
   press(it);
@@ -769,7 +777,7 @@ const effortAt = async (page, name) => {
     let rowAt = await centre(page, EFFORT_ROW)
     if (!rowAt) {
       const model = await page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : "";`))
-      const cur = await centre(page, `(() => { const menu = ${MAIN_MENU}; if (!menu) return null; const rows = $$("[role=menuitem]", menu); const first = (e) => (e.innerText.split("\\n")[0] || "").trim(); return rows.find((e) => first(e) === ${JSON.stringify(model)}) || rows.find((e) => e.querySelectorAll("svg").length > 1); })()`, true)
+      const cur = await centre(page, `(() => { const menu = ${MAIN_MENU}; if (!menu) return null; const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])}; const first = (e) => (e.innerText.split("\\n")[0] || "").trim(); const rows = $$("[role=menuitem]", menu).filter((e) => !LEVELS.includes(first(e))); return rows.find((e) => first(e) === ${JSON.stringify(model)}) || rows.find((e) => e.querySelectorAll("svg").length > 1); })()`, true)
       if (!cur) { await escapeMenus(page); return "no 推理强度 in the model menu" }
       await pointerHover(page, cur.x, cur.y)
       for (let i = 0; i < 20 && !rowAt; i++) {
@@ -1688,13 +1696,13 @@ export class Doubao {
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ app, openPage = Page.open, poll = 150, pollMax = 900, evalTimeout = 15000, checkinTtl = 60000, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
+  constructor({ app, openPage = Page.open, poll = 150, pollMax = 900, evalTimeout = 15000, checkinTtl = 60000, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, pageWait = 20000, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, pollMax, evalTimeout, checkinTtl, idle, total, fresh, sessionAge, queryWait, settle, fetch })
+    Object.assign(this, { openPage, poll, pollMax, evalTimeout, checkinTtl, idle, total, fresh, sessionAge, queryWait, settle, fetch, pageWait })
     this.checkinResult = null
     this.checkinUntil = 0
     this.checkinFlight = null
@@ -2049,12 +2057,24 @@ export class Doubao {
     throw new DoubaoError("豆包的页面重新加载后没有打开。", "doubao_ui")
   }
 
+  // #loaded reads the page's state once it says who is signed in. A window
+  // that has just started has no sidebar yet, and that was read as signed
+  // out (#3252). One that shows 登录 is asked again for a moment only.
+  async #loaded(page, signal) {
+    const from = Date.now()
+    for (;;) {
+      const s = await page.eval(STATE)
+      if (s.signedIn || Date.now() - from >= (s.out ? this.pageWait / 10 : this.pageWait)) return s
+      await sleep(Math.min(500, this.pageWait / 10), signal)
+    }
+  }
+
   // effort is the client's reasoning_effort ("low" ... "max"); "" is the
   // model's own default.
   async #ask(prompt, { model = "auto", effort = "", signal, onUpdate = () => {}, images = false }) {
     signal?.throwIfAborted()
     const page = await this.connect(signal)
-    const s = await page.eval(STATE)
+    const s = await this.#loaded(page, signal)
     if (!s.signedIn) throw new DoubaoError("豆包没有登录。请在 magpie 里重新登录豆包工作。", "doubao_signed_out", { signIn: "expired" })
     const step = async (expr, what) => {
       const why = await page.eval(expr)

@@ -340,7 +340,7 @@ function fakePage(reads, { signedIn = true, steps = {} } = {}) {
     async eval(expr) {
       calls.push(expr)
       if (expr === STOP) { page.stops++; return steps.stop ?? "" }
-      if (expr === STATE) return { signedIn, name: "yetone", sends: 0 }
+      if (expr === STATE) return { signedIn, out: !signedIn, name: "yetone", sends: 0 }
       if (expr === NEW_TASK) return steps.newTask ?? ""
       if (expr === CLOUD) return steps.cloud ?? ""
       if (expr === MENU) return steps.menu ?? { rows: [] }
@@ -380,7 +380,7 @@ test("ask opens a task on 云电脑, sends, and follows the reply to its end", a
 })
 
 test("ask refuses when Doubao is signed out, and a paid model with 403", async () => {
-  const out = new Doubao({ app: fakeApp, openPage: async () => fakePage([], { signedIn: false }), poll: 1 })
+  const out = new Doubao({ app: fakeApp, openPage: async () => fakePage([], { signedIn: false }), poll: 1, pageWait: 10 })
   await expect(out.ask("x")).rejects.toMatchObject({ signIn: "expired", code: "doubao_signed_out" })
   const pro = new Doubao({ app: fakeApp, openPage: async () => fakePage([], { steps: { model: "upgrade" } }), poll: 1 })
   await expect(pro.ask("x", { model: "doubao-2.1-pro" })).rejects.toMatchObject({ status: 403, code: "doubao_upgrade" })

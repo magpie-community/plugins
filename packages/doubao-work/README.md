@@ -40,7 +40,9 @@ same, works too:
    mode button to 本地运行 / 云端运行 and moved 推理强度 into a card shown
    when a model row is hovered; 0.1.30 opens that model menu and its card
    with trusted pointer input through DevTools, while older builds keep the
-   page-script path. A build with no mode button (Chromium 147) names the
+   page-script path. 2.43.6 has rows named 较快 / 均衡 / 深度 at the top of
+   that menu which only open a submenu; the level is set in the model's card,
+   not on them (0.1.41). A build with no mode button (Chromium 147) names the
    device in the input itself; the request is refused before anything is
    typed unless that is the cloud.
 3. It reads the reply from the message Doubao renders, as it streams: the
@@ -89,6 +91,9 @@ model menu instead.
 `high` 高, `xhigh` 极高, `max` 最高. A level the model lacks goes to the
 nearest one it has (a tie goes higher). With no effort asked, the model's own
 default level is picked, not the one the last request left the app on.
+
+A window that has just started is given up to 20 seconds to show who is
+signed in before a request says 豆包没有登录; one that shows 登录, two.
 
 The list is read when you sign in, and again on a request once the cached list
 is more than six hours old, or at once when a request names a model the
