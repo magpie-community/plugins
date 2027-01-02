@@ -18,9 +18,10 @@ const PERIODS = new Set([24, 168, 720]);
 
 // Magpie embeds plugin pages in its Wails WebView. Keep this an exact-origin
 // exception. Loopback and token checks remain in force for all other access.
-const EMBEDDED_ORIGINS = process.platform === "win32"
-  ? new Set(["http:", "https:"].map(scheme => `${scheme}//wails.localhost`))
-  : new Set();
+const EMBEDDED_ORIGIN = process.platform === "win32"
+  ? "http:" + "//wails.localhost"
+  : "wails:" + "//localhost";
+const EMBEDDED_ORIGINS = new Set([EMBEDDED_ORIGIN]);
 
 async function readBody(req) {
   const contentLength = Number(req.headers.get("content-length"));

@@ -498,10 +498,11 @@ test("sandboxed pages can wait for the saved revision without reusing a service 
 
 test("Magpie's Wails page can probe the loopback workbench without opening CORS to foreign sites", async () => {
   const { handle } = server();
-  const ready = await handle("/ready", { headers: { origin: "http://wails.localhost" } });
+  const origin = process.platform === "win32" ? "http://wails.localhost" : "wails://localhost";
+  const ready = await handle("/ready", { headers: { origin } });
   assert.equal(ready.status, 204);
-  assert.equal(ready.headers.get("access-control-allow-origin"), "http://wails.localhost");
-  const page = await handle("/workbench", { headers: { origin: "http://wails.localhost" } });
+  assert.equal(ready.headers.get("access-control-allow-origin"), origin);
+  const page = await handle("/workbench", { headers: { origin } });
   assert.equal(page.status, 200);
   assert.equal((await handle("/ready", { headers: { origin: "https://wails.localhost.evil.example" } })).status, 403);
 });
