@@ -2,8 +2,9 @@
 // Shares its strict path-decoding and argument-key validation model with
 // packages/agy-cli/tool-gate.mjs (spilledReadAllowed), adapted here for:
 // - --pdf-dir=<dir>: read_file / view_file allowed ONLY for regular, non-symlink,
-//   single-link (<64-hex-sha256>.<pdf|office-ext>) files directly inside that
-//   directory, with validated DocumentOptions / SpreadsheetOptions.
+//   single-link (<64-hex-sha256>.<pdf|office-ext|audio-ext>) files directly inside
+//   that directory, with validated DocumentOptions / SpreadsheetOptions /
+//   AudioOptions.
 // - --image-dir=<dir>: isolated image generation sessions; allows ONLY
 //   read_file / view_file on regular, non-symlink, single-link files inside
 //   that directory, invoke_subagent strictly for "image-generator", and
@@ -14,9 +15,10 @@ import fs from "node:fs"
 import path from "node:path"
 import { strangersPath } from "./unc.mjs"
 
-const SAFE_STAGED_NAME = /^[0-9a-f]{64}\.(?:pdf|docx|xlsx|pptx|doc|xls|ppt|odt|ods|odp)$/
+const SAFE_STAGED_NAME = /^[0-9a-f]{64}\.(?:pdf|docx|xlsx|pptx|doc|xls|ppt|odt|ods|odp|wav|mp3|aac|ogg|opus|flac|m4a)$/
 const PAGE_DOC_EXTS = new Set(["pdf", "docx", "doc", "pptx", "ppt", "odt", "odp"])
 const SPREADSHEET_EXTS = new Set(["xlsx", "xls", "ods"])
+const AUDIO_EXTS = new Set(["wav", "mp3", "aac", "ogg", "opus", "flac", "m4a"])
 const MAX_DOC_PAGE = 10_000
 const MAX_SHEET_INDEX = 1_000
 const READ_PATH_KEYS = new Set(["Path", "AbsolutePath", "FilePath", "TargetFile", "path", "file_path", "file"])
@@ -86,6 +88,20 @@ function isSafeSpreadsheetOptions(val) {
     } else {
       return false
     }
+  }
+  return true
+}
+
+// AudioOptions is the span of a sound to hear: StartTime and EndTime, as
+// seconds (12, "12.5", "12.5s") or a clock time ("01:02", "1:02:03.5").
+const AUDIO_TIME = /^(?:\d{1,6}(?:\.\d{1,9})?s?|(?:\d{1,3}:)?\d{1,3}:\d{2}(?:\.\d{1,9})?)$/
+function isSafeAudioOptions(val) {
+  if (val === undefined) return true
+  if (!isPlainObject(val)) return false
+  for (const [key, v] of Object.entries(val)) {
+    if (key !== "StartTime" && key !== "EndTime") return false
+    if (v === undefined) continue
+    if (typeof v === "number" ? !Number.isFinite(v) || v < 0 || v > 999_999 : typeof v !== "string" || !AUDIO_TIME.test(v)) return false
   }
   return true
 }
@@ -169,6 +185,7 @@ function pdfReadAllowed(pdfDirs, name, input) {
   const seenLower = new Set()
   let hasDocOpts = false
   let hasSheetOpts = false
+  let hasAudioOpts = false
   for (const key of Object.keys(args)) {
     const lower = key.toLowerCase()
     if (seenLower.has(lower)) return false
@@ -187,16 +204,20 @@ function pdfReadAllowed(pdfDirs, name, input) {
     } else if (key === "SpreadsheetOptions") {
       if (!isSafeSpreadsheetOptions(val)) return false
       if (val !== undefined) hasSheetOpts = true
+    } else if (key === "AudioOptions") {
+      if (!isSafeAudioOptions(val)) return false
+      if (val !== undefined) hasAudioOpts = true
     } else {
       return false
     }
   }
-  if (!paths.length || (hasDocOpts && hasSheetOpts)) return false
+  if (!paths.length || [hasDocOpts, hasSheetOpts, hasAudioOpts].filter(Boolean).length > 1) return false
   return paths.every((p) => {
     if (!pdfDirs.some((dir) => isStagedPdfInDir(dir, p))) return false
     const ext = path.extname(decodePathArg(p)).slice(1).toLowerCase()
     if (hasDocOpts && !PAGE_DOC_EXTS.has(ext)) return false
     if (hasSheetOpts && !SPREADSHEET_EXTS.has(ext)) return false
+    if (hasAudioOpts && !AUDIO_EXTS.has(ext)) return false
     return true
   })
 }
