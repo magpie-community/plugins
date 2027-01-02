@@ -21,7 +21,15 @@ import {
   Trash,
   WarningCircle,
 } from '@phosphor-icons/react';
-import type { BankCheckResponse, Bootstrap, Job, RunRequest, TargetResult } from '../src/types';
+import type {
+  Account,
+  BankCheckResponse,
+  Bootstrap,
+  Job,
+  RunRequest,
+  TargetResult,
+} from '../src/types';
+import { MAX_TARGETS } from '../src/limits';
 import { parseRequestHeaders } from '../src/request-headers';
 import { exportJob, HISTORY_LIMIT } from '../src/history';
 import { headerPresets, presetHeaderText } from '../src/header-presets';
@@ -34,7 +42,12 @@ import './style.css';
 
 declare global {
   interface Window {
-    __FINGERPRINT__?: { token?: string; initialProvider?: string; theme?: string; lang?: string };
+    __FINGERPRINT__?: {
+      token?: string;
+      initialProvider?: string;
+      theme?: string;
+      lang?: string;
+    };
   }
 }
 const apiUrl = (path: string) => new URL(path, document.baseURI).toString();
@@ -126,9 +139,9 @@ const zh: Text = {
   effort: '推理强度',
   tier: '服务等级',
   strict: '完整样本',
-  targetParallel: '模型并行',
+  targetParallel: '目标并行',
   sampleParallel: '样本并行',
-  deadline: '每模型超时（秒）',
+  deadline: '每目标超时（秒）',
   estimated: '预计请求',
   live: '实时进度',
   results: '检测结果',
@@ -162,9 +175,9 @@ const zhHant: Text = {
   effort: '推理強度',
   tier: '服務等級',
   strict: '完整樣本',
-  targetParallel: '模型並行',
+  targetParallel: '目標並行',
   sampleParallel: '樣本並行',
-  deadline: '每模型逾時（秒）',
+  deadline: '每目標逾時（秒）',
   estimated: '預計請求',
   live: '即時進度',
   results: '檢測結果',
@@ -193,14 +206,14 @@ const en: Text = {
   selected: 'selected',
   noModels: 'No models available',
   provider: 'Provider',
-  account: 'Account',
+  account: 'Accounts',
   protocol: 'Protocol',
   effort: 'Reasoning effort',
   tier: 'Service tier',
   strict: 'Complete samples',
-  targetParallel: 'Model parallelism',
+  targetParallel: 'Target parallelism',
   sampleParallel: 'Sample parallelism',
-  deadline: 'Deadline per model (sec)',
+  deadline: 'Deadline per target (sec)',
   estimated: 'Estimated requests',
   live: 'Live progress',
   results: 'Results',
@@ -245,6 +258,10 @@ const stateLabel = (t: Text, state: string) =>
   })[state] || state;
 const localize = (t: Text, hans: string, hant: string, english: string) =>
   t.locale === 'en' ? english : t.locale === 'zh-Hant' ? hant : hans;
+const accountKey = (a: Account) => JSON.stringify([a.provider, a.id.toLowerCase()]);
+const defaultRouting = (t: Text) =>
+  localize(t, '网关默认路由', '閘道預設路由', 'Default gateway routing');
+
 function App() {
   const [lang, setLang] = useState<Locale>(() => {
     try {
@@ -273,7 +290,8 @@ function App() {
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState(() => window.__FINGERPRINT__?.initialProvider || 'all');
   const [selected, setSelected] = useState<string[]>([]);
-  const [account, setAccount] = useState('');
+  const [accountKeys, setAccountKeys] = useState<Set<string>>(() => new Set());
+  const [manualAccount, setManualAccount] = useState('');
   const [headerText, setHeaderText] = useState('');
   const [headerPresetId, setHeaderPresetId] = useState('');
   const headerPreset = headerPresets.find((preset) => preset.id === headerPresetId);
@@ -476,7 +494,7 @@ function App() {
     void watch();
     return () => controller.abort();
   }, [job?.id]);
-  const models = boot?.models || [];
+  const models = useMemo(() => boot?.models ?? [], [boot?.models]);
   const providers = useMemo(
     () => ['all', ...Array.from(new Set(models.map((m) => m.provider)))],
     [models],
@@ -492,25 +510,72 @@ function App() {
     [models, search, provider],
   );
   const selectedIds = useMemo(() => new Set(selected), [selected]);
-  const selectedModels = useMemo(
-    () => models.filter((m) => selectedIds.has(m.id)),
-    [models, selectedIds],
+  const selectedModels = useMemo(() => {
+    const byId = new Map(models.map((m) => [m.id, m]));
+    return selected.flatMap((id) => byId.get(id) ?? []);
+  }, [models, selected]);
+  const selectedProviders = useMemo(
+    () => new Set(selectedModels.map((m) => m.provider)),
+    [selectedModels],
   );
+  const accounts = useMemo(() => {
+    const seen = new Set<string>();
+    const counts = new Map<string, number>();
+    const eligible = (boot?.accounts ?? []).filter((a) => {
+      const key = accountKey(a);
+      if (!selectedProviders.has(a.provider) || seen.has(key)) return false;
+      seen.add(key);
+      counts.set(a.provider, (counts.get(a.provider) ?? 0) + 1);
+      return true;
+    });
+    return eligible.filter((a) => (counts.get(a.provider) ?? 0) > 1);
+  }, [boot?.accounts, selectedProviders]);
+  useEffect(() => {
+    const available = new Set(accounts.map(accountKey));
+    setAccountKeys((keys) => {
+      const valid = [...keys].filter((key) => available.has(key));
+      return valid.length === keys.size ? keys : new Set(valid);
+    });
+  }, [accounts]);
+  const manualProvider = selectedProviders.size === 1 ? selectedModels[0].provider : undefined;
+  useEffect(() => setManualAccount(''), [manualProvider]);
+  const pinsByProvider = new Map<string, string[]>();
+  let chosenCount = 0;
+  for (const a of accounts) {
+    if (!accountKeys.has(accountKey(a))) continue;
+    const pins = pinsByProvider.get(a.provider);
+    if (pins) pins.push(a.id);
+    else pinsByProvider.set(a.provider, [a.id]);
+    chosenCount++;
+  }
+  const allAccountsSelected = accounts.length > 0 && chosenCount === accounts.length;
+  const manualPin = manualProvider && !chosenCount ? manualAccount.trim() : '';
+  const targetCount = selectedModels.reduce(
+    (count, m) => count + (pinsByProvider.get(m.provider)?.length ?? 1),
+    0,
+  );
+  const overTargetLimit = targetCount > MAX_TARGETS;
+  const usesDefaultRouting = !manualPin && selectedProviders.size > pinsByProvider.size;
+  const chooseAccounts = (keys: string[]) => {
+    setAccountKeys(new Set(keys));
+    setManualAccount('');
+  };
   const effortChoices =
     selectedModels[0]?.efforts.filter((effort) =>
       selectedModels.every((model) => model.efforts.includes(effort)),
     ) || [];
   const effort = effortChoices.includes(config.effort) ? config.effort : '';
-  const estimate = selected.length * 3;
+  const estimate = targetCount * 3;
   const toggle = (id: string) =>
     setSelected((s) =>
-      s.includes(id) ? s.filter((x) => x !== id) : s.length < 24 ? [...s, id] : s,
+      s.includes(id) ? s.filter((x) => x !== id) : s.length < MAX_TARGETS ? [...s, id] : s,
     );
   const setField = <K extends keyof typeof config>(key: K, value: (typeof config)[K]) =>
     setConfig((current) => ({ ...current, [key]: value }));
   const start = async () => {
     if (
-      !selected.length ||
+      !targetCount ||
+      overTargetLimit ||
       !configValid ||
       starting ||
       headerConfig.error ||
@@ -518,21 +583,14 @@ function App() {
       clearing
     )
       return;
-    if (account && new Set(selectedModels.map((m) => m.provider)).size > 1) {
-      setError(
-        localize(
-          t,
-          '固定账号时请只选择同一提供商的模型。',
-          '固定帳號時請只選擇同一提供者的模型。',
-          'Select models from one provider when pinning an account.',
-        ),
-      );
-      return;
-    }
     setStarting(true);
     setError('');
     const cfg: RunRequest = {
-      targets: selected.map((model) => ({ model, ...(account ? { account } : {}) })),
+      targets: selectedModels.flatMap((m) => {
+        const pins = pinsByProvider.get(m.provider);
+        if (pins) return pins.map((account) => ({ model: m.id, account }));
+        return [{ model: m.id, ...(manualPin ? { account: manualPin } : {}) }];
+      }),
       api: config.api,
       effort,
       serviceTier: config.serviceTier,
@@ -901,7 +959,7 @@ function App() {
                           type="checkbox"
                           aria-label={`${m.name} · ${m.id}`}
                           checked={selectedIds.has(m.id)}
-                          disabled={selected.length >= 24 && !selectedIds.has(m.id)}
+                          disabled={selected.length >= MAX_TARGETS && !selectedIds.has(m.id)}
                           onChange={() => toggle(m.id)}
                         />
                         <span className="who model-name">
@@ -938,33 +996,69 @@ function App() {
                     <h2>{t.settings}</h2>
                   </div>
                 </div>
-                <label>
-                  {t.account}
-                  <input
-                    value={account}
-                    list="account-options"
-                    onChange={(e) => setAccount(e.target.value)}
-                    placeholder={localize(
-                      t,
-                      '可选：账号 ID 或名称',
-                      '可選：帳號 ID 或名稱',
-                      'Optional account ID or name',
+                {accounts.length > 0 && (
+                  <div className="account-picker" role="group" aria-labelledby="account-label">
+                    <div className="account-picker-head">
+                      <span id="account-label">{t.account}</span>
+                      <button
+                        className="text ghost-button"
+                        onClick={() =>
+                          chooseAccounts(allAccountsSelected ? [] : accounts.map(accountKey))
+                        }
+                      >
+                        {allAccountsSelected
+                          ? localize(t, '清空账号', '清除帳號', 'Clear accounts')
+                          : localize(t, '全选账号', '全選帳號', 'Select all accounts')}
+                      </button>
+                    </div>
+                    <div className="account-list">
+                      {accounts.map((a) => {
+                        const key = accountKey(a);
+                        const checked = accountKeys.has(key);
+                        return (
+                          <label key={key} className="account-option">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                chooseAccounts(
+                                  checked
+                                    ? [...accountKeys].filter((k) => k !== key)
+                                    : [...accountKeys, key],
+                                )
+                              }
+                            />
+                            <span>
+                              {a.name}
+                              {(a.id !== a.name || selectedProviders.size > 1) && (
+                                <small>
+                                  {[
+                                    a.id !== a.name && a.id,
+                                    selectedProviders.size > 1 && a.provider,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </small>
+                              )}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {usesDefaultRouting && (
+                      <p className="muted-line">
+                        {chosenCount
+                          ? localize(
+                              t,
+                              '未选账号的提供商使用默认路由。',
+                              '未選帳號的提供者使用預設路由。',
+                              'Providers without selected accounts use default routing.',
+                            )
+                          : defaultRouting(t)}
+                      </p>
                     )}
-                  />
-                  <datalist id="account-options">
-                    {(boot?.accounts || [])
-                      .filter(
-                        (a) =>
-                          !selectedModels.length ||
-                          selectedModels.some((m) => m.provider === a.provider),
-                      )
-                      .map((a) => (
-                        <option key={`${a.provider}/${a.id}`} value={a.id}>
-                          {a.name} · {a.provider}
-                        </option>
-                      ))}
-                  </datalist>
-                </label>
+                  </div>
+                )}
                 <div className="two-col">
                   <label>
                     {t.protocol}
@@ -1025,6 +1119,23 @@ function App() {
                 </button>
                 {showAdvanced && (
                   <div className="advanced" id="run-advanced">
+                    {manualProvider && !chosenCount && (
+                      <label>
+                        {localize(t, '手动指定账号', '手動指定帳號', 'Pin an account manually')}
+                        <input
+                          value={manualAccount}
+                          onChange={(e) => setManualAccount(e.target.value)}
+                          autoComplete="off"
+                          maxLength={256}
+                          placeholder={localize(
+                            t,
+                            '账号 ID 或名称',
+                            '帳號 ID 或名稱',
+                            'Account ID or name',
+                          )}
+                        />
+                      </label>
+                    )}
                     <label>
                       {localize(t, '客户端标识预设', '用戶端識別預設', 'Client identity preset')}
                       <AppMenu
@@ -1153,15 +1264,26 @@ function App() {
                     )}
                   </div>
                 )}
+                {overTargetLimit && (
+                  <p className="muted-line target-limit" role="alert">
+                    {localize(
+                      t,
+                      `已选 ${targetCount} 个目标，每批最多 ${MAX_TARGETS} 个。请减少模型或账号。`,
+                      `已選 ${targetCount} 個目標，每批最多 ${MAX_TARGETS} 個。請減少模型或帳號。`,
+                      `${targetCount} targets selected. Limit ${MAX_TARGETS} per batch. Select fewer models or accounts.`,
+                    )}
+                  </p>
+                )}
                 <div className="run-footer">
-                  <div>
+                  <div aria-live="polite">
                     <span>{t.estimated}</span>
                     <strong>{estimate}</strong>
                   </div>
                   <button
                     className="primary-button"
                     disabled={
-                      !selected.length ||
+                      !targetCount ||
+                      overTargetLimit ||
                       !configValid ||
                       !!headerConfig.error ||
                       starting ||
@@ -1247,7 +1369,7 @@ function JobView({
         <span>
           {finishedSamples}/{total * 3}{' '}
           {localize(t, '条采样已结束', '條取樣已結束', 'samples finished')} · {done}/{total}{' '}
-          {localize(t, '个模型完成', '個模型完成', 'models completed')}
+          {localize(t, '个目标完成', '個目標完成', 'targets completed')}
         </span>
         <span>
           {job.demo && <b className="demo-chip">{t.demo}</b>}
@@ -1454,8 +1576,13 @@ function ResultRow({
         </span>
         <span className="result-model">
           <strong>{r.target.model}</strong>
+          <span className="result-account" title={r.target.account}>
+            {r.target.accountName || r.target.account || defaultRouting(t)}
+            {r.target.account && r.target.accountName && r.target.account !== r.target.accountName
+              ? ` · ${r.target.account}`
+              : ''}
+          </span>
           <small>
-            {r.target.account ? `${r.target.accountName || r.target.account} · ` : ''}
             {r.api} · {stateLabel(t, r.state)}
             {shortfall && ` · ${shortfall}`}
           </small>
@@ -1685,7 +1812,7 @@ function History({
                     </strong>
                     <small>
                       {new Date(j.createdAt).toLocaleString(t.locale)} · {j.config.targets.length}{' '}
-                      {localize(t, '个模型', '個模型', 'models')} · {j.id.slice(0, 8)}
+                      {localize(t, '个目标', '個目標', 'targets')} · {j.id.slice(0, 8)}
                     </small>
                   </span>
                   <CaretDown

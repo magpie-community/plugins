@@ -12,24 +12,30 @@ import { join } from 'node:path';
 import { name as packageName } from '../package.json';
 import { cacheFixture } from './bank-fixture';
 import { startServer } from '../src/server';
-import { demoHistory } from '../src/demo';
+import { demoHistory, demoModels } from '../src/demo';
+import type { Target } from '../src/types';
 
 interface Locator {
   click(): Promise<void>;
+  count(): Promise<number>;
+  innerText(): Promise<string>;
+  isDisabled(): Promise<boolean>;
+  locator(selector: string): Locator;
   press(key: string): Promise<void>;
-  waitFor(o?: { timeout?: number }): Promise<void>;
+  waitFor(o?: { timeout?: number; state?: 'hidden' }): Promise<void>;
 }
 interface PwResponse {
   json(): Promise<any>;
 }
 interface PwRoute {
   fetch(): Promise<PwResponse>;
+  request(): { postDataJSON(): { targets: Target[] } };
   fulfill(o: { response?: PwResponse; json?: unknown }): Promise<void>;
 }
 interface PwPage {
   goto(url: string): Promise<unknown>;
   route(url: string, handler: (r: PwRoute) => void): Promise<void>;
-  getByRole(role: string, o?: { name?: string; exact?: boolean }): Locator;
+  getByRole(role: string, o?: { name?: string | RegExp; exact?: boolean }): Locator;
   locator(selector: string): Locator;
   evaluate<T>(fn: (arg: any) => T, arg?: unknown): Promise<T>;
   close(): Promise<void>;
@@ -45,7 +51,10 @@ interface Engine {
 const pw = await (async () => {
   try {
     const name = 'playwright';
-    return (await import(name)) as unknown as { chromium: Engine; webkit: Engine };
+    return (await import(name)) as unknown as {
+      chromium: Engine;
+      webkit: Engine;
+    };
   } catch {
     return null;
   }
@@ -162,6 +171,147 @@ function layout() {
 }
 
 for (const [name, engine] of engines) {
+  browserTest(
+    `${name}: compare accounts in one batch and keep default routing without pins`,
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'fingerprint-accounts-ui-'));
+      const service = await startServer({
+        port: 0,
+        dataDir: dir,
+        uiDir,
+        demo: true,
+      });
+      const browser = await engine.launch();
+      try {
+        const [model, other] = demoModels;
+        const secondModel = {
+          ...model,
+          id: `${model.provider}/second`,
+          name: 'Second model',
+        };
+        const accounts = Array.from({ length: 13 }, (_, i) => ({
+          id: `Seat ${i + 1}`,
+          name: `Seat ${i + 1}`,
+          provider: model.provider,
+        }));
+        let catalogAccounts = [...accounts, { ...accounts[0], provider: other.provider }];
+        const submitted: Target[][] = [];
+        const page = await browser.newPage({
+          viewport: { width: 420, height: 760 },
+        });
+        await page.route('**/api/bootstrap', async (route) => {
+          const response = await route.fetch();
+          const body = await response.json();
+          await route.fulfill({
+            response,
+            json: {
+              ...body,
+              models: [model, secondModel, other],
+              accounts: catalogAccounts,
+            },
+          });
+        });
+        await page.route('**/api/jobs', async (route) => {
+          submitted.push(route.request().postDataJSON().targets);
+          await route.fulfill({ response: await route.fetch() });
+        });
+        await page.goto(`http://127.0.0.1:${service.port}/?lang=en`);
+        const primaryModel = page.getByRole('checkbox', {
+          name: `${model.name} · ${model.id}`,
+        });
+        const second = page.getByRole('checkbox', { name: /Second model/ });
+        const otherModel = page.getByRole('checkbox', {
+          name: `${other.name} · ${other.id}`,
+        });
+        const selectAll = page.getByRole('button', {
+          name: 'Select all accounts',
+        });
+        const clear = page.getByRole('button', { name: 'Clear accounts' });
+        const start = page.getByRole('button', { name: 'Start detection' });
+        const selectedAccounts = page.locator('.account-list :checked');
+        const estimate = page.locator('.run-footer strong');
+
+        await otherModel.click();
+        expect(await page.locator('.account-picker').count()).toBe(0);
+        expect(await estimate.innerText()).toBe('3');
+        await otherModel.click();
+        await primaryModel.click();
+        await second.click();
+        expect(await page.locator('.account-list input').count()).toBe(13);
+        await selectAll.click();
+        expect(await selectedAccounts.count()).toBe(13);
+        expect(await estimate.innerText()).toBe('78');
+        expect(await start.isDisabled()).toBe(true);
+        expect(await page.locator('.target-limit').innerText()).toContain('26 targets selected');
+        await second.click();
+        expect(await estimate.innerText()).toBe('39');
+        expect(await start.isDisabled()).toBe(false);
+        await clear.click();
+        expect(await selectedAccounts.count()).toBe(0);
+        expect(await estimate.innerText()).toBe('3');
+
+        await otherModel.click();
+        expect(await page.locator('.account-list input').count()).toBe(13);
+        const firstSeat = page.getByRole('checkbox', {
+          name: new RegExp(`^Seat 1 ${model.provider}$`),
+        });
+        const secondSeat = page.getByRole('checkbox', {
+          name: new RegExp(`^Seat 2 ${model.provider}$`),
+        });
+        await firstSeat.press('Space');
+        await primaryModel.click();
+        expect(await selectedAccounts.count()).toBe(0);
+        await primaryModel.click();
+        expect(await selectedAccounts.count()).toBe(0);
+        await firstSeat.click();
+        await secondSeat.click();
+        expect(await estimate.innerText()).toBe('9');
+        await start.click();
+
+        await page
+          .getByRole('heading', { name: 'Results', exact: true })
+          .waitFor({ timeout: 10_000 });
+        expect(submitted).toEqual([
+          [
+            { model: other.id },
+            { model: model.id, account: 'Seat 1' },
+            { model: model.id, account: 'Seat 2' },
+          ],
+        ]);
+        const rows = page.locator('.result-card.completed');
+        expect(await rows.count()).toBe(3);
+        for (const seat of ['Seat 1', 'Seat 2']) {
+          const row = page.getByRole('button', {
+            name: new RegExp(`${seat}.*Completed`),
+          });
+          expect(await row.locator('.result-label').innerText()).toBe(model.id.split('/')[1]);
+        }
+        expect(await page.locator('.result-account').count()).toBe(3);
+        expect(
+          await page.getByRole('button', { name: /Default gateway routing.*Completed/ }).count(),
+        ).toBe(1);
+
+        await otherModel.click();
+        catalogAccounts = [accounts[0]];
+        await page.getByRole('button', { name: 'Refresh models and history' }).click();
+        await page.locator('.account-picker').waitFor({ state: 'hidden' });
+        expect(await estimate.innerText()).toBe('3');
+        await start.click();
+        await page
+          .getByRole('button', {
+            name: new RegExp(`${model.id}.*Default gateway routing.*Completed`),
+          })
+          .waitFor({ timeout: 10_000 });
+        expect(submitted[1]).toEqual([{ model: model.id }]);
+      } finally {
+        await browser.close();
+        await service.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    45_000,
+  );
+
   browserTest(
     `${name}: export full history, cancel clearing, then clear and resume detection`,
     async () => {

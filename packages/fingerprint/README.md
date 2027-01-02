@@ -13,8 +13,8 @@ for investigation, not proof of model identity.
   <img src="docs/preview.png" alt="Fingerprint workspace with demo data">
 </picture>
 
-- Select up to 24 models across providers, with the same three challenges per batch.
-- Reuse Magpie authentication and native endpoint metadata; optionally pin an account.
+- Compare models and accounts with the same three challenges in a batch of up to 24 targets.
+- Reuse Magpie authentication and native endpoint metadata.
 - Choose editable Codex CLI, OpenCode, Cline or Roo Code header presets,
   or enter per-batch headers in Advanced settings;
   other headers require the provider's `passHeaders` setting in Magpie.
@@ -34,7 +34,7 @@ magpie plugin add @magpie-community/page-fingerprint
 ```
 
 Open **Fingerprint** in the sidebar, or choose **Fingerprint** from a provider's menu.
-Starting a detection sends three requests per selected model and uses that provider's quota.
+Starting a detection sends three requests per target and uses that provider's quota.
 
 History holds up to 200 batches. In **History**, use **Export all** to copy the
 saved batches as a JSON array or download it in a standalone browser. Keep it
@@ -81,9 +81,9 @@ also checks for missing data or a snapshot last checked at least 24 hours ago.
 If an update fails, the last usable snapshot stays available.
 
 A sample may take 32 MiB of raw reply, streamed reasoning included. The
-`maxSampleBytes` option changes that (1 MiB to 1 GiB). The deadline is for each
-model from when it starts, so models waiting for their turn lose no time. With
-**Require all three samples** on, a model is scored only when all three samples are
+`maxSampleBytes` option changes that (1 MiB to 1 GiB). The deadline starts when a
+target begins, so time in the queue does not count. With
+**Require all three samples** on, a target is scored only when all three samples are
 complete. Turn it off to score whatever can be used.
 
 The primary source is
@@ -106,7 +106,14 @@ it does not prove provider identity, authenticate a model, or infer hidden
 tokenizers. `--demo` runs an isolated illustrative workflow without model calls.
 
 Magpie middleware and protocol adapters still apply. A changed actual provider/model
-invalidates that target's aggregate score. Account pinning is optional; it does not
-turn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.
+invalidates that target's aggregate score. Tokenizer probing is deferred.
+
+To compare accounts, select the models first, then select accounts individually or
+choose **Select all accounts**. The picker lists providers with at least two
+available accounts. Each model runs once per selected account from its provider.
+A provider with no accounts selected uses Magpie's default routing.
+For models from a single provider, **Advanced settings** also accepts a manually
+entered account ID or name when no listed account is selected. Account pinning
+does not turn a routed channel into an upstream identity guarantee.
 
 MIT licensed. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
