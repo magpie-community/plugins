@@ -3342,6 +3342,47 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }
 
+  // agy names its log by the second it starts in and opens it afresh, so of
+  // two started in one second one is never seen to have its experiments, and
+  // its turn with tools ends in a 503 (plugins#3249). One whose --help has
+  // --log-file is given a log of its own.
+  test("two agys started in the same second each get a log of their own", async () => {
+    const logged = fakeAgy("agy-logged", "1.6.4", `; echo "      --log-file string   Override CLI log file path"`)
+    const logs = path.join(home, ".gemini", "antigravity-cli", "log")
+    const second = "cli-20270102_170530.log"
+    const turn = async (agy, text) => {
+      set("AGY_PATH", agy)
+      fs.rmSync(record, { force: true })
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: text }],
+          tools: [{ type: "function", function: { name: "look", description: "look", parameters: { type: "object", properties: {} } } }],
+        }),
+      })
+      const body = await res.json()
+      const args = JSON.parse(fs.readFileSync(record, "utf8")).args
+      const at = args.indexOf("--log-file")
+      return { status: res.status, said: body.choices?.[0]?.message?.content ?? body.error?.message, log: at < 0 ? null : args[at + 1] }
+    }
+    set("FAKE_TUI_LOG_NAME", second)
+    set("AGY_TUI_EXPERIMENTS_MS", "1500")
+    try {
+      const one = await turn(logged, "the first of this second")
+      const two = await turn(logged, "the second of this second")
+      expect([one.said, two.said]).toEqual(["the fake's answer", "the fake's answer"])
+      expect([one.status, two.status]).toEqual([200, 200])
+      expect(two.log).not.toBe(one.log)
+      for (const { log } of [one, two]) expect(path.dirname(log)).toBe(logs)
+      expect(fs.existsSync(path.join(logs, second))).toBe(false)
+      // one that doesn't know the flag is started without it, as before
+      expect((await turn(current, "an older agy")).log).toBeNull()
+    } finally {
+      for (const k of ["FAKE_TUI_LOG_NAME", "AGY_TUI_EXPERIMENTS_MS"]) delete process.env[k]
+    }
+  }, 60_000)
+
   test("no turn passes --agent or writes .agents/agents; AGENTS.md says to answer in text, and every tool is denied", async () => {
     const res = await ask(current)
     expect(res.status).toBe(200)

@@ -3598,6 +3598,17 @@ async function launch({ agy, home, model, tools = [], search = false, helper = m
   // inheritCustomizations: false kept them
   const help = await agyHelp(agy)
   if (help.includes("--include-default-customizations")) args.push("--include-default-customizations=false")
+  // Give each launch its own log file when agy supports --log-file: two
+  // launches starting in the same wall-clock second otherwise collide on
+  // cli-YYYYMMDD_HHMMSS.log (agy truncates without O_APPEND), causing both
+  // or the second turn to miss its experiments line and time out with 503.
+  const logFile = /--log-file\b/.test(help)
+    ? path.join(home, ".gemini", "antigravity-cli", "log", `cli-${randomBytes(8).toString("hex")}.log`)
+    : null
+  if (logFile) {
+    args.push("--log-file", logFile)
+    logsBefore.logFile = logFile
+  }
   // an agy that can start with a conversation keeps the turn's
   const resumable = help.includes("--conversation")
   if (model) args.push("--model", model)
@@ -4137,10 +4148,10 @@ async function launch({ agy, home, model, tools = [], search = false, helper = m
       // started one of its own, which the message would go to without the
       // chat: the request goes without it (handle). Its log says one or
       // the other as it starts; one that says neither is let go on.
-      let took = resumed(home, conversation, startedAt)
+      let took = resumed(home, conversation, startedAt, logsBefore.logFile)
       for (let i = 0; took === null && i < RESUME_TRIES; i++) {
         await new Promise((r) => setTimeout(r, LIVE_POLL_MS))
-        took = resumed(home, conversation, startedAt)
+        took = resumed(home, conversation, startedAt, logsBefore.logFile)
       }
       if (took === false) {
         await leaving(cleanup().then(() => forgetOwned(null)))

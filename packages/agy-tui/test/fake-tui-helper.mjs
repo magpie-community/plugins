@@ -22,7 +22,9 @@
 // carries that conversation on, as agy does: its message and answer are
 // added to the transcript and the store after what they hold. Its log names
 // its workspace as it starts, and says it has its experiments after
-// FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS); the turn
+// FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS). That log is
+// the --log-file it was given, else FAKE_TUI_LOG_NAME, the name agy makes
+// from the second it starts in (plugins#3249), else one of its own; the turn
 // records whether its message came after them. A message sent while a call
 // waits is taken into the turn when the start's settings say Send
 // Immediately (queuedMessages), as agy 1.5 does: its text and what was
@@ -194,8 +196,11 @@ rl.on("line", (line) => {
     }))
     fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
     const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "log")
-    logFile = path.join(logs, `cli-fake-${process.pid}.log`)
+    const own = m.start.args.indexOf("--log-file")
+    logFile = own >= 0 ? m.start.args[own + 1] : path.join(logs, process.env.FAKE_TUI_LOG_NAME || `cli-fake-${process.pid}.log`)
     fs.mkdirSync(logs, { recursive: true })
+    // agy opens its log afresh, whatever another agy wrote there
+    if (own >= 0 || process.env.FAKE_TUI_LOG_NAME) fs.writeFileSync(logFile, "")
     fs.appendFileSync(logFile, `I Creating CLI server backend: product=antigravity workspaceDirs=[${dir}]\n`)
     // FAKE_TUI_LOG: more of agy's log, as it writes it while starting (its
     // renewal of the sign-in, plugins#2305)
@@ -227,7 +232,7 @@ rl.on("line", (line) => {
         db.close()
       }
       fs.mkdirSync(path.join(ac, "log"), { recursive: true })
-      fs.appendFileSync(path.join(ac, "log", `cli-fake-${process.pid}.log`), takes ? `I Resuming conversation ${given}\n` : `W Conversation ${given} not found, ignoring --conversation flag\n`)
+      fs.appendFileSync(logFile, takes ? `I Resuming conversation ${given}\n` : `W Conversation ${given} not found, ignoring --conversation flag\n`)
       if (!takes) forgot = true
     }
     out({ started: true })
