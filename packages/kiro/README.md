@@ -202,7 +202,9 @@ request:
     them in turn without end, #3138): images opened in one step are sent
     together, and an image opened again brings back those opened since it
     was first seen, up to ten in all, with the calls they came from
-    (0.1.66). One whose image was left out for its size says that.
+    (0.1.66). They go on coming with each image opened after that, those
+    opened more than once before the rest, until twenty others were opened
+    since (0.1.71). One whose image was left out for its size says that.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One

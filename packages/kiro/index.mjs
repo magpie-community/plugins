@@ -1403,31 +1403,62 @@ const BACK_MAX = 10
 const BACK_BYTES = 20 * 1024 * 1024
 const bytesOf = (img) => img?.source?.bytes
 
+// BACK_SPAN is how many of the images last opened decide whether images are
+// being compared, and may come back: an image opened again earlier than that
+// is of a comparison that is over.
+const BACK_SPAN = 20
+
 // broughtBack is the earlier images the latest message is sent with, beside
 // its own. A model that opens an image again wants it next to what it opened
 // since: with only the latest images sent, that opening is what takes the
 // others away, and it opened a and b, then c, d and e, then a and b again
-// until it was stopped (#3138). So once an image of the latest message was
-// in an earlier one, all since then come back, the newest first when there
-// are too many. A conversation that opens nothing twice is sent as before.
+// until it was stopped (#3138). So once an image was opened again, all since
+// it was first seen come back, and go on coming with each image opened after:
+// decided by the latest message's own images alone, a cut-out never seen
+// before took them all away, and each was opened again after every cut-out.
+// Those opened more than once come before the rest, then the newest. The same
+// image twice running (a screen that hasn't changed) is no comparison, and a
+// conversation that opens nothing twice is sent as before.
 function broughtBack(entries, latest) {
-  const own = entries[latest].userInputMessage.images
-  const have = new Set(own.map(bytesOf))
-  const imagesAt = (i) => entries[i].userInputMessage?.images ?? []
-  let first = 0
-  while (first < latest && !imagesAt(first).some((img) => have.has(bytesOf(img)))) first++
-  const back = []
-  let bytes = own.reduce((n, img) => n + (bytesOf(img)?.length ?? 0), 0)
-  for (let i = latest - 1; i >= first; i--)
-    for (const img of imagesAt(i).toReversed()) {
+  // opened is each image once, in the order they were last opened: at is
+  // that message, first the one it was first in, and again whether another
+  // image was seen between two openings of it
+  const opened = new Map()
+  let before = new Set()
+  let prev = -1
+  for (let i = 0; i <= latest; i++) {
+    const images = (entries[i].userInputMessage?.images ?? []).filter((img) => typeof bytesOf(img) === "string")
+    if (!images.length) continue
+    const here = new Set(images.map(bytesOf))
+    const others = [...before].some((b) => !here.has(b))
+    for (const img of images) {
       const b = bytesOf(img)
-      if (typeof b !== "string" || have.has(b)) continue
-      if (own.length + back.length >= BACK_MAX || bytes + b.length > BACK_BYTES) return back.reverse()
-      have.add(b)
-      bytes += b.length
-      back.push({ img, from: openedBy(entries, i, img) })
+      const o = opened.get(b)
+      if (o?.at === i) continue
+      opened.delete(b)
+      opened.set(b, { img, at: i, first: o?.first ?? i, again: !!o && (o.again || o.at !== prev || others) })
     }
-  return back.reverse()
+    before = here
+    prev = i
+  }
+  const last = [...opened.values()].slice(-BACK_SPAN)
+  const again = last.filter((o) => o.again)
+  if (!again.length) return []
+  const first = Math.min(...again.map((o) => o.first))
+  const own = entries[latest].userInputMessage.images
+  let room = BACK_MAX - own.length
+  let bytes = own.reduce((n, img) => n + (bytesOf(img)?.length ?? 0), 0)
+  const back = new Set()
+  const earlier = last.filter((o) => o.at !== latest && o.at >= first).reverse()
+  for (const o of [...earlier.filter((o) => o.again), ...earlier.filter((o) => !o.again)]) {
+    const size = bytesOf(o.img).length
+    if (room <= 0) break
+    if (bytes + size > BACK_BYTES) continue
+    room--
+    bytes += size
+    back.add(o)
+  }
+  return last.filter((o) => back.has(o)).map((o) => ({ img: o.img, from: openedBy(entries, o.at, o.img) }))
 }
 
 // openedBy is the call whose result held an image, as the model wrote it

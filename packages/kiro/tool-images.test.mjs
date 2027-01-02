@@ -252,7 +252,34 @@ test("an image opened again comes with those opened since, so no batch has to be
   expect(JSON.stringify(s)).not.toContain("no longer attached")
   // and whichever it opens next
   expect(shown(sent(steps(["a", "b"], ["c", "d", "e"], ["a", "b"], ["c", "d", "e"])))).toBe("cdeab")
-  expect(shown(sent(steps(["a", "b"], ["c", "d", "e"], ["a", "b"], ["f"])))).toBe("f")
+})
+
+test("they go on coming with images never seen before, a cut-out after another (#3138)", () => {
+  const so = [["a", "b"], ["c", "d", "e"], ["a", "b"]]
+  const s = sent(steps(...so, ["f"]))
+  expect(shown(s)).toBe("fcdeab")
+  expect(s.currentMessage.userInputMessage.content).toContain("5 earlier ones are attached again")
+  expect(JSON.stringify(s)).not.toContain("no longer attached")
+  expect(shown(sent(steps(...so, ["f"], ["g"])))).toBe("gcdeabf")
+  // a cut-out looked at beside one sheet alone, too
+  expect(shown(sent(steps(["a"], ["b"], ["a"], ["c"])))).toBe("cba")
+  expect(shown(sent(steps(["a", "b"], ["a"], ["c"])))).toBe("cba")
+})
+
+test("when there are too many, the ones opened more than once stay (#3138)", () => {
+  const cuts = "cdefghijklmn".split("").map((x) => [x])
+  expect(shown(sent(steps(["a"], ["b"], ["a"], ...cuts)))).toBe("nafghijklm")
+})
+
+test("a comparison is over once twenty other images were opened since (#3138)", () => {
+  const cuts = "cdefghijklmnopqrstuvwxyz".split("").map((x) => [x])
+  expect(shown(sent(steps(["a"], ["b"], ["a"], ...cuts.slice(0, 19))))).toBe("uamnopqrst")
+  expect(shown(sent(steps(["a"], ["b"], ["a"], ...cuts.slice(0, 20))))).toBe("v")
+})
+
+test("the same image twice running, as of a screen that hasn't changed, brings nothing back", () => {
+  expect(shown(sent(steps(["a"], ["b"], ["b"], ["c"])))).toBe("c")
+  expect(shown(sent(steps(["a", "b"], ["a", "b"], ["c"])))).toBe("c")
 })
 
 test("they stay on that message through the steps after it that open none (#3138)", () => {
