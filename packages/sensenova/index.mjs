@@ -14,7 +14,7 @@ import { browserInstallations, browserName } from "./browser-runtime.mjs"
 
 import { browserCandidates, cdpConfig, startCdpCapture, startLoginCapture } from "./lib/browser.mjs";
 import { guardFetch, reasoningAliasFetch } from "./lib/context-guard.mjs";
-import { seal, unseal } from "./lib/dpapi.mjs";
+import { seal, sealPassword, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
 import { passwordLogin, walkInternals } from "./lib/password.mjs";
@@ -948,6 +948,18 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                 : "Signs in to the SenseNova console; the password is sealed and never stored.",
               method: "auto",
               async callback() {
+                // sealed first: one Windows can't encrypt is neither saved in
+                // plain text, against what the question said, nor sent
+                let savedPassword;
+                try {
+                  if (keep) savedPassword = await sealPassword(password);
+                } catch (e) {
+                  log("warn", `sensenova: the password can't be encrypted here, so it isn't saved (${cleanDetail(e?.message ?? e)})`);
+                  return {
+                    type: "failed",
+                    error: "Windows couldn't encrypt the password, so it can't be saved; sign in again and choose \"Don't save\"",
+                  };
+                }
                 try {
                   const t = await passwordLogin(username, password);
                   if (apiKeyInput) {
@@ -969,7 +981,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                     expires: t.expires,
                     ...(apiKeyInput ? { apiKey: await seal(apiKeyInput, { log }) } : {}),
                     tokenHost: "password",
-                    ...(keep ? { savedPassword: await seal(password, { log }) } : {}),
+                    ...(keep ? { savedPassword } : {}),
                   };
                 } catch (e) {
                   return { type: "failed", error: cleanDetail(e?.message ?? e) };

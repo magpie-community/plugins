@@ -4,7 +4,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { SenseNovaAuthPlugin } from "./index.mjs"
-import { unseal } from "./lib/dpapi.mjs"
+import { _setCryptoForTests, unseal } from "./lib/dpapi.mjs"
 import { fakeSenseNova, json, jwksOf } from "./fake.mjs"
 
 const IAM = "POST /iam/authn/v1/auth/nova/login"
@@ -14,6 +14,7 @@ const POOL = "GET /lite/console/v1/tokenplan/pool-usage"
 let f
 afterEach(() => {
   setSystemTime()
+  _setCryptoForTests(undefined)
   f?.close()
 })
 
@@ -73,6 +74,45 @@ test("the password is saved only when the user chose it", async () => {
     expect(r).not.toHaveProperty("savedPassword")
   }
   const r = await run("yes")
+  expect(await unseal(r.savedPassword)).toBe("s3cret-pass")
+})
+
+// the question says Windows keeps it encrypted: where it can't, the password
+// isn't kept in plain text instead, and isn't sent for a sign-in that fails
+test("a password Windows can't encrypt is not saved, and not sent", async () => {
+  const denied = () => {
+    throw new Error("Access is denied")
+  }
+  for (const crypt of [{ protect: denied, unprotect: denied }, { loadError: "crypt32.dll failed to load" }]) {
+    const seen = consoleOf()
+    const logs = []
+    const p = await SenseNovaAuthPlugin({
+      client: { auth: { set: async () => {} }, app: { log: async (l) => void logs.push(l) } },
+    })
+    _setCryptoForTests(crypt)
+    const r = await method(p).authorize({ username: "u", password: "s3cret-pass", apiKey: "", savePassword: "yes" }).callback()
+    expect(r.type).toBe("failed")
+    expect(r.error).toContain("Don't save")
+    expect(JSON.stringify([r, logs])).not.toContain("s3cret-pass")
+    expect(seen.logins).toBe(0)
+    // not saved, the sign-in works there as it did
+    const plain = await method(p).authorize({ username: "u", password: "s3cret-pass", apiKey: "", savePassword: "no" }).callback()
+    expect(plain.type).toBe("success")
+    expect(JSON.stringify(plain)).not.toContain("s3cret-pass")
+    f.close()
+  }
+})
+
+test("where Windows encrypts, the saved password is the encrypted one", async () => {
+  consoleOf()
+  const p = await plugin()
+  _setCryptoForTests({
+    protect: (t) => Buffer.from(t).map((b) => b ^ 0x5a),
+    unprotect: (b) => Buffer.from(b).map((x) => x ^ 0x5a),
+  })
+  const r = await method(p).authorize({ username: "u", password: "s3cret-pass", apiKey: "", savePassword: "yes" }).callback()
+  expect(r.savedPassword).toStartWith("dpapi:")
+  expect(JSON.stringify(r)).not.toContain("s3cret-pass")
   expect(await unseal(r.savedPassword)).toBe("s3cret-pass")
 })
 

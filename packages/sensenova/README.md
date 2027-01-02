@@ -155,7 +155,8 @@ refuses is not sent again while magpie runs, and the account asks for a sign-in;
 any other failure
 (the account locked for a while, the network, the platform down) is tried again
 after 30 minutes. The password is kept with the account's sign-in on this
-computer: on Windows encrypted for your Windows user, on macOS and Linux (a
+computer: on Windows encrypted for your Windows user (where Windows can't
+encrypt it, the sign-in says so and saves nothing), on macOS and Linux (a
 Docker container too) in plain text, like the tokens beside it. Whoever can read
 that file, or a copy of it, can read the password. To stop saving it, remove the
 account and sign in again with "Don't save".
