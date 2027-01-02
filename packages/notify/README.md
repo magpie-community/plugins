@@ -65,7 +65,19 @@ The plugin has a page in magpie's sidebar (Plugins group): add, edit and pause c
     { "type": "dingtalk", "webhook": "https://oapi.dingtalk.com/robot/send?access_token=…", "secret": "SEC…" },
     { "type": "wecom", "webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…" },
     { "type": "telegram", "token": "123:abc", "chatId": 42 },
-    { "type": "webhook", "url": "https://…", "headers": { "authorization": "…" } }
+    { "type": "webhook", "url": "https://…", "headers": { "authorization": "…" } },
+    { "type": "pushplus", "token": "…", "topic": "…" },
+    { "type": "slack", "url": "https://hooks.slack.com/services/…" },
+    { "type": "discord", "url": "https://discord.com/api/webhooks/…" },
+    { "type": "wxpusher", "appToken": "AT_…", "uid": "UID_…", "topicIds": "12,34" },
+    { "type": "pushdeer", "pushKey": "…", "server": "https://api2.pushdeer.com" },
+    { "type": "qmsg", "key": "…", "qq": "…" },
+    { "type": "meow", "nickname": "…", "server": "https://api.chuckfang.com" },
+    { "type": "kook", "token": "…", "targetId": "…" },
+    { "type": "onebot", "server": "http://127.0.0.1:5700", "target": "12345", "messageType": "private" },
+    { "type": "matrix", "server": "https://matrix.example.com", "roomId": "!abc:example.com", "token": "…" },
+    { "type": "pushover", "token": "…", "user": "…" },
+    { "type": "smtp", "host": "smtp.example.com", "port": 465, "secure": "ssl", "from": "bot@example.com", "to": "me@example.com, other@example.com", "user": "…", "pass": "…" }
   ],
   "minMinutes": 3,                 // shorter turns send nothing; 0 sends every one
   "cooldownSeconds": 30,
@@ -81,7 +93,11 @@ The plugin has a page in magpie's sidebar (Plugins group): add, edit and pause c
 }
 ```
 
-Optional fields are shown with their defaults where they have one. A channel missing what it needs (a topic, a key, a webhook) is skipped; `"off": true` turns one off without deleting it. Feishu's and DingTalk's `secret` is the robot's signing secret (签名校验 / 加签), used when the robot asks for it. Gotify's `priority` falls back to the application's default when omitted; its `extras` accepts an object of `namespace::action` keys (e.g. `{"client::display": {"contentType": "text/markdown"}}`). `webhook` posts `{title, body, event}` where `event` is `{kind, agent, model, project, seconds}`, or for an account `{kind: "signed-out" | "ending", provider, account, endsAt}`.
+Optional fields are shown with their defaults where they have one. A channel missing what it needs (a topic, a key, a webhook) is skipped; `"off": true` turns one off without deleting it. Feishu's and DingTalk's `secret` is the robot's signing secret (签名校验 / 加签), used when the robot asks for it. Gotify's `priority` falls back to the application's default when omitted; its `extras` accepts an object of `namespace::action` keys (e.g. `{"client::display": {"contentType": "text/markdown"}}`). `webhook` posts `{title, body, event}` where `event` is `{kind, agent, model, project, seconds}`, or for an account `{kind: "signed-out" | "ending", provider, account, endsAt}`. `smtp` sends a plain base64 MIME mail over `ssl` (465, TLS from the start), `starttls` (587, upgrades to TLS after EHLO) or `none` (plaintext, no TLS); set both `user` and `pass` for `AUTH LOGIN` (or neither), and `secure` must be one of those three. `secure: "none"` never authenticates: Base64 is not encryption, so a username or password with `none` is refused before any connection is made — use `ssl` or `starttls` to send credentials. `from` and `to` accept `Display Name <address>` with several recipients separated by commas or semicolons — a display name that contains a comma is quoted (`"Foo, Bar" <a@b.com>`) — and reject control characters that could inject headers or envelope commands. `onebot` sets `auto_escape: true` so model text can't turn into a CQ code; `messageType` is `private` or `group`, and `target` is a decimal QQ/group id (safe integers go as JSON numbers; longer digit strings stay strings so no digits are lost; floats, exponent notation and junk are refused). `wxpusher` sends to `uids` and/or numeric `topicIds` (broadcast).
+
+## Channels
+
+21 kinds in total: `ntfy`, `bark`, `gotify`, `serverchan`, `feishu`, `dingtalk`, `wecom`, `telegram`, `webhook`, `pushplus`, `slack`, `discord`, `wxpusher`, `pushdeer`, `qmsg`, `meow`, `kook`, `onebot`, `matrix`, `pushover`, `smtp`. Each is one outbound request (or one SMTP session) to the service you configured, with a 10-second limit; a failing channel never affects the request or the other channels. Endpoints that carry credentials (webhook URLs, self-hosted server URLs, tokens, keys) stay in the server-side plugin options.
 
 ## Privacy
 

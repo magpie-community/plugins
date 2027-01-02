@@ -12,6 +12,31 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { cmp } from "./changes.mjs"
+
+// A version is packed once (scripts/dist.mjs), npm refuses to publish it
+// twice, and magpie's update compares versions numerically. So bumping from
+// 0.1.9 down to 0.1.8 passes the "version changed" check yet leaves users
+// on 0.1.9 stuck with the old code. cmp (scripts/changes.mjs) orders the
+// newer first: cmp(a, b) > 0 means a is older than b.
+// A new package (no base version) has no order to go backwards in.
+export function downgraded(changed, versionAt, packed) {
+  const byDir = new Map()
+  for (const p of changed) {
+    const m = /^(packages\/[^/]+)\/(.+)$/.exec(p)
+    if (!m) continue
+    if (!byDir.has(m[1])) byDir.set(m[1], [])
+    byDir.get(m[1]).push(m[2])
+  }
+  const out = []
+  for (const [dir, files] of byDir) {
+    const head = versionAt(dir, "head")
+    const base = versionAt(dir, "base")
+    if (head === null || base === null || !cmp(head, base)) continue
+    if (cmp(head, base) > 0 && files.some((f) => f !== "README.md" && new Set(packed(dir)).has(f))) out.push(`${dir}: ${base} -> ${head}`)
+  }
+  return out.sort()
+}
 
 // unbumped lists "<dir>@<version>: files…" for each package whose shipped
 // files changed with its version the same. changed: repo paths changed
@@ -99,10 +124,11 @@ if (import.meta.main) {
     } catch {}
     return [...new Set([...head, ...was])]
   }
-  const problems = unbumped(changed, versionAt, packed)
+  const problems = [...unbumped(changed, versionAt, packed), ...downgraded(changed, versionAt, packed).map(
+    (p) => `${p} went backwards; raise the version so magpie's update sees it`)]
   if (problems.length) {
-    for (const p of problems) console.log(`::error::${p} changed without a version bump; raise the version in its package.json`)
+    for (const p of problems) console.log(`::error::${p}`)
     process.exit(1)
   }
-  console.log(`every package that changed since ${base} has a new version`)
+  console.log(`every package that changed since ${base} has a higher version`)
 }

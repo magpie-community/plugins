@@ -18,7 +18,27 @@
     dingtalk: { name: "DingTalk", fields: [["webhook", "Webhook URL", "secret", 1], ["secret", "Secret", "secret"]] },
     wecom: { name: "WeCom", fields: [["webhook", "Webhook URL", "secret", 1]] },
     telegram: { name: "Telegram", fields: [["token", "Token", "secret", 1], ["chatId", "Chat ID", "text", 1]] },
-    webhook: { name: "Custom webhook", fields: [["url", "Webhook URL", "text", 1]] }
+    webhook: { name: "Custom webhook", fields: [["url", "Webhook URL", "text", 1]] },
+    pushplus: { name: "PushPlus", fields: [["token", "Token", "secret", 1], ["topic", "Topic", "text"]] },
+    slack: { name: "Slack", fields: [["url", "Webhook URL", "secret", 1]] },
+    discord: { name: "Discord", fields: [["url", "Webhook URL", "secret", 1]] },
+    wxpusher: { name: "WxPusher", fields: [["appToken", "App Token", "secret", 1], ["uid", "UID", "text"], ["topicIds", "Topic ID", "text"]] },
+    pushdeer: { name: "PushDeer", fields: [["pushKey", "Push key", "secret", 1], ["server", "Server", "secret"]] },
+    qmsg: { name: "Qmsg", fields: [["key", "Key", "secret", 1], ["qq", "QQ", "text"]] },
+    meow: { name: "MeoW", fields: [["nickname", "Nickname", "text", 1], ["server", "Server", "secret"]] },
+    kook: { name: "KOOK", fields: [["token", "Token", "secret", 1], ["targetId", "Target ID", "text", 1]] },
+    onebot: { name: "OneBot", fields: [["server", "Server", "secret", 1], ["target", "Target", "text", 1], ["messageType", "Message type", "select"]] },
+    matrix: { name: "Matrix", fields: [["server", "Server", "secret", 1], ["roomId", "Room ID", "text", 1], ["token", "Token", "secret", 1]] },
+    pushover: { name: "Pushover", fields: [["token", "Application token", "secret", 1], ["user", "User key", "secret", 1]] },
+    smtp: { name: "SMTP (email)", fields: [["host", "SMTP host", "text", 1], ["port", "Port", "number", 1], ["secure", "Security", "select"], ["from", "From", "text", 1], ["to", "To", "text", 1], ["user", "User", "text"], ["pass", "Password", "secret"]] }
+  }
+  var CHOICES = { messageType: ["private", "group"], secure: ["ssl", "starttls", "none"] }
+  // secure: ssl encrypts from the start; starttls upgrades after EHLO; none is
+  // plaintext and therefore never authenticates (AUTH is refused, not downgraded).
+  var CHOICE_LABELS = {
+    ssl: "ssl (TLS from the start, 465)",
+    starttls: "starttls (TLS after EHLO, 587)",
+    none: "none (plaintext, no auth)",
   }
   var LANGS = [["en", "English"], ["zh", "中文"]]
 
@@ -103,9 +123,21 @@
     return row
   }
 
+  function wxTopicIds(c) {
+    return String(c.topicIds ?? "").split(",").map(function (s) { return s.trim() }).filter(Boolean)
+      .map(function (s) { return /^\d+$/.test(s) ? Number(s) : NaN })
+      .filter(function (n) { return Number.isSafeInteger(n) && n > 0 })
+  }
   function missing(c) {
     var k = KINDS[c.type]
-    return !k || k.fields.some(function (f) { return f[3] && (c[f[0]] == null || String(c[f[0]]).trim() === "") })
+    if (!k) return true
+    if (k.fields.some(function (f) { return f[3] && (c[f[0]] == null || String(c[f[0]]).trim() === "") })) return true
+    if (c.type === "wxpusher") {
+      var raw = String(c.topicIds ?? "").split(",").map(function (s) { return s.trim() }).filter(Boolean)
+      var ids = wxTopicIds(c)
+      return String(c.uid ?? "").trim() === "" && !ids.length || raw.length > 5 || ids.length !== raw.length
+    }
+    return false
   }
 
   function channel(c, i) {
@@ -125,12 +157,21 @@
         var id = "c" + i + f[0]
         var lab = el("label", "", t(f[1]))
         lab.htmlFor = id
-        var inp = el("input")
+        var inp = CHOICES[f[0]] ? el("select") : el("input")
         inp.id = id
-        inp.type = f[2] === "secret" ? "password" : f[2] === "number" ? "number" : "text"
-        inp.autocomplete = "off"
-        inp.spellcheck = false
-        inp.value = c[f[0]] == null ? "" : String(c[f[0]])
+        if (!CHOICES[f[0]]) {
+          inp.type = f[2] === "secret" ? "password" : f[2] === "number" ? "number" : "text"
+          inp.autocomplete = "off"
+          inp.spellcheck = false
+          inp.value = c[f[0]] == null ? "" : String(c[f[0]])
+        } else {
+          CHOICES[f[0]].forEach(function (opt) {
+            var o = el("option", "", t(CHOICE_LABELS[opt] || opt))
+            o.value = opt
+            o.selected = (c[f[0]] == null ? CHOICES[f[0]][0] : String(c[f[0]])) === opt
+            inp.appendChild(o)
+          })
+        }
         inp.addEventListener("input", function () {
           var v = inp.value.trim()
           if (v === "") delete c[f[0]]
