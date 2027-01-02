@@ -77,6 +77,40 @@ test("a plan page that can't be read keeps the usage's word and the quotas stand
   expect(out.windows.length).toBeGreaterThan(0)
 })
 
+// The quotas were just read with this token, so a plan page that refuses it is
+// saying nothing about the sign-in: no device token is rotated for it, and
+// the next usage reads don't ask it again at once.
+test("a plan page that refuses the token rotates nothing and isn't asked at every read", async () => {
+  const p = await card((u) => {
+    if (u.pathname === PLAN) return new Response("", { status: 401 })
+    if (u.pathname === USAGE) return json(envelope("personal_professional"))
+    if (u.pathname === "/api/v1/deviceToken/refresh") return json({ token: "dt2", refresh_token: "drt2" })
+    return new Response("", { status: 404 })
+  })
+  for (let i = 0; i < 3; i++) expect((await p.usage()).plan).toBe("personal_professional")
+  expect(p.seen.filter((path) => path.includes("deviceToken"))).toEqual([])
+  expect(p.plans()).toHaveLength(1)
+})
+
+// A plan page that never answers holds the quotas up for a few seconds only.
+test("a plan page that hangs is given up on after five seconds", async () => {
+  const waits = []
+  const timeout = AbortSignal.timeout
+  AbortSignal.timeout = (ms) => (waits.push(ms), timeout.call(AbortSignal, ms))
+  try {
+    const p = await card((u) => {
+      if (u.pathname === PLAN) return json({ user_type: "personal_lite" })
+      if (u.pathname === USAGE) return json(envelope("personal_standard"))
+      return new Response("", { status: 404 })
+    })
+    waits.length = 0
+    expect((await p.usage()).plan).toBe("personal_lite")
+    expect(waits[p.seen.indexOf(PLAN)]).toBe(5_000)
+  } finally {
+    AbortSignal.timeout = timeout
+  }
+})
+
 // The usage read runs often, so the plan is asked once per sign-in for an
 // hour — as cursor's GetPlanInfo cache is (packages/cursor/index.mjs:594).
 test("the plan is asked once for a sign-in, and again for the next one", async () => {

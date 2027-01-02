@@ -582,7 +582,9 @@ gives it. The plan is remembered per sign-in for an hour, as cursor's
 `GetPlanInfo` cache is, so the frequent usage read doesn't ask for it every
 time; signing in again has another device token, so its plan is asked again.
 A plan page that can't be read leaves the usage's word and takes nothing from
-the quotas. An Enterprise card and QwenWork's account-context name their plan
+the quotas: it is asked with the token that just read them, for five seconds
+at most, rotates no device token when it refuses, and is asked again ten
+minutes later. An Enterprise card and QwenWork's account-context name their plan
 themselves and are unchanged.
 
 Measured 2027-01-02 on real accounts: a paid `personal_lite` account (plan

@@ -3409,8 +3409,8 @@ async function fetchUsage(site, token) {
 // plan: qoder.com's says personal_standard for a paid personal_lite
 // account (2027-01-02), so the plan is read from here and usage kept only
 // as a fallback when this page can't be read.
-async function fetchPlan(site, token) {
-  const plan = await usageJSON(site, "/api/v2/user/plan", token)
+async function fetchPlan(site, token, timeout) {
+  const plan = await usageJSON(site, "/api/v2/user/plan", token, timeout)
   return plan && typeof plan === "object" ? plan : {}
 }
 
@@ -4774,7 +4774,7 @@ const makePlugin = (site) => async (input) => {
       // and is left as it was. A plan page that can't be read leaves the
       // envelope's word: the quotas are still what they read.
       if (out.plan !== undefined && env.displayMode !== "enterprise") {
-        const plan = await planOf(getAuth, cred, s)
+        const plan = await planOf(cred, s, token)
         if (plan) out.plan = plan === FREE_PLAN ? "Free" : plan
       }
       return { ...out, signIn, ...who }
@@ -4814,19 +4814,25 @@ const makePlugin = (site) => async (input) => {
   // again, not carried over from the sign-in that ended.
   const plans = new Map()
   const PLAN_TTL = 60 * 60 * 1000
+  const PLAN_RETRY = 10 * 60 * 1000
 
   // planOf is the plan the page names, "" when it names none: a plan read
-  // for this sign-in before its age is kept, as it beats no word at all.
-  const planOf = async (getAuth, cred, s) => {
+  // for this sign-in before its age is kept, as it beats no word at all. It
+  // is asked with the token that just read the quotas, so a refusal is the
+  // page's and rotates no device token, and only for a few seconds, as the
+  // quotas wait for it. One that gave no plan is asked again in ten minutes,
+  // not at the next usage read.
+  const planOf = async (cred, s, token) => {
     const key = `${cred.uid}|${cred.deviceToken || cred.access || ""}`
     const had = plans.get(key)
-    if (had && Date.now() - had.at < PLAN_TTL) return had.plan
+    if (had && Date.now() < had.until) return had.plan
     let plan = ""
     try {
-      plan = planType(await accountRead(getAuth, cred, (token) => fetchPlan(s, token)))
+      plan = planType(await fetchPlan(s, token, 5_000))
     } catch {}
-    if (!plan) return had?.plan ?? ""
-    plans.set(key, { at: Date.now(), plan })
+    const until = Date.now() + (plan ? PLAN_TTL : PLAN_RETRY)
+    plan ||= had?.plan ?? ""
+    plans.set(key, { until, plan })
     while (plans.size > 32) plans.delete(plans.keys().next().value)
     return plan
   }
