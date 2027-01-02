@@ -32,7 +32,7 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
 
 ## 登录方式
 
-登录时三选一：
+登录时四选一：
 
 1. **读取本机 StepCode 登录（推荐）**——本机装过 StepCode 并登录过即可，插件读 `~/.stepcode/auth.json` 里的 `step.access`，先用一次只读的用量请求确认这把 key 还可用，可用就直接完成登录，不打开浏览器。国内站的 StepCode 用户没有额外步骤。
 2. **浏览器登录**——国内站 `platform.stepfun.com`、国际站 `platform.stepfun.ai` 各一个入口。点一下打开授权页，在浏览器里确认后插件轮询取回 key；等待上限 15 分钟，浏览器里点拒绝会立刻结束。协议与 StepCode 自己的 `step login` 相同：
@@ -46,8 +46,20 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
         → {state: pending | failed | ready}；ready 带 credential.api_key 与 uid
    ```
 3. **粘贴 API Key**——填站点（国内站 / 国际站）、key 的类型（Step Plan / 按量付费）与 key 本身，插件先用只读请求确认，再保存。
+4. **从指定 StepCode 目录登录（多账号）**——填写另一份 StepCode 登录目录，例如 `~/.stepcode-b`。目录里要有 `auth.json`；有 `step-login.json` 时一并读取，活动额度卡片才能显示数字。插件会校验 key，并把该账号的 key、uid 与 Oasis 会话存进它自己的账号凭据，不依赖默认 `~/.stepcode`，适合从另一台 Windows 复制登录后添加第二个账号。
 
-登录成功后凭据保存在 magpie 的插件凭据文件里，不上传。浏览器登录会把查询活动额度用的 StepFun 会话（access / refresh token）一并存在同一份凭据里；本机登录不存，每次从 `~/.stepcode/step-login.json` 重读。
+登录成功后凭据保存在 magpie 的插件凭据文件里，不上传。浏览器登录和目录登录会把查询活动额度用的 StepFun 会话（access / refresh token）一并存在该账号的凭据里；本机登录不存，每次从 `~/.stepcode/step-login.json` 重读。
+
+### 多账号示例
+
+把另一台 Windows 上已登录账号的 `.stepcode` 复制到 WSL 的独立目录：
+
+```sh
+mkdir -p ~/.stepcode-b
+cp /mnt/c/Users/<用户名>/.stepcode/auth.json /mnt/c/Users/<用户名>/.stepcode/step-login.json ~/.stepcode-b/
+```
+
+然后在 magpie Plugins → StepCode 选择「从指定 StepCode 目录登录（多账号）」，填 `~/.stepcode-b`。默认的 `~/.stepcode` 账号保持不动；第二个账号会成为独立的 `stepcode#<后缀>` 条目，两张活动额度卡片各读各的会话。目录登录的会话过期时插件会用自己的 refresh token 续期并写回该账号凭据。
 
 ## 站点与端点
 
@@ -73,9 +85,9 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
 ## 额度
 
 - **Step Plan**：`GET <base>/usage`。计划名与到期时间来自 `plan`；5 小时与 7 天窗口来自 `quota.windows`，按 `used_percent` 与 `resets_at_ms` 换算；积分桶（订阅积分 + 加油包）按 StepFun 的扣减顺序合成一个 `Credits` 窗口，显示已用 / 总量，并给出最早到期的那部分与到期时间。
-- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以每次读额度都会额外调平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录）。有订阅时它作为额外的「活动额度」窗口挂在订阅卡后面，没有订阅时它就是主卡；读不到只少这一张，不影响订阅与余额。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
+- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以每次读额度都会额外调平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包 / 指定目录里的 `step-login.json`（浏览器登录与目录登录）。有订阅时它作为额外的「活动额度」窗口挂在订阅卡后面，没有订阅时它就是主卡；读不到只少这一张，不影响订阅与余额。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
 
-  续期只用于浏览器登录的会话，且只续一次、续完留在内存里复用。本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的 refresh token；会话过期时卡片空着，等 StepCode 自己刷新 `step-login.json`。
+  续期只用于浏览器登录和目录登录的会话，且只续一次、续完留在内存里复用，能写回宿主时也会存回该账号凭据。本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的 refresh token；会话过期时卡片空着，等 StepCode 自己刷新 `step-login.json`。
 - **按量付费**：`GET <base>/accounts`，卡片显示 `¥` / `$` 余额。
 
 额度与用量只读，不产生费用。

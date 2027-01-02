@@ -262,7 +262,7 @@ describe("plugin", () => {
   test("declares the provider and its sign-in methods", async () => {
     const plugin = await createPlugin()
     expect(plugin.auth.provider).toBe("stepcode")
-    expect(plugin.auth.methods.map((m) => m.type)).toEqual(["oauth", "oauth", "api"])
+    expect(plugin.auth.methods.map((m) => m.type)).toEqual(["oauth", "oauth", "api", "oauth"])
     expect(plugin.auth.methods[0].label).toContain("国内站")
     expect(plugin.auth.methods[1].label).toContain("国际站")
     expect(plugin.auth.methods[2].prompts.map((p) => p.key)).toEqual(["key", "profile"])
@@ -548,6 +548,110 @@ describe("本机 StepCode 登录", () => {
     const usage = await plugin.auth.usage(async () => ({ type: "api", key: "sk-local", metadata: { profile: "step_plan", method: "local" } }), {}, {})
     expect(usage.plan).toBe("Step Plan")
     expect(usage.error).toContain("没有生效")
+  })
+})
+
+describe("指定 StepCode 目录的多账号登录", () => {
+  test("a copied directory signs in as its own account and keeps its Oasis session", async () => {
+    const dir = join("home", "stepcode-b")
+    const seen = []
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(
+        new Map([
+          [join(dir, "auth.json"), JSON.stringify({ step: { access: "sk-b", profile: "step_plan", uid: "uid-b" } })],
+          [join(dir, "step-login.json"), JSON.stringify(LOCAL_LOGIN)],
+        ]),
+      ),
+      fetchImpl: async (url) => {
+        seen.push(url)
+        return reply(200, {})
+      },
+    })
+    const flow = await plugin.auth.methods[3].authorize({ dir: "~/stepcode-b" })
+    const result = await flow.callback()
+    expect(result).toMatchObject({
+      type: "success",
+      key: "sk-b",
+      accountId: "uid-b",
+      metadata: { profile: "step_plan", method: "dir", uid: "uid-b", dir, login: LOCAL_LOGIN },
+    })
+    expect(seen).toEqual(["https://api.stepfun.com/step_plan/v1/usage"])
+  })
+
+  test("a copied directory without step-login.json still signs in, without a campaign session", async () => {
+    const dir = join("home", "stepcode-b")
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map([[join(dir, "auth.json"), JSON.stringify({ step: { access: "sk-b", profile: "step_plan", uid: "uid-b" } })]])),
+      fetchImpl: async () => reply(200, {}),
+    })
+    const flow = await plugin.auth.methods[3].authorize({ dir })
+    const result = await flow.callback()
+    expect(result.type).toBe("success")
+    expect(result.metadata.method).toBe("dir")
+    expect(result.metadata.login).toBeUndefined()
+  })
+
+  test("a missing or rejected auth.json fails the directory sign-in", async () => {
+    const dir = join("home", "stepcode-b")
+    const missing = await createPlugin({ homedir: "home", readFileImpl: filesIn(new Map()), fetchImpl: async () => reply(200, {}) })
+    const missingFlow = await missing.auth.methods[3].authorize({ dir })
+    expect((await missingFlow.callback()).type).toBe("failed")
+
+    const rejected = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map([[join(dir, "auth.json"), JSON.stringify({ step: { access: "sk-bad", profile: "step_plan" } })]])),
+      fetchImpl: async () => reply(401, { error: { message: "bad key" } }),
+    })
+    const rejectedFlow = await rejected.auth.methods[3].authorize({ dir })
+    expect((await rejectedFlow.callback()).type).toBe("failed")
+  })
+
+  test("the directory's own profile selects the overseas site", async () => {
+    const dir = join("home", "stepcode-b")
+    const seen = []
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map([[join(dir, "auth.json"), JSON.stringify({ step: { access: "sk-b", profile: "step_plan_oversea", uid: "uid-b" } })]])),
+      fetchImpl: async (url) => {
+        seen.push(url)
+        return reply(200, {})
+      },
+    })
+    const flow = await plugin.auth.methods[3].authorize({ dir })
+    const result = await flow.callback()
+    expect(result.metadata.profile).toBe("step_plan_oversea")
+    expect(seen).toEqual(["https://api.stepfun.ai/step_plan/v1/usage"])
+  })
+
+  test("a directory account refreshes and persists its own campaign session", async () => {
+    const saved = []
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      client: { auth: { set: async (input) => saved.push(input) } },
+      fetchImpl: async (url, init) => {
+        if (url.includes("PassportService/RefreshToken")) {
+          return reply(200, { accessToken: { raw: "new-access" }, refreshToken: { raw: "new-refresh" } })
+        }
+        if (url.includes("ListMyCreditGrants")) {
+          const token = init.headers["Oasis-Token"] ?? ""
+          return token.startsWith("new-access") ? reply(200, GRANTS_BODY) : reply(401, { error: "expired" })
+        }
+        return reply(200, NO_PLAN_USAGE)
+      },
+    })
+    const auth = {
+      type: "api",
+      key: "sk-b",
+      metadata: { profile: "step_plan", method: "dir", dir: join("home", "stepcode-b"), login: LOCAL_LOGIN },
+    }
+    const usage = await plugin.auth.usage(async () => auth, {}, {})
+    expect(usage.plan).toBe("StepCode 活动额度")
+    expect(saved).toHaveLength(1)
+    expect(saved[0].body.metadata.login).toEqual({ accessToken: "new-access", refreshToken: "new-refresh", deviceId: "dev", appId: "10300" })
+    expect(saved[0].body.metadata.dir).toBe(join("home", "stepcode-b"))
   })
 })
 
