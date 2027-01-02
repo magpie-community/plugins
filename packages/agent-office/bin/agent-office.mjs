@@ -78,7 +78,7 @@ const scratch = mkdtempSync(join(tmpdir(), "agent-office-cli-"))
 process.env.MAGPIE_AGENT_OFFICE_PAGE = scratch
 
 const hook = await import("../office.hooks.mjs")
-const startOpts = { text: !o.private, scanner: { days, max: 200 } }
+const startOpts = { text: !o.private, scanner: { days, max: 200, slice: 0 } } // its own process: read whole at once
 hook.start({ ...startOpts, jumper: {} })
 await new Promise((r) => setTimeout(r, 250))
 const first = hook.snapshot()

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.28 · 2027-01-02
+
+### Performance
+
+- **An update no longer makes the page read every conversation of the last two days again.** What was read is kept between starts, but it was thrown away whenever the plugin's version changed. Now it is thrown away only when the code that reads the conversations changes. With 40 conversations of 1.9 GB together, the first start after an update:
+
+  | | 0.3.27 | 0.3.28 | Change |
+  | --- | --- | --- | --- |
+  | CPU time | 2.7 s | 0.16 s | **−94%** |
+  | Longest time the other plugins had to wait | 2.4 s | 0.04 s | **−99%** |
+  | Highest memory | 78 MB | 45 MB | **−42%** |
+
+- **Long conversations are read a part at a time, so the other plugins can answer in between.** All plugins run in one process, and the page held it until everything was read. On the very first start, with nothing kept yet, the longest wait went from 2.4 s to 0.04 s. In exchange the page shows all 40 conversations after 3.7 s instead of 2.4 s. The CPU time and the memory of that first reading are as they were.
+- **A start that is cut short keeps what it had read** and goes on from there the next time.
+
+Measured with made-up conversations on an Apple M4 Pro, the middle of three runs each.
+
 ## 0.3.27 · 2026-12-31
 
 ### Fixes

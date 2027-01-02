@@ -18,6 +18,7 @@
 // load). Only what changed is written. Nothing leaves this computer. While
 // nobody reads live.js the files are read once in five minutes only
 // (lib/watch.mjs).
+import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -45,12 +46,10 @@ const IDLE_EVERY = 300e3
 // a folder, or the short name alone
 let packageName = ""
 let packageOptions = {}
-let packageVersion = ""
 try {
   const own = JSON.parse(readFileSync(join(here, "package.json"), "utf8"))
   packageName = own.name || ""
   packageOptions = own.magpie?.options || {}
-  packageVersion = String(own.version || "")
 } catch {}
 const ownDir = (() => { try { return realpathSync(here) } catch { return here } })()
 
@@ -150,6 +149,25 @@ export function snapshot(now = Date.now(), idle = false) {
   return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 
+// A scan reads SLICE bytes of the session files at most, and while some are
+// left unread they are read on a slice at a time with PAUSE between: this
+// thread is the plugin host's only one, and the files of two days can hold
+// gigabytes when there is no checkpoint to read on from.
+const SLICE = 8 * 1024 * 1024
+const PAUSE = 5
+let catching = null
+let started = false
+function catchUp() {
+  if (catching || !started || !scanner?.behind) return
+  catching = setTimeout(() => {
+    catching = null
+    if (scanner?.readOn()) return catchUp()
+    scannedAt = -Infinity // all read: the page gets it at once
+    write()
+  }, PAUSE)
+  catching.unref?.()
+}
+
 export function write(now = Date.now(), read = false) {
   timer = null
   checkJumpOption()
@@ -158,6 +176,7 @@ export function write(now = Date.now(), read = false) {
   scannedAt = now
   let body
   try { body = JSON.stringify(snapshot(now, !open)) } catch { return }
+  catchUp()
   // only a change is written; the time alone is no change
   const same = body.replace(/"written":\d+,/, "")
   if (same === last) return
@@ -178,18 +197,31 @@ function soon() {
 }
 
 // the files are read from the moment the host loads this module
+// A checkpoint holds the state of the readers that wrote it, so it is good for
+// as long as lib/readers.mjs (which imports nothing) is the same, whatever
+// else an update changes. 0.3.27 named its checkpoints by its own version,
+// and its readers are READERS_0327.
+const READERS_0327 = "27e9307e884a3749d61f77317272c957e2d3a231"
+export function checkpointVersions(file = join(here, "lib/readers.mjs")) {
+  try {
+    const readers = createHash("sha1").update(readFileSync(file)).digest("hex")
+    return readers === READERS_0327 ? [readers, "0.3.27"] : [readers]
+  } catch { return [] }
+}
+
 export function start(opts = {}) {
   options = { ...options, ...opts }
   // where each big session file was read to, so a new host (magpie's start
   // or update, a recycled host) reads on from there instead of from the
   // first byte; a page run on its own keeps no checkpoint
-  const checkpoint = process.env.MAGPIE_AGENT_OFFICE_PAGE ? {} : { checkpoint: join(cacheDir(), "checkpoints.bin"), checkpointVersion: packageVersion }
-  if (!scanner) scanner = createScanner({ days: 2, max: 40, ...checkpoint, ...(opts.scanner || {}) })
+  const checkpoint = process.env.MAGPIE_AGENT_OFFICE_PAGE ? {} : { checkpoint: join(cacheDir(), "checkpoints.bin"), checkpointVersion: checkpointVersions() }
+  if (!scanner) scanner = createScanner({ days: 2, max: 40, slice: SLICE, ...checkpoint, ...(opts.scanner || {}) })
   if (!jumper && (opts.jumper || !process.env.MAGPIE_AGENT_OFFICE_PAGE)) {
     jumper = createJumper({ onUpdate: soon, ...(opts.jumper || {}) })
     void jumper.refreshState(Date.now(), options.preferredJumpHost || "herdr-app")
   }
   if (opts.jumpRequest) checkJumpOption(opts.jumpRequest)
+  started = true
   if (!ticking) {
     write()
     ticking = setInterval(write, EVERY)
@@ -214,6 +246,9 @@ export function stop() {
   ticking = null
   if (peeking) clearInterval(peeking)
   peeking = null
+  started = false
+  if (catching) clearTimeout(catching)
+  catching = null
 }
 
 export async function onRequest(body, ctx) {

@@ -36,7 +36,9 @@ const RACY_MS = 2500
 // the files of the last two days held 25.5 GB on one Mac, read and parsed in
 // 35 s of CPU at every start. A checkpoint is written at most every
 // CP_EVERY, or at once after CP_BYTES more were read; a start replays at
-// most what was read since.
+// most what was read since. CP_FORMAT is raised when the cursor's own part
+// of a checkpoint changes; the reader's part goes by opts.checkpointVersion,
+// one name or several: all are read, the first is written.
 const CP_FORMAT = 1
 const CP_MIN = 1024 * 1024
 const CP_EVERY = 120e3
@@ -327,7 +329,10 @@ function appendWitnessMatches(f, c, read) {
 }
 class ExtendedTail extends Error {}
 
-function* readAppended(f, c, read) {
+// Reads f on from its cursor, for as long as budget.left (bytes) lasts.
+// c.more says the budget ended first: the rest is still to be read.
+function* readAppended(f, c, read, budget = { left: Infinity }) {
+  c.more = false
   const fd = openSync(f.path, "r")
   const buf = Buffer.alloc(READ_CHUNK)
   try {
@@ -366,6 +371,8 @@ function* readAppended(f, c, read) {
         if (end < 0) break
         start = end + 1
       }
+      budget.left -= n
+      if (budget.left <= 0 && c.offset < f.size) { c.more = true; return }
     }
     // Completed lines already went straight to the reader, even when they
     // span many read chunks. Only the unfinished EOF record needs lexical
@@ -636,13 +643,14 @@ function agySummaries(was, dbPath, ids, stat = statSync) {
 // through a temp file and a rename; one that can't be read or is from
 // another format or plugin version is ignored, and every file is replayed.
 function checkpoints(path, version = "") {
+  const versions = [version].flat()
   let stored = new Map()
   let savedAt = 0
   const saved = new Map() // path -> offset in the file on disk
   if (path) {
     try {
       const got = deserialize(readFileSync(path))
-      if (got?.format === CP_FORMAT && got.version === version && got.files instanceof Map) stored = got.files
+      if (got?.format === CP_FORMAT && versions.includes(got.version) && got.files instanceof Map) stored = got.files
     } catch {}
   }
   // a reader and cursor resumed at a checkpoint of this very file, or null
@@ -659,10 +667,11 @@ function checkpoints(path, version = "") {
     saved.set(f.path, k.offset)
     return { reader, cursor: c }
   }
-  function save(files, now) {
+  function save(files, now, done) {
     if (!path) return
-    // what the first scan didn't resume is not held for later
-    stored.clear()
+    // what the first scan didn't resume is not held for later; a file whose
+    // turn is yet to come keeps its place in what is written till then
+    if (done) stored.clear()
     let dirty = 0
     const keep = []
     for (const [p, c] of files) {
@@ -675,7 +684,7 @@ function checkpoints(path, version = "") {
     for (const p of saved.keys()) if (!files.has(p)) { saved.delete(p); dirty++ }
     if (!dirty || (dirty < CP_BYTES && now - savedAt < CP_EVERY && now >= savedAt)) return
     savedAt = now
-    const out = new Map()
+    const out = new Map(stored)
     for (const [p, c] of keep) {
       const r = c.reader
       out.set(p, { dev: c.dev, ino: c.ino, birthtime: c.birthtime, offset: c.cursor.offset, prefix: c.cursor.prefix, tail: c.cursor.tail,
@@ -684,13 +693,13 @@ function checkpoints(path, version = "") {
     const tmp = `${path}.${process.pid}.tmp`
     try {
       mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(tmp, serialize({ format: CP_FORMAT, version, files: out }), { mode: 0o600 })
+      writeFileSync(tmp, serialize({ format: CP_FORMAT, version: versions[0], files: out }), { mode: 0o600 })
       renameSync(tmp, path)
       saved.clear()
       for (const [p, k] of out) saved.set(p, k.offset)
     } catch { try { unlinkSync(tmp) } catch {} }
   }
-  return { resume, save }
+  return { resume, save, offset: (p) => stored.get(p)?.offset || 0 }
 }
 
 export function createScanner(opts = {}) {
@@ -704,6 +713,39 @@ export function createScanner(opts = {}) {
   let agyCache = null
   const tree = walker(o.statPath, o.readdir, o.racyMs)
   const cp = checkpoints(o.checkpoint, o.checkpointVersion)
+  // With opts.slice a pass reads at most about that many bytes and leaves the
+  // rest here for readOn: gigabytes read in one go hold up whoever shares
+  // this thread, and in the plugin host that is every other plugin.
+  let left = []
+  const ration = () => ({ left: o.slice || Infinity })
+
+  // Brings one file's session up to date; false when the budget ended first.
+  function read(f, now, budget) {
+    const was = files.get(f.path)
+    try {
+      const c = readOne(f, was, now, budget)
+      c.metadata = f.metadata
+      files.set(f.path, c)
+      return !c.behind
+    } catch {
+      // Keep valid facts/cursor progress through a transient read failure,
+      // and the new metadata revision unconsumed: the next scan tries again.
+      return true
+    }
+  }
+
+  // Reads on in the files the last scan left unread, one slice more. True
+  // while there is more to read.
+  function readOn(now = Date.now()) {
+    const budget = ration()
+    while (left.length && budget.left > 0) {
+      if (!read(left[0], now, budget)) break
+      left.shift()
+      // here no other file is half read, so none's checkpoint is missed
+      cp.save(files, now, !left.length)
+    }
+    return left.length > 0
+  }
 
   // One pass: append-only JSONL changes reuse reader state; latest sessions first.
   function scan(now = Date.now(), { idle = false } = {}) {
@@ -720,32 +762,29 @@ export function createScanner(opts = {}) {
     const keep = found.slice(0, o.max)
     const live = new Set(keep.map((f) => f.path))
     for (const p of files.keys()) if (!live.has(p)) files.delete(p)
+    const unread = []
+    for (const f of keep) {
+      const c = files.get(f.path)
+      const metadata = sidecars(f.src, f.path, statSidecar)
+      const changed = !c || c.size !== f.size || c.mtime !== f.mtime || c.ctime !== f.ctime || c.dev !== f.dev || c.ino !== f.ino || c.birthtime !== f.birthtime || !sameSidecars(c.metadata, metadata) || (c.cursor && c.cursor.offset < f.size)
+      if (!changed && !c.behind) continue
+      // Leave size/mtime at the last decoded revision while throttled, so
+      // a final write is still decoded after the throttle interval elapses.
+      if (f.path.endsWith(".zstd") && c?.session && now - (c.decodedAt || 0) < o.zstdEvery) c.session.touched = Math.max(c.session.touched || 0, f.mtime)
+      else unread.push({ ...f, metadata, rest: f.size - (c?.cursor?.offset || cp.offset(f.path)) })
+    }
+    // the shortest first: one huge file doesn't keep the others off the page
+    left = o.slice ? unread.sort((a, b) => a.rest - b.rest) : unread
+    if (o.slice) readOn(now)
+    else { for (const f of left) read(f, now, ration()); left = [] }
     const out = []
     const running = new Map() // a live-process folder, once per tick
     let titles = null
     for (const f of keep) {
-      let c = files.get(f.path)
-      const metadata = sidecars(f.src, f.path, statSidecar)
-      const changed = !c || c.size !== f.size || c.mtime !== f.mtime || c.ctime !== f.ctime || c.dev !== f.dev || c.ino !== f.ino || c.birthtime !== f.birthtime || !sameSidecars(c.metadata, metadata) || (c.cursor && c.cursor.offset < f.size)
-      if (changed) {
-        const zstd = f.path.endsWith(".zstd")
-        // Leave size/mtime at the last decoded revision while throttled, so
-        // a final write is still decoded after the throttle interval elapses.
-        if (zstd && c?.session && now - (c.decodedAt || 0) < o.zstdEvery) {
-          c.session.touched = Math.max(c.session.touched || 0, f.mtime)
-        } else {
-          try {
-            c = readOne({ ...f, metadata }, c, now)
-            c.metadata = metadata
-            files.set(f.path, c)
-          } catch (e) {
-            // Keep valid facts/cursor progress through a transient read
-            // failure. Do not mark the new metadata revision consumed.
-            if (!c?.session) continue
-          }
-        }
-      }
-      if (!c.session) continue
+      const c = files.get(f.path)
+      if (!c?.session) continue
+      // half-way through new lines: what it said before them stands
+      if (c.behind) { out.push(c.session); continue }
       // Keep scanner-derived path/title/time fields out of the parser's
       // stable state, so they cannot override subsequent log events.
       const parsed = c.reader ? c.reader.session : c.session
@@ -784,11 +823,11 @@ export function createScanner(opts = {}) {
       }
       out.push(s)
     }
-    cp.save(files, now)
+    cp.save(files, now, !left.length)
     return out
   }
 
-  function readOne(f, was, now = Date.now()) {
+  function readOne(f, was, now, budget) {
     const id = idOf(f.src, f.path)
     const sig = f.metadata.split("|")
     const before = was?.metadata?.split("|")
@@ -796,6 +835,7 @@ export function createScanner(opts = {}) {
     const document = f.src.kind === "gemini" && f.path.endsWith(".json")
     if (compressed || document) {
       // A rewritten compressed blob / JSON document has no append cursor.
+      budget.left -= f.size
       if (compressed && f.size > o.zstdMax) return { ...f, session: was?.session || null, decodedAt: now }
       const text = compressed ? zstd(f.path) : readFileSync(f.path, "utf8")
       const s = readerFor(f.src.kind, f.src.agent, f.src)(text, id, readMeta(f.src, f.path), now, readMeta(f.src, f.path, "usage"))
@@ -814,14 +854,15 @@ export function createScanner(opts = {}) {
     // append. The reader keeps its daily totals; re-read only a new revision.
     if (!reusable || !sameSidecar(before?.[0], sig[0])) changes.meta = readMeta(f.src, f.path)
     if (!reusable || !sameSidecar(before?.[1], sig[1])) changes.usage = readMeta(f.src, f.path, "usage")
-    try { c.reader.update(readAppended(f, c.cursor, readBytes), changes) }
+    try { c.reader.update(readAppended(f, c.cursor, readBytes, budget), changes) }
     catch (error) {
       if (!(error instanceof ExtendedTail) || !reusable) throw error
       c = { reader: createSessionReader(f.src.kind, f.src.agent, id, { subagent: !!f.src.subagent }), cursor: cursor() }
-      c.reader.update(readAppended(f, c.cursor, readBytes), { meta: readMeta(f.src, f.path), usage: readMeta(f.src, f.path, "usage"), now, mtime: f.mtime })
+      c.reader.update(readAppended(f, c.cursor, readBytes, budget), { meta: readMeta(f.src, f.path), usage: readMeta(f.src, f.path, "usage"), now, mtime: f.mtime })
     }
     Object.assign(c, { size: f.size, mtime: f.mtime, ctime: f.ctime, dev: f.dev, ino: f.ino, birthtime: f.birthtime, decodedAt: now })
-    c.session = finish({ ...c.reader.session, path: f.path }, f)
+    c.behind = c.cursor.more
+    c.session = c.behind ? was?.session || null : finish({ ...c.reader.session, path: f.path }, f)
     return c
   }
 
@@ -849,5 +890,5 @@ export function createScanner(opts = {}) {
     return s
   }
 
-  return { scan, files, setSources: (x) => { srcs = x; files.clear(); titleCache = null; agyCache = null } }
+  return { scan, readOn, files, get behind() { return left.length > 0 }, setSources: (x) => { srcs = x; files.clear(); left = []; titleCache = null; agyCache = null } }
 }
