@@ -298,3 +298,39 @@ test("an expired sign-in is failed and marked", async () => {
 test("Trae Global has no check-in", async () => {
   expect(await checkin(TraeGlobalAuthPlugin)).toEqual({ outcome: "inactive", message: "Trae Global has no daily check-in" })
 })
+
+// A pool pressed at once (88 seats in one second) is answered by Trae's
+// WAF with the HTML "Access Denied" page instead of a status body. That
+// page is the burst being turned away, not an answer about the day: the
+// status read is retried, and a claim that lands is never sent twice.
+test("a WAF's HTML page on the status read is retried, not taken as the day's answer", async () => {
+  f = fakeTrae()
+  let statusCalls = 0
+  f.route("POST " + STATUS, () => {
+    statusCalls++
+    if (statusCalls === 1) return new Response("<!DOCTYPE html><html><body><h1>Access Denied</h1></body></html>", { status: 403 })
+    return json({ code: 0, enable: true, checked_in: true, credits: 100 })
+  })
+  expect(await checkin()).toEqual({ outcome: "done", credit: 100 })
+  expect(statusCalls).toBe(2)
+})
+
+test("a WAF's HTML page on the claim is failed, and the claim is not sent twice", async () => {
+  f = fakeTrae()
+  let claimCalls = 0
+  f.route("POST " + STATUS, () => json({ code: 0, enable: true, checked_in: false, credits: 100 }))
+  f.route("POST " + CLAIM, () => {
+    claimCalls++
+    return new Response("<!DOCTYPE html><html><body><h1>Access Denied</h1></body></html>", { status: 403 })
+  })
+  const out = await checkin()
+  expect(out).toMatchObject({ outcome: "failed" })
+  expect(claimCalls).toBe(1)
+})
+
+test("check-ins pressed together are spaced, and all still land", async () => {
+  f = fakeTrae()
+  claimable({ credits: 100 })
+  const outs = await Promise.all([checkin(), checkin(), checkin()])
+  for (const o of outs) expect(o.outcome).toBe("claimed")
+})
