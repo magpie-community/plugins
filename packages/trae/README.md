@@ -733,6 +733,9 @@ declared tool. Before, every tool was labelled `client_<name>`, a different
 name from the one the prompt and history gave (plugins#2956, #2966). A bare
 `Agent` or `SendMessage` is the client's too when the request declares that
 tool, the call has arguments it takes and the turn makes no other call.
+Since 0.2.126 so is a bare `ToolSearch` or `new_context` the turn ends on
+(plugins#3233): Trae answers its own and goes on, so one with no result and
+nothing after it is waiting for the client.
 
 A model may also write its call as the answer's text (plugins#2962). It is
 read as the chat path reads one, as the text streams: a call in DeepSeek's,
