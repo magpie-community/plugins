@@ -948,7 +948,13 @@
         const r = await api("/state");
         if (r.status === 404 && embeddedPage) { location.replace(new URL("../../?embedded=1", location.href)); return; }
         if (!r.ok) throw new Error("HTTP " + r.status);
-        S = await r.json();
+        const next = await r.json();
+        // Restore once on connection. Polling must not undo a click in flight.
+        if ((!S || isOfflinePreview) && !appearanceEdited) {
+          if (next.uiTheme) setTheme(next.uiTheme);
+          if (next.uiFontSize) setFs(next.uiFontSize);
+        }
+        S = next;
         for (const control of connectionControls.splice(0)) control.disabled = false;
         isOfflinePreview = false;
         $("#conn-dot").className = "pill-dot";
@@ -1649,13 +1655,38 @@
       document.documentElement.style.setProperty("--fs", fsVal + "px");
       try { localStorage.setItem("ua-switcher-font", String(fsVal)); } catch {}
     };
-    $("#f-dn").onclick = () => setFs(fsVal - 1);
-    $("#f-up").onclick = () => setFs(fsVal + 1);
+    const setTheme = (theme) => {
+      document.documentElement.setAttribute("data-theme", theme);
+      try { localStorage.setItem("ua-switcher-theme", theme); } catch {}
+    };
 
+    // Embedded pages cannot access localStorage. Keep rapid clicks in order.
+    let appearanceEdited = false;
+    let appearanceWrites = Promise.resolve();
+    function saveAppearance(patch) {
+      if (isOfflinePreview || location.protocol === "file:") return;
+      appearanceEdited = true;
+      appearanceWrites = appearanceWrites.then(async () => {
+        const r = await api("/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch)
+        });
+        if (!r.ok) throw new Error();
+      }).catch(() => toast("外观设置保存失败", true));
+      return appearanceWrites;
+    }
+
+    function changeFont(delta) {
+      setFs(fsVal + delta);
+      return saveAppearance({ uiFontSize: fsVal });
+    }
+    $("#f-dn").onclick = () => changeFont(-1);
+    $("#f-up").onclick = () => changeFont(1);
     $("#btn-theme").onclick = () => {
-      const cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
-      document.documentElement.setAttribute("data-theme", cur);
-      try { localStorage.setItem("ua-switcher-theme", cur); } catch {}
+      const theme = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      setTheme(theme);
+      return saveAppearance({ uiTheme: theme });
     };
 
     // Bottom Audit Drawer Toggle & Polling

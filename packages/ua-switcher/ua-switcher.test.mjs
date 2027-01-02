@@ -5,6 +5,7 @@ import path from "node:path"
 import plugin, { _internal } from "./index.mjs"
 import * as paths from "./paths.mjs"
 import { resetMagpieDir } from "./paths.mjs"
+import { openPage } from "../../scripts/fake-page.mjs"
 import { freePort, startOnPort } from "../../scripts/free-port.mjs"
 
 const ENV_KEYS = [
@@ -48,6 +49,42 @@ afterEach(() => {
   while (tempDirs.length) {
     fs.rmSync(tempDirs.pop(), { recursive: true, force: true })
   }
+})
+
+test("embedded appearance survives reopening when storage is unavailable", async () => {
+  const { dir, cfgPath } = makeEnv()
+  await plugin.server({ client: { app: { log: async () => {} } }, directory: dir }, {})
+  const base = `http://127.0.0.1:${globalThis.__uaSwitcherServer.port}`
+  const scripts = [..._internal.page().matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
+  const open = async () => {
+    const page = openPage({
+      url: base + "/",
+      fetch,
+      scripts: [
+        `const root = document.documentElement;
+         root.getAttribute = key => root[key];
+         root.setAttribute = (key, value) => { root[key] = value };
+         root.style.setProperty = (key, value) => { root.style[key] = value };`,
+        ...scripts,
+      ],
+    })
+    await page.settle()
+    expect(page.errors).toEqual([])
+    return page
+  }
+  const first = await open()
+  await first.fire("btn-theme")
+  await first.fire("f-up")
+
+  expect(JSON.parse(fs.readFileSync(cfgPath, "utf8"))).toMatchObject({ uiTheme: "light", uiFontSize: 14 })
+  const next = await open()
+  expect(next.element("<html>")["data-theme"]).toBe("light")
+  expect(next.element("<html>").style["--fs"]).toBe("14px")
+
+  for (const patch of [{ uiTheme: "blue" }, { uiFontSize: 10 }, { uiFontSize: 19 }, { uiFontSize: 12.5 }]) {
+    expect((await jsonPost(`${base}/config`, patch)).status).toBe(400)
+  }
+  expect(await (await fetch(`${base}/state`)).json()).toMatchObject({ uiTheme: "light", uiFontSize: 14 })
 })
 
 test("OpenCode v1 export loads, strips Claude Code, and serves chat.headers", async () => {
