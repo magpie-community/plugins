@@ -929,6 +929,12 @@ function buildRequest(chat) {
 
 // turnEvents folds Warp's response into what a chat completion is made of:
 // text deltas, reasoning deltas, whole tool calls, the end.
+// CUT_SHORT_NOTE ends a streamed Chat reply Warp closed before its finished
+// event (the #91 / #2086 rule): only for a client that speaks Chat
+// (speaksChat), because non-Chat callers retry on an error instead (#2685).
+const CUT_SHORT_NOTE = "(The reply was cut short: Warp closed the stream before it finished. Ask again to go on.)"
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
+
 async function* turnEvents(body) {
   const texts = new Map() // message id -> { text, reasoning }
   const calls = []
@@ -936,6 +942,8 @@ async function* turnEvents(body) {
   let conversationId = ""
   let ended = null
   let model = ""
+  let said = false
+  let wrote = false
   for await (const ev of warpEvents(body)) {
     if (ev.init) {
       conversationId = ev.init.conversationId
@@ -961,11 +969,11 @@ async function* turnEvents(body) {
             const was = texts.get(id) ?? { text: "", reasoning: "" }
             if (num === 5) {
               was.text += text
-              if (text) yield { text }
+              if (text) { said = wrote = true; yield { text } }
             } else if (text) {
               const grow = text.startsWith(was.text) ? text.slice(was.text.length) : text
               was.text = text
-              if (grow) yield { text: grow }
+              if (grow) { said = wrote = true; yield { text: grow } }
             }
             texts.set(id, was)
           } else if (g.num === 15 && g.data) {
@@ -973,11 +981,11 @@ async function* turnEvents(body) {
             const was = texts.get(id) ?? { text: "", reasoning: "" }
             if (num === 5) {
               was.reasoning += reasoning
-              if (reasoning) yield { reasoning }
+              if (reasoning) { said = true; yield { reasoning } }
             } else if (reasoning) {
               const grow = reasoning.startsWith(was.reasoning) ? reasoning.slice(was.reasoning.length) : reasoning
               was.reasoning = reasoning
-              if (grow) yield { reasoning: grow }
+              if (grow) { said = true; yield { reasoning: grow } }
             }
             texts.set(id, was)
           } else if (g.num === 4 && g.data) {
@@ -997,6 +1005,7 @@ async function* turnEvents(body) {
               if (identity) seenCalls.add(identity)
               const call = { id: callId || `call_${calls.length}`, name, args: args ?? {}, index: calls.length }
               calls.push(call)
+              said = true
               yield { tool: call }
             }
           } else if (g.num === 25 && g.data) {
@@ -1006,7 +1015,15 @@ async function* turnEvents(body) {
       }
     }
   }
-  if (!ended) throw Object.assign(new Error("Warp's reply ended without a finished event"), { status: 502 })
+  if (!ended) {
+    const error = { status: 502, message: "Warp's reply ended without a finished event" }
+    if (said) {
+      // Warp delivers tool calls whole (field 4), never half written (#2086).
+      yield { cut: calls.length ? "tool_calls" : "stop", wrote, error }
+      return
+    }
+    throw Object.assign(new Error(error.message), { status: error.status })
+  }
   if (model) yield { model }
   yield {
     end: {
@@ -1210,6 +1227,8 @@ async function createPlugin({ client }, { readUser = warpUser, post = h2post } =
                   else if (e.tool) {
                     msg.tool_calls ??= []
                     msg.tool_calls.push({ id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: JSON.stringify(e.tool.args ?? {}) } })
+                  } else if (e.cut) {
+                    return failure(e.error.status, e.error.message)
                   } else if (e.end) {
                     end = e.end
                     usage = usageOf(e.end.usage, contextLimit)
@@ -1251,6 +1270,7 @@ async function createPlugin({ client }, { readUser = warpUser, post = h2post } =
               await cleanup()
               return failure(END_STATUS[end.reason] || 502, endMessage(end))
             }
+            const noted = speaksChat(init.headers ?? (input instanceof Request ? input.headers : undefined))
             let cancelled = false
             const stream = new ReadableStream({
               async pull(ctl) {
@@ -1287,6 +1307,17 @@ async function createPlugin({ client }, { readUser = warpUser, post = h2post } =
                         ],
                       }),
                     )
+                  }
+                  if (e.cut) {
+                    await cleanup()
+                    if (noted || e.cut === "tool_calls") {
+                      if (e.cut === "stop") ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + CUT_SHORT_NOTE }))
+                      ctl.enqueue(chunk({}, e.cut))
+                      ctl.enqueue(enc.encode("data: [DONE]\n\n"))
+                      return ctl.close()
+                    }
+                    ctl.enqueue(enc.encode(`data: ${JSON.stringify(errorBody(e.error.status, e.error.message))}\n\n`))
+                    return ctl.close()
                   }
                   if (e.end) {
                     await cleanup()
