@@ -46,7 +46,9 @@ client's tools are asked for as text. Unofficial: Google can change or stop it a
    six hours, while `/app` is read again in the background, so a request
    after a pause doesn't wait for the page; a token Google refuses is
    replaced and the request sent once more. Requests, and the model list,
-   that need the page at the same time share one read.
+   that need the page at the same time share one read. If the picker drops
+   to Auto alone during a page refresh, the plugin checks it once more with
+   the refreshed tokens before replacing a list that had other models.
    On Node, if `/app` exceeds the response header limit, the plugin reads
    it again with a larger limit and uses that limit for later page reads.
    A POST whose response headers overflow fails without resending the prompt.
@@ -298,6 +300,8 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
 ## 中文
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
+
+消费版账号刷新页面令牌时，如果模型列表从多个选项变成只剩 Auto，插件会用刷新后的令牌再查一次。若仍然只有 Auto，就按新列表显示。
 
 ### Google Workspace 账号（enterprise.gemini.google.com）
 

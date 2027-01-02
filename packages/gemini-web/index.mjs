@@ -185,7 +185,7 @@ export function createPlugin({
           if (enterpriseAccount) {
             const t = await s.tokens({ signal: AbortSignal.timeout(20000) }).catch(() => null)
             read = t?.models ?? await workspace.models(enterpriseFor(auth, AbortSignal.timeout(120_000)))
-          } else read = await s.models({ signal: AbortSignal.timeout(20000) })
+          } else read = await s.models({ signal: AbortSignal.timeout(20000), previous: tables.get(key) })
           tables.set(key, read); unread.delete(key); return { table: read, read: true, enterprise: enterpriseAccount }
         }
         catch (e) { if (!tables.has(key)) unread.set(key, String(e?.message ?? e)) }
