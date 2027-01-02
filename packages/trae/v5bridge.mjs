@@ -161,6 +161,7 @@ function toolRule(tools) {
   const name = String(first?.name || "ToolName").trim() || "ToolName"
   const prop = Object.keys(first?.parameters?.properties ?? {})[0]
   const params = prop ? `{"${prop}":"..."}` : "{...}"
+  const undeclaredNew = !resolveDeclared(tools, "new_context")
   return [
     "",
     "",
@@ -170,6 +171,7 @@ function toolRule(tools) {
     '2. DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}})',
     `Example: for the tool named ${name}, call ToolSearch({"tool_names":["${name}"]}) and then DeferExecuteTool({"toolName":"${name}","params":${params}}).`,
     "Every tool call goes through ToolSearch first and then DeferExecuteTool, even when the conversation above shows earlier tool calls in another form. Never write a tool call as plain text, and never end your turn with only a description of what you intend to do. If the task needs a tool, finish this turn with the DeferExecuteTool call.",
+    ...(undeclaredNew ? ["Never call new_context: it is not declared by the client (the client handles context compaction itself). Use only the tools the client declares, through ToolSearch and then DeferExecuteTool, or write your answer directly."] : []),
   ].join("\n")
 }
 
@@ -635,6 +637,36 @@ function deferred(args, tools) {
 // line of its own: ToolSearch({…}), numbered or not
 const PROMPTED = /^[ \t]*(?:\d{1,2}[.)][ \t]*)?(ToolSearch|DeferExecuteTool)[ \t]*\([ \t]*(?=\{)/
 
+// V5_LOOP are the agent template's own loop tools that aren't Trae's
+// discovery pair: the model can name them, but this bridge only offers the
+// client's declared tools. A call to one the client doesn't declare cannot
+// run; left as text or dropped it ended the turn as the prose's stop.
+const V5_LOOP = new Map([
+  ["new_context", "new_context"],
+  ["run_mcp", "run_mcp"],
+  ["agent", "Agent"],
+  ["sendmessage", "SendMessage"],
+])
+const loopTool = (name) => V5_LOOP.get(String(name ?? "").trim().toLowerCase()) ?? ""
+
+// writtenLoop reads calls a model wrote in its answer text to an undeclared
+// loop tool: the prompt's own `new_context({…})` form, or an invoke tag
+// (`<invoke name="new_context">`, `<function=new_context>`). Code blocks and
+// inline code are examples, not calls.
+function writtenLoop(s, tools) {
+  const out = []
+  const add = (raw) => {
+    const name = loopTool(raw)
+    if (!name || resolveDeclared(tools, name) || out.some((x) => x.toLowerCase() === name.toLowerCase())) return
+    out.push(name)
+  }
+  const prose = String(s ?? "").replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, "").replace(/`[^`\n]*`/g, "")
+  for (const m of prose.matchAll(/<[^<>]*\binvoke\s+name\s*=\s*["']([^"']+)["']/gi)) add(m[1])
+  for (const m of prose.matchAll(/<function=([^\s<>]+)/g)) add(m[1])
+  for (const m of prose.matchAll(/\b([A-Za-z_][\w-]*)\s*\(/g)) add(m[1])
+  return out
+}
+
 // prompting tells a line that may still become one
 function prompting(line) {
   const rest = line.replace(/^[ \t]*(?:\d{1,2}[.)]?[ \t]*)?/, "")
@@ -703,11 +735,12 @@ export class V5Text {
 
   // round gives what the round's text held, and starts the next
   round() {
-    const was = { searched: this.searched, names: this.names, called: this.called, said: this.said }
+    const was = { searched: this.searched, names: this.names, called: this.called, said: this.said, attempted: this.attempted ?? [] }
     this.searched = false
     this.names = []
     this.called = false
     this.said = ""
+    this.attempted = []
     this.buf = "" // the text not sent yet: a line that may be a call
     this.line = "" // what the line it continues has sent
     this.fenced = false // in a code block
@@ -788,6 +821,11 @@ export class V5Text {
     }
     if (SLOT_CALL.test(String(c.name ?? "")) && !this.tools.has(c.name)) {
       this.searched = true
+      return null
+    }
+    const loop = loopTool(c.name)
+    if (loop && !resolveDeclared(this.tools, loop)) {
+      if (!this.attempted.some((x) => x.toLowerCase() === loop.toLowerCase())) this.attempted.push(loop)
       return null
     }
     this.called = true
@@ -1165,6 +1203,19 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     }
     const real = parsed.filter(isReal)
     const searches = parsed.filter((c) => c.name === "ToolSearch" && traeOwned(tools, c.name, c.args))
+    // calls the client has no tool for: a bare loop tool (new_context), one
+    // v5 refused by its bare name, or one written in the prose. Slots are
+    // dropped as before, and a client that declares the name keeps its call.
+    const undeclared = []
+    const noteUndeclared = (raw) => {
+      const name = String(raw ?? "").trim()
+      if (!name || resolveDeclared(tools, name) || SLOT_CALL.test(name)) return
+      if (!undeclared.some((n) => n.toLowerCase() === name.toLowerCase())) undeclared.push(name)
+    }
+    for (const c of parsed) if (!isReal(c) && !searches.includes(c)) noteUndeclared(c.name)
+    for (const n of roundRejected) noteUndeclared(n)
+    for (const n of wrote?.attempted ?? []) noteUndeclared(n)
+    for (const n of writtenLoop(wrote?.said, tools)) noteUndeclared(n)
     if (finish === "tool_calls" && searches.length && !real.length) {
       // Trae's own discovery step: answer ToolSearch with our schemas and
       // ask the next round with the result
@@ -1210,9 +1261,11 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       continue
     }
     if (finish === "tool_calls" && parsed.length && !real.length) {
-      const names = parsed.map((c) => c.name).join(", ")
-      yield { event: "error", data: { code: null, message: `Trae CN v5 called a tool this client did not declare: ${names}` } }
-      return
+      if (!(undeclared.length && tools.size && !wrote?.called && toolRounds < REJECT_ROUNDS)) {
+        const names = parsed.map((c) => c.name).join(", ")
+        yield { event: "error", data: { code: null, message: `Trae CN v5 called a tool this client did not declare: ${names}` } }
+        return
+      }
     }
     // a ToolSearch written in the text: answer it on the same context, as
     // a made one is. Nothing of it went to the client, so a model that
@@ -1241,14 +1294,18 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     // DeferExecuteTool, as Trae-mouth's native_v5 retries with a reminder.
     // Only when the client has tools, or the model is told to use one that
     // isn't there; and a round that went on after the refusal to write its
-    // answer and stop is an answer, not to be written a second time.
-    if (!real.length && !wrote?.called && tools.size && (finish === "tool_calls" || (roundRejected.length && !saidText)) && toolRounds < REJECT_ROUNDS) {
+    // answer and stop is an answer, not to be written a second time. An
+    // undeclared loop tool is not: the model tried a tool the client hasn't
+    // got, so the prose is not the answer yet.
+    if (!real.length && !wrote?.called && tools.size && (finish === "tool_calls" || undeclared.length || (roundRejected.length && !saidText)) && toolRounds < REJECT_ROUNDS) {
       toolRounds++
       const named = roundRejected.slice(0, 3)
-      const text = named.length
-        ? `Your previous turn called the tool ${named.join(", ")} directly by its bare name and the call was refused. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool. Make the call now in exactly that form: ToolSearch({"tool_names":["${named[0]}"]}) and then DeferExecuteTool({"toolName":"${named[0]}","params":{<arguments of the tool>}}).`
-        : 'Your previous turn ended as a tool call turn without a tool call being made. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool. If the task needs a tool, make the call now in exactly that form: ToolSearch({"tool_names":["<ToolName>"]}) and then DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}}).'
-      const next = await continueTurn(text)
+      const reminder = undeclared.length
+        ? `Your previous turn tried to call ${undeclared.join(", ")}, which is not a tool this client declares and is not available in this session. The client handles context compaction itself. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool: use only the tools the client declares, in exactly this form: ToolSearch({"tool_names":["<ToolName>"]}) and then DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}}). If the task needs no tool, write your answer directly.`
+        : named.length
+          ? `Your previous turn called the tool ${named.join(", ")} directly by its bare name and the call was refused. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool. Make the call now in exactly that form: ToolSearch({"tool_names":["${named[0]}"]}) and then DeferExecuteTool({"toolName":"${named[0]}","params":{<arguments of the tool>}}).`
+          : 'Your previous turn ended as a tool call turn without a tool call being made. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool. If the task needs a tool, make the call now in exactly that form: ToolSearch({"tool_names":["<ToolName>"]}) and then DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}}).'
+      const next = await continueTurn(reminder)
       if (next) {
         say(`round ${round + 1}: tool call refused or missing, asking again (${toolRounds}/${REJECT_ROUNDS})`)
         resp = next

@@ -814,6 +814,16 @@ form: v5 refuses a tool called by its bare name without a `tool_call_delta`
 history, finish `tool_calls`), which reached the agent as a stop with no tool
 call. A round refused that way, or a `tool_calls` finish with no call parsed,
 is asked again on the same context with that reminder, at most twice (0.2.100).
+Since 0.2.127, when the request doesn't declare `new_context`, the prompt also
+says not to call it: Trae's own agent template carries the tool, while the
+client handles compaction itself. A turn that wrote prose and tried an
+undeclared loop tool — a bare native `new_context`, one v5 refused in the
+history, or a call written in the text — is asked again on the same context
+with a reminder to use the client's declared tools through `ToolSearch` then
+`DeferExecuteTool`, or answer directly, at most twice. Before, the prose went
+out as the answer with finish `stop` and no tool call, or the call failed.
+A client that declares `new_context` keeps its call, and code blocks or inline
+code showing the form stay text.
 A model can also write those two calls in its text, as `<tool_call>`, `<invoke>`
 or DeepSeek's blocks or as the prompt shows them (`1. ToolSearch({…})`). They
 are read as the calls they are: a written `ToolSearch` is answered on the same

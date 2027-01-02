@@ -665,7 +665,19 @@ test("a chat with tools tells the model the ToolSearch -> DeferExecuteTool form"
   expect(text).toContain("[Tool use in this session]")
   expect(text).toContain('ToolSearch({"tool_names":["bash"]})')
   expect(text).toContain('DeferExecuteTool({"toolName":"bash"')
+  expect(text).toContain("new_context")
+  expect(text).toMatch(/(?:never|do not|don't) call new_context/i)
+  expect(text).toMatch(/new_context[^.\n]*(?:not declared|not available|isn't declared)/i)
   expect(textOf(ask({ messages: [{ role: "user", content: "hello" }] }))).not.toContain("ToolSearch")
+})
+
+test("the tool rule leaves a declared new_context to the client's tools", () => {
+  const tools = [
+    { type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } },
+    { type: "function", function: { name: "new_context", parameters: { type: "object", properties: {} } } },
+  ]
+  const text = textOf(ask({ messages: [{ role: "user", content: "compact" }], tools }))
+  expect(text).not.toMatch(/(?:never|do not|don't) call new_context/i)
 })
 
 test("a bare-name tool call v5 refuses is asked again through ToolSearch", async () => {
