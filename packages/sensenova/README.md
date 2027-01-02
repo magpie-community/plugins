@@ -144,8 +144,21 @@ reads credits for three hours and then can never renew. The console refuses an
 expired session with 401 or 403; a credit read renews once on either.
 
 When the session really ends (the platform no longer accepts it), the plugin
-says what ended it and what to do: it keeps no password, so it cannot sign in
-by itself; the browser sign-in renews itself from the session it saved.
+says what ended it and what to do: it keeps no password unless you choose to
+save it, so it cannot sign in by itself; the browser sign-in renews itself from
+the session it saved.
+
+The password sign-in asks whether to save the password, and "Don't save" comes
+first. Saved, it is used only when the platform ends the session: the plugin
+signs in again with it, and the account goes on. A password the platform
+refuses is not sent again while magpie runs, and the account asks for a sign-in;
+any other failure
+(the account locked for a while, the network, the platform down) is tried again
+after 30 minutes. The password is kept with the account's sign-in on this
+computer: on Windows encrypted for your Windows user, on macOS and Linux (a
+Docker container too) in plain text, like the tokens beside it. Whoever can read
+that file, or a copy of it, can read the password. To stop saving it, remove the
+account and sign in again with "Don't save".
 
 `SENSENOVA_BROWSER_CDP` switches browser sign-in to that dedicated Chromium
 (`http(s)://` or `ws(s)://`, no credentials in the URL) and never launches a

@@ -127,12 +127,27 @@ export function guardCovers(modelId, enabled = true) {
 /**
  * The sign-in as it is gone: the platform will not take it any more, so the
  * account has to sign in again. The message says what ended it and what to
- * do, instead of a bare "sign in again": the plugin keeps no password (it
- * never stores one), so it cannot sign in by itself; the browser sign-in
- * renews itself from the session it saved.
+ * do, instead of a bare "sign in again": the plugin keeps no password unless
+ * the user chose to save it at the password sign-in, so it cannot sign in by
+ * itself; the browser sign-in renews itself from the session it saved.
  */
 const ended = (why) =>
-  `${why}; sign in again. The plugin keeps no password, so it cannot sign in by itself; the browser sign-in renews itself.`;
+  `${why}; sign in again. The plugin keeps no password unless you choose to save it at the password sign-in, so it cannot sign in by itself; the browser sign-in renews itself.`;
+
+/** Asked at the password sign-in; says how the password is kept before it is. */
+const SAVE_PASSWORD =
+  process.platform === "win32"
+    ? {
+        en: "Save the password, to sign in again by itself when the console ends the session? It is kept on this computer, encrypted for your Windows user.",
+        zh: "要保存密码吗？保存后，控制台结束会话时会自动重新登录。密码存在这台电脑上，只有你的 Windows 账户能解开。",
+      }
+    : {
+        en: "Save the password, to sign in again by itself when the console ends the session? It is kept on this computer in plain text: whoever can read the sign-in file can read it.",
+        zh: "要保存密码吗？保存后，控制台结束会话时会自动重新登录。密码以明文存在这台电脑的登录文件里，能读到这个文件的人就能看到密码。",
+      };
+
+/** How long a saved password that didn't sign in waits for its next try. */
+const AGAIN_MS = 30 * 60 * 1000;
 
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable(explicit) {
@@ -234,8 +249,55 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     return normalizeApiKey(raw);
   };
 
-  const refreshTokensFor = (auth, refreshToken) =>
-    auth?.tokenHost === "browser" ? refreshTokens(refreshToken) : refreshPasswordTokens(refreshToken);
+  const refreshTokensFor = async (auth, refreshToken) => {
+    // the console ended it already, and the saved password hasn't made a new
+    // session yet: the dead token isn't sent again
+    if (again.has(auth?.refresh)) throw Object.assign(new Error("the refresh token is spent"), { invalidGrant: true });
+    return auth?.tokenHost === "browser" ? refreshTokens(refreshToken) : refreshPasswordTokens(refreshToken);
+  };
+
+  // sign-ins made again with a saved password, by the refresh token (as
+  // stored) the console ended: { at, running, error, refused }
+  const again = new Map();
+
+  /**
+   * The console ended the session of an account whose password the user chose
+   * to save (plugins#2922): signed in again with it, and the new tokens given
+   * back as a renewal's. null when no password is saved. One the console
+   * refuses is never sent again, since each more could lock the account; any
+   * other failure waits AGAIN_MS.
+   */
+  const signInAgain = async (auth) => {
+    const username = auth?.username || auth?.accountId;
+    if (auth?.tokenHost !== "password" || !auth.savedPassword || !username) return null;
+    const last = again.get(auth.refresh);
+    if (last?.running) return last.running;
+    if (last && (last.refused || Date.now() - last.at < AGAIN_MS)) throw last.error;
+    const entry = { at: Date.now() };
+    entry.running = (async () => {
+      try {
+        const t = await passwordLogin(username, await unseal(auth.savedPassword));
+        again.delete(auth.refresh);
+        log("info", "sensenova: the console ended the session; signed in again with the saved password");
+        return { access_token: t.access, refresh_token: t.refresh, expires_in: (t.expires - Date.now()) / 1000 };
+      } catch (e) {
+        const why = cleanDetail(e?.message ?? e);
+        entry.refused = e?.kind === "credential" && e.status >= 400 && e.status < 500 && e.status !== 429;
+        entry.error = entry.refused
+          ? Object.assign(new Error(`the console ended this session and refused the saved password (${why}); sign in again`), {
+              dead: true,
+              signIn: "expired",
+            })
+          : new Error(`the console ended this session, and signing in again failed (${why}); tried again in 30 minutes`);
+        throw entry.error;
+      } finally {
+        entry.running = undefined;
+      }
+    })();
+    again.set(auth.refresh, entry);
+    while (again.size > 32) again.delete(again.keys().next().value);
+    return entry.running;
+  };
 
   /**
    * Save a renewed sign-in, tried three times: Hydra has spent the token it
@@ -419,9 +481,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     }
     let spent = "";
     let renewed = false;
-    try {
-      spent = await unseal(now.refresh);
-      const t = await refreshTokensFor(now, spent);
+    const settle = async (t) => {
       if (!t?.access_token) throw new Error("refresh returned no access token");
       const next = {
         ...now,
@@ -443,14 +503,30 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       });
       quotaCache.set(next.access, { at: Date.now(), value });
       return { ...value, signIn: "renewed" };
-    } catch (e2) {
+    };
+    try {
+      spent = await unseal(now.refresh);
+      return await settle(await refreshTokensFor(now, spent));
+    } catch (e) {
+      let e2 = e;
       if (e2?.invalidGrant) {
         // spent by someone else (another process of magpie's), who saved
         // the new pair, or is saving it: that one is used (plugins#1909)
         const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
         const newer = await storedNewer(getAuth, stale);
         if (newer) return readWith(newer);
-        return { error: ended(`the console ended this session: ${cleanDetail(e2?.message ?? e2)}`), signIn: "expired" };
+        let t;
+        try {
+          t = await signInAgain(now);
+        } catch (e3) {
+          return { error: e3.message, signIn: e3.signIn ?? "kept" };
+        }
+        if (!t) return { error: ended(`the console ended this session: ${cleanDetail(e2?.message ?? e2)}`), signIn: "expired" };
+        try {
+          return await settle(t);
+        } catch (e3) {
+          e2 = e3;
+        }
       }
       if (renewed && e2?.status === 403) barred.add(who);
       return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
@@ -839,6 +915,16 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               validate: (v) => (String(v ?? "").trim() ? undefined : "password is required"),
             },
             {
+              type: "select",
+              key: "savePassword",
+              message: SAVE_PASSWORD.en,
+              messages: { zh: SAVE_PASSWORD.zh },
+              options: [
+                { label: "Don't save", labels: { zh: "不保存" }, value: "no" },
+                { label: "Save", labels: { zh: "保存" }, value: "yes" },
+              ],
+            },
+            {
               type: "password",
               key: "apiKey",
               message: "A Token Plan API key (optional; the browser method creates one for you)",
@@ -854,9 +940,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             const password = String(inputs?.password ?? "");
             if (!username || !password) throw new Error("enter the console account and password");
             const apiKeyInput = normalizeApiKey(inputs?.apiKey);
+            const keep = inputs?.savePassword === "yes";
             return {
               url: "",
-              instructions: "Signs in to the SenseNova console; the password is sealed and never stored.",
+              instructions: keep
+                ? "Signs in to the SenseNova console; the password is saved on this computer and used only when the console ends the session."
+                : "Signs in to the SenseNova console; the password is sealed and never stored.",
               method: "auto",
               async callback() {
                 try {
@@ -880,6 +969,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                     expires: t.expires,
                     ...(apiKeyInput ? { apiKey: await seal(apiKeyInput, { log }) } : {}),
                     tokenHost: "password",
+                    ...(keep ? { savedPassword: await seal(password, { log }) } : {}),
                   };
                 } catch (e) {
                   return { type: "failed", error: cleanDetail(e?.message ?? e) };
@@ -1043,6 +1133,17 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             if (recovered) {
               unsaved.delete(stored.refresh);
               return recovered;
+            }
+          }
+          if (e?.invalidGrant) {
+            const t = await signInAgain(auth);
+            if (t) {
+              if (kept) unsaved.delete(stored.refresh);
+              return {
+                access: await seal(t.access_token, { log }),
+                refresh: await seal(t.refresh_token, { log }),
+                expires: Date.now() + lifetimeOf(t.expires_in),
+              };
             }
           }
           const why = cleanDetail(e?.message ?? e);

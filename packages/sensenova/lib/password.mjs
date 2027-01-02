@@ -269,6 +269,7 @@ export async function passwordLogin(username, password) {
     const reason = iamBody?.details?.find?.((d) => d?.reason)?.reason ?? iamBody?.message ?? `HTTP ${iamRes.status}`;
     throw Object.assign(new Error(`login refused: ${cleanDetail(reason)}`), {
       kind: /locked|disabled|tooMany|rateLimit|tooManyRequests/i.test(String(reason)) ? "retryable" : "credential",
+      status: iamRes.status,
     });
   }
 
