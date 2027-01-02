@@ -65,6 +65,9 @@ test("the sign-in asks whether to save the password, and not saving comes first"
 
 test("the password is saved only when the user chose it", async () => {
   consoleOf()
+  // kept as it is, as off Windows: Windows' own encryption refuses in a session
+  // without the user's key (over ssh), and what is kept then is the next test's
+  _setCryptoForTests(null)
   const p = await plugin()
   const run = (savePassword) => method(p).authorize({ username: "u", password: "s3cret-pass", apiKey: "", savePassword }).callback()
   for (const no of [undefined, "", "no"]) {
