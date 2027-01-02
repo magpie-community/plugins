@@ -109,6 +109,33 @@ test("a call cut short after such a result is a failure", () => {
   for (const size of SIZES) expect(read(`好。\n${ORPHAN}\n${GLOB.slice(0, 90)}`, size).error).toContain("cut short")
 })
 
+// DeepSeek V4.1 Flash on a long conversation left the (call_id=…) out and
+// wrote the result as words of its own, up to 27 such calls in one answer
+// (fcjsyr, magpie#12236). The lines are the report's; its prose stands as it
+// was given there.
+test("a copied call without its call_id is the client's call, and the results after it are not the answer", () => {
+  const tools = [...TOOLS, fn("stardew", { action: { type: "string" }, args: { type: "object" } })]
+  const play = '[Assistant called tool stardew with arguments: {"action":"play_for","args":{"minutes":120}}]  <system>Tool result:</system> 成功：…'
+  const say = '[Assistant called tool stardew with arguments: {"action":"say","args":{"text":"<text>"}}]  <system>Tool result:</system> 成功：…'
+  const PLAY = ["stardew", { action: "play_for", args: { minutes: 120 } }]
+  const SAY = ["stardew", { action: "say", args: { text: "<text>" } }]
+  for (const size of SIZES) {
+    expect(read(`（some answer text）\n${play}`, size, tools)).toEqual({ text: "（some answer text）\n", calls: [PLAY], error: null })
+    // the second call stands after a result the model made up, and was written
+    // for that result: the client runs the first one, and no other
+    expect(read(`${play}\n${say}\n${play}`, size, tools)).toEqual({ text: "", calls: [PLAY], error: null })
+    // one under the other with nothing made up between them: both
+    expect(read(`${play.split("  <system>")[0]}\n${say}`, size, tools)).toEqual({ text: "", calls: [PLAY, SAY], error: null })
+    // no arguments, and a call cut short
+    expect(read("[Assistant called tool todo_list with arguments: ]", size, tools)).toEqual({ text: "", calls: [["todo_list", {}]], error: null })
+    expect(read('[Assistant called tool stardew with arguments: {"action":"play_f', size, tools).error).toBeTruthy()
+    // in a sentence, in code, or for a tool nobody declared it stays text
+    for (const s of [`The line ${play}`, `\`\`\`\n${play}\n\`\`\``, '[Assistant called tool nope with arguments: {"a":1}] done', "[Assistant called tool stardew with care] and it went well"]) {
+      expect(read(s, size, tools)).toEqual({ text: s, calls: [], error: null })
+    }
+  }
+})
+
 test("the format shown in code or in a sentence, or for a tool nobody declared, stays text", () => {
   for (const s of [
     "它发出去的历史是这样的：\n\n```\n" + REPORT.replace("</user_input>", "") + "\n```\n\n就是这个格式。",

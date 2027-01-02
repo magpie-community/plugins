@@ -382,6 +382,10 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     text is dropped; a reply that goes on to a `User:` line ends before the
     result; with neither, the text is sent at the end of the turn. In code
     such lines stay text, and a call cut short is an error as above.
+    DeepSeek V4.1 Flash leaves the `(call_id=…)` out and writes the result it
+    made up on the same line (magpie#12236); since 0.2.129 that is read as
+    the call too. What it wrote after the made-up result, more calls
+    included, is dropped: those were written for a result nobody had.
   - A model may copy only the bracket head of that line and write the arguments
     in the client's `<parameter name="k">v</parameter>` tags, closing with
     `</invoke>` (#3219). Such a line is read as a call too, for a tool the

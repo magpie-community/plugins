@@ -3747,8 +3747,10 @@ const atLineStart = (before) => !/\S/.test(before.slice(before.lastIndexOf("\n")
 // The words agentv3's flatten gives a call and its result, at a line's
 // start. On the agent task the conversation goes as one text, and Kimi K3
 // went on writing it: a call as such a line, a result and a user's turn it
-// made up, and no call for the client (plugins#3176).
-const COPIED_CALL = /^\[Assistant called tool (\S+) \(call_id=[^)\n]*\) with arguments:/
+// made up, and no call for the client (plugins#3176). DeepSeek V4.1 Flash
+// wrote it without the (call_id=…), the result as its own words after it on
+// the same line (magpie#12236).
+const COPIED_CALL = /^\[Assistant called tool (\S+)(?: \(call_id=[^)\n]*\))? with arguments:/
 // the same bracket head, but with the argument tags it also sees on the client
 // side of the conversation, and no (call_id=…) with arguments: tail (plugins#3219)
 const COPIED_PARAMS = /^\[Assistant called tool ([^\s">]+)"?>/
@@ -3756,7 +3758,7 @@ const COPIED_HEAD = (s) => COPIED_CALL.test(s) || COPIED_PARAMS.test(s)
 const COPIED_INVOKE_END = /<\/(?:antml:)?invoke\s*>/
 const COPIED_RESULT = /^Tool result \(call_id=[^)\n]*\):/
 const MADE_USER = /(^|\n)[ \t]*User:/
-const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+ \(call_id=[^)\n]*\) with arguments:|Tool result \(call_id=[^)\n]*\):|\[Assistant called tool [^\s">]+(?:")?>)/g
+const COPIED_AT = /(^|\n)[ \t]*(?=\[Assistant called tool \S+(?: \(call_id=[^)\n]*\))? with arguments:|Tool result \(call_id=[^)\n]*\):|\[Assistant called tool [^\s">]+(?:")?>)/g
 const COPIED_KEYS = ["[Assistant called tool ", "Tool result (call_id="]
 
 // copiedStart says line may still grow into one
