@@ -1,24 +1,14 @@
-// LayerFS for every agent magpie connects: instead of each agent copying a
-// project tree to work on it, agents share one durable, deduplicated history
-// and work through stable workspace paths. Forking a branch for a parallel
-// agent copies no file bytes; a checkpoint stores only what changed.
-// Arguments are JSON Schema, so the package needs no dependency.
-//
-// The page's data channel: the plugin host's own localhost-only service
-// (page-service.mjs). A magpie page cannot fetch and cannot read
-// plugin-private files, so the installed page/index.html only navigates
-// its frame to the service, which embeds backend.trajectory() — the
-// page's real commits, branches, storage and dedup accounting, with the
-// real calling agent on each — in the HTML it returns. With no store
-// it serves the empty state; see the README's page section.
-//
-// Backend: a local content-addressed store with the LayerFS model, in
-// layerfs.mjs. The native backend (the real LayerFS SDK) is not shipped
-// in this registry package — the SDK is still not published to npm —
-// and returns once the plugin can pin it as a dependency. See the README.
-import { readdirSync } from "node:fs"
-import { join } from "node:path"
-import { checkBranch, checkInnerPath, checkProject, checkSourceDir, createBackend, storeHome } from "./layerfs.mjs"
+// Pure-native LayerFS v2.0+ workspaces for coding agents: instead of each agent
+// copying a project tree to work on it, agents share one durable, content-
+// addressed Store (`LAYERFS_ROOT` / `options.layerfsRoot`) and work through
+// stable mounted filesystem paths or zero-mount headless Store calls. Forking a
+// branch for a parallel agent copies no file bytes; a checkpoint stores only
+// changed FastCDC chunks. Requires `layerfs` >= 2.0.0 (`LayerfsBinaryNotFoundError`
+// if absent). Arguments are JSON Schema, so the package needs no dependency.
+import {
+  MAX_INLINE_BYTES, checkBranch, checkInnerPath, checkProject, checkSourceDir,
+  createBackend, enforceOutputBudget, storeHasProjectsOnDisk,
+} from "./layerfs.mjs"
 import { resolvePagePort, startPageService } from "./page-service.mjs"
 
 const str = (v, name) => {
@@ -27,43 +17,44 @@ const str = (v, name) => {
 }
 const opt = (v, name, dflt) => (v === undefined || v === "" ? dflt : str(v, name))
 
-// The calling agent, as the gateway knows it (the tool host's ctx.agent):
-// the one field of a tool call that says WHO made it. Trimmed and capped,
-// then recorded on the events and commits the call creates — the page
-// attributes the work to the agent that actually made it, not to a token
-// guessed from the branch name.
 const callingAgent = (ctx) => {
   const a = ctx?.agent
   return typeof a === "string" && a.trim() ? a.trim().slice(0, 40) : ""
 }
 
 // ---- the page's live channel: the host's own service ---------------------
-// The service starts once per plugin instance, at load, store or no
-// store: the installed page jumps its frame to it, and a WebKit frame
-// whose jump is refused keeps showing "Connecting…" for good (0.10.1 and
-// before started it only once a store existed). With no store it serves
-// the page's empty state and builds no backend, so nothing is written
-// under ~ until a tool call makes the first project. The start is off
-// the tool calls' path and every failure is swallowed: a held port or a
-// failed read leaves the tools untouched.
+// The service starts once per plugin instance, at load, store or no store:
+// the installed page jumps its frame to it (or through magpie.page.service's
+// forward), and a WebKit frame whose jump is refused keeps showing
+// "Connecting…" for good. With no store on disk it serves the page's empty
+// state and builds no NativeBackend, so nothing is written under LAYERFS_ROOT
+// until a tool call creates the first project. Failed binds retry with
+// bounded backoff across host handovers without keeping an otherwise finished
+// host alive.
 
 export const LayerfsTools = async (ctx = {}, options = {}) => {
   let backendPromise
-  const backend = () => (backendPromise ??= createBackend(process.env, options).catch((error) => {
-    backendPromise = undefined
-    throw error
-  }))
-  const execEnabled = () => options?.exec === true || process.env.MAGPIE_LAYERFS_EXEC === "1"
-  // A call touches only the state its own operation needs. Reads (history,
-  // resolve, status) change nothing and start nothing.
+  const backend = () => (
+    backendPromise ??= createBackend(process.env, options).catch((err) => {
+      backendPromise = undefined
+      throw err
+    })
+  )
+  const execEnabled = () =>
+    options?.exec === true ||
+    process.env.LAYERFS_EXEC === "1" ||
+    process.env.MAGPIE_LAYERFS_EXEC === "1"
+  const budgetOpts = () => ({
+    maxInlineBytes: options?.maxInlineBytes ?? MAX_INLINE_BYTES,
+    ...(options?.spillDir ? { spillDir: options.spillDir } : {}),
+  })
+
   const call = async (fn) => {
     const b = await backend()
-    return fn(b)
+    const out = await fn(b)
+    return enforceOutputBudget(out, budgetOpts())
   }
-  // A new host may start before the retired host releases this port.
-  // Keep one start in flight, and remember a service only after it
-  // actually listens. Retry with backoff, without keeping an otherwise
-  // finished host alive.
+
   let service = null
   let starting = null
   let retryTimer = null
@@ -77,23 +68,15 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
     retryTimer.unref?.()
     retryDelay = Math.min(retryDelay * 2, 30000)
   }
-  // What the service serves: the store's trajectory once a store exists,
-  // else an empty recording, so the page shows its empty state (and
-  // reloads itself into the first project) instead of a frame that never
-  // lands. The store is looked for without building the backend: its
-  // constructor is what creates the store's folders, and a user with no
-  // store gets nothing written.
+
   const empty = () => ({ projects: [], events: [], generatedAt: new Date().toISOString() })
   const pageBackend = {
     trajectory: async () => {
-      try {
-        if (!readdirSync(join(storeHome(), "projects")).length) return empty()
-      } catch {
-        return empty()
-      }
+      if (!storeHasProjectsOnDisk(process.env, options)) return empty()
       return (await backend()).trajectory()
     },
   }
+
   const ensureService = () => {
     if (service?.server.listening) return Promise.resolve()
     if (starting) return starting
@@ -123,49 +106,45 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
     })
     return starting
   }
-  ensureService().catch(() => { /* no service: the tools are untouched */ })
-  // A mutating call: the service, up since load, reads the store it
-  // writes on the page's next reload.
+  ensureService().catch(() => { /* no service: tools are untouched */ })
   const mutate = call
 
   return {
     tool: {
       provision: {
         description:
-          "Gives the agent a LayerFS workspace for a project branch and answers the filesystem path to work in. " +
-          "The first provision of a project imports the source directory the caller passes — source is required, there is no default — as its first checkpoint; " +
+          "Gives the agent a native LayerFS workspace for a project branch and answers the mounted filesystem path to work in (or provisions a headless Store branch when mode is \"headless\"). " +
+          "The first provision of a project imports the source directory the caller passes — source is required, there is no default — as its initial Layer; " +
           "later provisions of the same branch answer the same path without copying the tree again (source is then ignored). " +
-          "Pass the directory the user chose for this project: the app's config directory, credential stores (.ssh, .aws, .gnupg), the home directory and the plugin's own store are refused as sources, " +
-          "and secret-shaped files in the tree (.env*, private keys, .git internals) never enter the store — the sim backend skips them on import and reports how many. " +
+          "Pass the directory the user chose for this project: the host application's config directory, credential stores (.ssh, .aws, .gnupg), the home directory and the plugin's own store are refused as sources, " +
+          "and secret-shaped files in the tree (.env*, private keys, .git internals) never enter the store — .git is excluded by default so merge rules never corrupt Git metadata. " +
           "Work in the returned path, then save progress with the checkpoint tool. " +
           "Only the returned path is persistent — work anywhere else, including the host's /tmp, is outside LayerFS management; " +
-          "the workspace also carries .tmp/ and .cache/ scratch directories (exec points TMPDIR and XDG_CACHE_HOME at them), which checkpoint and publish never capture.",
+          "exec binds TMPDIR, XDG_CACHE_HOME and SQLITE_SCRATCH_DIR to private native scratch directories that are never captured in checkpoints.",
         args: {
           type: "object",
           properties: {
             project: { type: "string", description: "LayerFS project name, e.g. website" },
             branch: { type: "string", description: "branch to work on (default main)" },
             source: { type: "string", description: "the directory the user chose for this project; imported when the project is first created, ignored afterwards" },
+            mode: { type: "string", enum: ["mounted", "headless"], description: "workspace mode: mounted filesystem path (default when OS mounts are available, falling back cleanly to headless inside unprivileged containers) or headless Store branch" },
           },
           required: ["project", "source"],
         },
         async execute(args, callCtx) {
           const project = checkProject(str(args.project, "project"))
           const branch = checkBranch(opt(args.branch, "branch", "main"))
-          // ctx.directory is magpie's config directory, never a default
-          // source: it holds plugin credentials. It is refused as a
-          // source here (and in the backend) like the other blocked roots.
           if (args.source === undefined) throw new Error(
             "source is required: the directory to import when the project is first created — pass the directory the user chose for this project")
           const source = checkSourceDir(str(args.source, "source"), { configDir: ctx.directory })
-          return mutate((b) => b.provision(project, branch, source, callingAgent(callCtx)))
+          const mode = args.mode === "headless" ? "headless" : "mounted"
+          const modeExplicit = args.mode === "mounted" || args.mode === "headless"
+          return mutate((b) => b.provision(project, branch, source, callingAgent(callCtx), { configDir: ctx.directory, mode, modeExplicit }))
         },
       },
       checkpoint: {
         description:
-          "Saves the workspace's current state as a deduplicated checkpoint on its branch: only blobs the store has not seen are written. " +
-          "The real cost model: the changed blobs, plus one commit record per checkpoint holding the tree's full manifest — " +
-          "for a wide tree the manifests are a real part of the store's bytes, and the storage accounting counts them. " +
+          "Saves the mounted workspace's current state as a deduplicated checkpoint on its branch: only FastCDC chunks the Store has not seen are written. " +
           "Answers the commit id and the added / modified / deleted counts with the new-bytes and saved-bytes accounting.",
         args: {
           type: "object",
@@ -184,8 +163,8 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
       },
       fork: {
         description:
-          "Forks a branch of a project for a parallel agent. A fork is a pointer at an existing checkpoint: it copies no file bytes and is ready immediately, " +
-          "where copying the tree for another agent costs the whole tree's size and time. Provision the new branch to get its workspace path.",
+          "Forks a branch of a project for a parallel agent. A fork is an O(1) pointer at an existing checkpoint: it copies no file bytes and is ready immediately, " +
+          "where copying the tree for another agent costs the whole tree's size and time. Provision the new branch to mount its workspace path, or operate on it headlessly via file.",
         args: {
           type: "object",
           properties: {
@@ -200,6 +179,38 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
           const branch = checkBranch(str(args.branch, "branch"))
           const from = checkBranch(opt(args.from, "from", "main"))
           return mutate((b) => b.fork(project, branch, from, callingAgent(callCtx)))
+        },
+      },
+      merge: {
+        description:
+          "Performs a 3-way branch merge from one branch into another (or into a new branch) and refreshes any open mount on the target branch. " +
+          "Guarded against silent uncommitted-overlay data loss (#1749) and nested merge-unit drops (#1590): refuses if involved open workspaces carry dirty uncommitted changes unless autoCommitDirty is true.",
+        args: {
+          type: "object",
+          properties: {
+            project: { type: "string", description: "LayerFS project name" },
+            branch: { type: "string", description: "target branch merged into (default main)" },
+            from: { type: "string", description: "source branch merged from" },
+            into: { type: "string", description: "optional new branch name to write the merged result into" },
+            message: { type: "string", description: "merge commit message" },
+            units: { type: "array", items: { type: "string" }, description: "optional directory prefixes merged as atomic units (nested parent/child units are refused)" },
+            autoCommitDirty: { type: "boolean", description: "checkpoint dirty open workspaces on the involved branches before merging (default false)" },
+          },
+          required: ["project", "from"],
+        },
+        async execute(args, callCtx) {
+          const project = checkProject(str(args.project, "project"))
+          const branch = checkBranch(opt(args.branch, "branch", "main"))
+          const from = checkBranch(str(args.from, "from"))
+          const into = args.into === undefined || args.into === "" ? undefined : checkBranch(str(args.into, "into"))
+          const units = Array.isArray(args.units) ? args.units : undefined
+          return mutate((b) => b.merge(project, branch, from, {
+            into,
+            units,
+            message: opt(args.message, "message", ""),
+            autoCommitDirty: args.autoCommitDirty === true,
+            agent: callingAgent(callCtx),
+          }))
         },
       },
       publish: {
@@ -222,14 +233,99 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
           return mutate((b) => b.publish(project, branch, { force: args.force === true, agent: callingAgent(callCtx) }))
         },
       },
+      file: {
+        description:
+          "Executes headless content-addressed Store operations (read, stat, write, apply, glob, grep, diff) directly on a project branch with zero kernel mount required. " +
+          "Oversized outputs over 4,096 bytes spill losslessly to a private local JSON file and return a compact summary with spillPath.",
+        args: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["read", "stat", "write", "apply", "glob", "grep", "diff"], description: "headless Store operation to run" },
+            project: { type: "string", description: "LayerFS project name" },
+            branch: { type: "string", description: "target branch (default main)" },
+            path: { type: "string", description: "path inside the project for read, stat, write, glob, grep, or diff" },
+            content: { type: "string", description: "file text content for write" },
+            changes: { type: "array", items: { type: "object" }, description: "batch operations list for apply (write, edit, mkdir, rm, cp, mv)" },
+            patchContent: { type: "string", description: "unified diff text for apply" },
+            pattern: { type: "string", description: "glob or grep pattern" },
+            from: { type: "string", description: "comparison branch or commit for diff (default main)" },
+            fixed: { type: "boolean", description: "literal text match for grep" },
+            ignoreCase: { type: "boolean", description: "case-insensitive match for grep" },
+            message: { type: "string", description: "commit message for write or apply" },
+            limit: { type: "number", description: "maximum lines or entries returned" },
+          },
+          required: ["op", "project"],
+        },
+        async execute(args, callCtx) {
+          const op = str(args.op, "op")
+          const project = checkProject(str(args.project, "project"))
+          const branch = checkBranch(opt(args.branch, "branch", "main"))
+          const payload = { ...args, project, branch, agent: callingAgent(callCtx) }
+          if (op === "write" || op === "apply") return mutate((b) => b.fileOp(op, payload))
+          return call((b) => b.fileOp(op, payload))
+        },
+      },
+      restore: {
+        description:
+          "Exports or restores a project branch's committed tree to a filesystem destination directory. " +
+          "When overwrite is true on an existing Git working tree, restores tracked project files while leaving any destination .git metadata untouched.",
+        args: {
+          type: "object",
+          properties: {
+            project: { type: "string", description: "LayerFS project name" },
+            branch: { type: "string", description: "branch to export or restore (default main)" },
+            destination: { type: "string", description: "destination directory on disk" },
+            overwrite: { type: "boolean", description: "allow restoring into an existing non-empty directory while preserving .git (default false)" },
+          },
+          required: ["project", "destination"],
+        },
+        async execute(args) {
+          const project = checkProject(str(args.project, "project"))
+          const branch = checkBranch(opt(args.branch, "branch", "main"))
+          const destination = str(args.destination, "destination")
+          return call((b) => b.restore(project, destination, {
+            branch,
+            overwrite: args.overwrite === true,
+            configDir: ctx.directory,
+          }))
+        },
+      },
+      close: {
+        description:
+          "Cooperatively closes and unmounts a branch's workspace (verifying zero wedged mounts remain) and optionally compacts dead bytes in the underlying Store. " +
+          "Refuses to drop dirty uncommitted overlay changes unless commit: true or discard: true is passed.",
+        args: {
+          type: "object",
+          properties: {
+            project: { type: "string", description: "LayerFS project name" },
+            branch: { type: "string", description: "branch whose workspace to close (default main)" },
+            commit: { type: "boolean", description: "checkpoint dirty changes before unmounting (default false)" },
+            discard: { type: "boolean", description: "discard uncommitted overlay changes when unmounting (default false)" },
+            compact: { type: "boolean", description: "run store compact after unmounting (default false)" },
+            message: { type: "string", description: "checkpoint message when commit is true" },
+          },
+          required: ["project"],
+        },
+        async execute(args, callCtx) {
+          const project = checkProject(str(args.project, "project"))
+          const branch = checkBranch(opt(args.branch, "branch", "main"))
+          return mutate((b) => b.closeWorkspace(project, branch, {
+            commit: args.commit === true,
+            discard: args.discard === true,
+            compact: args.compact === true,
+            message: opt(args.message, "message", ""),
+            agent: callingAgent(callCtx),
+          }))
+        },
+      },
       exec: {
         description:
           "Runs a shell command inside a branch's provisioned workspace and checkpoints whatever it changed as one commit: run, test, fix, all captured in the branch's history. " +
           "DISABLED by default: the command runs with the plugin host's privileges, and the host serves these tools to remote callers holding a gateway key, so a shell is not something a model key should silently become. " +
           "It runs only when the user has opted in — the plugin's \"exec\" option set to true, or the exec switch in the host's environment. " +
           "A command that changes nothing commits nothing. A failing command's changes are still checkpointed (history can be rewound), and its exit code, stdout and stderr are returned. " +
-          "Only the workspace path is persistent: the command runs with TMPDIR and XDG_CACHE_HOME redirected into the workspace (.tmp/ and .cache/), " +
-          "workspace-local scratch that checkpoint and publish never capture, and files written to the host's real /tmp are likewise outside LayerFS management. " +
+          "Only the workspace path is persistent: the command runs with TMPDIR, XDG_CACHE_HOME and SQLITE_SCRATCH_DIR redirected into off-mount native scratch directories, " +
+          "which checkpoint and publish never capture, and files written to the host's real /tmp are likewise outside LayerFS management. " +
           "The timeout is capped at 55 seconds, the tools budget.",
         args: {
           type: "object",
@@ -276,7 +372,7 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
       },
       resolve: {
         description:
-          "Resolves a logical LayerFS location to a real filesystem path without copying anything: the workspace path for a project branch, " +
+          "Resolves a logical LayerFS location to a real filesystem path without copying anything: the mounted workspace path for a project branch, " +
           "or one file inside it, with the checkpoint that path currently answers for and, for a file, its content hash and size. " +
           "Use it to find where a branch lives before reading or handing the path to another tool.",
         args: {
@@ -297,8 +393,8 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
       },
       status: {
         description:
-          "Reports the LayerFS backend in use, the projects and branches it holds, and the storage accounting: " +
-          "the logical bytes of every checkpoint ever taken against the bytes the deduplicated store actually occupies, and the ratio between them.",
+          "Reports the native LayerFS engine version, Store root, Plane-0 partition, projects and branches held, active mounts, and storage accounting: " +
+          "the logical bytes of checkpoints against the bytes the deduplicated Store actually occupies, and the ratio between them.",
         args: { type: "object", properties: {} },
         async execute() {
           return call((b) => b.status())

@@ -53,5 +53,5 @@
     "directory": "packages/layerfs"
   },
   "type": "module",
-  "version": "0.10.6"
+  "version": "2.0.0"
 }

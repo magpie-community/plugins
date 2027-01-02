@@ -1,101 +1,125 @@
+// Pure-native LayerFS v2.0+ test suite for @magpie-community/tools-layerfs v2.0.0.
+// Every test executes strictly against the real LayerFS v2.0+ binary inside
+// isolated `/tmp/p4-test-plugin-*` Store roots and tears down 100% of mounts,
+// host daemons, spill files, and temporary directories on completion.
 import { afterAll, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs"
 import { get as httpGet } from "node:http"
-import { createServer as netServer, connect as netConnect } from "node:net"
-import { homedir, tmpdir } from "node:os"
+import { connect as netConnect, createServer as netServer } from "node:net"
+import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { LayerfsTools } from "./index.mjs"
 import { startOnFreePort } from "../../scripts/free-port.mjs"
 import {
-  DEFAULT_ROOT, IMPORT_MAX_FILES, LEGACY_ROOT, SimBackend, checkSourceDir, createBackend,
-  defaultRoot, scanImportTree,
+  BILI_LAYERFS_ROOT, BILI_ROOT_DIR, IMPORT_MAX_FILES, LayerfsBinaryNotFoundError,
+  MAX_INLINE_BYTES, NativeBackend, PACKAGE_VERSION, PORTABLE_LAYERFS_ROOT,
+  Plane0Violation, checkImportLimits, checkSourceDir, createBackend,
+  detectLayerfsBinary, enforceOutputBudget, fromNativeBranch,
+  isPathMounted, linuxHostMountUnavailableReason, parseLayerfsVersion, parseProcMountTarget,
+  resolveLayerfsRoot, sanitizeLwwGitRules, stopRootDaemons, toNativeBranch, walkSourceFiles,
 } from "./layerfs.mjs"
 
 const sha = (s) => createHash("sha256").update(s).digest("hex")
 
-// Hygiene: every temp dir a test makes is registered and removed, and
-// the process env the suite mutates is restored whole at the end —
-// a test run leaves nothing behind but its results.
 const envSnapshot = { ...process.env }
 const tmpDirs = []
-function mkTmp(prefix, base = tmpdir()) {
-  const d = mkdtempSync(join(base, prefix))
+const nativeBackends = []
+const liveServices = []
+const spillFiles = []
+
+function mkTmp(prefix = "p4-test-plugin-") {
+  const normalized = prefix.startsWith("p4-test-plugin-") ? prefix : `p4-test-plugin-${prefix}`
+  const d = mkdtempSync(join("/tmp", normalized))
   tmpDirs.push(d)
   return d
 }
-// The cleanup's time grows with the machine's disk load, not with the
-// suite: on a loaded box removing every dir took over bun's default 5s
-// hook bar (#362), so the hook carries its own.
-afterAll(() => {
+
+process.env.LAYERFS_ROOT = mkTmp("p4-test-plugin-suite-root-")
+
+afterAll(async () => {
+  for (const s of liveServices) {
+    try { await s.close() } catch { /* ignore */ }
+  }
+  for (const b of nativeBackends) {
+    try { await b.closeAll({ discard: true, stopDaemons: true }) } catch { /* ignore */ }
+  }
+  for (const d of tmpDirs) {
+    try { stopRootDaemons(d) } catch { /* ignore */ }
+  }
+  for (const f of spillFiles) rmSync(f, { force: true })
   for (const d of tmpDirs) rmSync(d, { recursive: true, force: true })
   for (const k of Object.keys(process.env)) if (!(k in envSnapshot)) delete process.env[k]
   Object.assign(process.env, envSnapshot)
 }, 120_000)
 
-// Suite hygiene (0.10.0 review, item 3): no test may touch the real
-// HOME — the first test calls LayerfsTools with no env at all, so the
-// suite pins a scratch home before any test runs; simTools still gives
-// each test its own home.
-process.env.MAGPIE_LAYERFS_HOME = mkTmp("layerfs-suite-home-")
-
 function fixture() {
-  const src = mkTmp("layerfs-src-")
+  const src = mkTmp("p4-test-plugin-src-")
   mkdirSync(join(src, "docs"), { recursive: true })
   writeFileSync(join(src, "README.md"), "hello layerfs\n")
   writeFileSync(join(src, "docs", "a.txt"), "A".repeat(1000))
-  writeFileSync(join(src, "docs", "b.txt"), "A".repeat(1000)) // identical to a.txt on purpose
+  writeFileSync(join(src, "docs", "b.txt"), "A".repeat(1000))
   writeFileSync(join(src, "code.js"), "console.log(1)\n")
   return src
 }
 
-async function simTools(opts = { exec: true }) {
-  const home = mkTmp("layerfs-home-")
-  process.env.MAGPIE_LAYERFS_HOME = home
-  process.env.MAGPIE_LAYERFS_BACKEND = "sim"
-  delete process.env.MAGPIE_LAYERFS_EXEC
-  delete process.env.MAGPIE_LAYERFS_EXEC2
-  delete process.env.MAGPIE_LAYERFS_INSTALL_DIR
-  delete process.env.MAGPIE_LAYERFS_DATA_DIR
-  delete process.env.MAGPIE_LAYERFS_PAGE_DIR
-  delete process.env.MAGPIE_LAYERFS_PAGE_PORT
-  // Each instance gets its own service port: the host starts one per
-  // LayerfsTools(), and two instances sharing a port would leave the
-  // second silently serviceless.
-  const src = fixture()
-  // ctx.directory is magpie's CONFIG directory in the real host — the
-  // harness models it as its own temp dir, never the source
-  const { port, value: { tool } } = await startService(opts)
-  // provision's source is a required argument since 0.7.0: the wrapper
-  // passes the fixture explicitly, the way a caller now must
-  const call = (name, args) => tool[name].execute(
-    name === "provision" && args.source === undefined ? { ...args, source: src } : args,
-    { agent: "test", abort: AbortSignal.timeout(5000) })
-  return { call, home, src, tool, port, url: `http://127.0.0.1:${port}/` }
-}
-
-// The service binds the port it is given: another :0 listener may take
-// it in between, so the start is tried again on another port and the
-// service is waited for (plugins#2596).
-async function startService(options = {}) {
+async function startNativeService(cfgDir, options = {}) {
   return startOnFreePort(
     async (port) => {
-      const tools = await LayerfsTools({ directory: mkTmp("magpie-config-") }, { ...options, pagePort: port })
-      // the service must be up: a port taken in between leaves none
-      await serviceData(`http://127.0.0.1:${port}/`, (x) => Array.isArray(x.projects), 2000)
+      const tools = await LayerfsTools({ directory: cfgDir }, { ...options, pagePort: port })
+      await serviceData(`http://127.0.0.1:${port}/`, (x) => Array.isArray(x.projects), 3000)
       return tools
     },
     { taken: (error) => /never served/.test(String(error?.message ?? error)) },
   )
 }
 
-// Poll the service until its embedded trajectory holds the expected
-// state: the service starts off the tool calls' path, so a test that
-// needs it waits for the state, not for a fixed duration.
-async function serviceData(url, want, ms = 8000) {
+async function nativeTools(opts = { exec: true }) {
+  const sandbox = mkTmp("p4-test-plugin-env-")
+  const layerfsRoot = join(sandbox, "lfs-root")
+  const spillDir = join(sandbox, "spill")
+  const cfgDir = join(sandbox, "host-cfg")
+  mkdirSync(cfgDir, { recursive: true })
+
+  process.env.LAYERFS_ROOT = layerfsRoot
+  delete process.env.LAYERFS_EXEC
+  delete process.env.MAGPIE_LAYERFS_EXEC
+  delete process.env.MAGPIE_LAYERFS_PAGE_PORT
+
+  const src = fixture()
+  const { port, value: { tool } } = await startNativeService(cfgDir, {
+    ...opts,
+    layerfsRoot,
+    spillDir,
+    fastIdle: true,
+  })
+  const cleanupBackend = await createBackend({ layerfsRoot, spillDir, fastIdle: true })
+  nativeBackends.push(cleanupBackend)
+
+  const call = (name, args, agent = "test") => tool[name].execute(
+    name === "provision" && args.source === undefined ? { ...args, source: src } : args,
+    { agent, abort: AbortSignal.timeout(20000) },
+  )
+  return {
+    call,
+    tool,
+    sandbox,
+    layerfsRoot,
+    spillDir,
+    cfgDir,
+    src,
+    port,
+    url: `http://127.0.0.1:${port}/`,
+    cleanup: async () => {
+      await cleanupBackend.closeAll({ discard: true, stopDaemons: true })
+    },
+  }
+}
+
+async function serviceData(url, want, ms = 10000) {
   const deadline = Date.now() + ms
   for (;;) {
     try {
@@ -108,15 +132,12 @@ async function serviceData(url, want, ms = 8000) {
           if (want(data)) return { data, html }
         }
       }
-    } catch { /* the service is not up yet */ }
+    } catch { /* service starting */ }
     if (Date.now() > deadline) throw new Error("the service never served the expected state")
     await new Promise((r) => setTimeout(r, 50))
   }
 }
 
-// One GET with caller-chosen headers: the Origin check's own test
-// needs the header set, which fetch would also do — but this keeps the
-// status, headers and body together for the assertions.
 const get = (url, headers = {}) => new Promise((resolve, reject) => {
   const req = httpGet(url, { headers }, (res) => {
     let body = ""
@@ -127,9 +148,6 @@ const get = (url, headers = {}) => new Promise((resolve, reject) => {
   req.end()
 })
 
-// One raw request with an explicit Host header: a client library would
-// overwrite it with the target, and the Host check's test needs the
-// header to say something other than the loopback it connects to.
 const rawRequest = (port, host, path = "/") => new Promise((resolve, reject) => {
   let buf = ""
   const sock = netConnect(port, "127.0.0.1", () => {
@@ -140,704 +158,675 @@ const rawRequest = (port, host, path = "/") => new Promise((resolve, reject) => 
   sock.on("error", reject)
 })
 
-test("gives eight tools, each with a JSON Schema and an execute", async () => {
-  const { tool } = await LayerfsTools({})
-  expect(Object.keys(tool).sort()).toEqual(["checkpoint", "exec", "fork", "history", "provision", "publish", "resolve", "status"])
+test("pure-native v2.0.0 contract: 12 tools, real LayerFS v2.0+ binary required, and LayerfsBinaryNotFoundError on missing or v1.x binary", async () => {
+  expect(PACKAGE_VERSION).toBe("2.0.0")
+  const detected = detectLayerfsBinary(envSnapshot)
+  expect(detected).not.toBeNull()
+  expect(parseLayerfsVersion(`layerfs ${detected.version}`)?.supported).toBe(true)
+  expect(parseLayerfsVersion("layerfs 2.0.0")?.supported).toBe(true)
+  expect(parseLayerfsVersion("layerfs 2.0.1")?.supported).toBe(true)
+  expect(parseLayerfsVersion("layerfs 1.1.0")?.supported).toBe(false)
+  expect(parseLayerfsVersion("layerfs 0.10.0")?.supported).toBe(false)
+
+  const root = mkTmp("p4-test-plugin-contract-")
+  const { tool } = await LayerfsTools({}, { layerfsRoot: root })
+  expect(Object.keys(tool).sort()).toEqual([
+    "checkpoint", "close", "exec", "file", "fork", "history",
+    "merge", "provision", "publish", "resolve", "restore", "status",
+  ])
   for (const [name, t] of Object.entries(tool)) {
     expect(name).toMatch(/^[A-Za-z0-9_-]{1,48}$/)
     expect(t.description.length).toBeGreaterThan(40)
     expect(typeof t.execute).toBe("function")
     expect(t.args.type).toBe("object")
   }
-  // source is a required provision argument; there is no default
   expect(tool.provision.args.required).toEqual(["project", "source"])
+
+  // Missing binary fails immediately with LayerfsBinaryNotFoundError (zero fallback)
+  await expect(createBackend({ LAYERFS_BIN: "/nonexistent/layerfs", LAYERFS_ROOT: root }))
+    .rejects.toBeInstanceOf(LayerfsBinaryNotFoundError)
+  expect(() => new NativeBackend({ layerfsBin: "/nonexistent/layerfs", layerfsRoot: root }))
+    .toThrow(LayerfsBinaryNotFoundError)
+
+  const { tool: missingTool } = await LayerfsTools({}, { layerfsRoot: root, layerfsBin: "/nonexistent/layerfs" })
+  await expect(missingTool.status.execute({}, {})).rejects.toBeInstanceOf(LayerfsBinaryNotFoundError)
+
+  // Pre-v2.0 binary (e.g. 1.1.0) is rejected with LayerfsBinaryNotFoundError
+  const legacyDir = mkTmp("p4-test-plugin-v1stub-")
+  const legacyBin = join(legacyDir, "layerfs")
+  writeFileSync(legacyBin, "#!/bin/sh\necho 'layerfs 1.1.0'\n")
+  chmodSync(legacyBin, 0o755)
+  await expect(createBackend({ LAYERFS_BIN: legacyBin, LAYERFS_ROOT: root }))
+    .rejects.toBeInstanceOf(LayerfsBinaryNotFoundError)
 })
 
-test("provision imports the source once, then answers the same path without copying", async () => {
-  const { call } = await simTools()
-  const first = await call("provision", { project: "website" })
-  expect(first.projectCreated).toBe(true)
-  expect(first.reused).toBe(false)
-  expect(first.files).toBe(4)
-  expect(readFileSync(join(first.path, "README.md"), "utf8")).toBe("hello layerfs\n")
-  const again = await call("provision", { project: "website" })
-  expect(again.path).toBe(first.path)
-  expect(again.reused).toBe(true)
-  expect(again.stale).toBe(false)
-})
+test("Plane-0 physical Store separation (LAYERFS_ROOT / layerfsRoot), fail-closed Plane0Violation, bijective branch codec, and <= 4,096 B 0o600 spill", async () => {
+  const bili = resolveLayerfsRoot({}, { workspacePath: join(BILI_ROOT_DIR, "echo-demo") })
+  expect(bili.root).toBe(BILI_LAYERFS_ROOT)
+  expect(bili.plane).toBe("bili")
+  expect(bili.explicit).toBe(false)
 
-test("checkpoint stores only the blobs that changed", async () => {
-  const { call } = await simTools()
-  const ws = await call("provision", { project: "website" })
-  writeFileSync(join(ws.path, "code.js"), "console.log(2)\n") // modified, 15 bytes
-  writeFileSync(join(ws.path, "new.txt"), "brand new\n") // added, 10 bytes
-  const cp = await call("checkpoint", { project: "website", message: "second take" })
-  expect(cp.added).toBe(1)
-  expect(cp.modified).toBe(1)
-  expect(cp.deleted).toBe(0)
-  expect(cp.newBytes).toBe(15 + 10)
-  expect(cp.logicalBytes).toBe(14 + 1000 + 1000 + 15 + 10)
-  expect(cp.savedBytes).toBe(cp.logicalBytes - cp.newBytes)
-})
+  const portable = resolveLayerfsRoot({}, { workspacePath: "/tmp/other-project" })
+  expect(portable.root).toBe(PORTABLE_LAYERFS_ROOT)
+  expect(portable.plane).toBe("portable")
+  expect(portable.explicit).toBe(false)
 
-test("fork copies no bytes and shares the history", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  const before = await call("status", {})
-  const f = await call("fork", { project: "website", branch: "agent-2" })
-  expect(f.copiedBytes).toBe(0)
-  const after = await call("status", {})
-  expect(after.storedBytes).toBe(before.storedBytes)
-  const ws2 = await call("provision", { project: "website", branch: "agent-2" })
-  expect(readFileSync(join(ws2.path, "docs", "a.txt"), "utf8")).toBe("A".repeat(1000))
-  const hist = await call("history", { project: "website", branch: "agent-2" })
-  expect(hist.commits.length).toBe(1)
-  expect(hist.commits[0].message).toContain("Import")
-  await expect(call("fork", { project: "website", branch: "agent-2" })).rejects.toThrow("already exists")
-})
+  const customOpt = resolveLayerfsRoot({}, { layerfsRoot: "/tmp/p4-test-plugin-custom-opt" })
+  expect(customOpt.root).toBe("/tmp/p4-test-plugin-custom-opt")
+  expect(customOpt.explicit).toBe(true)
 
-test("identical files are stored once (dedup at import)", async () => {
-  const { call, home } = await simTools()
-  await call("provision", { project: "website" })
-  const st = await call("status", {})
-  // unique contents: "hello layerfs\n" (14) + "A"*1000 (1000) + "console.log(1)\n" (15)
-  // storedBytes is those blobs PLUS the import's commit record, whose
-  // manifest the accounting has counted since 0.7.1 (r2 item 7)
-  const cdir = join(home, "projects", "website", "commits")
-  const recordBytes = readdirSync(cdir).reduce((n, f) => n + statSync(join(cdir, f)).size, 0)
-  expect(recordBytes).toBeGreaterThan(0)
-  expect(st.storedBytes).toBe(14 + 1000 + 15 + recordBytes)
-  expect(st.logicalBytes).toBe(14 + 1000 + 1000 + 15)
-  expect(st.dedupRatio).toBeGreaterThan(1)
-})
+  const customEnv = resolveLayerfsRoot({ LAYERFS_ROOT: "/tmp/p4-test-plugin-custom-env" }, {})
+  expect(customEnv.root).toBe("/tmp/p4-test-plugin-custom-env")
+  expect(customEnv.explicit).toBe(true)
 
-test("resolve answers a path and a file's hash without copying", async () => {
-  const { call } = await simTools()
-  const ws = await call("provision", { project: "website" })
-  const root = await call("resolve", { project: "website" })
-  expect(root.path).toBe(ws.path)
-  const file = await call("resolve", { project: "website", path: "docs/a.txt" })
-  expect(file.path).toBe(join(ws.path, "docs", "a.txt"))
-  expect(file.sha).toBe(sha("A".repeat(1000)))
-  expect(file.size).toBe(1000)
-})
+  // Fail-closed Plane0Violation when attempting to import ~/bilibili into portable store
+  const portableBackend = new NativeBackend({ layerfsRoot: PORTABLE_LAYERFS_ROOT })
+  await expect(portableBackend.importProject("leak-probe", BILI_ROOT_DIR))
+    .rejects.toBeInstanceOf(Plane0Violation)
 
-test("names and paths are validated", async () => {
-  const { call } = await simTools()
-  await expect(call("provision", { project: "Bad Name" })).rejects.toThrow("project name")
-  await call("provision", { project: "website" })
-  await expect(call("resolve", { project: "website", path: "../escape" })).rejects.toThrow("stay inside")
-})
+  // Bijective branch codec (including uppercase Main, slashes, dots, underscores, >63 chars)
+  const branchMap = {}
+  const longBranch = "feat/" + "segment-".repeat(10) + "leaf"
+  for (const b of ["main", "feat", "agent-2", "b--c", "feat__x", "feat/x", "Main", "a.b", "x-edge", longBranch]) {
+    const enc = toNativeBranch(b, branchMap)
+    expect(enc.length).toBeLessThanOrEqual(63)
+    expect(enc).not.toContain("..")
+    expect(fromNativeBranch(enc, branchMap)).toBe(b)
+  }
+  expect(toNativeBranch("feat/x")).not.toBe(toNativeBranch("feat__x"))
+  expect(toNativeBranch("Main")).not.toBe(toNativeBranch("main"))
+  expect(fromNativeBranch("x.main.ws")).toBeNull()
+  expect(fromNativeBranch("x.tmp.m.123")).toBeNull()
 
-test("a workspace file survives on disk where resolve says it is", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  const file = await call("resolve", { project: "website", path: "code.js" })
-  expect(existsSync(file.path)).toBe(true)
-})
+  // <= 4,096 B lossless 0o600 spill
+  const spillDir = mkTmp("p4-test-plugin-spill-")
+  const small = { ok: true, project: "website", branch: "main" }
+  expect(enforceOutputBudget(small, { spillDir })).toEqual(small)
 
-test("publish moves main forward to the branch head, as a numbered Layer", async () => {
-  const { call } = await simTools()
-  const ws = await call("provision", { project: "website" })
-  await call("fork", { project: "website", branch: "feat" })
-  const feat = await call("provision", { project: "website", branch: "feat" })
-  writeFileSync(join(feat.path, "feature.js"), "export const f = 1\n")
-  const cp = await call("checkpoint", { project: "website", branch: "feat", message: "add feature" })
-  const pub = await call("publish", { project: "website", branch: "feat" })
-  expect(pub.layer).toBe(1)
-  expect(pub.commit).toBe(cp.commit)
-  expect(pub.overwrote).toBe(false)
-  const main = await call("history", { project: "website", branch: "main" })
-  expect(main.commits[0].commit).toBe(cp.commit) // main now answers for the feature
-  expect(main.commits[0].message).toBe("add feature")
-  const again = await call("publish", { project: "website", branch: "feat" })
-  expect(again.alreadyPublished).toBe(true)
-  expect(ws.path).toBeTruthy()
-})
-
-test("publish refuses to drop a main that moved, unless forced", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  await call("fork", { project: "website", branch: "feat" })
-  const feat = await call("provision", { project: "website", branch: "feat" })
-  writeFileSync(join(feat.path, "feature.js"), "f\n")
-  await call("checkpoint", { project: "website", branch: "feat", message: "feature" })
-  // main advances on its own after the fork: the branch no longer contains it
-  const mainWs = await call("provision", { project: "website", branch: "main" })
-  writeFileSync(join(mainWs.path, "hotfix.js"), "h\n")
-  const hot = await call("checkpoint", { project: "website", branch: "main", message: "hotfix" })
-  await expect(call("publish", { project: "website", branch: "feat" })).rejects.toThrow("main has moved")
-  const forced = await call("publish", { project: "website", branch: "feat", force: true })
-  expect(forced.overwrote).toBe(true)
-  expect(forced.previousMain).toBe(hot.commit)
-  await expect(call("publish", { project: "website", branch: "main" })).rejects.toThrow("other than main")
-})
-
-test("exec runs in the workspace and checkpoints what changed", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  const before = await call("history", { project: "website" })
-  const r = await call("exec", { project: "website", command: "echo built > build.log && echo hello" })
-  expect(r.exitCode).toBe(0)
-  expect(r.stdout).toContain("hello")
-  expect(r.changed).toBe(true)
-  expect(r.commit).toBeTruthy()
-  const after = await call("history", { project: "website" })
-  expect(after.commits.length).toBe(before.commits.length + 1)
-  expect(after.commits[0].message).toContain("exec:")
-  const noop = await call("exec", { project: "website", command: "true" })
-  expect(noop.changed).toBe(false)
-  expect(noop.commit).toBeNull()
-  const failed = await call("exec", { project: "website", command: "echo x > partial.txt; exit 3" })
-  expect(failed.exitCode).toBe(3)
-  expect(failed.changed).toBe(true) // a failing command's edits are still history
-})
-
-test("exec redirects TMPDIR and the cache home into the workspace scratch dirs", async () => {
-  const { call } = await simTools()
-  const ws = await call("provision", { project: "website" })
-  // provision pre-creates both scratch directories
-  expect(existsSync(join(ws.path, ".tmp"))).toBe(true)
-  expect(existsSync(join(ws.path, ".cache"))).toBe(true)
-  const r = await call("exec", {
+  const big = {
+    ok: true,
     project: "website",
-    command: 'echo "$TMPDIR" && echo scratch > "$TMPDIR/probe.txt" && echo cache > "$XDG_CACHE_HOME/probe.txt"',
-  })
-  expect(r.exitCode).toBe(0)
-  expect(r.stdout).toContain(join(ws.path, ".tmp")) // $TMPDIR points inside the workspace
-  expect(readFileSync(join(ws.path, ".tmp", "probe.txt"), "utf8")).toBe("scratch\n")
-  expect(readFileSync(join(ws.path, ".cache", "probe.txt"), "utf8")).toBe("cache\n")
-  // scratch is not history: a run that touched only scratch commits nothing
-  expect(r.changed).toBe(false)
-  expect(r.commit).toBeNull()
+    branch: "main",
+    items: Array.from({ length: 120 }, (_, i) => ({ path: `/pkg/module_${i}.ts`, line: i + 1, text: "X".repeat(60) })),
+  }
+  const bounded = enforceOutputBudget(big, { maxInlineBytes: MAX_INLINE_BYTES, spillDir })
+  expect(bounded.spilled).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify(bounded), "utf8")).toBeLessThanOrEqual(MAX_INLINE_BYTES)
+  expect(existsSync(bounded.spillPath)).toBe(true)
+  spillFiles.push(bounded.spillPath)
+  expect(statSync(bounded.spillPath).mode & 0o777).toBe(0o600)
+  const restored = JSON.parse(readFileSync(bounded.spillPath, "utf8"))
+  expect(restored.items.length).toBe(120)
 })
 
-test("checkpoint never captures the scratch directories", async () => {
-  const { call } = await simTools()
-  const ws = await call("provision", { project: "website" })
-  writeFileSync(join(ws.path, ".tmp", "junk.txt"), "junk\n")
-  writeFileSync(join(ws.path, ".cache", "junk.txt"), "junk\n")
-  writeFileSync(join(ws.path, "real.txt"), "real\n") // the one real change, 5 bytes
-  const cp = await call("checkpoint", { project: "website", message: "with scratch present" })
-  expect(cp.added).toBe(1) // real.txt only — the scratch files are not counted
-  expect(cp.modified).toBe(0)
-  expect(cp.deleted).toBe(0)
-  expect(cp.files).toBe(5) // the 4 imported files + real.txt
-  expect(cp.newBytes).toBe(5)
-  expect(cp.logicalBytes).toBe(14 + 1000 + 1000 + 15 + 5)
-  // the scratch content itself stays put in the live workspace
-  expect(readFileSync(join(ws.path, ".tmp", "junk.txt"), "utf8")).toBe("junk\n")
-  expect(readFileSync(join(ws.path, ".cache", "junk.txt"), "utf8")).toBe("junk\n")
-})
-
-// ---- the review's findings, one regression test each -------------------------
-
-test("item 1: provision has no default source — the host's config directory is never imported", async () => {
-  const home = mkTmp("layerfs-home-")
-  process.env.MAGPIE_LAYERFS_HOME = home
-  process.env.MAGPIE_LAYERFS_BACKEND = "sim"
-  const cfg = mkTmp("magpie-config-")
+test("source & .lww .git guards: missing source, symlinks, case-folded config/home/SSH refusal, file limits, and .lww .git protection", async () => {
+  const root = mkTmp("p4-test-plugin-guards-")
+  const cfg = mkTmp("p4-test-plugin-cfg-")
   writeFileSync(join(cfg, "plugin-auth.json"), JSON.stringify({ token: "secret" }))
   mkdirSync(join(cfg, "sub"))
-  const { tool } = await LayerfsTools({ directory: cfg })
-  const call = (name, args) => tool[name].execute(args, { agent: "test", abort: AbortSignal.timeout(5000) })
-  // no source at all
+
+  const linkDir = mkTmp("p4-test-plugin-links-")
+  const cfgLink = join(linkDir, "cfglink")
+  symlinkSync(cfg, cfgLink)
+
+  const outer = mkTmp("p4-test-plugin-outer-")
+  const inner = join(outer, "proj")
+  mkdirSync(inner)
+  const parentLink = join(linkDir, "parentlink")
+  symlinkSync(outer, parentLink)
+
+  expect(() => checkSourceDir(cfgLink, { configDir: cfg })).toThrow("refusing to import")
+  expect(() => checkSourceDir(join(parentLink, "proj"), { configDir: outer })).toThrow("refusing to import")
+
+  const mixed = mkTmp("p4-test-plugin-Case-")
+  const lowerSpelling = join(dirname(mixed), basename(mixed).toLowerCase())
+  if (lowerSpelling !== mixed) {
+    expect(() => checkSourceDir(mixed, { configDir: lowerSpelling })).toThrow("refusing to import")
+  }
+
+  const big = mkTmp("p4-test-plugin-big-")
+  for (let i = 0; i <= 50; i++) writeFileSync(join(big, `f${i}.txt`), "")
+  const walked = walkSourceFiles(big)
+  expect(() => checkImportLimits(walked.files, 50)).toThrow("over the import limit of 50")
+  expect(() => checkImportLimits(walked.files, 51)).not.toThrow()
+  expect(IMPORT_MAX_FILES).toBe(20000)
+
+  // .lww .git guard unit checks
+  expect(() => sanitizeLwwGitRules(".git/**\ndist/**\n", { excludeGit: false })).toThrow(".lww")
+  const sanitized = sanitizeLwwGitRules(".git/**\n/.git\ndist/**\n", { excludeGit: true })
+  expect(sanitized.sanitized).toBe(true)
+  expect(sanitized.text).toBe("dist/**\n")
+
+  // End-to-end refusal via LayerfsTools
+  const { tool } = await LayerfsTools({ directory: cfg }, { layerfsRoot: root, fastIdle: true })
+  const call = (name, args) => tool[name].execute(args, { agent: "test", abort: AbortSignal.timeout(10000) })
   await expect(call("provision", { project: "website" })).rejects.toThrow("source is required")
-  // the config directory itself, a directory under it, and a parent of it
   await expect(call("provision", { project: "website", source: cfg })).rejects.toThrow("refusing to import")
   await expect(call("provision", { project: "website", source: join(cfg, "sub") })).rejects.toThrow("refusing to import")
-  await expect(call("provision", { project: "website", source: tmpdir() })).rejects.toThrow("refusing to import")
-  // and the home directory
+  await expect(call("provision", { project: "website", source: cfgLink })).rejects.toThrow("refusing to import")
   await expect(call("provision", { project: "website", source: homedir() })).rejects.toThrow("refusing to import")
-  // nothing was imported anywhere along the way
+  await expect(call("provision", { project: "website", source: root })).rejects.toThrow("refusing to import")
   const st = await call("status", {})
   expect(st.projects).toEqual([])
 })
 
-test("item 2: exec is disabled by default and runs only on the user's opt-in", async () => {
-  const off = await simTools({}) // no plugin options, no env switch
-  await off.call("provision", { project: "website" })
-  await expect(off.call("exec", { project: "website", command: "echo hi > hi.txt" }))
-    .rejects.toThrow("disabled by default")
-  const hist = await off.call("history", { project: "website" })
-  expect(hist.commits.length).toBe(1) // the refused exec committed nothing
-  // the environment switch turns it on for the same tools
-  process.env.MAGPIE_LAYERFS_EXEC = "1"
+test("native v2.0.1 mounted lifecycle: CAS import (.git/secrets excluded & .lww sanitized), re-provision, consecutive main checkpoints, resolve, and slash/case/multi-project isolation", async () => {
+  const ctx = await nativeTools()
   try {
-    const r = await off.call("exec", { project: "website", command: "echo hi > hi.txt" })
-    expect(r.exitCode).toBe(0)
-    expect(r.changed).toBe(true)
+    // Seed source with secrets, .git, and a .lww containing a dangerous .git/** rule
+    writeFileSync(join(ctx.src, ".env"), "TOKEN=x\n")
+    writeFileSync(join(ctx.src, "docs", ".env.local"), "TOKEN=y\n")
+    mkdirSync(join(ctx.src, ".git"))
+    writeFileSync(join(ctx.src, ".git", "config"), "[core]\n")
+    writeFileSync(join(ctx.src, "id_rsa"), "-----BEGIN-----\n")
+    writeFileSync(join(ctx.src, "cert.pem"), "-----BEGIN-----\n")
+    mkdirSync(join(ctx.src, "sub", ".ssh"), { recursive: true })
+    writeFileSync(join(ctx.src, "sub", ".ssh", "known_hosts"), "host\n")
+    writeFileSync(join(ctx.src, ".lww"), ".git/**\ndocs/*.gen.txt\n")
+
+    await expect(ctx.call("provision", { project: "Bad Name" })).rejects.toThrow("project name")
+
+    const first = await ctx.call("provision", { project: "website" }, "claude")
+    expect(first.backend).toBe("native")
+    expect(first.projectCreated).toBe(true)
+    expect(first.gitExcluded).toBe(true)
+    expect(first.lwwSanitized).toBe(true)
+    expect(first.reused).toBe(false)
+    expect(first.files).toBe(5) // 4 fixture files + sanitized .lww
+    expect(first.importSkipped).toBe(6)
+    expect(first.skippedSecrets).toEqual([".env", ".git", "cert.pem", "docs/.env.local", "id_rsa", "sub/.ssh"])
+    expect(existsSync(join(first.path, ".env"))).toBe(false)
+    expect(existsSync(join(first.path, ".git"))).toBe(false)
+    expect(existsSync(join(first.path, "id_rsa"))).toBe(false)
+    expect(readFileSync(join(first.path, ".lww"), "utf8")).toBe("docs/*.gen.txt\n")
+    expect(readFileSync(join(first.path, "README.md"), "utf8")).toBe("hello layerfs\n")
+    expect(statSync(first.scratchDir).mode & 0o777).toBe(0o700)
+    expect(statSync(first.sqliteScratchDir).mode & 0o777).toBe(0o700)
+
+    // Re-provision reuses the exact mounted path without re-importing
+    const again = await ctx.call("provision", { project: "website" }, "claude")
+    expect(again.path).toBe(first.path)
+    expect(again.reused).toBe(true)
+    expect(again.stale).toBe(false)
+
+    // Resolve mounted root & file hash/size, and reject traversal
+    await expect(ctx.call("resolve", { project: "website", path: "../escape" })).rejects.toThrow("stay inside")
+    const resolvedRoot = await ctx.call("resolve", { project: "website" })
+    expect(resolvedRoot.path).toBe(first.path)
+    const resolvedFile = await ctx.call("resolve", { project: "website", path: "docs/a.txt" })
+    expect(resolvedFile.path).toBe(join(first.path, "docs", "a.txt"))
+    expect(resolvedFile.sha).toBe(sha("A".repeat(1000)))
+    expect(resolvedFile.size).toBe(1000)
+
+    // Two consecutive checkpoints on main advance main cleanly and record calling agent
+    writeFileSync(join(first.path, "code.js"), "console.log(2)\n")
+    writeFileSync(join(first.path, "new.txt"), "brand new\n")
+    const cp1 = await ctx.call("checkpoint", { project: "website", message: "first main edit" }, "claude")
+    expect(cp1.added).toBe(1)
+    expect(cp1.modified).toBe(1)
+    expect(cp1.deleted).toBe(0)
+    expect(cp1.files).toBe(6)
+
+    writeFileSync(join(first.path, "second.txt"), "second layer\n")
+    const cp2 = await ctx.call("checkpoint", { project: "website", message: "second main edit" }, "codex")
+    expect(cp2.added).toBe(1)
+    expect(cp2.parent).toBe(cp1.commit)
+
+    const mainHist = await ctx.call("history", { project: "website", branch: "main" })
+    expect(mainHist.commits[0].commit).toBe(cp2.commit)
+    expect(mainHist.commits[0].message).toBe("second main edit")
+    expect(mainHist.commits[0].agent).toBe("codex")
+    expect(mainHist.commits[1].agent).toBe("claude")
+
+    // Slash branches (`feat/x` vs `feat__x`) and case-distinct `Main` vs `main`
+    await ctx.call("fork", { project: "website", branch: "feat/x" })
+    await ctx.call("fork", { project: "website", branch: "feat__x" })
+    await ctx.call("fork", { project: "website", branch: "Main" })
+    await expect(ctx.call("fork", { project: "website", branch: "feat/x" })).rejects.toThrow("already exists")
+
+    const wsSlash = await ctx.call("provision", { project: "website", branch: "feat/x" })
+    const wsUnder = await ctx.call("provision", { project: "website", branch: "feat__x" })
+    const wsUpper = await ctx.call("provision", { project: "website", branch: "Main" })
+    expect(new Set([first.path, wsSlash.path, wsUnder.path, wsUpper.path]).size).toBe(4)
+
+    writeFileSync(join(wsSlash.path, "only-slash.txt"), "slash\n")
+    await ctx.call("checkpoint", { project: "website", branch: "feat/x", message: "slash work" }, "claude")
+    writeFileSync(join(wsUpper.path, "only-upper.txt"), "upper\n")
+    await ctx.call("checkpoint", { project: "website", branch: "Main", message: "upper work" }, "claude")
+
+    const st = await ctx.call("status", {})
+    expect(st.backend).toBe("native")
+    expect(st.packageVersion).toBe("2.0.0")
+    expect(st.version).toMatch(/^2\./)
+    expect(st.projects[0].branches).toEqual(["Main", "feat/x", "feat__x", "main"])
+
+    // Multi-project `a` branch `b--c` vs `a--b` branch `c` isolation
+    const dirA = mkTmp("p4-test-plugin-srcA-")
+    writeFileSync(join(dirA, "a.txt"), "from A\n")
+    const dirB = mkTmp("p4-test-plugin-srcB-")
+    writeFileSync(join(dirB, "b.txt"), "from B\n")
+    await ctx.call("provision", { project: "a", source: dirA, mode: "headless" })
+    await ctx.call("fork", { project: "a", branch: "b--c" })
+    const pa = await ctx.call("provision", { project: "a", branch: "b--c", source: dirA })
+    await ctx.call("provision", { project: "a--b", source: dirB, mode: "headless" })
+    await ctx.call("fork", { project: "a--b", branch: "c" })
+    const pb = await ctx.call("provision", { project: "a--b", branch: "c", source: dirB })
+    expect(pa.path).not.toBe(pb.path)
+    expect(readFileSync(join(pa.path, "a.txt"), "utf8")).toBe("from A\n")
+    expect(readFileSync(join(pb.path, "b.txt"), "utf8")).toBe("from B\n")
   } finally {
-    delete process.env.MAGPIE_LAYERFS_EXEC
+    await ctx.cleanup()
   }
-  // and the plugin option turns it on without the environment (the
-  // other exec tests run through simTools' default { exec: true })
-  const on = await simTools({ exec: true })
-  await on.call("provision", { project: "website" })
-  const r2 = await on.call("exec", { project: "website", command: "true" })
-  expect(r2.exitCode).toBe(0)
-})
+}, 60000)
 
-test("item 3: an import skips secret-shaped files and reports them", async () => {
-  const { call, src } = await simTools()
-  writeFileSync(join(src, ".env"), "TOKEN=x\n")
-  writeFileSync(join(src, "docs", ".env.local"), "TOKEN=y\n")
-  mkdirSync(join(src, ".git"))
-  writeFileSync(join(src, ".git", "config"), "[core]\n")
-  writeFileSync(join(src, "id_rsa"), "-----BEGIN-----\n")
-  writeFileSync(join(src, "cert.pem"), "-----BEGIN-----\n")
-  mkdirSync(join(src, "sub", ".ssh"), { recursive: true })
-  writeFileSync(join(src, "sub", ".ssh", "known_hosts"), "host\n")
-  const ws = await call("provision", { project: "website" })
-  expect(ws.files).toBe(4) // only the fixture's real files
-  expect(ws.importSkipped).toBe(6) // .env, docs/.env.local, .git, id_rsa, cert.pem, sub/.ssh
-  // the full sorted list, not a containment check: the old slice(0, 5)
-  // dropped whichever name readdir order put sixth, so this passed on
-  // APFS and failed on ext4 (#477)
-  expect(ws.skippedSecrets).toEqual([".env", ".git", "cert.pem", "docs/.env.local", "id_rsa", "sub/.ssh"])
-  expect(existsSync(join(ws.path, ".env"))).toBe(false)
-  expect(existsSync(join(ws.path, "id_rsa"))).toBe(false)
-  expect(existsSync(join(ws.path, ".git"))).toBe(false)
-  const st = await call("status", {})
-  expect(st.logicalBytes).toBe(14 + 1000 + 1000 + 15) // none of the secrets' bytes either
-})
+test("native v2.0.1 headless file ops + spill, #1749 dirty-overlay guard, #1590 nested-unit refusal, publish guard/--force, .git-preserving restore, and cooperative close/compact", async () => {
+  const ctx = await nativeTools()
+  try {
+    const repo = mkTmp("p4-test-plugin-gitrepo-")
+    mkdirSync(join(repo, ".git"), { recursive: true })
+    writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+    mkdirSync(join(repo, "src"), { recursive: true })
+    writeFileSync(join(repo, "README.md"), "native layerfs v2\n")
+    writeFileSync(join(repo, "src", "app.ts"), "export const VERSION = 1;\nexport const SHARED = 'base';\n")
 
-test("item 3: an import over the file limit is refused, not swept in", () => {
-  const src = mkTmp("layerfs-big-")
-  // a small limit: 20,001 real files outran a 30s budget under load
-  for (let i = 0; i <= 50; i++) writeFileSync(join(src, `f${i}.txt`), "")
-  expect(() => scanImportTree(src, { maxFiles: 50 })).toThrow("over the import limit of 50")
-  expect(() => scanImportTree(src, { maxFiles: 51 })).not.toThrow()
-  expect(IMPORT_MAX_FILES).toBe(20000) // the default the sim backend imports with
-})
+    // Headless initial provision (zero kernel mount!)
+    const headlessMain = await ctx.call("provision", { project: "webapp", source: repo, mode: "headless" }, "claude")
+    expect(headlessMain.mode).toBe("headless")
+    expect(headlessMain.path).toBeNull()
+    expect(headlessMain.projectCreated).toBe(true)
+    expect(headlessMain.gitExcluded).toBe(true)
 
-test("item 4: the store is private, and a file's mode survives the store", async () => {
-  const { call, home, src } = await simTools()
-  writeFileSync(join(src, "secret.txt"), "s3cret\n")
-  chmodSync(join(src, "secret.txt"), 0o600)
-  const ws = await call("provision", { project: "website" })
-  const mode = (p) => statSync(p).mode & 0o777
-  expect(mode(join(home, "store"))).toBe(0o700)
-  expect(mode(join(home, "projects"))).toBe(0o700)
-  expect(mode(join(home, "workspaces"))).toBe(0o700)
-  expect(mode(ws.path)).toBe(0o700)
-  expect(mode(join(ws.path, "secret.txt"))).toBe(0o600) // 0600 in, 0600 out
-  expect(mode(join(ws.path, "README.md"))).toBe(mode(join(src, "README.md"))) // the source's own mode, kept
-  expect(mode(join(home, "accounting.json"))).toBe(0o600) // record files stay private
-})
+    // Fork `feat/api`, `peer`, and `stale-feat` with 0 copied bytes
+    const fApi = await ctx.call("fork", { project: "webapp", branch: "feat/api" }, "codex")
+    expect(fApi.copiedBytes).toBe(0)
+    await ctx.call("fork", { project: "webapp", branch: "peer" }, "agy")
+    await ctx.call("fork", { project: "webapp", branch: "stale-feat" }, "codex")
 
-test("the registry package ships the sim backend only; native is refused, never silently substituted", async () => {
-  const sim = await createBackend({ MAGPIE_LAYERFS_HOME: mkTmp("layerfs-sim-") })
-  expect(sim).toBeInstanceOf(SimBackend)
-  // an SDK path lying around changes nothing: there is no native backend to turn on
-  const sim2 = await createBackend({ MAGPIE_LAYERFS_HOME: mkTmp("layerfs-sim-"), LAYERFS_SDK_PATH: "/x/index.js" })
-  expect(sim2).toBeInstanceOf(SimBackend)
-  // an explicit native request — env or option — is refused loudly
-  await expect(createBackend({ MAGPIE_LAYERFS_BACKEND: "native" })).rejects.toThrow("not shipped")
-  await expect(createBackend(
-    { MAGPIE_LAYERFS_HOME: mkTmp("layerfs-sim-") }, { native: true })).rejects.toThrow("not shipped")
-  await expect(createBackend({ MAGPIE_LAYERFS_BACKEND: "bogus" })).rejects.toThrow("auto or sim")
-})
+    // Writing a .lww rule targeting .git headlessly is refused fail-closed
+    await expect(ctx.call("file", {
+      op: "write",
+      project: "webapp",
+      branch: "feat/api",
+      path: "/.lww",
+      content: ".git/**\n",
+    })).rejects.toThrow(".lww")
 
-test("item 8 + r2 item 3: no trajectory file in the store, and no tool call writes into the page folder", async () => {
+    // Headless Store ops on `feat/api`: stat, read, apply, glob, grep, diff, and >4KB spill
+    const statOut = await ctx.call("file", { op: "stat", project: "webapp", branch: "feat/api", path: "/README.md" })
+    expect(statOut.size).toBe(18)
+
+    const readOut = await ctx.call("file", { op: "read", project: "webapp", branch: "feat/api", path: "/README.md" })
+    expect(readOut.text).toBe("native layerfs v2\n")
+
+    await ctx.call("file", {
+      op: "apply",
+      project: "webapp",
+      branch: "feat/api",
+      changes: [
+        { op: "edit", path: "/src/app.ts", old_string: "VERSION = 1", new_string: "VERSION = 2" },
+        { op: "write", path: "/src/api.ts", content: "export const endpoint = '/v2/health';\n" + "// pad\n".repeat(900) },
+      ],
+      message: "headless batch on feat/api",
+    }, "codex")
+
+    const globOut = await ctx.call("file", { op: "glob", project: "webapp", branch: "feat/api", pattern: "**/*.ts" })
+    expect(globOut.items.map((i) => i.path).sort()).toEqual(["/src/api.ts", "/src/app.ts"])
+
+    const grepOut = await ctx.call("file", { op: "grep", project: "webapp", branch: "feat/api", pattern: "/v2/health", fixed: true })
+    expect(grepOut.items.length).toBe(1)
+    expect(grepOut.items[0].path).toBe("/src/api.ts")
+
+    const diffOut = await ctx.call("file", { op: "diff", project: "webapp", branch: "feat/api", from: "main" })
+    expect(diffOut.items.filter((i) => i.type === "file").map((i) => i.path).sort()).toEqual(["/src/api.ts", "/src/app.ts"])
+
+    const bigRead = await ctx.call("file", { op: "read", project: "webapp", branch: "feat/api", path: "/src/api.ts" })
+    expect(bigRead.spilled).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(bigRead), "utf8")).toBeLessThanOrEqual(MAX_INLINE_BYTES)
+    expect(existsSync(bigRead.spillPath)).toBe(true)
+    spillFiles.push(bigRead.spillPath)
+
+    // Mount `peer`, write an uncommitted file, and verify #1749 dirty-overlay guard + #1590 nested-unit refusal
+    const wsPeer = await ctx.call("provision", { project: "webapp", branch: "peer", source: repo }, "agy")
+    writeFileSync(join(wsPeer.path, "uncommitted_local.txt"), "MUST_SURVIVE_1749\n")
+
+    await expect(ctx.call("merge", { project: "webapp", branch: "peer", from: "feat/api" }))
+      .rejects.toThrow("#1749")
+    expect(readFileSync(join(wsPeer.path, "uncommitted_local.txt"), "utf8")).toBe("MUST_SURVIVE_1749\n")
+
+    await expect(ctx.call("merge", {
+      project: "webapp",
+      branch: "peer",
+      from: "feat/api",
+      autoCommitDirty: true,
+      units: ["/src/api.ts", "/src"],
+    })).rejects.toThrow("#1590")
+
+    const merged = await ctx.call("merge", {
+      project: "webapp",
+      branch: "peer",
+      from: "feat/api",
+      autoCommitDirty: true,
+      message: "safe 3-way merge",
+    }, "agy")
+    expect(merged.commit).toBeTruthy()
+    // Post-merge NFSv3 remount makes both local and merged files immediately readable on disk
+    expect(readFileSync(join(wsPeer.path, "uncommitted_local.txt"), "utf8")).toBe("MUST_SURVIVE_1749\n")
+    expect(readFileSync(join(wsPeer.path, "src", "api.ts"), "utf8")).toContain("/v2/health")
+    expect(readFileSync(join(wsPeer.path, "src", "app.ts"), "utf8")).toContain("VERSION = 2")
+
+    // Publish `peer` -> `main` as Layer 1; re-publish is idempotent
+    const pub1 = await ctx.call("publish", { project: "webapp", branch: "peer" }, "agy")
+    expect(pub1.layer).toBe(1)
+    expect(pub1.overwrote).toBe(false)
+    const pubAgain = await ctx.call("publish", { project: "webapp", branch: "peer" }, "agy")
+    expect(pubAgain.alreadyPublished).toBe(true)
+
+    // Restore published `main` into existing Git working tree while strictly preserving `.git`
+    await expect(ctx.call("restore", { project: "webapp", destination: repo })).rejects.toThrow("not empty")
+    const restored = await ctx.call("restore", { project: "webapp", destination: repo, branch: "main", overwrite: true })
+    expect(restored.gitPreserved).toBe(true)
+    expect(readFileSync(join(repo, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/main\n")
+    expect(readFileSync(join(repo, "uncommitted_local.txt"), "utf8")).toBe("MUST_SURVIVE_1749\n")
+    expect(readFileSync(join(repo, "src", "api.ts"), "utf8")).toContain("/v2/health")
+
+    // Stale branch `stale-feat` forked before `main` moved is refused unless `force: true`
+    await ctx.call("file", {
+      op: "write",
+      project: "webapp",
+      branch: "stale-feat",
+      path: "/stale.txt",
+      content: "stale branch edit\n",
+      message: "stale edit",
+    }, "codex")
+    await expect(ctx.call("publish", { project: "webapp", branch: "stale-feat" })).rejects.toThrow("main has moved")
+    await expect(ctx.call("publish", { project: "webapp", branch: "main" })).rejects.toThrow("other than main")
+
+    const forced = await ctx.call("publish", { project: "webapp", branch: "stale-feat", force: true }, "codex")
+    expect(forced.overwrote).toBe(true)
+    expect(forced.previousMain).toBe(pub1.commit)
+
+    // Dirty close refuses without commit/discard; close with discard + compact unmounts cleanly
+    writeFileSync(join(wsPeer.path, "drop_me.txt"), "ephemeral\n")
+    await expect(ctx.call("close", { project: "webapp", branch: "peer" })).rejects.toThrow("uncommitted")
+    const closed = await ctx.call("close", { project: "webapp", branch: "peer", discard: true, compact: true })
+    expect(closed.closed).toBe(true)
+    expect(closed.stillMounted).toBe(false)
+    expect(closed.compact.store).toBe("local")
+  } finally {
+    await ctx.cleanup()
+  }
+}, 60000)
+
+test("native v2.0.1 exec: disabled by default, native-APFS SQLITE_SCRATCH_DIR WAL safety, closed stdin, background child reaping, and timeout kill", async () => {
+  const off = await nativeTools({})
+  try {
+    await off.call("provision", { project: "website" })
+    await expect(off.call("exec", { project: "website", command: "echo hi > hi.txt" }))
+      .rejects.toThrow("disabled by default")
+    const hist = await off.call("history", { project: "website" })
+    expect(hist.commits.length).toBe(1)
+
+    process.env.LAYERFS_EXEC = "1"
+    try {
+      const enabledByEnv = await off.call("exec", { project: "website", command: "echo hi > hi.txt" })
+      expect(enabledByEnv.exitCode).toBe(0)
+      expect(enabledByEnv.changed).toBe(true)
+    } finally {
+      delete process.env.LAYERFS_EXEC
+    }
+  } finally {
+    await off.cleanup()
+  }
+
+  const ctx = await nativeTools({ exec: true })
+  try {
+    const ws = await ctx.call("provision", { project: "website" })
+
+    // Verify off-mount native-APFS TMPDIR, XDG_CACHE_HOME & SQLITE_SCRATCH_DIR (including real SQLite WAL DB!)
+    const scratchCheck = await ctx.call("exec", {
+      project: "website",
+      command: [
+        'echo "TMP=$TMPDIR"',
+        'echo scratch > "$TMPDIR/probe.txt"',
+        'echo cache > "$XDG_CACHE_HOME/probe.txt"',
+        'python3 -c "import os, sqlite3; p=os.path.join(os.environ[\'SQLITE_SCRATCH_DIR\'], \'wal.db\'); c=sqlite3.connect(p); assert c.execute(\'PRAGMA journal_mode=WAL\').fetchone()[0].lower()==\'wal\'; c.execute(\'CREATE TABLE t(x INT)\'); c.commit(); c.close()"',
+      ].join(" && "),
+    })
+    expect(scratchCheck.exitCode).toBe(0)
+    expect(scratchCheck.stdout).toContain(`TMP=${join(ws.scratchDir, ".tmp")}`)
+    expect(scratchCheck.changed).toBe(false)
+    expect(scratchCheck.commit).toBeNull()
+    expect(existsSync(join(ws.sqliteScratchDir, "wal.db"))).toBe(true)
+
+    // Failing command still checkpoints workspace edits
+    const failed = await ctx.call("exec", { project: "website", command: "echo x > partial.txt; exit 3" })
+    expect(failed.exitCode).toBe(3)
+    expect(failed.changed).toBe(true)
+    expect(failed.commit).toBeTruthy()
+
+    // Closed stdin returns immediately
+    const t0 = Date.now()
+    const catRes = await ctx.call("exec", { project: "website", command: "cat", timeoutMs: 5000 })
+    expect(catRes.exitCode).toBe(0)
+    expect(Date.now() - t0).toBeLessThan(3000)
+
+    // Background child does not hold call open, and timeout kills process group
+    const t1 = Date.now()
+    const bg = await ctx.call("exec", { project: "website", command: "sleep 6 & echo started", timeoutMs: 1000 })
+    expect(bg.stdout).toContain("started")
+    expect(Date.now() - t1).toBeLessThan(4000)
+
+    const t2 = Date.now()
+    const timed = await ctx.call("exec", { project: "website", command: "sleep 30", timeoutMs: 1000 })
+    expect(timed.timedOut).toBe(true)
+    expect(Date.now() - t2).toBeLessThan(4000)
+  } finally {
+    await ctx.cleanup()
+  }
+}, 60000)
+
+test("native v2.0.1 trajectory HTTP page-service: zero-write empty state, CSP frame-ancestors, #1228 forward, Origin/Host/route hardening, XSS </script> escaping, per-agent events, and read-only page/ dir", async () => {
   const pageDir = join(import.meta.dir, "page")
-  const listedBefore = readdirSync(pageDir).sort()
-  const { call, home } = await simTools()
-  await call("provision", { project: "website" })
-  await call("fork", { project: "website", branch: "feat" })
-  const feat = await call("provision", { project: "website", branch: "feat" })
-  writeFileSync(join(feat.path, "f.txt"), "f\n")
-  await call("checkpoint", { project: "website", branch: "feat", message: "work" })
-  // the registry review's install-folder rule: a run of mutating calls
-  // leaves the page folder exactly as shipped — no live file, no tmp file
-  expect(readdirSync(pageDir).sort()).toEqual(listedBefore)
-  // 0.7.0 refreshed <root>/trajectory.json after every call; 0.7.1
-  // dropped that — the refresh re-walked branch chains per call for a
-  // file nothing read (r2 item 3), and nothing writes one now either
-  expect(existsSync(join(home, "trajectory.json"))).toBe(false)
-  // the trajectory itself is still there, built when asked
-  const traj = await new SimBackend(home).trajectory()
-  const proj2 = traj.projects.find((p) => p.name === "website")
-  expect(proj2.branches.map((x) => x.name).sort()).toEqual(["feat", "main"])
-  const featSlice2 = proj2.branches.find((x) => x.name === "feat")
-  expect(featSlice2.commits.at(-1).message).toBe("work")
-  expect(traj.totals.logicalBytes).toBeGreaterThan(0)
-})
+  const pageFilesBefore = readdirSync(pageDir).sort()
+  const expectedCsp = `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`
 
-test("trajectory() rebuilds read only new commits: a second rebuild reads none", async () => {
-  const { call, home } = await simTools()
-  await call("provision", { project: "website" })
-  const b = new SimBackend(home)
-  await b.trajectory() // first build parses every record once
-  // guard: summaries are cached per project/id, so a rebuild with
-  // nothing new must not touch the store's records again
-  let reads = 0
-  const orig = b.readCommit.bind(b)
-  b.readCommit = (...a) => { reads++; return orig(...a) }
-  await b.trajectory()
-  expect(reads).toBe(0)
-  await call("checkpoint", { project: "website", message: "second" })
-  reads = 0
-  const t = await b.trajectory()
-  const main = t.projects.find((p) => p.name === "website").branches.find((x) => x.name === "main")
-  expect(main.commits).toHaveLength(2)
-  expect(main.commits[0].message).toMatch(/^Import /)
-  expect(main.commits.at(-1).message).toBe("second")
-  expect(reads).toBe(1) // only the new checkpoint's record
-})
+  // (a) Absent or uninitialized LAYERFS_ROOT answers empty state (so frames never hang) while writing zero files/dirs on disk
+  const emptyRoot = mkTmp("p4-test-plugin-empty-")
+  rmSync(emptyRoot, { recursive: true, force: true })
+  const emptyCfg = mkTmp("p4-test-plugin-cfg-")
+  const { port: emptyPort } = await startNativeService(emptyCfg, { layerfsRoot: emptyRoot, fastIdle: true })
+  const emptyAns = await serviceData(`http://127.0.0.1:${emptyPort}/`, (x) => Array.isArray(x.projects))
+  expect(emptyAns.data.projects).toEqual([])
+  expect(emptyAns.html).toContain('id="empty"')
+  expect(existsSync(emptyRoot)).toBe(false)
 
-test("calls record the real calling agent on commits and events; the trajectory carries it", async () => {
-  const { call, tool, home } = await simTools()
-  await call("provision", { project: "website" }) // agent "test" imports main
-  await call("fork", { project: "website", branch: "claude", from: "main" })
-  const ws = await call("provision", { project: "website", branch: "claude" })
-  writeFileSync(join(ws.path, "claude-work.txt"), "claude was here\n")
-  // a second agent checkpoints on the branch: the commit names the agent that made it
-  await tool.checkpoint.execute(
-    { project: "website", branch: "claude", message: "claude: first edit" },
-    { agent: "claude", abort: AbortSignal.timeout(5000) })
-  const b = new SimBackend(home)
-  const traj = await b.trajectory()
-  const proj = traj.projects.find((p) => p.name === "website")
-  const mainImport = proj.branches.find((x) => x.name === "main").commits[0]
-  expect(mainImport.agent).toBe("test") // the importing agent, not a guess from the branch name
-  const claudeCommit = proj.branches.find((x) => x.name === "claude").commits.at(-1)
-  expect(claudeCommit.agent).toBe("claude")
-  // events carry it too
-  const events = b.readEvents()
-  expect(events.find((e) => e.kind === "provision" && e.branch === "main").agent).toBe("test")
-  expect(events.find((e) => e.kind === "checkpoint" && e.branch === "claude").agent).toBe("claude")
-})
+  mkdirSync(emptyRoot, { recursive: true })
+  writeFileSync(join(emptyRoot, "unrelated.txt"), "x")
+  expect((await serviceData(`http://127.0.0.1:${emptyPort}/`, (x) => Array.isArray(x.projects))).data.projects).toEqual([])
+  expect(existsSync(join(emptyRoot, "home"))).toBe(false)
 
-test("items 9+10: slash branches are distinct, flat, and listed everywhere", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  await call("fork", { project: "website", branch: "feat/x" })
-  await call("fork", { project: "website", branch: "feat__x" })
-  const a = await call("provision", { project: "website", branch: "feat/x" })
-  const b = await call("provision", { project: "website", branch: "feat__x" })
-  expect(a.path).not.toBe(b.path) // feat/x and feat__x no longer collide on one directory
-  writeFileSync(join(a.path, "only-x.txt"), "x\n")
-  const cp = await call("checkpoint", { project: "website", branch: "feat/x", message: "x work" })
-  expect(cp.added).toBe(1)
-  const st = await call("status", {})
-  expect(st.projects[0].branches).toEqual(["feat/x", "feat__x", "main"]) // slash branches are listed
-  const h = await call("history", { project: "website", branch: "feat/x" })
-  expect(h.commits[0].message).toBe("x work")
-  const h2 = await call("history", { project: "website", branch: "feat__x" })
-  expect(h2.commits[0].message).toContain("Import")
-  const traj = await new SimBackend(st.root).trajectory()
-  expect(traj.projects[0].branches.map((x) => x.name).sort()).toEqual(["feat/x", "feat__x", "main"])
-})
+  // (b) Live native project serves trajectory HTML with full security headers, #1228 forward params, XSS escaping, and per-agent events
+  const ctx = await nativeTools()
+  try {
+    const evil = "x</script><script>alert(1)</script>y"
+    const ws = await ctx.call("provision", { project: "website" }, "claude")
+    writeFileSync(join(ws.path, "xss.txt"), "payload\n")
+    await ctx.call("checkpoint", { project: "website", message: evil }, "claude")
 
-// ---- the round-2 review's findings, one regression test each ------------------
+    await ctx.call("fork", { project: "website", branch: "codex-feat", from: "main" }, "codex")
+    await ctx.call("file", {
+      op: "write",
+      project: "website",
+      branch: "codex-feat",
+      path: "/codex.js",
+      content: "export const ok = true;\n",
+      message: "codex headless commit",
+    }, "codex")
 
-test("r2 item 1: the source guard compares real paths — a symlink to a refused directory is refused", async () => {
-  const cfg = mkTmp("magpie-config-")
-  writeFileSync(join(cfg, "plugin-auth.json"), JSON.stringify({ token: "secret" }))
-  // (a) a symlink whose target is the refused directory: resolve()
-  // spellings differ, real paths do not
-  const link = join(mkTmp("layerfs-links-"), "cfglink")
-  symlinkSync(cfg, link)
-  expect(() => checkSourceDir(link, { configDir: cfg })).toThrow("refusing to import")
-  // a symlink PARENT of the source is seen through the same way
-  const inner = join(mkTmp("layerfs-outer-"), "proj")
-  mkdirSync(inner)
-  const parentLink = join(mkTmp("layerfs-links-"), "parentlink")
-  symlinkSync(dirname(inner), parentLink)
-  expect(() => checkSourceDir(join(parentLink, "proj"), { configDir: dirname(inner) })).toThrow("refusing to import")
-  // and end to end: provision through the symlink is refused, nothing imported
-  const home = mkTmp("layerfs-home-")
-  process.env.MAGPIE_LAYERFS_HOME = home
-  process.env.MAGPIE_LAYERFS_BACKEND = "sim"
-  const { tool } = await LayerfsTools({ directory: cfg }, {})
-  const call = (name, args) => tool[name].execute(args, { agent: "test", abort: AbortSignal.timeout(5000) })
-  await expect(call("provision", { project: "website", source: link })).rejects.toThrow("refusing to import")
-  const st = await call("status", {})
-  expect(st.projects).toEqual([])
-})
+    const { data, html } = await serviceData(
+      ctx.url,
+      (d) =>
+        d.backend === "native" &&
+        (d.projects.find((p) => p.name === "website")?.branches.find((b) => b.name === "main")?.commits ?? [])
+          .some((c) => c.message === evil) &&
+        (d.events ?? []).some((e) => e.kind === "file_write" && e.branch === "codex-feat"),
+    )
 
-test("r2 item 1: the source guard folds case — a case-variant spelling of a refused root is refused", () => {
-  const mixed = mkTmp("Layerfs-Case-")
-  // the same directory, named by a differently-cased spelling: on a
-  // case-insensitive volume that spelling IS the directory; the
-  // guard's case-folded realpath comparison refuses it everywhere,
-  // including here, where the volume is case-sensitive and the
-  // lowercase spelling does not even exist as a path
-  const lowerSpelling = join(dirname(mixed), basename(mixed).toLowerCase())
-  expect(lowerSpelling).not.toBe(mixed)
-  expect(() => checkSourceDir(mixed, { configDir: lowerSpelling })).toThrow("refusing to import")
-  // the review's "~/.Config/Magpie" shape: an upper-case spelling of
-  // the source itself — refused as the config dir where the volume
-  // folds case, "not a directory" where it does not; never imported
-  const variant = join(dirname(mixed), basename(mixed).toUpperCase())
-  expect(() => checkSourceDir(variant, { configDir: mixed })).toThrow(/refusing to import|not a directory/)
-  // a refused root that does not exist at all must not make the guard throw the wrong error
-  const ok = mkTmp("layerfs-oksrc-")
-  expect(checkSourceDir(ok, { configDir: join(mkTmp("layerfs-gone-"), "nope") })).toBe(ok)
-})
+    expect(html).toContain('id="graph"')
+    expect(html).not.toContain("</script><script>alert(1)")
+    const mainCommits = data.projects.find((p) => p.name === "website").branches.find((b) => b.name === "main").commits
+    expect(mainCommits.find((c) => c.message === evil)?.agent).toBe("claude")
 
-test("r2 item 2: project a branch b--c and project a--b branch c never share a workspace", async () => {
-  const { call } = await simTools() // its wrapper supplies the (ignored) source branch provisions require
-  const dirA = mkTmp("layerfs-srcA-")
-  writeFileSync(join(dirA, "a.txt"), "from A\n")
-  const dirB = mkTmp("layerfs-srcB-")
-  writeFileSync(join(dirB, "b.txt"), "from B\n")
-  await call("provision", { project: "a", source: dirA })
-  await call("fork", { project: "a", branch: "b--c" })
-  const pa = await call("provision", { project: "a", branch: "b--c" })
-  await call("provision", { project: "a--b", source: dirB })
-  await call("fork", { project: "a--b", branch: "c" })
-  const pb = await call("provision", { project: "a--b", branch: "c" })
-  // pre-fix both were workspaces/a--b--c, and pb answered a's checkout
-  expect(pb.path).not.toBe(pa.path)
-  expect(pb.reused).toBe(false)
-  expect(readFileSync(join(pb.path, "b.txt"), "utf8")).toBe("from B\n")
-  const st = await call("status", {})
-  expect(st.workspaces).toBe(4) // a/main, a/b--c, a--b/main, a--b/c — counted across project dirs
-  writeFileSync(join(pb.path, "b2.txt"), "more B\n")
-  const cp = await call("checkpoint", { project: "a--b", branch: "c", message: "B work" })
-  expect(cp.added).toBe(1)
-  expect(cp.deleted).toBe(0) // pre-fix this committed a's files into a--b (added 1, deleted 1)
-  const ha = await call("history", { project: "a", branch: "b--c" })
-  expect(ha.commits).toHaveLength(1) // a's branch untouched by a--b's checkpoint
-})
+    const res = await fetch(ctx.url)
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toContain("text/html")
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(res.headers.get("content-security-policy")).toBe(expectedCsp)
+    expect(res.headers.get("cache-control")).toContain("no-store")
+    expect(res.headers.get("access-control-allow-origin")).toBeNull()
 
-test("r2 item 2: branches Main and main are distinct, on disk as in the model", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  await call("fork", { project: "website", branch: "Main" })
-  const lower = await call("provision", { project: "website", branch: "main" })
-  const upper = await call("provision", { project: "website", branch: "Main" })
-  // %4Dain vs main: distinct files even on a case-insensitive volume —
-  // pre-fix they shared branches/main.json and one workspace
-  expect(upper.path).not.toBe(lower.path)
-  writeFileSync(join(upper.path, "upper.txt"), "upper\n")
-  await call("checkpoint", { project: "website", branch: "Main", message: "upper work" })
-  const mainHist = await call("history", { project: "website", branch: "main" })
-  expect(mainHist.commits).toHaveLength(1) // a checkpoint on Main did not move main's head
-  const st = await call("status", {})
-  expect(st.projects[0].branches).toEqual(["Main", "main"])
-})
+    // #1228: forwarded page request with Host 127.0.0.1:<port>, no Origin, lang/theme/wall query
+    const forwarded = await rawRequest(ctx.port, `127.0.0.1:${ctx.port}`, "/?lang=zh&theme=dark&wall=1")
+    expect(forwarded).toMatch(/^HTTP\/1\.1 200/)
+    expect(forwarded).toContain('<html lang="zh" data-theme="dark" data-magpie-wall>')
+    expect(forwarded).toContain('id="graph"')
 
-test("r2 item 6: exec's stdin is closed — a command that reads it finishes at once", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  const t0 = Date.now()
-  const r = await call("exec", { project: "website", command: "cat", timeoutMs: 5000 })
-  expect(r.timedOut).toBeUndefined()
-  expect(r.exitCode).toBe(0)
-  expect(Date.now() - t0).toBeLessThan(3000) // pre-fix: an open stdin pipe held it to the full timeout
-})
+    // Cross-origin, DNS-rebinding Host, and non-root asset probes are all refused
+    for (const origin of ["null", "https://evil.example"]) {
+      const r = await get(ctx.url, { origin })
+      expect(r.status).toBe(403)
+      expect(r.headers["access-control-allow-origin"]).toBeUndefined()
+    }
+    expect(await rawRequest(ctx.port, `evil.example:${ctx.port}`)).toMatch(/^HTTP\/1\.1 403/)
+    expect(await rawRequest(ctx.port, `localhost:${ctx.port}`)).toMatch(/^HTTP\/1\.1 200/)
+    for (const p of ["trajectory-live.js", "app.js", "view.js", "style.css", "trajectory.html"]) {
+      expect((await get(`${ctx.url}${p}`)).status).toBe(404)
+    }
 
-test("r2 item 6: background children cannot hold an exec call open, and a timeout kills the group", async () => {
-  const { call } = await simTools()
-  await call("provision", { project: "website" })
-  const t0 = Date.now()
-  const r = await call("exec", { project: "website", command: "sleep 6 & echo started", timeoutMs: 1000 })
-  expect(r.stdout).toContain("started")
-  expect(Date.now() - t0).toBeLessThan(4000) // pre-fix: ~6011 ms, waiting for 'close' on the held pipe
-  const t1 = Date.now()
-  const r2 = await call("exec", { project: "website", command: "sleep 30", timeoutMs: 1000 })
-  expect(r2.timedOut).toBe(true)
-  expect(Date.now() - t1).toBeLessThan(4000) // the group kill lands; no orphaned sleep outlives the call
-})
+    // A fresh LayerfsTools instance on the same initialized LAYERFS_ROOT serves existing projects immediately
+    const { port: secondPort } = await startNativeService(ctx.cfgDir, { layerfsRoot: ctx.layerfsRoot, fastIdle: true })
+    const second = await serviceData(`http://127.0.0.1:${secondPort}/`, (d) => d.projects.some((p) => p.name === "website"))
+    expect(second.data.backend).toBe("native")
 
-test("r2 item 7: storedBytes grows by the commit record's size, not just the changed blobs", async () => {
-  const { call, home } = await simTools()
-  const ws = await call("provision", { project: "website" })
-  const before = await call("status", {})
-  writeFileSync(join(ws.path, "tiny.txt"), "x") // a 1-byte change on the imported tree
-  const cp = await call("checkpoint", { project: "website", message: "tiny" })
-  expect(cp.newBytes).toBe(1)
-  const after = await call("status", {})
-  const recordBytes = statSync(join(home, "projects", "website", "commits", `${cp.commit}.json`)).size
-  expect(recordBytes).toBeGreaterThan(0)
-  // pre-fix the growth was 1 (the blob alone); the manifest record is counted now
-  expect(after.storedBytes - before.storedBytes).toBe(recordBytes + 1)
-})
+    // And provisioning on emptyRoot makes the original empty-store service serve the new project on reload
+    const { value: { tool: emptyTool } } = await startNativeService(emptyCfg, { layerfsRoot: emptyRoot, fastIdle: true })
+    const emptyCleanup = await createBackend({ layerfsRoot: emptyRoot, fastIdle: true })
+    nativeBackends.push(emptyCleanup)
+    await emptyTool.provision.execute(
+      { project: "firstproj", source: ctx.src, mode: "headless" },
+      { agent: "test", abort: AbortSignal.timeout(20000) },
+    )
+    const promoted = await serviceData(`http://127.0.0.1:${emptyPort}/`, (d) => d.projects.some((p) => p.name === "firstproj"))
+    expect(promoted.data.backend).toBe("native")
 
-// #360: workspace paths go upstream in tool results, so the default root
-// names neither the app nor the host, and an existing ~/.magpie-layerfs
-// is moved once with a link left behind.
-test("#360: a fresh home gets a default root that does not name magpie", () => {
-  const home = mkTmp("lfs-home-")
-  const root = defaultRoot(home)
-  expect(root).toBe(join(home, DEFAULT_ROOT))
-  expect(/magpie/i.test(DEFAULT_ROOT)).toBe(false)
-  expect(existsSync(join(home, LEGACY_ROOT))).toBe(false) // nothing made at the old name
-})
-
-test("#360: a 0.7.2 root is moved once, its workspaces answer the new path, and the old path still resolves", async () => {
-  const home = mkTmp("lfs-home-")
-  const legacy = join(home, LEGACY_ROOT)
-  const old = new SimBackend(legacy) // what 0.7.2 made at the old default
-  const ws = await old.provision("website", "main", fixture())
-  writeFileSync(join(ws.path, "kept.txt"), "work in progress\n")
-
-  const root = defaultRoot(home)
-  expect(root).toBe(join(home, DEFAULT_ROOT))
-  expect(lstatSync(legacy).isSymbolicLink()).toBe(true)
-  expect(realpathSync(legacy)).toBe(realpathSync(root))
-  expect(readFileSync(join(ws.path, "kept.txt"), "utf8")).toBe("work in progress\n") // old path, via the link
-
-  const b = new SimBackend(root)
-  const again = await b.provision("website", "main")
-  expect(again.reused).toBe(true)
-  expect(again.path).toBe(join(root, "workspaces", "website", "main"))
-  expect(readFileSync(join(again.path, "kept.txt"), "utf8")).toBe("work in progress\n")
-  const cp = await b.checkpoint("website", "main", "after the move")
-  expect(cp.added).toBe(1)
-
-  expect(defaultRoot(home)).toBe(root) // the second call moves nothing
-  expect(lstatSync(legacy).isSymbolicLink()).toBe(true)
-})
-
-test("#360: a legacy root the user made a link is used where it is", () => {
-  const home = mkTmp("lfs-home-")
-  const elsewhere = mkTmp("lfs-elsewhere-")
-  symlinkSync(elsewhere, join(home, LEGACY_ROOT), "dir")
-  expect(defaultRoot(home)).toBe(join(home, LEGACY_ROOT))
-  expect(existsSync(join(home, DEFAULT_ROOT))).toBe(false)
-})
-
-// ---- 0.10.0: the page is served by the host's own localhost service ----
-// The 0.9.0 review holds: nothing writes into the installed plugin's own
-// folder — no live file, no link, no rename. The host serves the page
-// itself (page-service.mjs): the installed page/index.html only
-// navigates its frame to it, and the service embeds backend.trajectory()
-// in the HTML it returns. The tests below drive the service over HTTP
-// the way a browser would, and the install folder is asserted untouched
-// by the run.
-
-test("0.10.0: the service serves the live trajectory, and tool calls write nothing into the package's page folder", async () => {
-  const { call, url } = await simTools()
-  const before = readdirSync(join(import.meta.dir, "page")).sort()
-  await call("provision", { project: "website" })
-  const { data, html } = await serviceData(url, (x) => !!x.projects.find((p) => p.name === "website"))
-  expect(data.projects.at(-1).name).toBe("website")
-  expect(html).toContain('id="graph"')
-  expect(html).toContain("location.reload()") // the page refreshes itself for liveness
-  // the answer's shape: HTML only, no-store, nosniff, and no CORS
-  const res = await fetch(url)
-  expect(res.status).toBe(200)
-  expect(res.headers.get("content-type")).toContain("text/html")
-  expect(res.headers.get("x-content-type-options")).toBe("nosniff")
-  expect(res.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`)
-  expect(res.headers.get("cache-control")).toContain("no-store")
-  expect(res.headers.get("access-control-allow-origin")).toBeNull()
-  // the package's own page folder is exactly as it was: no live file,
-  // no link, nothing renamed in or out
-  expect(readdirSync(join(import.meta.dir, "page")).sort()).toEqual(before)
-  const st = lstatSync(join(import.meta.dir, "page"))
-  expect(st.isSymbolicLink()).toBe(false)
-  expect(st.isDirectory()).toBe(true)
-}, 30000)
-
-test("0.10.0: the service refuses cross-origin reads, foreign hosts, and non-root routes", async () => {
-  const { call, url, port } = await simTools()
-  await call("provision", { project: "website" })
-  await serviceData(url, (x) => !!x.projects.find((p) => p.name === "website"))
-  // a sandboxed iframe's fetch sends Origin: null; a real site's sends
-  // its own origin — both are refused, and neither gets CORS headers
-  for (const origin of ["null", "https://evil.example"]) {
-    const r = await get(url, { origin })
-    expect(r.status).toBe(403)
-    expect(r.headers["access-control-allow-origin"]).toBeUndefined()
+    // Package's page/ folder was never written to, linked, or mutated
+    expect(readdirSync(pageDir).sort()).toEqual(pageFilesBefore)
+    expect(lstatSync(pageDir).isSymbolicLink()).toBe(false)
+    expect(lstatSync(pageDir).isDirectory()).toBe(true)
+  } finally {
+    await ctx.cleanup()
   }
-  // a DNS-rebinding name arrives with the attacker's Host
-  const evil = await rawRequest(port, `evil.example:${port}`)
-  expect(evil).toMatch(/^HTTP\/1\.1 403/)
-  // the loopback names pass, as does a plain navigation (no Origin)
-  const local = await rawRequest(port, `localhost:${port}`)
-  expect(local).toMatch(/^HTTP\/1\.1 200/)
-  const plain = await get(url)
-  expect(plain.status).toBe(200)
-  // there is no .js data file to steal, and no asset route at all
-  for (const p of ["trajectory-live.js", "app.js", "view.js", "style.css", "trajectory.html"]) {
-    expect((await get(`${url}${p}`)).status).toBe(404)
-  }
-}, 30000)
+}, 60000)
 
-test("#1228: the request magpie's page forward sends (the service's own Host, no Origin, the language query) is served", async () => {
-  const { call, url, port } = await simTools()
-  await call("provision", { project: "website" })
-  await serviceData(url, (x) => !!x.projects.find((p) => p.name === "website"))
-  // internal/gui/pageservice.go: Host is 127.0.0.1:<port>, the cookie is
-  // taken off, and a navigation from the page's frame carries no Origin
-  const r = await rawRequest(port, `127.0.0.1:${port}`, "/?lang=zh")
-  expect(r).toMatch(/^HTTP\/1\.1 200/)
-  expect(r).toContain('id="graph"')
-}, 30000)
+test("Linux & unprivileged Docker container parity: /proc/mounts parsing and graceful headless fallback lifecycle (provision -> checkpoint -> fork -> file -> merge -> close)", async () => {
+  // 1. /proc/mounts mountpoint parser handles plain paths and octal-escaped spaces (\040)
+  const sampleProcMounts = [
+    "overlay / overlay rw,relatime 0 0",
+    "127.0.0.1:/ /tmp/lfs\\040mount/ws nfs rw,nodev,nosuid 0 0",
+    "layerfs /var/lib/layerfs/mounts/proj/main fuse.layerfs rw 0 0",
+  ].join("\n")
+  expect(parseProcMountTarget("/tmp/lfs\\040mount/ws")).toBe("/tmp/lfs mount/ws")
+  expect(isPathMounted("/tmp/lfs mount/ws", { procMountsText: sampleProcMounts })).toBe(true)
+  expect(isPathMounted("/var/lib/layerfs/mounts/proj/main", { procMountsText: sampleProcMounts })).toBe(true)
+  expect(isPathMounted("/var/lib/layerfs/mounts/proj/other", { procMountsText: sampleProcMounts })).toBe(false)
 
-test("0.10.0: a commit message cannot break out of the embedded data script", async () => {
-  const { call, url } = await simTools()
-  const evil = "x</script><script>alert(1)</script>y"
-  await call("provision", { project: "website" })
-  await call("checkpoint", { project: "website", message: evil })
-  const { data, html } = await serviceData(url,
-    (x) => (x.projects.find((p) => p.name === "website")?.branches.find((b) => b.name === "main")?.commits ?? [])
-      .some((c) => c.message === evil))
-  // the breakout is escaped in the raw HTML, and parses back whole
-  expect(html).not.toContain("</script><script>alert(1)")
-  const commit = data.projects.find((p) => p.name === "website").branches
-    .find((b) => b.name === "main").commits.find((c) => c.message === evil)
-  expect(commit.message).toBe(evil)
-}, 30000)
+  // 2. When OS mounts are unavailable (e.g. Docker cap_drop: [ALL], no /dev/fuse, or uid=0 --host refusal):
+  //    - explicit mode: "mounted" fails fast with the real mount error
+  //    - omitted mode (default) falls back cleanly to headless with mountFallbackReason, and supports full checkpoint -> fork -> file -> merge -> close
+  const root = mkTmp("p4-test-plugin-container-")
+  const src = fixture()
+  const b = await createBackend({ layerfsRoot: root, fastIdle: true })
+  nativeBackends.push(b)
 
-test("0.10.0: the served trajectory carries per-agent tool-call events", async () => {
-  const { call, url } = await simTools()
-  await call("provision", { project: "website" })
-  await call("fork", { project: "website", branch: "claude", from: "main" })
-  const ws = await call("provision", { project: "website", branch: "claude" })
-  writeFileSync(join(ws.path, "x.txt"), "x\n")
-  await call("checkpoint", { project: "website", branch: "claude", message: "agent work" })
-  // wait for the checkpoint this test asserts — the one on the claude
-  // branch — not for any write or any event that happens to arrive
-  const { data } = await serviceData(url,
-    (d) => (d.events ?? []).some((e) => e.kind === "checkpoint" && e.branch === "claude"))
-  // each event names the calling agent, the tool kind, project, branch and time
-  const e = data.events.filter((x) => x.kind === "checkpoint").at(-1)
-  expect(e.agent).toBe("test")
-  expect(e.project).toBe("website")
-  expect(e.branch).toBe("claude")
-  expect(typeof e.t).toBe("string")
-  // provision events carry the workspace path
-  const p = data.events.find((x) => x.kind === "provision")
-  expect(p.path).toContain("website")
-}, 30000)
+  await expect(
+    b.provision("containerapp", "main", src, "cloud-agent", {
+      mode: "mounted",
+      modeExplicit: true,
+      _forceMountUnavailable: "fusermount3: /dev/fuse not permitted (cap_drop ALL)",
+    }),
+  ).rejects.toThrow("fusermount3")
 
-test("0.10.2: the service answers with no store — the empty state, nothing written — so the page never hangs on Connecting", async () => {
-  const home = mkTmp("layerfs-home-")
-  rmSync(home, { recursive: true, force: true })
-  process.env.MAGPIE_LAYERFS_HOME = home
-  process.env.MAGPIE_LAYERFS_BACKEND = "sim"
-  delete process.env.MAGPIE_LAYERFS_INSTALL_DIR
-  delete process.env.MAGPIE_LAYERFS_DATA_DIR
-  delete process.env.MAGPIE_LAYERFS_PAGE_DIR
-  // (a) no store at all: the service still serves the page, with no
-  // projects, and builds no backend — nothing appears under the home
-  const { port: portA } = await startService()
-  const a = await serviceData(`http://127.0.0.1:${portA}/`, (x) => Array.isArray(x.projects))
-  expect(a.data.projects).toEqual([])
-  expect(a.html).toContain('id="empty"')
-  expect(existsSync(home)).toBe(false)
-  // (b) a projects folder holding nothing, or an entry that is no
-  // project: the same empty answer, and still no store built
-  mkdirSync(join(home, "projects"), { recursive: true })
-  expect((await serviceData(`http://127.0.0.1:${portA}/`, (x) => Array.isArray(x.projects))).data.projects).toEqual([])
-  expect(existsSync(join(home, "store"))).toBe(false)
-  writeFileSync(join(home, "projects", "not-a-project.txt"), "x")
-  const { port: portB } = await startService()
-  expect((await serviceData(`http://127.0.0.1:${portB}/`, (x) => Array.isArray(x.projects))).data.projects).toEqual([])
-  // (c) a real project: one instance provisions it, and a fresh instance
-  // on the same home serves it from the factory call, no tool call needed
-  const { port: portD, value: { tool } } = await startService()
-  await tool.provision.execute({ project: "website", source: fixture() }, { agent: "test", abort: AbortSignal.timeout(5000) })
-  const { port: portE } = await startService()
-  const { data } = await serviceData(`http://127.0.0.1:${portE}/`, (x) => !!x.projects.find((p) => p.name === "website"))
-  expect(data.projects.at(-1).name).toBe("website")
-  // and the service that started with no store serves the new project
-  // on its next answer: the page's reload lands on it
-  await serviceData(`http://127.0.0.1:${portA}/`, (x) => !!x.projects.find((p) => p.name === "website"))
-}, 30000)
+  const prov = await b.provision("containerapp", "main", src, "cloud-agent", {
+    mode: "mounted",
+    modeExplicit: false,
+    _forceMountUnavailable: "fusermount3: /dev/fuse not permitted (cap_drop ALL)",
+  })
+  expect(prov.path).toBeNull()
+  expect(prov.mode).toBe("headless")
+  expect(prov.mountFallbackReason).toContain("fusermount3")
+
+  const cpHeadless = await b.checkpoint("containerapp", "main", "noop headless checkpoint", "cloud-agent")
+  expect(cpHeadless.mode).toBe("headless")
+  expect(cpHeadless.unchanged).toBe(true)
+  expect(cpHeadless.commit).toBe(prov.commit)
+
+  const forked = await b.fork("containerapp", "worker-1", "main", "cloud-agent")
+  expect(forked.copiedBytes).toBe(0)
+  const written = await b.fileOp("write", {
+    project: "containerapp",
+    branch: "worker-1",
+    path: "/container.txt",
+    content: "cloud headless ok\n",
+    message: "headless write in container",
+    agent: "cloud-agent",
+  })
+  expect(written.commit).toBeTruthy()
+  const merged = await b.merge("containerapp", "main", "worker-1", { message: "merge worker-1", agent: "cloud-agent" })
+  expect(merged.outcome).toBe("merged")
+  const readMain = await b.fileOp("read", { project: "containerapp", branch: "main", path: "/container.txt" })
+  expect(readMain.text).toBe("cloud headless ok\n")
+  const closed = await b.closeWorkspace("containerapp", "main", { compact: true, agent: "cloud-agent" })
+  expect(closed.alreadyClosed).toBe(true)
+  expect(closed.compact.store).toBe("local")
+
+  // 3. Linux preflight detector returns exact headless fallback reason before spawning any mount/daemon
+  const fakeBinDir = mkTmp("p4-test-plugin-fusebin-")
+  expect(linuxHostMountUnavailableReason({ platform: "darwin", uid: 0, hasDevFuse: false, pathEnv: "" })).toBe("")
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 0, hasDevFuse: true, pathEnv: fakeBinDir })).toContain("uid=0")
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 1000, hasDevFuse: false, pathEnv: fakeBinDir })).toContain("/dev/fuse")
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 1000, hasDevFuse: true, pathEnv: fakeBinDir })).toContain("fusermount")
+  writeFileSync(join(fakeBinDir, "fusermount3"), "#!/bin/sh\nexit 0\n")
+  chmodSync(join(fakeBinDir, "fusermount3"), 0o755)
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 1000, hasDevFuse: true, pathEnv: fakeBinDir })).toBe("")
+
+  // 4. Non-/tmp-idle regression (LAYERFS_TEST_HOST_IDLE_MS=60000, fastIdle: false):
+  //    lingering layerfs-daemon holding store.sqlite-wal open after unmount is drained cleanly by close(..., { compact: true })
+  //    with zero "Store sidecar remains after seal" conflict!
+  const longIdleRoot = mkTmp("p4-test-plugin-longidle-")
+  const longIdleBackend = new NativeBackend(
+    { layerfsRoot: longIdleRoot, fastIdle: false },
+    { ...process.env, LAYERFS_ROOT: longIdleRoot, LAYERFS_TEST_HOST_IDLE_MS: "60000", LAYERFS_TEST_HOST_WORKER_IDLE_MS: "60000" },
+  )
+  nativeBackends.push(longIdleBackend)
+  const mountedWs = await longIdleBackend.provision("longidleproj", "main", src, "cloud-agent", { mode: "mounted", modeExplicit: true })
+  expect(mountedWs.path).toBeTruthy()
+  writeFileSync(join(mountedWs.path, "dirty.txt"), "wal-holder\n")
+  await longIdleBackend.checkpoint("longidleproj", "main", "commit before compact", "cloud-agent")
+  await longIdleBackend.fork("longidleproj", "feat-verify", "main", "cloud-agent")
+  await longIdleBackend.fileOp("write", {
+    project: "longidleproj",
+    branch: "feat-verify",
+    path: "/feat.txt",
+    content: "verify compact after seal\n",
+    message: "feat write",
+    agent: "cloud-agent",
+  })
+  await longIdleBackend.merge("longidleproj", "main", "feat-verify", { message: "merge feat-verify", agent: "cloud-agent" })
+  // Close main mount first (leaving 60s-idle daemon alive with 0 open workspaces!), then run headless close(compact: true) on feat-verify
+  const closedMain = await longIdleBackend.closeWorkspace("longidleproj", "main", { discard: true, compact: false, agent: "cloud-agent" })
+  expect(closedMain.closed).toBe(true)
+  const closedFeatCompact = await longIdleBackend.closeWorkspace("longidleproj", "feat-verify", { compact: true, agent: "cloud-agent" })
+  expect(closedFeatCompact.alreadyClosed).toBe(true)
+  expect(closedFeatCompact.compact.store).toBe("local")
+  expect(typeof closedFeatCompact.compact.outcome).toBe("string")
+}, 45000)
