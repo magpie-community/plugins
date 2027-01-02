@@ -22,8 +22,9 @@ Model: anthropic/claude-opus-4-7
 
 A *turn* starts when your own words reach the model, and ends when the model answers without asking for another tool. magpie sees both, whatever the agent: the hook marks the start in `onRequest` and reads the finished reply in `onResponse`.
 
-- It sends when a turn ends and ran at least `minMinutes`.
+- It sends when a turn ends and ran at least `minMinutes` (`done`, on by default; off sends no ✅).
 - A request that fails (`errors`, on by default) ends the turn too, with ❌ instead of ✅.
+- `done` and `errors` are independent: with `done` off, failed turns still push; with `errors` off, turns that end well still push. The turn itself ends the same either way, and account alerts have their own switch (`accounts`).
 - Requests that offer the model no tools — the titles, summaries and probes agents make on the side — are left out: they neither start nor end a turn.
 - A new message from you while a turn runs starts it over.
 - Subagents are left out. Subagents share their parent's session, so a conversation is the session plus its first user message (for Codex, its thread id, or else its first user message that isn't one of Codex's own `<environment_context>`-style blocks). Codex marks the subagents it starts (`client_metadata`: `x-openai-subagent`, `parent_thread_id`), so those are always nested, except `/review`, which you start and wait for. For Claude Code, a conversation that first shows up while another conversation in the same session is mid-request or running a tool is a subagent, and its end sends nothing and doesn't touch the main turn. A conversation unseen for 15 minutes no longer counts, and agents magpie gives no session id are never treated as nested.
@@ -69,6 +70,7 @@ The plugin has a page in magpie's sidebar (Plugins group): add, edit and pause c
   ],
   "minMinutes": 3,                 // shorter turns send nothing; 0 sends every one
   "cooldownSeconds": 30,
+  "done": true,                    // push a turn that ends well (the ✅)
   "errors": true,                  // push a turn that ends in a failed request
   "failureHoldSeconds": 60,        // wait this long before a failure push; a retry cancels it
   "agents": [],                    // empty: every agent; else only these ids ("claude", "codex", …)

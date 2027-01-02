@@ -7,7 +7,7 @@
   var t = window.NotifyI18n.t
   var root = document.getElementById("root")
 
-  var DEFAULTS = { enabled: true, channels: [], minMinutes: 3, cooldownSeconds: 30, errors: true, agents: [], allOrigins: false, includeText: false, accounts: true, lang: "en" }
+  var DEFAULTS = { enabled: true, channels: [], minMinutes: 3, cooldownSeconds: 30, done: true, errors: true, agents: [], allOrigins: false, includeText: false, accounts: true, lang: "en" }
   // kind -> { name, fields: [key, label, kind, required] }
   var KINDS = {
     ntfy: { name: "ntfy", fields: [["topic", "Topic", "text", 1], ["server", "Server", "text"], ["token", "Token", "secret"], ["priority", "Priority", "number"]] },
@@ -195,6 +195,7 @@
     var box = el("div", "box")
     box.appendChild(numberRow("Only turns longer than (minutes)", "minMinutes"))
     box.appendChild(numberRow("One push per conversation every (seconds)", "cooldownSeconds"))
+    box.appendChild(switchRow("Turns that end well", "done"))
     box.appendChild(switchRow("Turns that end in an error", "errors"))
     box.appendChild(switchRow("Account needs signing in again", "accounts"))
     box.appendChild(switchRow("Include the start of the reply", "includeText"))
