@@ -338,8 +338,13 @@ inside Qoder. It takes
 each model's reasoning levels from its `thinking_config`, and its context
 from its `context_config`: the largest window it offers (Qoder's docs
 give Qwen3.8-Flash 200K, 400K and 1M), not `max_input_tokens` (180K
-there), which is only what a request naming no window gets. A model listed
-with no windows keeps `max_input_tokens`.
+there), which is only what a request naming no window gets. On qoder.com,
+a model listed with no windows declares the upstream's measured input
+wall (table below) instead of `max_input_tokens`, so magpie's gateway
+doesn't drop it from routing long before the real wall; the request still
+sends `max_input_tokens` as `context_length`, since asking for a larger
+context may change the rate. Other sites, including Qoder CN, keep
+`max_input_tokens`.
 
 The `config` hook declares the list as it was on 2026-09-30, with the
 app's Fast from 2026-10-12 and `qmodel_latest` named Qwen4-Max (its GA,
@@ -352,6 +357,29 @@ app's Fast from 2026-10-12 and `qmodel_latest` named Qwen4-Max (its GA,
 - GLM-5.3, GLM-5.3-Flash
 - DeepSeek-V4-Pro, DeepSeek-Flash
 - MiniMax-M3
+
+Since 0.2.124, qoder.com models whose listing names no window declare the
+upstream's measured input wall rather than `max_input_tokens` (the window
+a request naming none gets, 180K/200K there). Measured 2027-01-02 by
+pushing unique-hanzi prompts through a signed-in international account
+until Qoder refused; the upstream self-reports the exact number on refusal:
+
+| Declared model | context | Measured |
+|---|---|---|
+| efficient, qmodel_38max, qfmodel | 983,616 | Alibaba publishes 983,616 as Qwen3.8's thinking-mode input cap; Qoder answered `Range of input length should be [1, 983616]` |
+| kmodel_latest, kmodel | 1,048,576 | a request of 993,840 passed; 1,048,579 refused as `exceeded model token limit: 1048576`; Moonshot publishes 1,048,576 for the K3 series |
+| gmodel, gfmodel | 1,048,576 | answered 200 at 1,041,808 tokens; past 1,048,576 (~1,069K) refused as `Prompt exceeds max length`, naming no number — the refusal brackets the same 2^20 wall |
+| mmodel | 1,048,576 | answered 200 at 1,048,306 tokens, 270 short of 2^20; ~1,069K refused as `context window exceeds limit (2013)`, naming no number |
+| dmodel, dfmodel | 1,048,576 | DeepSeek-V4-Pro refused 1,050,287 as `maximum context length is 1048576 tokens` |
+
+smodel, cmodel and qmodel were never measured (the account's listing
+turned every request for them away), so they keep `max_input_tokens`.
+Ultimate, Fast, Performance, Qwen4-Max keep 1,000,000. A live listing
+naming `context_config` windows still wins over this table (the largest
+window it offers is taken), and `context_length` is still sent as
+`max_input_tokens` so declaring the wall never asks for a larger,
+possibly dearer context. Qoder CN is untouched: its `efficient` comes
+from the static catalog above, which keeps 200,000.
 
 Every model speaks chat completions (`@ai-sdk/openai-compatible`).
 
