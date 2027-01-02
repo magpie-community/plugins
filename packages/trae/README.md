@@ -289,7 +289,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     `extra_info.cache_read_token` fills `cached_tokens` when `token_usage`
     named no cache read (0.2.58). A record that counts 0 read leaves the
     cache unknown: since 12-28 Trae CN settles every turn with 0 while it
-    charges the cache price (#3102, 0.2.109). A cache count the stream did name wins;
+    charges the cache price (#3102, 0.2.109). With the opt-in
+    `cache_estimate` Plugin option (default off, 0.2.127), a 0 record can
+    instead be estimated from the settled credits and the model's consumption
+    rate, marked `magpie_cache_estimated: true`; the rate-to-credit prices were
+    measured on deepseek-v4.1-flash and kimi-k3.2-flash, so the figure is an
+    estimate, not a Trae count. A cache count the stream did name wins;
     a refused or failed lookup leaves the answer unchanged. The host is
     `TRAE_USAGE_API_HOST` when set, else the realm's own — and Trae CN is the
     one realm that has one: Trae Global's commercial host is not known

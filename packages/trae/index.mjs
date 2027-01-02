@@ -3117,7 +3117,7 @@ function ownCharge(record, usage) {
 // full: a v5 user turn's first request and its continuations share one record
 // (keyed by user_message_id), so the first share is reported whole and each
 // later request takes its delta from the reading before it.
-async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false, track = false } = {}) {
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false, track = false, estimateRate = 0 } = {}) {
   if (!session) return null
   const key = accountWho(a) + "|" + session
   const before = fresh ? null : (readings.get(key) ?? null)
@@ -3178,12 +3178,12 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // prompt together, while its usage has the first one's (turnUsage), so
     // its cache is taken at that share: clamped alone, it would read as a
     // prompt that came from the cache whole.
-    if (fresh && record.cacheRead != null && asked > 0 && record.input > asked) return { credits: record.credits, cacheRead: clampCache(Math.round((record.cacheRead * asked) / record.input)) }
-    return fresh || ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
+    if (fresh && record.cacheRead != null && asked > 0 && record.input > asked) return { credits: record.credits, cacheRead: clampCache(Math.round((record.cacheRead * asked) / record.input)), estimateRate }
+    return fresh || ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead), estimateRate } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
   const cacheRead = record.cacheRead == null ? null : clampCache(share(record.cacheRead, before.cacheRead))
-  return { credits: share(record.credits, before.credits), cacheRead }
+  return { credits: share(record.credits, before.credits), cacheRead, estimateRate }
 }
 
 let callSeq = 0
@@ -4979,6 +4979,28 @@ function failure(site, status, code, message, ctx = "") {
 // A record that counts 0 read says no more than a stream that does (tokensOf):
 // since 12-28 Trae CN settles every turn with cache_read_token 0 while its
 // credits are the cache price's, so it stays unknown, not a 0% (#3102).
+// Trae CN credit prices per token at consumption rate 1, measured against
+// settled records for deepseek-v4.1-flash (rate 0.06) and kimi-k3.2-flash
+// (rate 0.13): at rate 0.06, input 4e-5, output 1.6e-4, cache read 1.4e-6.
+// The opt-in estimate inverts them when Trae settles cache_read_token 0.
+const CACHE_CREDIT_RATE = {
+  input: 4e-5 / 0.06,
+  output: 1.6e-4 / 0.06,
+  cache: 1.4e-6 / 0.06,
+}
+
+function estimateCacheRead(usage, credits, rate) {
+  const prompt = Number(usage?.prompt_tokens) || 0
+  const output = Number(usage?.completion_tokens) || 0
+  const r = Number(rate)
+  if (!(prompt > 0) || !(credits > 0) || !(r > 0)) return null
+  const inputPrice = r * CACHE_CREDIT_RATE.input
+  const outputPrice = r * CACHE_CREDIT_RATE.output
+  const cachePrice = r * CACHE_CREDIT_RATE.cache
+  const read = (inputPrice * prompt + outputPrice * output - credits) / (inputPrice - cachePrice)
+  return Number.isFinite(read) ? Math.max(0, Math.min(prompt, Math.round(read))) : null
+}
+
 function withBilling(usage, bill) {
   if (!usage || !bill) return usage
   // magpie's ledger reads the settled charge as `credit` (singular) on the
@@ -4988,9 +5010,17 @@ function withBilling(usage, bill) {
     usage.credit = bill.credits
     usage.credits = bill.credits
   }
-  if (bill.cacheRead > 0 && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
+  const namedCache = usage.prompt_tokens_details?.cached_tokens || usage.cache_read_input_tokens
+  if (bill.cacheRead > 0 && !namedCache) {
     usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: bill.cacheRead }
     delete usage.magpie_cache_unknown
+  } else if (!(bill.cacheRead > 0) && !namedCache && usage.magpie_cache_unknown && bill.estimateRate > 0) {
+    const estimated = estimateCacheRead(usage, bill.credits, bill.estimateRate)
+    if (estimated != null) {
+      usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: estimated }
+      delete usage.magpie_cache_unknown
+      usage.magpie_cache_estimated = true
+    }
   }
   return usage
 }
@@ -5770,6 +5800,7 @@ function dollarUsageOf(v) {
 // can be turned off there; the chat path (llm_utils_chat) stays either way
 const AGENT_V3_OPTION = "agent_v3"
 const AGENT_V5_OPTION = "agent_v5"
+const CACHE_ESTIMATE_OPTION = "cache_estimate"
 
 const makePlugin = (site) => async ({ client, magpie }) => {
   // a channel switch read live: on unless the user turned it off (OpenCode,
@@ -5777,6 +5808,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
   const optionOn = (key) => magpie?.option?.(site.id, key) !== false
   const agentV3Channel = () => optionOn(AGENT_V3_OPTION)
   const agentV5Channel = () => optionOn(AGENT_V5_OPTION)
+  const cacheEstimate = () => magpie?.option?.(site.id, CACHE_ESTIMATE_OPTION) === true
   // renewals under way, one to a refresh token (Trae spends it once), and
   // the last each account got here, so a sign-in from before it is given
   // that one rather than spending the token again
@@ -6873,6 +6905,17 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                   "zh-TW": "每個請求先送到 Trae 的 v5 通道。關閉後先走舊的對話通道；如果 v5 總是拒絕你的帳號，可以少試一次。",
                 },
               },
+              {
+                key: CACHE_ESTIMATE_OPTION,
+                label: "Estimate cache hits from billing credits",
+                description: "When Trae settles cache_read_token as 0, estimate the cache read from the settled credits and the model's consumption rate. Marked as estimated; off by default.",
+                default: false,
+                labels: { zh: "按计费积分估算缓存命中", "zh-TW": "按計費積分估算快取命中" },
+                descriptions: {
+                  zh: "当 Trae 的结算记录把 cache_read_token 记为 0 时，用结算 credits 和模型消费倍率反推缓存读取量，并标为估算。默认关闭。",
+                  "zh-TW": "當 Trae 的結算記錄把 cache_read_token 記為 0 時，用結算 credits 和模型消費倍率反推快取讀取量，並標為估算。預設關閉。",
+                },
+              },
             ],
           }
         : {}),
@@ -6985,6 +7028,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
             let why = null
             const tried = []
             const entry = liveEntryOf(base)
+            const estimateRate = cacheEstimate() ? Number(traeRateOf(entry).rate) || 0 : 0
             // an enterprise model with its own endpoint is asked there, as
             // Trae's client asks it (directOf); one that endpoint doesn't
             // answer goes on through llm_utils_chat below
@@ -7073,7 +7117,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
               // Trae books each agent-v3 turn under its own fresh task.session_id
               // rather than conversation_id (plugins#2904): read its settled charge
               // and cache_read_token the same way llm_utils_chat does.
-              const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
+              const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true, estimateRate })
               const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
@@ -7387,7 +7431,7 @@ const makePlugin = (site) => async ({ client, magpie }) => {
                 // each continuation diffs against it. A continuation Trae turned
                 // away was asked again whole, under an id of its own: that one
                 // is a first request too
-                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on && !v5sent?.cont, track: !!v5on })
+                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on && !v5sent?.cont, track: !!v5on, estimateRate })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 // a working reply proves the sign-in (even when the refresh
                 // fell back to the token already held and signIn is "kept",
