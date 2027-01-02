@@ -231,7 +231,7 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 
 不带 `after` 时返回最近一页；`since` 按时间读取，不能与 `after` 同时使用。读取不会删除通知，多个客户端互不影响。最多保留 1000 条、30 天；关闭 MCP 通知时清空。返回 `gap: true` 表示有通知已不再保留，当前额度请用 `list_quotas` 查询。全部字段见[通知收件箱](./docs/architecture.md#通知收件箱)。
 
-在 Pi Roam 中，可以用独立插件 [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter) 代为定时读取，并把通知送到开启了接收的会话。它只连接 Lamplighter 自己的 `/mcp`，不使用 Magpie 的插件 tool，所以需要[开启 MCP 接口](#对外访问)，并在该插件中另外填写地址和 MCP 密钥。其他客户端仍需自己定时读取。
+在 [Pi Roam](#pi-roam-和其他-harness) 中，可以由插件代为定时读取，并把通知送到开启了接收的会话。其他客户端需要自己定时读取。
 
 ### 刷新额度
 
@@ -242,6 +242,12 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 - **Antigravity**：只在用 `account` 指定一个账号时，请 Magpie 重新读取，同一账号 10 分钟内最多一次。刷新全部账号和定时查询都不读取 Antigravity 账号。
 
 10 分钟的限制与页面上的“刷新”按钮共用。Magpie 通过官方 agy 客户端读取 Antigravity 的额度，一次读取可能向 Google 发出多个请求。频繁读取可能给账号带来风险，不要让 Agent 定时或反复刷新 Antigravity 账号，只在确实需要最新读数时刷新。
+
+### Pi Roam 和其他 Harness
+
+在 Pi Roam 中，可以用独立插件 [pi-roam-lamplighter](https://github.com/PosvdM/pi-roam-lamplighter)。它把上面的五个工具作为 Pi Roam 的原生工具提供，也可以把通知送到开启了接收的会话。两者共用一份地址和 MCP 密钥，不需要在 Pi Roam 中另外配置 MCP 服务器。插件只连接 Lamplighter 自己的 `/mcp`，不使用 Magpie 的插件 tool，所以需要先[开启 MCP 接口](#对外访问)。
+
+为其他 Harness 编写插件时，见 [Harness 插件接入](./docs/harness-plugins.md)，其中有工具调用和接收通知的示例代码。
 
 ## Webhook
 

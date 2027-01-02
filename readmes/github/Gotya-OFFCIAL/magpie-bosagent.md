@@ -58,9 +58,25 @@ github:Gotya-OFFCIAL/magpie-bosagent (magpie-bosagent 1.0.2)  on
 
 ## 登录两个账号
 
-每个 provider 都有两种登录方式，任选其一：
+每个 provider 都有几种登录方式，任选其一：
 
-### 方式 1：从本机 BosAgent 导入（推荐，一键）
+### 方式 0：网页扫码登录（1.1.0 新增，完全不用装 BosAgent）
+
+不装桌面客户端，在浏览器里扫一次码直接拿到凭据。工具在 [`tools/web-login/`](tools/web-login/)（内含官方安装包里的
+`bos_sdk.dll` / `bos_sdk_global.dll`，以 ctypes 无界面驱动官方 SDK，电脑侧授权由 SDK 签名完成）：
+
+```powershell
+cd <仓库>\tools\web-login
+pip install qrcode pillow        # 首次
+python server.py cn              # 国内版：http://127.0.0.1:13358/
+python server.py global          # 海外版：http://127.0.0.1:13359/
+```
+
+浏览器显示二维码 + 6 位码 → 手机对应版本的 BosAgent App 扫码/输码并确认 → 电脑自动授权 →
+凭据写入 `bosagent-creds-cn.json` / `bosagent-creds-global.json`，粘贴进下面的方式 2 即可。
+两个版本各扫一次，两个账号就都进 Magpie 了。详细说明与协议流程见 [tools/web-login/README.md](tools/web-login/README.md)。
+
+### 方式 1：从本机 BosAgent 导入（一键）
 
 本机装过对应版本的 BosAgent 并登录过即可（不需要它正在运行）：
 
@@ -207,7 +223,7 @@ npm pack --dry-run   # 查看将发布到 npm 的文件
 
 ## 已知限制
 
-- **未实现“手机扫码绑定新账号”**。BosAgent 桌面端的登录是 `/pc/binding/*` 扫码/6 位码绑定流程（需手机 App 确认并登记 PC 绑定密钥）。没有该流程，就无法在**从未登录过**的机器上凭空新增账号——请先用 BosAgent 客户端登录一次再“导入”（或从别的机器导出凭据“粘贴”）。账号一旦导入，之后不再需要 BosAgent。
+- **~~未实现"手机扫码绑定新账号"~~（1.1.0 起通过 tools/web-login 解决）**。BosAgent 桌面端的登录是 `/pc/binding/*` 扫码/6 位码绑定流程：手机 App 确认绑定请求后，还需要"电脑授权"（`/pc/binding/confirm`）——这一步 SDK 会用在建轮时生成的 pc_binding 密钥对签名，纯 HTTP 复现会得到 `400 Invalid request parameters`，所以插件本体保持纯 JS，扫码绑定由 [`tools/web-login/`](tools/web-login/) 内嵌官方 `bos_sdk.dll`（ctypes）完成：扫码 → 自动授权 → 导出凭据 JSON → 方式 2 粘贴。插件运行时（聊天/签到/额度）依旧不需要任何 DLL。
 - 凭据与这台电脑的设备绑定（`deviceId` / `pcBindingId`），换机器需要重新导入或导出全部字段。
 - 签到依赖账号处于“已绑定电脑且有效”状态；若官方解绑/封禁，接口返回 401，需重新登录导入。
 - 签到日按 UTC（北京 08:00 换日），Magpie 的“今天”按本地日期，两者在北京 00:00–08:00 之间会错开：此时手动签到只会得到 `done`，真正的当日领取发生在 08:00 UTC 换日之后（每日 09:00 的自动签到不受影响）。

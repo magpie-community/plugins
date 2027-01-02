@@ -1,10 +1,10 @@
 # Magpie 免费搜索
 
-为 Magpie 添加网页、学术和垂直搜索。装好后添加 `magpie-free-search-port:free`，即可使用支持自动回退的免密钥聚合搜索。按需启用扩展工具，还能读取网页、追踪论文引用、以图搜图和搜索本地文件。
+在 Magpie 中用 `magpie-free-search-port:free` 搜索网页和资料，无需搜索 API 密钥。可为不同主题指定优先来源，也可启用扩展工具抓取网页、检索论文引用或以图搜图。
 
-[下载 v0.21.0](https://github.com/stanlylove/magpie-free-search/releases/tag/v0.21.0) · [上游 v1.8.4](https://github.com/DDDMUC/dsh-free-search/releases/tag/v1.8.4) · [反馈问题](https://github.com/stanlylove/magpie-free-search/issues)
+[下载 v0.22.0](https://github.com/stanlylove/magpie-free-search/releases/tag/v0.22.0) · [上游 v1.8.9](https://github.com/DDDMUC/dsh-free-search/releases/tag/v1.8.9) · [反馈问题](https://github.com/stanlylove/magpie-free-search/issues)
 
-## 快速开始
+## 安装并开始搜索
 
 1. 在 Magpie 的**插件 → 添加插件**中输入 `github:stanlylove/magpie-free-search`，或解压 Release 源码包后选择包含 `package.json` 和 `index.mjs` 的文件夹。
 2. 打开**设置 → 模型 → 联网搜索 → 搜索 API**，添加 `magpie-free-search-port:free`。也可以添加 `magpie-free-search-port:bing`、`magpie-free-search-port:scholar` 等独立来源。需密钥来源的密钥填在对应搜索 API 中。
@@ -18,7 +18,7 @@ magpie plugin add github:stanlylove/magpie-free-search
 
 插件没有运行时 npm 依赖。首次加载时，Magpie 可能会准备 Bun 运行环境。
 
-## 搜索来源
+## 选择搜索来源
 
 插件提供 **71 个独立来源**（40 个可免密钥使用、31 个需密钥）和 **1 个聚合入口**。`magpie-free-search-port:free` 可从 30 个候选来源中搜索，默认启用 19 个。学术来源独立添加，避免普通网页查询同时调用学术 API。
 
@@ -87,19 +87,30 @@ SearXNG、Degoog、360 四个入口、百度网页、搜狗、微信文章、今
 
 </details>
 
-## 插件设置
+## 设置搜索方式和抓取缓存
 
 | 设置页 | 能调整什么 |
 | --- | --- |
-| **路由与回退** | Auto 智能回退、Multi 并发或指定首选来源。设置中英文来源池、允许回退的失败类型、搜索预算、单引擎超时和结果质量门控 |
+| **路由与回退** | Auto 依次尝试来源，Multi 并发搜索。可设置中英文池、自定义来源池、失败回退条件、总预算和单引擎超时 |
 | **搜索来源** | 勾选参与聚合的来源，配置自建实例、兼容网关及各引擎参数。独立来源的启停与密钥由 Magpie 搜索 API 管理 |
 | **结果与缓存** | 设置结果数、屏蔽域名和搜索缓存。搜索缓存默认 5 分钟，设为 0 可停用 |
 | **网页抓取** | 配置正文抽取、Parallel 或腾讯元宝 FetchPro 回退。正文复用时长 `fetchCacheTtl` 为 0–5 分钟，默认每次实时抓取 |
 | **扩展工具** | 选择要注册的工具，或用工具箱模式将 13 个低频工具合并到 `extra_search` |
 
-搜索强度默认跟随所选模式。使用自动预算时，Fast、Balanced、Deep 分别为 8、15、30 秒。Fast 偏向单引擎，Balanced 与 Deep 在自动路由下使用多引擎。Multi 会去重并按站点轮转结果，减少同一站点占满首屏。
+搜索强度默认跟随所选模式。使用自动预算时，Fast、Balanced、Deep 分别为 8、15、30 秒。Multi 会合并相同链接，并按站点交错返回结果。
 
-## 扩展工具
+### 按关键词选择来源池
+
+在**路由与回退 → 自定义来源池**中每行填一条规则，并在搜索来源页启用要使用的来源。
+
+```text
+npm, package => npm, github
+paper, doi => crossref, arxiv
+```
+
+Auto 与 Multi 按从上到下的顺序选择第一条匹配且有可用来源的规则。关键词不区分大小写。未命中时沿用原路由。独立搜索 API 与显式指定引擎的调用保留原行为。
+
+## 扩展工具与结果标注
 
 扩展工具默认关闭。开启后，插件会检查并补回自身缺失的 Magpie Library MCP（`magpie-free-search-port`）。关闭扩展工具、停用或卸载插件时，仅清理带有本插件标记的记录。
 
@@ -111,6 +122,10 @@ SearXNG、Degoog、360 四个入口、百度网页、搜狗、微信文章、今
 | 学术 | `scholar_fulltext` 查找开放获取全文，`scholar_citations` 查询参考文献和被引论文。学术全文工具遇到 PDF 时返回链接 |
 | 图片、视频、天气 | `image_search` 支持 7 种图片搜索引擎，另有 `video_search` 和 `weather` |
 | 本地与诊断 | `file_search` 和 `local_html_search` 搜索本地文件，`cache_search` 检索进程内缓存，`free_search_test` 发出真实诊断请求 |
+
+- **来源类型**（`source_tier`）按域名标注官方、学术、论坛等类别，供阅读结果时参考。
+- **共识与命中数**（`consensus`、`corroboration`）记录同一链接被几个引擎找到。判断内容是否可靠时仍需核查原文与独立来源。
+- **引用编号**（`citationRef`）由最终网址生成，可用来对应网页抓取、研究正文和缓存检索中的同一页面。
 
 <details>
 <summary>展开扩展工具的环境变量</summary>
@@ -145,21 +160,23 @@ SearXNG、Degoog、360 四个入口、百度网页、搜狗、微信文章、今
 
 ## 上游同步范围
 
-本版对照 `DDDMUC/dsh-free-search` `1.8.4`（`1d8182b`）。历史适配记录见 [CHANGELOG.md](CHANGELOG.md)。
+本版对照 `DDDMUC/dsh-free-search` `1.8.9`（`e870a68`），检查范围为 `1.8.5`–`1.8.9`。历史适配记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 已移植
 
-- **搜索与结果**涵盖网页搜索、平台及领域来源、学术聚合和引用，以及多源回退、去重、质量门控和结果不确定性标注。
-- **抓取与工具**涵盖 Parallel、腾讯元宝 FetchPro、挑战页和未渲染页面识别、进程内正文缓存、本地 HTML 搜索及图片搜索。
+- **本版新增**关键词来源池、来源分层、多引擎共同命中标注和稳定的网页引用编号。
+- **既有适配**包括网页与学术检索、图片搜索、Parallel 和 FetchPro 回退，以及进程内正文缓存。
 
 ### 未移植
 
 | 上游功能 | 原因 |
 | --- | --- |
-| DSH 设置页、额度面板、多密钥轮换 | 依赖 DSH 的界面和凭据中心。Magpie 通过自身的搜索 API 管理密钥 |
-| 深度研究 V2、会话切换、提示词注入、报告侧栏 | 依赖 DSH 的会话、工作区和界面接口。Magpie 版提供 `research` 证据包 |
-| npm 扩展管理、自动更新与独立 `./mcp` 入口 | 依赖上游扩展加载方式。Magpie 管理插件更新和 MCP 注册，相关来源以内置引擎提供 |
-| 系统代理探测、浏览器抓取、学术 PDF 的 Fake IP 配置 | Magpie 版使用宿主网络和已集成的抓取服务。学术 PDF 以链接形式返回 |
+| 正则规则、按次计费来源入池 | 采用有界的关键词匹配，聚合只选已启用的免密钥来源 |
+| 跨宿主 MCP 安装器、宿主契约包和扩展自动更新 | Magpie 管理插件的安装、更新和工具注册，沿用现有加载入口 |
+| DSH 原生图片适配、搜索动态和 Markdown 导出 | 依赖 DSH 的提供方接口与活动面板。Magpie 使用 `image_search` |
+| 深度研究 V2、会话提示词、每轮预算、额度面板 | 依赖 DSH 会话及凭据中心。Magpie 提供 `research` 证据包和原生搜索 API 设置 |
+| 工具箱默认开启、来源类型排序加权 | 保留 Magpie 已有的工具默认配置和站点轮转，来源类型作为独立标注 |
+| 系统代理探测、浏览器抓取、学术 PDF 的 Fake IP 配置 | 使用宿主网络和已集成的抓取服务。学术 PDF 返回链接 |
 
 ## 开发与许可
 

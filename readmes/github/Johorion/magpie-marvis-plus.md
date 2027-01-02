@@ -6,9 +6,9 @@
 
 ### QQ / 微信登录，本机 / 远程 uskey 签票；DeepSeek V4.1 Flash 1214 / 1017、DeepSeek V4 Flash 0731、HY4-Flash 与 Qwen 3.8 27B 五条模型直连 Marvis 网关。
 
-[![version](https://img.shields.io/badge/version-0.3.6-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.5.0-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-Marvis%20gateway-2f81f7)](#通道)
-[![models](https://img.shields.io/badge/models-5-6ea8fe)](#模型目录)
+[![models](https://img.shields.io/badge/models-9-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
 <sub>magpie-marvis-plus · 保留本地五种登录方式 · 支持 Windows 本机与 NAS / Linux 远程签票 · 独立实现版</sub>
@@ -27,8 +27,13 @@
 - 业务入口：`https://yybadaccess.3g.qq.com/v3/*`（查询串或请求体 + 时间戳 + accessKey + nonce 做 MD5 签名）。
 - 模型请求使用 Marvis agent UA 与 `Ual-Access-*` 身份头；每次请求向本机常驻 worker 申请一张一次性 uskey 票据，随 `Ual-Access-MarvisExt` 发出。worker 加载厂商 SDK 动态库，票据按请求上下文现签现用。
 - 请求体进入插件后统一做模型槽位归一：magpie 列表模型 ID、槽位名和旧数字下标都能落到上游槽位；工具 schema 与图片输入在转发前归一。
-- Marvis 上游单次请求最多接受 2 个工具（超过会返回 HTTP 403 `4100406` 非法请求）：插件在 `tools.length > 2` 时把它们折叠成单个 `marvis_call_tool`（description 内带全部真实工具名、说明与参数 schema），模型按 `{"name":"真工具名","arguments":{...}}` 调用；非流式 JSON 与流式 SSE 都会逐帧还原为真实 `tool_calls`，历史里的旧 `tool_calls` 也反向包一层保持一致。≤2 个工具的请求、其它 provider 完全不走这段逻辑。
-- 2026-12-30 起上游拒绝任何非空的 `system` / `developer` 消息（HTTP 403 `4100406` 非法请求）；直连 chat-completions 的请求会把这类消息原地改成 `user` 角色（内容不变，空内容的丢掉）后再发。内容过滤返回 403 时仍可按选项把 system 提示词首行换成兜底句重试一次；模型级失败映射为 404、登录态失效映射为 401（带 `X-Magpie-Sign-In: expired`）、风控拦截映射为 503。
+- 0.5.0 起直通：`system` / `tools` / `messages` / `stream` 原样发给上游（只做模型槽位归一、工具 schema 补 `type: "object"`、图片输入归一）。工具调用走后端原生 `tool_calls`（不再做文本桥接、不再改 system）。
+- 账号端点三档（2027-01-02 起上游按账号放行）：`node scripts/probe-endpoint.mjs` 探测每个账号并写入 `marvis-plus-endpoint.json`：
+  - 白号：`/v1/chat/completions` 200，所有模型可用；
+  - 半黑号：chat 被 `4100406` 拒，但 `/v1/messages` 200（同一套头、OpenAI 形状 body、tools 原生；模型受限），插件自动改走 `/v1/messages`，`5104002` 时换内部槽位（`main-auto` 等）重发；请求过大（>150KB）时丢掉最早历史；
+  - 黑号：两个端点都不通，只能换号；
+  - 没有探针记录的账号按「非白号」处理（走 `/v1/messages`）；成功请求会把档位记回状态文件。
+- 错误分流：`3000100` 上下文超限自动把 `max_tokens` 减半（封顶 8192）重试一次；`402` / `3000001` 额度耗尽 → 429 `quota_exhausted`；400 `3000101` → 503 可重试；模型级失败 → 404；登录态失效 → 401（带 `X-Magpie-Sign-In: expired`）；`4100404` 风控 → 503 + 本地冷却。
 - 成功响应支持非流式 JSON 与 SSE：响应里的 `model` 字段会把已知假标签（`deepseek-v4-flash-202605`）或 TABLE 槽位名回显为 magpie 列表模型 ID（例如 `deepseek-v4-flash-official` → `deepseek-v4.1-flash-1214`）；其它模型值原样透传，不掩盖真实换模型。SSE 按行实时转换，保留 `[DONE]`、空行、LF/CRLF 与跨 chunk 切开的半行。
 - 明确不可用名单（目前 `kimi-k2.5`）在本地返回 404，不发出网络请求。
 
@@ -138,10 +143,10 @@ index.mjs                只做插件装配，导出一个插件函数
 src/
   magpie/                magpie 宿主适配层（config/auth/models/usage/panel 装配）
   marvis/                Marvis 领域层（模型目录、协议、签票、登录、续期、额度、请求节奏/风控冷却）
-  pipeline/              纯转换层（请求归一、首行、错误映射、模型回显、SSE）
+  pipeline/              纯转换层（请求归一、错误映射、模型回显、SSE、图片）
   infra/                 错误类型、脱敏日志、超时与通用工具
 panel/                   首行文本面板
-scripts/                 install-native.ps1、check.mjs、check-accounts.mjs、探针与体检
+scripts/                 install-native.ps1、check.mjs、check-accounts.mjs、探针（probe-endpoint / probe-served / probe-live）与体检
 tests/                   unit / contract / fixtures / live
 docs/                    架构、上游契约、模型目录、运维手册、私有资产说明与决策记录
 ```

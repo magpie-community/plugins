@@ -6,6 +6,19 @@
 
 一个包两个供应商：`workbuddy` = 国内版（copilot.tencent.com，5.13.2 / CLI 2.185.0），`workbuddy-ai` = 国际版（www.workbuddy.ai，5.13.4 / CLI 2.185.0）。登录方式：浏览器 / 桌面 / API Key；含登录续期、每装机设备身份、X-Trace-ID、qimei36 与请求节流。
 
+## 0.3.27 插件自带 WorkBuddy 宿主 + 图灵盾 SDK（免安装）
+
+- `installRoots()` 新增插件目录下的 `vendor/workbuddy`：`vendor/workbuddy/versions/<ver>/resources/app.asar.unpacked/native/turing-sdk`（图灵盾 SDK，2MB）+ 同版本目录的 `WorkBuddy-app.exe`（官方签名宿主，195MB）→ **不用装 WorkBuddy，也不用设 `WORKBUDDY_TURING_SDK_DIR`**，插件自动找到并签票（实测 1338 字节 `v3:` 令牌）。
+- `vendor/` 已加进 `.gitignore`，**不进 Git 仓库**（WorkBuddy-app.exe 195MB 超 GitHub 单文件 100MB 限制）；带 vendor 的 zip 包另行分发。
+- 其它方式不变：本机装 WorkBuddy（自检 installRoots）、`WORKBUDDY_TURING_SDK_DIR` 指便携 SDK、`WORKBUDDY_TURING_URL` 远程签票。
+- 另修：`reissued` 的 `why` 在声明前被使用（TDZ），已提前声明。
+
+## 0.3.26 上游瞬时参数拒绝重试
+
+- chat 返回 `<code>11133</code>` 且错误文本为 `the request parameters were rejected by the model provider`（无参数名，如 `model provider's code 400101`）时，等 400ms 用同一 body 重发一次；第二次仍是 400 就按原样返回。
+- 起因：2027-01-02 00:04 一例 `workbuddy/kimi-k3.2-flash`（191 条消息、100 个 tools、21 张图、~334k tokens、effort=max）报 400101；把同一请求从 DSH 会话还原后重发（流式/非流式）都能 200，属上游偶发拒绝。
+- 测试新增 `tests/provider-retry.test.mjs`（重试一次且 body 相同；其它参数错误不重试）。
+
 ## 0.3.25 掉登录根因修复（官方宿主机票 + 版本对齐 + 上游 0.2.104）
 
 - **修复 `appHostFor()` 路径 off-by-one**：从 turing-sdk 目录上溯多算了一级（5 个 `..` → `versions\WorkBuddy-app.exe`，不存在），0.3.24 的「官方 `WorkBuddy-app.exe` + `ELECTRON_RUN_AS_NODE=1` 托管 worker」从未生效，每次都静默回落到 node 签票——社区 dsh-workbuddy-bridge#67/#70 说的「token 首包 200、1.5–5 秒后 12153」。现在逐级向上查找 `WorkBuddy-app.exe`（实测命中 `...\versions\5.14.2\WorkBuddy-app.exe`），签出 1358 字节 `v3:` token。

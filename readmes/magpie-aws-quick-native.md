@@ -179,7 +179,7 @@ cannot be turned into a claim that the machine is offline.
 | Upstream code | Sign-in, accounts, usage, thread reuse, quota routing and fallback run on the copied magpie-aws-quick 0.1.21 code |
 | Neutral identity | Device names `QuickWay <session tag>`; nothing vendor-bound names the gateway |
 | Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
-| Session devices | One window, one device: the main conversation and each subagent keep a device of their own (at most 5 at once), named after the session id (`...abcdef` becomes `QuickWay ABCDEF`). Name and id survive rebinds, evictions and restarts. A device call that reaches the session's connection runs on its own device whatever device the model named; a tool name that matches nothing is answered at once with the right names. A lease table shared by every host of one installation keeps two hosts off one device, and devices of a dead host are removed. A host that magpie has replaced with a newer one closes its idle connections, and those only waiting for tool results, within seconds, so the account's five connections are free for the new host; a turn still being answered finishes first |
+| Session devices | One window, one device: the main conversation and each subagent keep a device of their own (at most 5 at once), named after the session id (`...abcdef` becomes `QuickWay ABCDEF`). Name and id survive rebinds, evictions and restarts. A device call that reaches the session's connection runs on its own device whatever device the model named; a tool name that matches nothing is answered at once with the right names. A lease table shared by every host of one installation keeps two hosts off one device, and devices of a dead host are removed. A host that magpie has replaced with a newer one closes its idle connections, and those only waiting for tool results, within seconds, so the account's five connections are free for the new host; a turn still being answered finishes first. When the host restarts or a connection drops, the plugin opens the device again inside the same request and keeps trying for up to 90 seconds; the client sees a slower answer. A connection failure never moves a request to the text channel, which has no device. If the device cannot be opened in that time, the request ends with 503 and nothing of it was sent; a refused sign-in returns 401 or 403 |
 | Sub-agents | A sub-agent that Codex starts with the main conversation's history gets its setup and the task addressed to it, not that history. For a task under 200 characters, short notes on the main conversation come along |
 | Pictures | Attached pictures and pictures a tool returns go to the model on the native channel. Large ones are uploaded first, for at most 60 seconds: up to four at a time, 3 MB each and 5 MB together. The message says how many could not be sent. When Antigravity reads a picture and sends only its file type, the plugin reads the file (PNG, JPEG, GIF or WebP, up to 3 MB) from this machine and passes it on. |
 | Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, the Codex desktop app outside Plan mode), the choice is shown as a numbered list |
@@ -197,7 +197,7 @@ cannot be turned into a claim that the machine is offline.
 | Refused sign-ins | A sign-in the identity service has refused is noted in `refused-sign-ins.json`, next to the session file, and is not tried again one by one after a restart. The key is a hash and holds no token or account name; signing in again makes the account usable at once. A sign-in refused with 403 `not authorized to perform` rests for half an hour, doubling each time up to twelve hours. When the other accounts have run out of allowance too, the 401 or 403 error opens with how many have and the earliest reset time |
 | Connections full | When an account's Quick connections are all taken (`Too many active connections`), the plugin waits and retries twice, then returns 429 so the gateway moves to the next account |
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
-| Offline claims | Routing text states the session's device name and the exact prefix of its tools, says the device is connected and working, and forbids calling it offline. A turn that opens by calling the connected device offline, or that ends without a tool call after Quick's `no connector id` error, is repaired on the same thread first: the device is registered again under its id and the model is told the exact names. Only if that fails too is the request started over on a fresh thread (once). After the error shows up in the reasoning, a turn has 45 seconds to call a tool before it is repaired; reasoning that quotes the error and then calls a tool is a recovery and is delivered unchanged |
+| Offline claims | Routing text states the session's device name and the exact prefix of its tools, says the device is connected and working, and forbids calling it offline. It also says that an earlier device status in the conversation is out of date. A turn that calls the connected device offline, takes its work to the cloud workspace instead, or ends without a tool call after Quick's `no connector id` error, is repaired on the same thread first: the device is registered again under its id and the model is told the exact names. Only if that fails too is the request started over on a fresh thread (once). After the error shows up in the reasoning, a turn has 45 seconds to call a tool before it is repaired; reasoning that quotes the error and then calls a tool is a recovery and is delivered unchanged |
 | Stream cutoffs | A turn cut off while only reasoning continues once on the same thread; after 4 minutes of thinking it fails with 422, which clients do not retry |
 | advanced on plans without it | Native path: an advanced turn refused with "Something went wrong" is retried once as smart on a fresh thread; when smart serves, that account is sent smart from then on, on both paths and across host restarts (`advanced-refused.json`, next to the session records). After 6 hours the next new conversation asks for advanced again; running conversations stay on smart. An account that has served advanced before is switched only when it is refused again at least 10 minutes later with no advanced answer in between. A smart retry that hits the usage limit still returns 429 |
 | Kill switches | `nativeTools: false` or `AWS_QUICK_NATIVE=0`; without this plugin, upstream magpie-aws-quick can be used instead |
@@ -211,9 +211,9 @@ cannot be turned into a claim that the machine is offline.
   loaded wins, or the user's pick (`prefer` in plugins.json). If upstream is
   installed too, the two share `aws-quick` under this rule. Upstream can also
   be used on its own instead of this plugin.
-- Requests without tools, on non-direct sessions, for a compaction summary, or
-  after a bridge setup failure go to the text-convention handler in `lib/handler.mjs`
-  (this repo's copy of upstream's).
+- Requests without tools, with `tool_choice: none`, on non-direct sessions or for
+  a compaction summary go to the text-convention handler in `lib/handler.mjs`
+  (this repo's copy of upstream's). A failed bridge setup does not.
 
 ## Vendor-facing identity
 
@@ -264,7 +264,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 163 files, 1376 node --test regression cases
+├── test/               # 164 files, 1395 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -406,7 +406,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (1376 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (1395 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
