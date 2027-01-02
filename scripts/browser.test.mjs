@@ -205,7 +205,10 @@ test('a DevToolsActivePort that cannot be read yet is waited for, not a failed l
   writeFileSync(chrome, '')
   const profile = join(dir, 'profile')
   const spawnProcess = () => {
-    const child = Object.assign(new EventEmitter(), { pid: 0, exitCode: null, signalCode: null, stdio: [], kill: () => true })
+    // The pipe retry's streams answer nothing, so the retry fails the same
+    // way and the launch reports the port error it started with.
+    const dumb = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+    const child = Object.assign(new EventEmitter(), { pid: 0, exitCode: null, signalCode: null, stdio: [null, null, dumb(), dumb(), dumb()], kill: () => true })
     writeFileSync(join(profile, 'DevToolsActivePort'), '9222\n/devtools/browser/x\n', { mode: 0o000 })
     queueMicrotask(() => child.emit('spawn'))
     return child
@@ -214,6 +217,47 @@ test('a DevToolsActivePort that cannot be read yet is waited for, not a failed l
     openBrowser({ browser: chrome, profile, transport: 'port', timeout: 400, spawnProcess, lockRoot: join(dir, 'locks') }),
     error => error.code === 'cdp_timeout' && /debugging port/.test(error.message),
   )
+})
+
+// A Chromium that stays up while the port never appears is retried over the
+// debugging pipe, which needs neither the DevToolsActivePort file nor a
+// listener. The port launch stays primary: a dead child is never retried,
+// and the port error is kept when the pipe cannot answer either.
+test('a launch whose port never appears is retried over the debugging pipe', async (t) => {
+  const dir = profileDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // More than any system's largest pid, so no real process is ever signalled.
+  const pid = 2 ** 30
+  const chrome = join(dir, process.platform === 'win32' ? 'chrome.exe' : 'chrome')
+  writeFileSync(chrome, '')
+  const profile = join(dir, 'profile'), lockRoot = join(dir, 'locks')
+  const calls = []
+  const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+  const spawnProcess = (executable, args, options) => {
+    const input = stream(), output = stream()
+    input.write = text => {
+      const { id, method } = JSON.parse(text.slice(0, -1))
+      output.emit('data', JSON.stringify({ id, result: {} }) + '\0')
+      if (method === 'Browser.close') {
+        const child = calls.at(-1).child
+        queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0) })
+      }
+    }
+    const child = Object.assign(new EventEmitter(), {
+      pid, exitCode: null, signalCode: null, stdio: [null, null, stream(), input, output],
+      kill: () => { queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0) }); return true },
+    })
+    calls.push({ executable, args, options, child })
+    queueMicrotask(() => child.emit('spawn'))
+    return child
+  }
+  const window = await openBrowser({ browser: chrome, profile, transport: 'port', timeout: 400, spawnProcess, lockRoot })
+  t.after(() => window.close().catch(() => {}))
+  assert.equal(calls.length, 2)
+  assert.ok(calls[0].args.includes('--remote-debugging-port=0'))
+  assert.ok(calls[1].args.includes('--remote-debugging-pipe'))
+  assert.deepEqual(await window.send('Browser.getVersion'), {})
+  assert.deepEqual(await window.close(), { forced: false })
 })
 
 // macOS says EPERM for the group of a Chrome that has exited and isn't reaped
