@@ -26,15 +26,15 @@
 ## 核心特性
 
 - **多账号隔离目录管理** — 基于 `~/.local/state/magpie-google-ai-plan/accounts/<profileId>` 隔离各账号的 OpenCode XDG 运行环境。支持三种接入方式：绑定本机 CLI 登录（执行 `opencode auth export google-ai-plan` 将 refresh token 与 DPoP 密钥复制到隔离备份/目录，防止本机 CLI 切号影响 Magpie）、通过临时 `opencode serve` 发起浏览器 Google OAuth 添加独立 Google AI Ultra 账号，以及批量导入 `opencode auth export google-ai-plan` 导出的 JSON。内置基于 Google `sub` / `profileId` / `email` / `credentialId` 的账号去重（`auth.same`）与默认账号漂移校验。
-- **按账号动态发现模型与思考档位** — 通过探测 `opencode acp` 的 `session/new` 与 `session/set_config_option` 自动发现各账号可用的全部 `google-ai-plan/*` 模型及其支持的思考强度（`minimal`、`low`、`medium`、`high`、`xhigh`），支持按账号独立磁盘缓存（24 小时 TTL）与静态兜底列表。
-- **基于 MCP 的完整客户端工具桥接** — 为每个隔离的 ACP 工作目录自动挂载轻量级 stdio MCP 桥接服务（`mcp-server.mjs`），同时通过权限配置沙箱化禁用 OpenCode 内置工具（`"*": "deny"`、`"bridge*": "allow"`）。当模型触发客户端工具调用时，自动以 `stop_reason: "tool_use"` 暂停 SSE 流，并在客户端返回 `tool_result`（含 base64 图片等多模态内容及 `<system-reminder>` 附加上下文）后无缝续接。
+- **按账号发现模型与思考档位** — 通过 ACP 探测可用模型，每个账号独立缓存 24 小时。并发刷新共用一次探测。已指定模型的请求在缓存未命中时直接启动对话。Magpie 只读本地列表时，插件仅使用身份明确的隔离目录缓存，缺少缓存时保留宿主已有列表。
+- **MCP 工具桥接** — 有工具时优先使用进程内 HTTP MCP，不支持时回退到 `mcp-server.mjs` 的 stdio 通道。通过 `"*": "deny"` 和 `"bridge*": "allow"` 限制 OpenCode 内置工具。客户端收到 `stop_reason: "tool_use"` 后可回传 `tool_result`，支持图片和附加上下文。
 - **Gemini 兼容的 JSON Schema 清洗** — 递归展开本地 `#/...` `$ref` 引用（含环路检测与深度保护），将 `const` 转为 `enum`，归一化元组 `items`，保证数组具有合法类型化的 `items`，并移除悬空 `required` 字段，避免复杂客户端工具定义触发 Gemini `400` 校验错误。
-- **按账号隔离的有状态会话池、主动空闲回收与多模型并发探测** —
-  - 会话池、并发锁与模型目录均按账号隔离，避免共享 `x-magpie-session` 请求头时发生跨账号串号；同一账号同一会话的多轮对话（无论客户端保留还是剥离 `thinking` 块）及会话内切换模型均可直接复用热 ACP 进程，并动态同步工具列表变更（`notifications/tools/list_changed`）。
-  - 按系统提示词隔离主会话与标题/摘要等辅助请求。
-  - 针对 Magpie 界面点击「测试模型」等**多模型并发开场探测**场景，按目标模型自动分槽并在锁外并行冷启动，彻底避免误报 `503 busy`；同一模型的重复并发开场或非开场并发请求仍保持严格的 `503 busy` 互斥保护。
-  - 低内存进程池与主动空闲回收：默认单账号进程上限 **3** 个、全局上限 **6** 个（LRU 淘汰 + 突发并发结束后的自动回落裁剪），后台定时器在会话空闲满 **5 分钟**后主动停止 `opencode acp` 子进程，并在 Windows / macOS / Linux 上安全回收整棵子进程树。
-- **面向多账号故障转移的流前 HTTP 状态码映射** — 在下发 HTTP `200` SSE 响应头之前提前分类并透传 `401`（`X-Magpie-Sign-In: expired`，不下发 `X-Magpie-No-Retry` 以便 Magpie 自动切换账号）、`403`（订阅停用/区域受限等，可切换账号重试）、`429`（自动解析 `Retry-After`）、`503`、`400`（`X-Magpie-No-Retry: true`）与 `502` 错误。
+- **按账号隔离会话与排队** — 每个活跃账号共享一个 `opencode acp` 进程。默认单账号最多同时运行 3 轮，全局 6 轮，包含启动和等待工具结果的时间。超出上限后按到达顺序排队，已满账号不阻塞其他仍有空位的账号。工具回传沿用原槽位，其他会话切换模型时仍可回传。同一会话、同一模型重复提交仍可能收到 `503 busy`。取消正在等待回复的 `session/new` 时，调用方收到 `499`。共享进程上的槽位会保留到迟到的会话清理完成或操作失败。
+- **会话复用与回收** — 切换模型时可复用匹配历史的会话，支持动态更新工具列表。空闲满 5 分钟自动回收，需要腾出空间时优先淘汰最久未使用的空闲会话。
+- **Magpie 原生额度卡片** — `auth.usage` 只读本地记录，不发起登录、推理或额度查询。宿主可以独立刷新模型目录。已知月度耗尽且有可信重置时间时显示已用 100% 和倒计时。只知道月度耗尽时显示「每月 已用完」「重置时间 未知」，仍允许新请求。提示最多保留 24 小时，后续成功或得到可信重置时间即清除。没有耗尽记录时显示「暂无额度数据」。模型临时限流仅显示模型名、限流状态和恢复时间。
+- **本地持久化** — 已识别账号的冷却记录在重启后保留，共用状态目录的进程可读取。默认位置为 `~/.local/state/magpie-google-ai-plan/quota/<账号哈希>/`，跟随会话账本的目录设置。空的 `.limit` 文件名编码到期时间和模型 ID 或月度标记，不保存邮箱、凭证、请求或错误正文。下次读取时清理过期标记。无法识别身份或无法写入时，新记录仅保存在内存中。
+- **额度冷却** — OpenCode 的 `402` 按原因区分：月度耗尽转为 `429`，模型不支持转为 `400`，账号不符合资格转为 `403`，其他 `402` 不触发冷却。优先使用 ACP `retryAfterMs`，其次解析错误文本；月度耗尽时忽略不足 5 分钟的默认退避。限流且有可信重试间隔（最长 31 天）时，该账号、该模型的新请求在本地直接返回 `429`，`Retry-After` 为剩余秒数。明确的月度额度耗尽影响同账号全部模型。已在等待的工具结果仍可回传。流开始后的限流仍通过 SSE 错误事件报告，并对后续请求生效。未提供恢复间隔时不猜测，不轮询、不估算剩余百分比。冷却到期自动解除。无法识别身份的本机 CLI 登录共用默认槽位，切换这类登录后建议重启宿主。
+- **错误与重试** — 在响应开始前按原因返回 `401`（登录失效）、`403`（资格或地区限制）、`429`（额度或限流）、`503`（服务繁忙）等状态。响应已开始时通过 SSE 错误事件结束。工具已交给客户端执行后，插件不会自动重放该轮，后续可返回 HTTP 错误的响应会带上 `X-Magpie-No-Retry: true`。
 
 ## 环境要求
 
@@ -91,6 +91,22 @@ magpie plugin on "$env:USERPROFILE\.config\magpie\local-plugins\gemini-acp-openc
 
 全部登录与导入流程均全链路透传 Magpie 的取消信号（`AbortSignal`），中途取消会立即终止临时 `opencode serve` / CLI 子进程并清理未完成的隔离目录。各账号在运行时完全隔离 XDG 目录、模型目录缓存以及默认 3 槽热会话池（全局默认最多 6 槽，空闲 5 分钟后自动停止退出）。当某一账号返回 `401`（含无可用备份时的本机 CLI 切号漂移检测）、`403` 或 `429`（带 `Retry-After`）时，Magpie 可平滑故障转移至其他可用账号。
 
+## 本地诊断与用量
+
+在插件目录中使用 Node.js 20 或更高版本运行。默认只使用已安装的 OpenCode，创建两个隔离的临时 ACP 会话，验证共享进程、MCP 工具列表和退出清理。诊断不会发送模型请求、导出凭据或自动安装 CLI。
+
+```bash
+node scripts/doctor.mjs
+node scripts/doctor.mjs --json
+node scripts/doctor.mjs --auth
+```
+
+- 默认跳过登录检查。加上 `--auth` 仅检查本机默认 OpenCode 的登录列表，显示已登录、未登录或无法确认。它无法验证订阅资格、具体模型权限或实际余额。输出不含账号、路径、密钥和 CLI 错误原文。
+- `status: ok` 表示两个临时会话均读取了工具列表并完成清理。登录、版本兼容性和状态目录访问提示见 `warnings`。目录检查使用已有目录或最近的父目录，不在真实状态目录试写。失败时退出码为 1，`failedAt` 指出失败环节。找不到 CLI 时设置 `OPENCODE_ACP_BIN`，工具列表检查失败时可用 `OPENCODE_ACP_MCP_TRANSPORT=stdio` 复查。
+- `magpie quota google-ai-plan --json` 可读取账号额度卡片。`text: true` 表示纯文本行，请读取 `display` 并忽略宿主填充的 `used` 和 `remaining`。例如 `remaining: 100` 可能只是占位值。
+- `magpie usage --csv --provider google-ai-plan --last 24h` 可查看 Magpie 本地的请求、耗时与 Token 记录。部分 Token 数为估算值，无法据此计算 Google 实际余额。分享前请先移除账号、会话和错误详情。
+- 开启 `OPENCODE_ACP_TIMINGS=1` 后，可将宿主日志通过管道传给 `node scripts/doctor.mjs --timings --json`。该模式只读标准输入，不启动 OpenCode，按最近 1,024 条有效记录汇总各阶段和首事件耗时的中位数与 P95。复用率按新发起的回合计算，排除工具续传。首个事件前就失败的请求没有计时记录，不能用该报告计算整体成功率。
+
 ## 环境变量
 
 | 变量名 | 说明 |
@@ -101,9 +117,14 @@ magpie plugin on "$env:USERPROFILE\.config\magpie\local-plugins\gemini-acp-openc
 | `OPENCODE_ACP_NO_SYSTEM_PROXY` | Windows 下设为 `1` 可禁用在未设置 `HTTPS_PROXY` / `HTTP_PROXY` 时自动继承 WinINET 系统代理（`HKCU\...\Internet Settings`）。 |
 | `OPENCODE_BRIDGE_MCP_TRACE` | 可选，指定 JSONL 文件路径以记录 MCP stdio 调试追踪日志。 |
 | `OPENCODE_ACP_MCP_TRANSPORT` | MCP 桥接传输方式（`auto`、`http` 或 `stdio`）。默认 `auto`：当 OpenCode CLI 声明 `mcpCapabilities.http` 时自动启用零子进程的进程内 Streamable HTTP MCP（`lib/mcp-http.mjs`），否则自动回退至 `mcp-server.mjs` stdio。 |
-| `OPENCODE_ACP_MAX_PROCS` | 每个账号的 ACP 热会话上限（复用该账号的 1 个共享 `opencode acp` 进程），正整数，默认 `3`。 |
-| `OPENCODE_ACP_MAX_TOTAL_PROCS` | 所有账号的 ACP 热会话上限，正整数，默认 `6`，且不低于单账号上限。 |
-| `OPENCODE_ACP_IDLE_TTL_MS` | 空闲 `opencode acp` 热会话的主动回收超时时间（毫秒，默认 `300000` 即 5 分钟；超时后自动终止进程）。 |
+| `OPENCODE_ACP_MAX_PROCS` | 每个账号的并发回合及热会话上限，正整数，默认 `3`。 |
+| `OPENCODE_ACP_MAX_TOTAL_PROCS` | 跨账号总上限，默认取 `6` 和单账号上限中的较大值。显式设置可低于单账号上限。 |
+| `OPENCODE_ACP_MAX_QUEUE` | 单账号等待上限，默认 `16`，设为 `0` 则满载时立即拒绝。 |
+| `OPENCODE_ACP_MAX_TOTAL_QUEUE` | 全局等待上限，默认 `64`，设为 `0` 禁用排队。 |
+| `OPENCODE_ACP_QUEUE_TIMEOUT_MS` | 最长排队时间，默认 `30000` 毫秒。队满或超时返回 `503 queue_full` 或 `503 queue_timeout`，附 `Retry-After: 1`。排队中取消返回 `499`。 |
+| `OPENCODE_ACP_INIT_TIMEOUT_MS` | ACP 初始化超时，默认 `30000` 毫秒。首次故障后允许立即重建。连续两次故障间隔不足 60 秒且中间没有完成的请求时，按账号和 CLI 退避，依次等待 1、2、4 秒，最长 30 秒。期间返回 `503 worker_backoff` 和剩余等待秒数。 |
+| `OPENCODE_ACP_TIMINGS` | 设为 `1` 时在宿主标准错误流记录新建、复用或工具续传的分段毫秒数。包含初始化、排队等实际发生的步骤和首个响应事件，首事件也可能是思考或工具调用。默认关闭，不记录模型、账号或请求内容。 |
+| `OPENCODE_ACP_IDLE_TTL_MS` | 空闲回收时间，默认固定 `300000` 毫秒。可指定正数，或设为 `auto` 按已完成的模型回合数调整。0 至 1 轮保留 1 分钟，2 至 4 轮保留 5 分钟，5 轮起保留 15 分钟。没有可复用历史时保留 1 分钟。工具往返不单独计数。 |
 | `OPENCODE_ACP_STANDBY` | 推测性预热待机（standby）**默认关闭**（不额外占用空闲进程内存）。设为 `1`、`true`、`on` 或 `yes` 可在未达单账号与全局上限时于启动会话后预热 1 个待机进程。 |
 | `OPENCODE_ACP_STANDBY_TTL_MS` | 开启 `OPENCODE_ACP_STANDBY=1` 后，待机进程的存活超时时间（毫秒，默认 `120000` 即 2 分钟）。 |
 | `OPENCODE_ACP_THINKING` | 设为 `0`、`false` 或 `off` 时，响应中省略 ACP 思考片段。 |
@@ -116,7 +137,7 @@ magpie plugin on "$env:USERPROFILE\.config\magpie\local-plugins\gemini-acp-openc
 - 工具声明会展开本地引用，并清洗联合类型、数组项、枚举值和 RE2 正则。桥接按 Anthropic `tool_choice` 筛选工具，并向 ACP 提示追加工具选择与结构化输出要求。
 - 图片的 MIME 类型通过文件签名校验。文本文档保留正文，HTTP(S) URL 保留待读取提示。用户发送不支持的附件时返回 `400`，工具结果中的不可读附件会转换为提示文本。
 - 热会话支持开头系统消息的位置变化、值脱敏、工具 ID 改写和图片省略占位符。建议请求返回空响应，子代理摘要使用独立的会话范围。
-- 部分工具结果返回 `409 tool_result_mismatch`，待处理调用仍可继续。重放历史不完整时返回 `400 tool_history_incomplete` 和 `X-Magpie-No-Retry: true`。取消会使会话历史失效，子进程在 1.5 秒内未响应则会终止。
+- 部分工具结果返回 `409 tool_result_mismatch`，待处理调用仍可继续。重放历史不完整时返回 `400 tool_history_incomplete` 和 `X-Magpie-No-Retry: true`。取消使会话历史失效。1.5 秒后仍未结束的请求会回收对应会话，共享进程的其他会话可以继续。
 - 宿主账簿记录 ACP 会话，用于延迟清理遗留会话。Windows 退出时批量回收进程树。若当前账号的新鲜模型缓存缺少请求模型，而其他账号列出了该模型，桥接会触发故障转移。
 
 ## 开发与测试
@@ -136,8 +157,17 @@ npm run test:integration
 # 运行全量离线测试并输出 V8 行/分支/函数覆盖率报告
 npm run test:coverage
 
-# 运行高并发离线压力测试（5 模型多波并发探测、3 槽饱和与并发超容回落裁剪、竞态中止、多轮热复用）
+# 模拟并发探测、启动上限、排队、取消和热会话复用
 npm run test:stress
+
+# 检查 3 个会话在空闲和等待工具结果时能否释放请求与附件
+npm run test:memory
+
+# 双账号各 500 轮、并行工具、100 次取消与恢复，无真实模型调用
+npm run test:endurance
+
+# 可选，保持两个共享进程运行，将相同对话负载分布到 8 小时
+npm run test:endurance -- --soak
 
 # 针对本机已登录的真实 `opencode acp` 运行全模型并发压力测试
 npm run test:stress:live
@@ -162,6 +192,10 @@ npm run test:live
 | `test/media.test.mjs` | 图片、文档来源、搜索结果和工具引用 |
 | `test/history.test.mjs` | 热会话历史、脱敏、图片省略和工具重放诊断 |
 | `test/session-ledger.test.mjs` | Windows 进程工具和遗留会话账簿 |
+| `test/pool.test.mjs` | 账号与全局并发、冷启动、取消、超时、故障恢复与计时日志 |
+| `test/doctor.test.mjs` | 隔离诊断、工具握手、故障提示和信息脱敏 |
+| `test/endurance.mjs` | 长会话、多账号工具往返、取消恢复和资源回收 |
+| `test/memory.mjs` | 转发模拟附件后检查原始请求与 ACP 提示参数能否被垃圾回收 |
 | `test/stress.mjs` | 并发压力测试脚本（默认离线高并发模式与 `--live` 真实全模型并发探测模式） |
 | `test/live-e2e.mjs` | 面向真实 `opencode acp`（`google-ai-plan/*`）的端到端实测脚本 |
 
@@ -177,6 +211,9 @@ Magpie Gateway ──► magpie-gemini-acp-opencode (index.mjs)
                      ├── lib/tool-schema.mjs        (有界 Schema 展开、可空输入、Gemini 数组项和工具选择)
                      ├── lib/re2-pattern.mjs        (RE2 正则兼容处理)
                      ├── lib/media.mjs              (图片签名和文档转换)
+                     ├── lib/turn-queue.mjs         (并发槽位和排队)
+                     ├── lib/quota.mjs              (本地冷却与原生额度卡片)
+                     ├── lib/timing.mjs             (可选分段计时)
                      ├── lib/history.mjs            (历史匹配和工具轮次恢复)
                      ├── lib/session-ledger.mjs     (遗留会话账簿、进程探测与 Windows 命令处理)
                      ├── lib/opencode-cli.mjs   (CLI 探测、登录与目录检查、跨平台进程树回收)

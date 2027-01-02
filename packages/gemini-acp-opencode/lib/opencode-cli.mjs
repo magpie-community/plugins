@@ -1,5 +1,6 @@
 import { forgetMadeSession, recordMadeSession, winCmdSpawnSpec } from "./session-ledger.mjs"
 import { ownOpencodePath } from "./install.mjs"
+import { BRIDGE_INFO } from "./bridge-info.mjs"
 import { workDirNote } from "./history.mjs"
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -677,8 +678,10 @@ function runOpencodeCapture(cliPath, args, { timeoutMs = 10_000, input = null, e
     }
     signal?.addEventListener("abort", abort, { once: true })
 
-    child.stdout?.on("data", chunk => { stdout += chunk.toString("utf8") })
-    child.stderr?.on("data", chunk => { stderr += chunk.toString("utf8") })
+    child.stdout?.setEncoding("utf8")
+    child.stderr?.setEncoding("utf8")
+    child.stdout?.on("data", chunk => { stdout += chunk })
+    child.stderr?.on("data", chunk => { stderr = (stderr + chunk).slice(-16_384) })
     child.stdin?.on("error", () => {})
     child.on("error", err => finish({ code: null, stdout, stderr, timedOut: false, error: err.message }))
     child.on("close", code => {
@@ -866,7 +869,12 @@ export function createIsolatedWorkspace(systemPrompt = "", callerWorkDir = "", {
       },
     },
   }
-  fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify(config), { mode: 0o600 })
+  try {
+    fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify(config), { mode: 0o600 })
+  } catch (error) {
+    removeDirSyncSafe(dir)
+    throw error
+  }
   return dir
 }
 
@@ -874,10 +882,17 @@ export async function probeAcpCatalog(cliPath, { timeoutMs = 20_000, signal } = 
   if (!cliPath) throw new Error("opencode CLI not found")
   if (signal?.aborted) throw new Error("Aborted")
   const workDir = createIsolatedWorkspace("Catalog probe")
-  const child = spawnOpencode(cliPath, ["acp"], {
-    cwd: workDir,
-    stdio: ["pipe", "pipe", "pipe"],
-  })
+  let child
+  try {
+    child = spawnOpencode(cliPath, ["acp"], {
+      cwd: workDir,
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+  } catch (error) {
+    await removeDirSafe(workDir)
+    throw error
+  }
+  child.stdin?.on("error", () => {})
 
   let buf = ""
   const waiters = new Map()
@@ -899,8 +914,9 @@ export async function probeAcpCatalog(cliPath, { timeoutMs = 20_000, signal } = 
   }
   signal?.addEventListener?.("abort", onAbort, { once: true })
 
+  child.stdout?.setEncoding("utf8")
   child.stdout?.on("data", chunk => {
-    buf += chunk.toString("utf8")
+    buf += chunk
     let nl
     while ((nl = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, nl).trim()
@@ -912,7 +928,7 @@ export async function probeAcpCatalog(cliPath, { timeoutMs = 20_000, signal } = 
       } catch {
         continue
       }
-      if (Object.hasOwn(msg, "id") && waiters.has(msg.id)) {
+      if (msg && typeof msg === "object" && Object.hasOwn(msg, "id") && waiters.has(msg.id)) {
         const w = waiters.get(msg.id)
         waiters.delete(msg.id)
         clearTimeout(w.timer)
@@ -923,7 +939,7 @@ export async function probeAcpCatalog(cliPath, { timeoutMs = 20_000, signal } = 
   })
 
   let stderrText = ""
-  child.stderr?.on("data", chunk => { stderrText += chunk.toString("utf8") })
+  child.stderr?.on("data", chunk => { stderrText = (stderrText + chunk.toString("utf8")).slice(-16384) })
   child.on("close", () => {
     closed = true
     failAll(new Error(stderrText.trim() || "opencode acp exited unexpectedly"))
@@ -957,7 +973,7 @@ export async function probeAcpCatalog(cliPath, { timeoutMs = 20_000, signal } = 
     await rpc("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: "magpie-google-ai-plan", version: "0.1.0" },
+      clientInfo: BRIDGE_INFO,
     })
     const created = await rpc("session/new", { cwd: workDir, mcpServers: [] })
     const sessionId = created.sessionId

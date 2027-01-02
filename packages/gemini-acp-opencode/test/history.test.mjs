@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { agentSummaryAsk, canonicalBody, historyRows, matchesHistory, movedOnVerdict, namedWorkDirectory, outputFormatReminder, promptSuggestionAsk, replayHistoryProblem, requestSessionScope, sameHistory, sameToolUseIdentities } from "../lib/history.mjs"
+import { agentSummaryAsk, appendHistory, canonicalBody, historyRows, matchesHistory, movedOnVerdict, namedWorkDirectory, outputFormatReminder, promptSuggestionAsk, replayHistoryProblem, requestSessionScope, sameHistory, sameToolUseIdentities } from "../lib/history.mjs"
 
 const user = (content) => ({ role: "user", content })
 const assistant = (content) => ({ role: "assistant", content })
@@ -8,6 +8,20 @@ const text = (text) => ({ type: "text", text })
 const call = (id, name = "Read", input = {}) => ({ type: "tool_use", id, name, input })
 const result = (id) => ({ type: "tool_result", tool_use_id: id, content: "ok" })
 const image = (data) => ({ type: "image", source: { type: "base64", data } })
+
+test("extending a normalized history shares prior rows and retains only attachment digests", () => {
+  const attachment = "private-image".repeat(1024)
+  const first = [user([image(attachment)]), assistant([call("read")])]
+  const tail = user([{ type: "tool_result", tool_use_id: "read", content: [image(attachment)] }])
+  const prefix = historyRows(first)
+  const next = appendHistory(prefix, tail)
+  assert.equal(prefix.length, 2)
+  assert.equal(next[0], prefix[0])
+  assert.equal(historyRows(next), next)
+  assert.doesNotMatch(JSON.stringify(next), /private-image/)
+  assert.equal(matchesHistory(next, [...first, tail]), true)
+  assert.equal(matchesHistory(next, [user([image("different")]), first[1], tail]), false)
+})
 
 test("normalizes system placement, request scope, working directory and per-turn prompts", () => {
   const system = { role: "system", content: "First" }

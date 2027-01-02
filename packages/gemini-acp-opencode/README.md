@@ -26,11 +26,15 @@ An unofficial [Magpie](https://github.com/magpie-ai) provider plugin (`google-ai
 ## Features
 
 - **Isolated multi-account profile management** — runs `opencode` CLI sessions against isolated XDG profiles under `~/.local/state/magpie-google-ai-plan/accounts/<profileId>`. Supports binding your local CLI sign-in (exporting `opencode auth export google-ai-plan` credentials into an isolated backup/profile so switching local CLI accounts will not break Magpie), adding Google AI Ultra accounts via browser OAuth in dedicated XDG profiles, and batch-importing JSON exported from `opencode auth export google-ai-plan`. Deduplicates accounts across Google `sub` / `profileId` / `email` / `credentialId` (`auth.same`) and guards non-isolated default rows against local CLI account drift.
-- **Dynamic per-account model & effort discovery** — probes `opencode acp` `session/new` & `session/set_config_option` for all available `google-ai-plan/*` models and supported thinking effort variants (`minimal`, `low`, `medium`, `high`, `xhigh`), with per-account disk caching (24h TTL) and instant static fallback.
-- **Full client-side tool bridging over MCP** — attaches a lightweight stdio MCP bridge (`mcp-server.mjs`) to each isolated ACP workspace while sandboxing OpenCode's built-in tools (`"*": "deny"`, `"bridge*": "allow"`). Client tool calls pause the SSE stream with `stop_reason: "tool_use"` and resume seamlessly when the client returns `tool_result` blocks (including multimodal base64 images and `<system-reminder>` blocks).
+- **Model discovery** — ACP lists available models and effort levels. The bridge caches them for 24 hours per account and shares concurrent refreshes. A cold prompt that already names its model starts directly. For a local-only model listing, the bridge reads a verified isolated profile's cache or asks Magpie to keep its previous list.
+- **Client tools over MCP** — Sessions with tools use in-process HTTP MCP when available and fall back to stdio via `mcp-server.mjs`. Workspace permissions restrict OpenCode's built-in tools with `"*": "deny"` and `"bridge*": "allow"`. Clients can resume after `stop_reason: "tool_use"` with `tool_result` blocks, including images and additional context.
 - **Gemini-safe JSON Schema sanitization** — resolves local `#/...` `$ref` pointers (with cycle detection), lowers `const` to `enum`, normalizes tuple `items`, guarantees typed `items` on arrays, and prunes dangling `required` keys so complex client tool schemas never trigger Gemini 400 validation errors.
-- **Account-scoped session pooling, proactive idle reaping & parallel multi-model probes** — scopes warm ACP session pools, locks, and model catalogs by account (preventing cross-account leakage on shared `x-magpie-session` headers), reuses warm sessions across turns and mid-conversation model switches (even when clients preserve or strip `thinking` blocks), forks concurrent fresh probes across distinct models with lock-free parallel cold start (preventing `503 busy` during Magpie's "Test models"), enforces bounded pool caps (**3** processes per account / **6** total across all accounts by default) via LRU eviction and post-burst overflow trimming, proactively stops idle `opencode acp` processes after **5 minutes** of inactivity, dynamically updates tool catalogs (`notifications/tools/list_changed`), isolates side/classifier system prompts, and cleanly reaps child process trees on Windows, macOS, and Linux.
-- **Failover-safe pre-stream HTTP error codes** — propagates `401` (`X-Magpie-Sign-In: expired`, retryable across accounts without `X-Magpie-No-Retry`), `403` (disabled/ineligible/region-blocked, retryable across accounts), `429` (with `Retry-After` parsing), `503`, `400` (`X-Magpie-No-Retry: true`), and `502` responses before committing HTTP `200` SSE headers.
+- **Per-account queues** — Each active account shares one `opencode acp` process. The default limits of 3 concurrent turns per account and 6 overall include startup and time spent waiting for tool results. Excess requests wait in arrival order. Accounts with free capacity can proceed past a saturated account. Tool results use their existing turn's slot and can proceed while another session changes models. Duplicate requests for the same conversation and model can still receive `503 busy`. Cancelling a pending `session/new` returns `499` to the caller. On a shared worker the slot remains reserved until the late reply is cleaned up or the operation fails.
+- **Session reuse and cleanup** — Matching history allows reuse across model changes. Sessions can update their tools dynamically. The bridge reclaims idle sessions after five minutes and evicts the least recently used idle sessions when it needs capacity.
+- **Magpie quota card** — `auth.usage` reads local observations without logging in, sending prompts or querying Google. The host can separately refresh the model list. Confirmed monthly exhaustion with a reliable reset shows 100% used and a countdown. Without a reliable reset the card shows `Monthly · Used up` and `Reset time · Unknown`, and new requests can still proceed. This notice expires after 24 hours at most and clears on a subsequent success or reliable monthly reset. Otherwise the card shows `No allowance reported`. Temporary limits show the model, `Rate limit` and the reset time.
+- **Local persistence** — Identified accounts retain cooldowns across restarts and processes sharing the session ledger directory. Empty `.limit` files under `~/.local/state/magpie-google-ai-plan/quota/<account-hash>/` by default encode the deadline and model ID or monthly scope in their names. No email, credential, prompt or error text is stored. Expired markers are pruned on the next read. Unidentified logins and failed writes use memory only.
+- **Quota cooldowns** — OpenCode `402` errors are classified by cause: monthly exhaustion maps to `429`, unsupported models to `400`, ineligible accounts to `403`, and other `402` errors do not trigger cooldowns. ACP `retryAfterMs` takes precedence over text; monthly resets shorter than five minutes are treated as unreliable. For a terminal rate limit with a credible retry interval (up to 31 days), new prompts for that account and model receive a local `429` with the remaining `Retry-After` in seconds. An explicit monthly allowance limit covers all models on that account. Live tool results can still return. A failure after streaming starts stays an SSE error and sets the same cooldown for subsequent requests. Without a reset interval, the plugin does not guess. Deadlines expire automatically; there is no polling or quota percentage estimate. An unidentified local CLI login shares the default slot, so restart the host after switching such a login.
+- **Errors and retries** — Before streaming starts, the bridge returns HTTP errors such as `401` for expired sign-in, `403` for eligibility or regional restrictions, `429` for rate or quota limits, and `503` for overload. Once streaming has started, failures end the stream with an SSE error event. After a turn hands tools to the client, the bridge never automatically replays that turn and marks subsequent ACP failures with `X-Magpie-No-Retry: true` when it can still send HTTP headers.
 
 ## Prerequisites
 
@@ -80,6 +84,22 @@ You can attach multiple Google AI Ultra accounts in Magpie's provider settings (
 
 All sign-in and import steps honor Magpie's cancellation `AbortSignal` end-to-end, stopping temporary `opencode serve` / CLI subprocesses and removing incomplete profile directories immediately. Each account runs with isolated XDG directories, its own model catalog cache, and its own 3-slot warm ACP session pool (up to 6 total across accounts by default, with automatic 5-minute idle process exit). On `401` (including detected local CLI account drift when no backup is available), `403`, or `429` (`Retry-After`), Magpie can fail over cleanly to another configured account.
 
+## Local diagnostics and usage
+
+Run these commands from the plugin directory with Node.js 20 or later. The diagnostic uses an installed OpenCode CLI to create two temporary, isolated ACP sessions. It checks worker sharing, MCP tool discovery and cleanup. It sends no model prompts, exports no credentials and never installs a CLI.
+
+```bash
+node scripts/doctor.mjs
+node scripts/doctor.mjs --json
+node scripts/doctor.mjs --auth
+```
+
+- Login checks are off by default. With `--auth`, the diagnostic reads the default OpenCode login list and reports signed in, signed out or unknown. It cannot verify plan eligibility, model access or remaining quota. The report omits account identifiers, paths, secrets and raw CLI errors.
+- `status: ok` means both sessions listed the tools and the bridge cleaned up. See `warnings` for login, version or state directory issues. The directory check tests access to an existing directory or its closest parent without writing there. Failures use exit code 1 and include `failedAt`. Set `OPENCODE_ACP_BIN` if the CLI cannot be found. Try `OPENCODE_ACP_MCP_TRANSPORT=stdio` if tool discovery fails.
+- `magpie quota google-ai-plan --json` shows the account cards. For `text: true` rows read `display` and ignore numeric placeholders such as `used: 0` and `remaining: 100`.
+- `magpie usage --csv --provider google-ai-plan --last 24h` shows requests, timings and token counts recorded locally by Magpie. Counts may be estimates and cannot determine Google's remaining allowance. Remove account identifiers, session details and errors before sharing an export.
+- With `OPENCODE_ACP_TIMINGS=1`, pipe host log lines into `node scripts/doctor.mjs --timings --json`. This mode runs entirely on stdin without launching OpenCode. It reports median and p95 milliseconds by stage and time to first event for the last 1,024 valid records. Reuse is the share of new turns that reused a conversation, excluding tool continuations. Early failures without a first event have no timing record. This report cannot measure overall request success.
+
 ## Environment Variables
 
 | Variable | Description |
@@ -90,9 +110,14 @@ All sign-in and import steps honor Magpie's cancellation `AbortSignal` end-to-en
 | `OPENCODE_ACP_NO_SYSTEM_PROXY` | Set to `1` on Windows to disable automatic inheritance of the WinINET system proxy (`HKCU\...\Internet Settings`) when `HTTPS_PROXY` / `HTTP_PROXY` are unset. |
 | `OPENCODE_BRIDGE_MCP_TRACE` | Optional file path to append JSONL traces of MCP stdio messages for debugging. |
 | `OPENCODE_ACP_MCP_TRANSPORT` | MCP bridge transport selection (`auto`, `http`, or `stdio`). Defaults to `auto`, which uses the zero-child in-process Streamable HTTP MCP server (`lib/mcp-http.mjs`) whenever the CLI advertises `mcpCapabilities.http` and falls back to `mcp-server.mjs` stdio otherwise. |
-| `OPENCODE_ACP_MAX_PROCS` | Maximum warm ACP sessions per account (multiplexed onto 1 shared `opencode acp` worker per account). Positive integer, default `3`. |
-| `OPENCODE_ACP_MAX_TOTAL_PROCS` | Maximum warm ACP sessions across accounts. Positive integer, default `6`, with a minimum of the per-account cap. |
-| `OPENCODE_ACP_IDLE_TTL_MS` | Idle timeout in milliseconds before warm `opencode acp` sessions are proactively stopped and exit (default `300000`, 5 minutes). |
+| `OPENCODE_ACP_MAX_PROCS` | Concurrent turns and warm sessions per account. Positive integer, default `3`. |
+| `OPENCODE_ACP_MAX_TOTAL_PROCS` | Global limit across accounts. Defaults to the larger of `6` and the per-account limit. An explicit lower value takes effect. |
+| `OPENCODE_ACP_MAX_QUEUE` | Waiting requests per account, default `16`. Set to `0` to reject immediately at capacity. |
+| `OPENCODE_ACP_MAX_TOTAL_QUEUE` | Waiting requests across accounts, default `64`. Set to `0` to disable queuing. |
+| `OPENCODE_ACP_QUEUE_TIMEOUT_MS` | Maximum time in the queue, default `30000` ms. A full queue or timeout returns `503 queue_full` or `503 queue_timeout` with `Retry-After: 1`. Cancellation while queued returns `499`. |
+| `OPENCODE_ACP_INIT_TIMEOUT_MS` | ACP initialization timeout, default `30000` ms. After the first failure a new request can start a worker immediately. Consecutive failures less than 60 seconds apart without a completed prompt trigger backoff per account and CLI, starting at 1 second and doubling to a maximum of 30 seconds. During backoff, requests receive `503 worker_backoff` with the remaining wait in seconds. |
+| `OPENCODE_ACP_TIMINGS` | Set to `1` to log stage durations in milliseconds to host stderr for new, reused and tool turns. Stages include initialization and queue time when applicable. The first response event can be reasoning or a tool call. Off by default. Logs omit account, model and request content. |
+| `OPENCODE_ACP_IDLE_TTL_MS` | Idle timeout in milliseconds, fixed at `300000` by default. Set a positive number or use `auto` for 1 minute after 0–1 completed turns, 5 minutes after 2–4 turns and 15 minutes after 5 or more. Sessions without reusable history get 1 minute. Tool round trips count as part of the same turn. |
 | `OPENCODE_ACP_STANDBY` | Speculative standby pre-warming is **off by default** (0 extra idle processes). Set to `1`, `true`, `on`, or `yes` to pre-warm 1 standby session after a spawn when below the per-account and total pool caps. |
 | `OPENCODE_ACP_STANDBY_TTL_MS` | Standby expiry in milliseconds when `OPENCODE_ACP_STANDBY=1` is enabled (default `120000`, 2 minutes). |
 | `OPENCODE_ACP_THINKING` | Set to `0`, `false`, or `off` to omit ACP thought chunks from responses. |
@@ -105,7 +130,7 @@ All sign-in and import steps honor Magpie's cancellation `AbortSignal` end-to-en
 - Tool declarations expand local references and normalize unions, array items, enum values, and RE2 patterns before sending them to OpenCode. The bridge filters tools using Anthropic `tool_choice` and adds tool choice and structured output instructions to ACP prompts.
 - Image MIME types are verified against file signatures. Text documents carry inline content, and HTTP(S) URLs carry an unread attachment note. Unsupported user attachments return a `400`. Unreadable attachments in tool results produce a text note.
 - Warm sessions recognize leading system layout changes, masked values, rewritten tool IDs, and image omission placeholders. Suggestion requests return an empty response and subagent summary requests use a separate session scope.
-- Partial tool results return `409 tool_result_mismatch` and leave pending calls intact. Incomplete replay history returns `400 tool_history_incomplete` with `X-Magpie-No-Retry: true`. Cancellation invalidates the session history and reaps an unresponsive child after 1.5 seconds.
+- Partial tool results return `409 tool_result_mismatch` and leave pending calls intact. Incomplete replay history returns `400 tool_history_incomplete` with `X-Magpie-No-Retry: true`. Cancellation invalidates the session history. If a prompt remains stuck for 1.5 seconds, the bridge retires its session and lets other sessions on the same worker continue.
 - A host-side ledger tracks ACP sessions for deferred orphan cleanup. Windows shutdown reaps child trees in a single batch. Fresh per-account catalog caches support failover when another signed-in account lists the requested model.
 
 ## Development & Testing
@@ -125,8 +150,17 @@ npm run test:integration
 # Run the full offline test suite with V8 line/branch/function coverage reporting
 npm run test:coverage
 
-# Run high-concurrency mock stress tests (multi-model waves, 3-slot saturation & overflow trimming, contention/aborts, warm reuse)
+# Check mock bursts, peak startup concurrency, queuing, cancellation and reuse
 npm run test:stress
+
+# Verify request and attachment collection with three idle or tool-waiting sessions
+npm run test:memory
+
+# Run 500 turns per account on two mock accounts, parallel tools, 100 cancellations and recovery
+npm run test:endurance
+
+# Optionally spread the same turns over eight hours with both workers kept warm
+npm run test:endurance -- --soak
 
 # Run live multi-model concurrent stress tests against a locally authenticated `opencode` CLI
 npm run test:stress:live
@@ -151,6 +185,10 @@ npm run test:live
 | `test/media.test.mjs` | Images, document sources, search results and tool references |
 | `test/history.test.mjs` | Warm history, masking, omitted images and tool replay diagnostics |
 | `test/session-ledger.test.mjs` | Windows process helpers and orphan ledger lifecycle |
+| `test/pool.test.mjs` | Per-account and global concurrency, cold starts, cancellation, timeouts, recovery and timing logs |
+| `test/doctor.test.mjs` | Isolation, MCP discovery, diagnostics and redaction |
+| `test/endurance.mjs` | Long conversations, multi-account tool rounds, cancellation and resource cleanup |
+| `test/memory.mjs` | Collection of raw requests and ACP prompt payloads after forwarding synthetic attachments |
 | `test/stress.mjs` | High-concurrency stress harness (`npm run test:stress` mock mode & `npm run test:stress:live` real multi-model concurrent probe mode) |
 | `test/live-e2e.mjs` | Live end-to-end verification against real `opencode acp` (`google-ai-plan/*`) |
 
@@ -166,6 +204,9 @@ Magpie Gateway ──► magpie-gemini-acp-opencode (index.mjs)
                      ├── lib/tool-schema.mjs        (Bounded schema expansion, nullable inputs, Gemini array items and tool choice)
                      ├── lib/re2-pattern.mjs        (RE2 pattern normalization)
                      ├── lib/media.mjs              (Image signatures and document rendering)
+                     ├── lib/turn-queue.mjs         (Turn admission and queuing)
+                     ├── lib/quota.mjs              (Local cooldowns and Magpie quota cards)
+                     ├── lib/timing.mjs             (Optional stage timings)
                      ├── lib/history.mjs            (History matching and tool-turn recovery)
                      ├── lib/session-ledger.mjs     (Orphan ledger, process probes and Windows command handling)
                      ├── lib/opencode-cli.mjs   (CLI discovery, auth/catalog probe, process-tree reaper)

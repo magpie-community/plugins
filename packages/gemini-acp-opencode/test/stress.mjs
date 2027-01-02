@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { OpencodeAcpBridgePlugin, resetBridgeStateForTests } from "../index.mjs"
-import { activeSessions } from "../lib/acp-session.mjs"
+import { activeSessions, workerPool } from "../lib/acp-session.mjs"
 import { findOpencodeCli, probeAcpCatalog, probeAuth, removeDirSafe } from "../lib/opencode-cli.mjs"
 import { resetSessionLedgerForTests } from "../lib/session-ledger.mjs"
 import { waitFor } from "./helpers/test-utils.mjs"
@@ -109,10 +109,19 @@ async function runMockStress() {
       delete process.env.MOCK_ACP_START_DELAY_MS
     }
     await waitFor(() => activeSessions.size <= 3, { timeoutMs: 5000, label: "probe waves to trim to <= 3 default cap" })
-    assert.equal(activeSessions.size, 3, "repeat multi-model probe waves must trim idle sessions to default cap 3")
+    assert.equal(activeSessions.size, 3, "repeat multi-model probe waves must respect the default cap")
+    let starting = 0
+    let peak = 0
+    for (const event of readJsonLines(logFile)) {
+      if (event.event === "session_new") peak = Math.max(peak, ++starting)
+      if (event.event === "session_new_ready") starting--
+    }
+    assert.equal(starting, 0)
+    assert.equal(peak, 3, "the queue must cap session startup, including cold starts")
+    assert.equal(workerPool.size, 1)
     for (const w of waveSummaries) {
       console.log(
-        `[1] Probe Wave ${w.wave} (5 models parallel): 5/5 OK | wall=${w.wallMs}ms | sum=${w.sum}ms | speedup=${(w.sum / Math.max(1, w.wallMs)).toFixed(2)}x | p50=${w.p50}ms p95=${w.p95}ms max=${w.max}ms | activeSessions=${w.active}`,
+        `[1] Probe Wave ${w.wave} (5 models): 5/5 OK | peak starts=${peak} | wall=${w.wallMs}ms | p50=${w.p50}ms p95=${w.p95}ms max=${w.max}ms | activeSessions=${w.active}`,
       )
     }
     await resetBridgeStateForTests()

@@ -169,7 +169,7 @@ export function withSelectAccountPrompt(rawUrl) {
 export function dropProfile(dir) {
   if (!dir) return
   try {
-    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 40 })
   } catch {}
 }
 
@@ -342,8 +342,20 @@ function sleep(ms, signal) {
 }
 
 function signalWithTimeout(ms, signal) {
+  if (signal?.aborted) return signal
   const timeout = AbortSignal.timeout(ms)
-  return signal ? AbortSignal.any([signal, timeout]) : timeout
+  if (!signal) return timeout
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, timeout])
+  // Early Node 20 has AbortSignal.timeout but no AbortSignal.any.
+  const combined = new AbortController()
+  const abort = event => {
+    signal.removeEventListener("abort", abort)
+    timeout.removeEventListener("abort", abort)
+    combined.abort(event.target.reason)
+  }
+  signal.addEventListener("abort", abort, { once: true })
+  timeout.addEventListener("abort", abort, { once: true })
+  return combined.signal
 }
 
 export async function cancelPendingOAuthLogin() {
@@ -400,15 +412,16 @@ export async function startOAuthLogin(cliPath, profileDir, {
     return { error: `Failed to start opencode server: ${err.message}` }
   }
 
-  let cleaned = false
+  let cleanupPromise = null
+  let exited = false
+  let exitCode = null
+  const closed = new Promise(resolve => child.once("close", resolve))
   let attemptId = ""
   let baseUrl = ""
   let idleTimer = null
 
   let abandonCleanup = null
-  const cleanup = async ({ cancelAttempt = true, abandoned = false } = {}) => {
-    if (cleaned) return
-    cleaned = true
+  const cleanup = ({ cancelAttempt = true, abandoned = false } = {}) => cleanupPromise ??= (async () => {
     if (idleTimer) {
       clearTimeout(idleTimer)
       idleTimer = null
@@ -422,17 +435,25 @@ export async function startOAuthLogin(cliPath, profileDir, {
         )
       } catch {}
     }
-    await killProcessTree(child.pid)
+    if (!exited) await killProcessTree(child.pid)
+    // On Windows taskkill may return while the child's cwd is still locked.
+    // Wait for the actual child, with a bound for broken launchers.
+    if (child.pid && !exited) {
+      let timer
+      try {
+        await Promise.race([closed, new Promise(resolve => { timer = setTimeout(resolve, 1500) })])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
     if (abandoned && typeof onAbandon === "function") {
       try { onAbandon() } catch {}
     }
-  }
+  })()
   abandonCleanup = () => cleanup({ cancelAttempt: true, abandoned: true })
   activeLoginCleanup = abandonCleanup
 
   let output = ""
-  let exited = false
-  let exitCode = null
   let onStartupAbort = null
   const serverReady = new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -451,7 +472,7 @@ export async function startOAuthLogin(cliPath, profileDir, {
     onStartupAbort = abortStart
     signal?.addEventListener?.("abort", abortStart, { once: true })
     const onChunk = chunk => {
-      output += chunk.toString("utf8")
+      output = (output + chunk.toString("utf8")).slice(-16_384)
       const match = /https?:\/\/127\.0\.0\.1:\d+/.exec(output)
       if (match) {
         clearTimeout(timer)
@@ -572,7 +593,7 @@ export async function startOAuthLogin(cliPath, profileDir, {
             await cleanup({ cancelAttempt: true })
             return { ok: false, error: "Sign-in cancelled." }
           }
-          if (exited || cleaned) {
+          if (exited || cleanupPromise) {
             return { ok: false, error: "OpenCode sign-in session ended before completion. Start sign-in again." }
           }
           try {

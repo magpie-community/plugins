@@ -1,8 +1,8 @@
 import { randomUUID, timingSafeEqual } from "node:crypto"
 import http from "node:http"
+import { BRIDGE_INFO as SERVER_INFO } from "./bridge-info.mjs"
 
 const PROTOCOL_VERSION = "2025-11-25"
-const SERVER_INFO = { name: "magpie-google-ai-plan", version: "0.1.0" }
 const CAPABILITIES = { tools: { listChanged: true } }
 const MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024
 
@@ -232,6 +232,7 @@ async function handlePostRpc(route, req, res) {
   }
 
   if (msg.method === "tools/list") {
+    route.toolsListed = true
     const owner = route.owner
     const tools = Array.isArray(owner?.tools) ? owner.tools : []
     res.once("finish", () => notifyRouteListWaiters(route, 2))
@@ -469,6 +470,7 @@ export async function registerHttpMcpRoute(owner) {
     port,
     url,
     headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+    get toolsListed() { return Boolean(route.toolsListed) },
     setOwner(nextOwner) {
       if (!route.closed) route.owner = nextOwner
     },

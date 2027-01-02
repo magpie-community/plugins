@@ -548,19 +548,19 @@ export function makeAnthropicSseController({ model, inputTokens = 0, onCancel = 
     try { controller?.close() } catch {}
   }
 
-  const fail = (message, errorType = "api_error") => {
+  const fail = (message, errorType = "api_error", { retryAfter, statusCode, code, noRetry, headers } = {}) => {
     if (closed) return
     notifyFirst()
     if (started) closeOpenBlock()
     if (jsonMode) {
-      streamError = { type: errorType, message: String(message || "stream error") }
+      streamError = { type: errorType, message: String(message || "stream error"), retryAfter, statusCode, code, noRetry, headers }
       closed = true
       resolveDone?.()
       return
     }
     enqueue("error", {
       type: "error",
-      error: { type: errorType, message: String(message || "stream error") },
+      error: { type: errorType, ...(code ? { code } : {}), message: String(message || "stream error") },
     })
     closed = true
     try { controller?.close() } catch {}
@@ -583,7 +583,8 @@ export function makeAnthropicSseController({ model, inputTokens = 0, onCancel = 
     ? async (fallbackModel = "", statusHint = 502) => {
         await donePromise
         if (streamError) {
-          return jsonError(errorStatusForType(streamError.type, statusHint), streamError.message || "stream error", streamError.code)
+          const status = streamError.statusCode ?? errorStatusForType(streamError.type, statusHint)
+          return jsonError(status, streamError.message, streamError.code, streamError)
         }
         return new Response(JSON.stringify({
           id: msgId,

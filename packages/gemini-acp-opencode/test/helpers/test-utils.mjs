@@ -8,6 +8,7 @@ import { removeDirSafe } from "../../lib/opencode-cli.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const ROOT_DIR = path.resolve(__dirname, "..", "..")
+export const PLUGIN_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version
 export const MCP_SERVER_PATH = path.join(ROOT_DIR, "mcp-server.mjs")
 export const MOCK_ACP_PATH = path.join(ROOT_DIR, "test", "fixtures", "mock-opencode-acp.mjs")
 
