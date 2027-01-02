@@ -151,6 +151,100 @@ test("a model that only ever writes the search ends as a failure, not a call", a
   expect(got.asks).toHaveLength(3)
 })
 
+// Trae's v5 agent template carries new_context as its own loop tool, while
+// this bridge only offers the client's declared tools. A prose preamble with
+// a bare new_context (native, refused by v5, or written in text) must not
+// end the turn as the answer: ask the same context to use a declared tool or
+// answer directly, at most REJECT_ROUNDS times.
+const refusedNew = ["history", { history: { history_id: "h-new", source: "new_context", messages: JSON.stringify({ role: "tool", content: "Tool's name new_context is not available in given tool list" }) } }]
+const madeNew = [["tool_call_delta", { tool_call_id: "nc1", tool_name: "new_context", arguments_delta: "{}" }]]
+
+test("a prose answer that also calls new_context is asked again, and a later tool call ends it", async () => {
+  const got = await turn([
+    [[...says("我先调用 new_context 压缩上下文。"), ...madeNew], "stop"],
+    [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"],
+  ])
+  expect(got.asks).toHaveLength(2)
+  expect(got.asks[1].context_id).toBe("ctx")
+  const fix = got.asks[1].input.user_message.messages[0].text_content
+  expect(fix).toContain("new_context")
+  expect(fix).toMatch(/not (?:declared|available)|does not declare/i)
+  expect(fix).toContain("ToolSearch")
+  expect(fix).toContain("DeferExecuteTool")
+  expect(got.calls).toEqual(["get_time"])
+})
+
+test("a native new_context with a tool_calls finish and prose is asked again, not errored", async () => {
+  const got = await turn([
+    [[...says("我先调用 new_context 压缩上下文。"), ...madeNew], "tool_calls"],
+    [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"],
+  ])
+  expect(got.status).toBe(200)
+  expect(got.asks).toHaveLength(2)
+  expect(got.calls).toEqual(["get_time"])
+})
+
+test("a v5 refusal of new_context is asked on even after prose, and a later answer ends it", async () => {
+  const got = await turn([
+    [[...says("我先调用 new_context 压缩上下文。"), refusedNew], "stop"],
+    [says("直接回答：下午三点。"), "stop"],
+  ])
+  expect(got.status).toBe(200)
+  expect(got.asks).toHaveLength(2)
+  expect(got.asks[1].context_id).toBe("ctx")
+  const fix = got.asks[1].input.user_message.messages[0].text_content
+  expect(fix).toContain("new_context")
+  expect(fix).toContain("ToolSearch")
+  expect(fix).toContain("DeferExecuteTool")
+  expect(got.calls).toEqual([])
+  expect(got.text).toContain("下午三点")
+  expect(JSON.parse(got.raw).choices[0].finish_reason).toBe("stop")
+})
+
+for (const [form, text] of [
+  ["a plain call", "我现在调用 new_context({}) 压缩上下文。"],
+  ["an XML invoke", '我现在调用 new_context。\n<function_calls><invoke name="new_context"></invoke></function_calls>'],
+  ["a tool_call block", '我现在调用 new_context。\n<tool_call>{"name":"new_context","arguments":{}}</tool_call>'],
+]) test(`new_context written as ${form} with prose is asked again`, async () => {
+  const got = await turn([
+    [says(text), "stop"],
+    [made("DeferExecuteTool", { toolName: "get_time", params: {} }), "tool_calls"],
+  ])
+  expect(got.asks).toHaveLength(2)
+  const fix = got.asks[1].input.user_message.messages[0].text_content
+  expect(fix).toContain("new_context")
+  expect(fix).toContain("ToolSearch")
+  expect(fix).toContain("DeferExecuteTool")
+  expect(got.calls).toEqual(["get_time"])
+})
+
+test("a model that keeps calling new_context is asked at most twice and its text is returned", async () => {
+  const got = await turn([[[...says("我先调用 new_context 压缩上下文。"), ...madeNew], "stop"]])
+  expect(got.status).toBe(200)
+  expect(got.asks).toHaveLength(3)
+  expect(got.calls).toEqual([])
+  expect(got.text).toContain("我先调用 new_context 压缩上下文。")
+  expect(JSON.parse(got.raw).choices[0].finish_reason).toBe("stop")
+})
+
+test("a client that declares new_context gets its call, not the correction", async () => {
+  const tools = [TIME, tool("new_context")]
+  const native = await turn([[made("new_context", {}), "tool_calls"]], { tools })
+  expect(native.asks).toHaveLength(1)
+  expect(native.calls).toEqual(["new_context"])
+  const writtenNew = await turn([[says('<tool_call>{"name":"new_context","arguments":{}}</tool_call>'), "stop"]], { tools })
+  expect(writtenNew.asks).toHaveLength(1)
+  expect(writtenNew.calls).toEqual(["new_context"])
+})
+
+test("new_context shown in code or inline code stays text", async () => {
+  const text = 'Use `new_context({})` or:\n```\nnew_context({})\n```\nThat explains it.'
+  const got = await turn([[says(text), "stop"]])
+  expect(got.text).toBe(text)
+  expect(got.calls).toEqual([])
+  expect(got.asks).toHaveLength(1)
+})
+
 test("a sentence or a code block that shows the form stays text", async () => {
   const text = `Trae calls ToolSearch({"tool_names":["a"]}) first.\n\`\`\`\nToolSearch({"tool_names":["a"]})\n\`\`\`\n1. Done\n2. 12`
   const got = await turn([[says(...text), "stop"]])
