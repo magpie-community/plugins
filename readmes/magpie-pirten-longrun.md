@@ -110,11 +110,13 @@
 
 ## 子代理
 
-GPT 模型声明 `multiAgentVersion: "v1"`。当领队使用 Astra 或 Sol 时，Codex 会以纯文本下发子代理任务。编码子代理可以沿用领队的 LongRun 模型。
+GPT 模型声明 `multiAgentVersion: "v1"`。当领队使用 Astra 或 Sol 时，Codex 会以纯文本下发子代理任务。开启 `allowSubagents`（面板「仅外部模型」）后，主会话保留派工工具，编码子代理使用外部模型。Guardian 自动审批沿用独立策略。
 
-LongRun 识别 `collab_spawn`、`thread_spawn`、`agent_job` 和 `subagent`。同一根会话下，优先用 `x-magpie-subagent` 区分子线程，其次用 Codex 的线程 ID。缺少独立线程 ID 时，用模型和首条用户输入生成摘要，相同模型和相同开头的任务可能共用别名。
+LongRun 根据 Magpie 的子代理标记和请求体元数据识别来源。Codex 可发送 `x-openai-subagent: collab_spawn`、`thread_spawn` 或 `agent_job`，Claude Code 使用 `x-claude-code-agent-id`。请求体中的 `thread_source: "subagent"` 也能识别。Magpie 会删除客户端自填的 `x-magpie-subagent`，仅由宿主向插件补发。仅在请求头中写 `thread_source: "subagent"` 或只传线程 ID 时，宿主可能按主请求处理。
 
-开启 `allowSubagents`（面板显示「仅外部模型」）后：发往 Pirten 的编码子代理会由钩子打上 `__longrun_subagent` 标记，中间件把模型改写为 `subagentModel`（默认 `auto/deepseek-v4.1-flash`，必须是非 Pirten 的 `供应商/模型` 或只含外部模型的路由组），并按 `subagentEffort` 设置推理强度（`responses` 写 `reasoning.effort`、`anthropic` 写 `output_config.effort`、`chat` 写 `reasoning_effort`）。外部路由失败或回落到 Pirten 时返回 400，不会复用 LongRun；请求来源同时识别 `x-claude-code-agent-id` 与 `x-magpie-subagent` 等标记。
+发往 Pirten 的编码子代理改用 `subagentModel`（默认 `auto/deepseek-v4.1-flash`），可选外部的 `供应商/模型` 或纯外部分组。`subagentEffort` 只影响改派请求。显式选择其他外部模型时保留原模型和推理强度。T3 Code 的 `t3-thread` 根据同一网关键和会话最近的主模型判断，插件重启后需先有一次主请求。
+
+投递前，插件读取本机 Magpie 的供应商、回落及适用的子代理设置，按需查询本机模型目录和 `/v1/magpie/plan`。发现 Pirten 候选、目标不存在、分组计划不可用或达到 64 行截断上限时返回 400。Codex 强制跟随领队（`lead`）时，插件无法核实父线程，需将 Magpie 的子代理设置改为由客户端指定或固定外部模型。已投递的外部服务错误由 Magpie 返回原状态码。回落到 LongRun 的编码子代理会在本地返回 400。
 
 如果 Magpie 开启了单模型自动分组，Codex 实际看到的可能是 `group/auto-gpt-6-3-astra`，而不是 `pirten-longrun/gpt-6.3-astra`。旧版 Magpie 的自动分组会丢失成员的 v1 声明，把该组标成 v2；临时可执行 `magpie group auto skip pirten-longrun` 让插件模型直接暴露为 v1，根治方案是让全 V1 成员的分组继承 v1。
 

@@ -162,7 +162,7 @@ Marvis 免费账号 **一个号每天 1000 万计费 token**（`total_tokens`）
 ```bash
 magpie plugin add magpie-marvis-2api                       # npm（推荐，一条命令）
 magpie plugin add github:try2223/magpie-marvis-2api        # 直接从 GitHub
-magpie plugin add ./magpie-marvis-2api-0.5.0             # 下载 Release 里的 zip 解开后指向这个目录
+magpie plugin add ./magpie-marvis-2api-0.6.0             # 下载 Release 里的 zip 解开后指向这个目录
 ```
 
 装完登录。命令行：
@@ -171,9 +171,11 @@ magpie plugin add ./magpie-marvis-2api-0.5.0             # 下载 Release 里的
 magpie plugin login marvis
 ```
 
-或图形界面：magpie 设置里 **供应商 → 添加 → 腾讯 Marvis**。三种登录方式：
+或图形界面：magpie 设置里 **供应商 → 添加 → 腾讯 Marvis**。登录方式（**NAS 方式**优先）：
 
-- **QQ 登录** / **微信登录**：自动打开一个隔离浏览器窗口，授权完窗口自己关掉，不用复制任何东西
+- **QQ / 微信 扫码登录（NAS 方式 · 推荐）**：登录态 `loginType=6`，请求走 NAS 方式的签名头 —— **不需要 qimei36，也不需要 uskey**。
+  点「打开登录页」用 QQ/微信扫码确认，把浏览器跳到的那条 `yybadaccess.3g.qq.com/oauth.html?nas_token=…` 整条地址贴回来即可
+- **QQ 登录** / **微信登录**（OAuth，`loginType=1/2`）：自动打开一个隔离浏览器窗口，授权完窗口自己关掉，不用复制任何东西（要用 qimei36 + uskey）
 - **从本机 Marvis 导入**：装了 Marvis 客户端并且登录过的话，一条命令读出来
   - ⚠ 客户端 1.60.38 起由 `LocalSystem` 服务 `MarvisSvr` 拉起，需要**以管理员身份**运行 `magpie plugin login marvis` 才能读进程内存
 - **QQ / 微信登录（粘贴回调地址）**：magpie 跑在**没有浏览器、没有显示**的地方（NAS 容器、Linux 服务器、
@@ -183,6 +185,8 @@ magpie plugin login marvis
     插件会用这次 `authorize()` 暂存的 `state`/`guid` 兜底（30 分钟内有效、用一次即作废），一样能登
 
 ## 设备指纹（上游要求每次现签，插件自动完成）
+
+> ⚠ 下面这一节只适用于 **OAuth 登录（login Type 1 / 2）** 的账号。**NAS 方式登录（login Type 6）的账号不用 qimei36、也没有 uskey**（走 NAS 方式的签名头）。
 
 请求头 `Ual-Access-MarvisExt` 里要带 **uskey**（设备指纹）和 **qimei36** 两个值。
 
@@ -260,7 +264,7 @@ GET  http://127.0.0.1:3439/health →  {"ok":true,"backend":"node"}
 
 ### 备用方案：每个请求申请一枚新 qimei36（**不推荐**）
 
-> ⚠ **不推荐**。留空输入框、或打开插件开关「每请求新 QIMEI36（备用）」，每个请求都会申请一枚新设备指纹。
+> ⚠ **不推荐**。留空输入框时，每个请求都会申请一枚新设备指纹。
 > 这种做法**可能会**触发上游风控（4100404），反复触发有被判定为异常行为、进而**账号被封禁**的风险。
 > **未进行实测，请自行判断。**
 > 推荐用官方客户端那一枚（或用 `scripts/get-official-qimei.ps1` 从本机读出来），按账号保存。
@@ -545,43 +549,45 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 - 在**对话**里选 `marvis-image` 会得到本地 404（提示去「图像生成」里选它）
 - 依赖账号的 Marvis 权益；被风控（4100404）时返回 `429 risk_blocked`（**先看上面的 maxRPM 一节**）
 
-## system 与 tools 的文本桥接（供应商卡片里的开关）
+## 直通（0.6.0 起）
 
-上游对部分账号「只要 `tools` 非空就 403 4100406」，对 system 则只认「以官方 Marvis 模板
-（3,535 字）逐字开头」，其余一律 403。
+请求体**原样发给上游**：`system` / `developer`、`tools`、`stream`、`messages` 都不动，只做模型名归一
+（旧显示名 → 槽位名）、工具参数补 `type: object`、图片输入归一。插件不再改写 system、不再把 tools
+折成文本、没有开关/兜底。
 
-| 开关 | 默认 | 打开后 |
+### 账号三档：白号 / 半黑 / 黑号
+
+2027-01-02 起，上游对部分账号做了限制（`403 4100406`，跟请求内容无关）。插件会自动探测每个账号，
+在页面「账号与余量」的卡片上标出档位：
+
+| 档位 | 含义 | 页面标签 |
 | --- | --- | --- |
-| ① 保留原 system / `keep_system` | **开** | 先试「原 system 原样 + 工具文本桥」；关掉则跳过一级直接从官方模板开始 |
-| ② 官方 system 模板前缀 / `official_system_fallback` | **开**（当前上游必需） | system 以官方 Marvis 模板（前 3535 字）开头，后面接调用方原 system 原文。当前上游只认这种开头 |
-| ③ 前级被拒时折成 user 消息 / `system_to_user` | **开**（自动兜底，最后一级） | 前面几级都失败后，把整段 `system`/`developer`（含 Anthropic 顶层 `system`、Responses `instructions`）折成**最前面一条独立 user 消息**再试一次 |
-| 工具折成文本发送 / `tools_bridge` | **开** | 带工具的请求默认按文本桥接发送：去掉 `tools`，把工具定义（名字/说明/schema）与调用协议写进 **system 固定前缀**；上游仍用 `stream:true`，回复里的 exec 代码块在**流结束后统一校验通过**才还原成原生 `tool_calls`。关掉则工具原样随请求发出（上游会 403） |
-| 允许调用前先说明一句 / `bridge_preamble` | **关** | 默认严格：整条回复只能是 exec 代码块，前面夹说明文字就不执行。打开后允许代码块前有一段说明文字（剥掉后仍按工具名精确匹配 + 参数 Schema 校验） |
+| **白号** | 全部功能可用（所有模型都能选） | 绿 |
+| **半黑** | 还能用，但会走备用通道（可选的模型少一些） | 黄 |
+| **黑号** | 用不了，只能换号 | 红 |
 
-- system 平时**原样发送**（上游已放开 system）；被拒才逐级降级（① → ② → ③）
-- 每 30 分钟一次 1-token 探针确认当前放行级别，自动作为起步级别（`/api/tier` 与页面顶部卡片可见）
-- 工具描述从结构化 schema 变成文本，选工具/填参数准确率可能略降
-- 关掉 `tools_bridge`：工具原样发送，若上游仍拦则请求失败
+- 每 30 分钟自动探测一次；点「重新探测端点」立即重探（同时刷新额度）
+- 请求按档位**自动走对应通道**，不用手动选
 
-### 工具调用的严格校验（fail-closed）
+### 两套登录态（`auth.methods` 里 NAS 排在最前，推荐）
 
-文本桥接的解析只认约定协议；不符合的一律当普通文本，**不产出 tool_call**：
+| 登录方式 | 账号 `loginType` | 要不要 qimei |
+| --- | --- | --- |
+| **NAS 扫码登录**（QQ / 微信 各一条，推荐） | `6` | **不需要**（也没有 uskey） |
+| OAuth 扫码 / 粘贴回调 / 从本机客户端导入 | `1`（QQ）/ `2`（微信） | 需要 qimei36（每请求现申请，或面板里填固定的） |
 
-- 整条回复必须是**一个或多个完整的 `exec` 代码块**，信封 `{"name","arguments"}` 齐全；混入正文、裸 JSON、`<tool_call>`、DSML、未闭合标签等都不执行（`bridge_preamble` 打开后仍不接受裸 JSON 等其它形态）
-- 工具名必须与本轮工具表**精确一致**；`arguments` 要过该工具的 JSON Schema 校验（type / required / properties / enum / min/maxLength / pattern / minimum / maximum / items / additionalProperties / allOf·anyOf·oneOf 等）；同一对象里出现**重复 JSON 键**直接拒绝
-- 遵守 `tool_choice`（`none` 不出调用 / 指定函数只许该函数 / `required` 必须至少调一次）和 `parallel_tool_calls=false`（多调用整批拒绝）
-- 流式：`reasoning_content` 实时透传；正文与工具调用在**流完整结束**（有 `finish_reason` 且收到 `[DONE]`、无损坏帧）且整批校验通过后才提交；流中断 / 帧损坏 / `finish_reason≠stop` 都不交付任何 tool_call
-- 校验失败**不再伪装成普通文本**：非流式返回 **422** `{"error":{"code":"tool_bridge_invalid","message":…}}`，流式发一条 `error` 事件（`code` 为 `tool_bridge_invalid` 或 `bridge_incomplete_stream`）
-- 发往上游之前先做**请求预检**：不支持的 tool 类型 / 消息角色、已废弃的 `functions`/`function_call`、`tool_choice` 形状不对、`n≠1`、`parallel_tool_calls` 非布尔、Responses API 带 tools、tool 历史不完整（同一轮内 call id 重复、未知或缺失的 tool 结果）直接 400，不出网
-- 日志分字段：`protocol_mode` / `protocol_validation` / `validated_tool_calls` / `tool_execution_status`（无法确认执行结果时记 `unknown`）
+- 两种登录态的请求签名由插件自动处理
+- **升级/首装一次性清号**：0.6.0 第一次启动会把旧版留下的 OAuth 账号（`loginType` 1/2）清掉，请用「NAS 方式」重新登录（`loginType=6` 的账号保留；只做一次）
+- NAS 登录步骤：面板 → 供应商 → 添加账号 → `QQ 扫码登录（NAS 方式 · 推荐）` → 扫码确认后把 `oauth.html?nas_token=…` 整条地址贴回来
 
 | 能力 | 状态 |
 | --- | --- |
-| 普通 function tools（桥接） | 支持：名字精确 + 参数 Schema 校验（离线测试） |
-| 多轮工具调用（历史 `tool_calls` + `role:tool`） | 支持：历史摊平为文本；历史完整性预检 |
-| 并行工具调用 | 支持：整批校验，`parallel_tool_calls=false` 时拒绝多个 |
-| System / Developer 角色 | 支持；① 原样 → ② 官方模板前缀 → ③ 折 user |
-| Responses API | 透传（`instructions` 参与 system 兜底），工具不走桥接 |
+| 普通 function tools | 透传（上游原生 tools） |
+| 多轮工具调用（历史 `tool_calls` + `role:tool`） | 透传 |
+| 并行工具调用 / `tool_choice` | 透传 |
+| System / Developer 角色 | 透传 |
+| Responses API | 透传 |
+| 文生图（`marvis-image`） | 走独立图像接口（见上文），与 tools 无关 |
 | MCP / Codex 专有工具、子代理调度 | 未验证（不做声明） |
 | 模型快照 / 推理档位 | 只认上游响应头；请求值不等于上游实际值 |
 
