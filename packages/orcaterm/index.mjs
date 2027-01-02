@@ -557,6 +557,10 @@ function toUpstreamBody(body, { conversationId, userId }) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const systems = []
   const turns = []
+  // A call goes with the turn that brings its result, not into the assistant's
+  // own text: a model shown its past calls as assistant text copies that shape
+  // and writes its next call as text, which the agent never runs (#2025).
+  let pending = []
 
   const textOf = (content) => {
     if (typeof content === "string") return content
@@ -574,6 +578,24 @@ function toUpstreamBody(body, { conversationId, userId }) {
     return ""
   }
 
+  const callLabel = (c) => {
+    const name = c?.function?.name || c?.name || "tool"
+    const args = c?.function?.arguments ?? c?.arguments ?? "{}"
+    return `${name} ${typeof args === "string" ? args : JSON.stringify(args)}`
+  }
+  // calls whose result hasn't come yet are still said once the turn moves on
+  const flush = () => {
+    if (!pending.length) return
+    turns.push({ role: "user", content: pending.map((c) => `[the assistant asked for ${callLabel(c)} (${c?.id ?? ""}), and no result came back]`).join("\n") })
+    pending = []
+  }
+  const take = (id) => {
+    if (!pending.length) return
+    const i = id ? pending.findIndex((c) => String(c?.id ?? "") === String(id)) : 0
+    if (i < 0) return
+    return pending.splice(i, 1)[0]
+  }
+
   for (const msg of messages) {
     const role = msg?.role ?? "user"
     if (role === "system" || role === "developer") {
@@ -582,11 +604,18 @@ function toUpstreamBody(body, { conversationId, userId }) {
       continue
     }
     if (role === "tool") {
+      const call = take(msg.tool_call_id)
       const t = textOf(msg.content).trim()
-      if (t) turns.push({ role: "user", content: `[tool result ${msg.tool_call_id ?? ""}]\n${t}` })
+      if (!t) {
+        if (call) turns.push({ role: "user", content: `[result of the assistant's call ${callLabel(call)} (${call?.id ?? msg.tool_call_id ?? ""})]\n(no output)` })
+        continue
+      }
+      if (call) turns.push({ role: "user", content: `[result of the assistant's call ${callLabel(call)} (${call?.id ?? msg.tool_call_id ?? ""})]\n${t}` })
+      else turns.push({ role: "user", content: `[tool result ${msg.tool_call_id ?? ""}]\n${t}` })
       continue
     }
     if (role === "assistant") {
+      flush()
       // An earlier reply the agent kept in the envelope's shape goes up as its
       // answer: sent back as the assistant's own turn, the model took it as
       // the format to answer in (#564). `_raw` carries an already-unwrapped
@@ -596,15 +625,16 @@ function toUpstreamBody(body, { conversationId, userId }) {
       const t = (msg._raw ? raw : answerOf(raw)).trim()
       const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
       if (t) turns.push({ role: "assistant", content: t })
-      // In the shape the tool instruction asks for: the model writes its calls
-      // the way it sees its past ones, and `[called tool]\nname(args)` taught it
-      // a shape that went out to the agent as text (aaron0x10, 0.1.9).
-      if (calls.length) turns.push({ role: "assistant", content: callText(calls) })
+      // Its calls wait for their results: only the assistant's words stay in
+      // its turn, as agy-tui's #2023 fix does.
+      if (calls.length) pending.push(...calls)
       continue
     }
+    flush()
     const t = textOf(msg.content)
     turns.push({ role: "user", content: t })
   }
+  flush()
 
   const lastUser = (() => {
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i].role === "user") return i
@@ -653,7 +683,7 @@ function toUpstreamBody(body, { conversationId, userId }) {
   // found. It is already part of `transcript`; this keeps it visible when it
   // fell outside it.
   const toolNotes = history
-    .filter((t) => (t.content ?? "").trim() && /\[tool result|^\{"tool_calls":/.test(t.content))
+    .filter((t) => (t.content ?? "").trim() && /\[result of the assistant's call|\[tool result|^\{"tool_calls":/.test(t.content))
     .map((t) => t.content.trim())
     .filter((note) => !transcriptPrefix.includes(note))
   const toolPrefix = toolNotes.length ? `${toolNotes.join("\n")}\n\n` : ""
@@ -1186,18 +1216,6 @@ function toolInstruction({ tools, toolChoice }) {
   else lines.push("When no tool is needed, answer normally.")
   lines.push("Available tools:", ...tools.map(summarizeTool))
   return lines.join("\n")
-}
-
-/** A past call in the instructed shape, so the model copies that and nothing else. */
-function callText(calls) {
-  return JSON.stringify({
-    tool_calls: calls.map((c) => {
-      const name = c?.function?.name || c?.name || "tool"
-      const args = c?.function?.arguments ?? c?.arguments ?? "{}"
-      const parsed = typeof args === "string" ? (parseJsonLoose(args) ?? args) : args
-      return { name, arguments: parsed }
-    }),
-  })
 }
 
 const parseJsonLoose = (text) => {
