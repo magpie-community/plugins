@@ -7,7 +7,9 @@
 // desktop's own sign-in. Its chats are chat completions at <endpoint>/v2,
 // streamed only, with WorkBuddy's headers: a request whose User-Agent isn't
 // WorkBuddy/<version> is refused (error 10085). Each build's headers are
-// those of its current desktop app (see SITES' app, cli and appName).
+// those of its current desktop app (see SITES' app, cli and appName), but
+// for a China build account signed in on Linux, which goes as the CLI its
+// maker ships there (see cliSignIn).
 
 import { createHash, randomBytes } from "node:crypto"
 import { closeSync, createReadStream, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, statSync, writeFileSync } from "node:fs"
@@ -132,6 +134,10 @@ const SITES = {
     // 5.9's CLI says on each chat where the agent runs; the desktop's own
     // is "local-agent" (X-Agent-Runtime, absent in 5.8)
     runtime: "local-agent",
+    // the CLI of the same service, which a sign-in made on Linux goes out
+    // as (see cliSignIn): @tencent-ai/codebuddy-code 2.191.3, its
+    // product.json productName CodeBuddy
+    standalone: { version: "2.191.3", name: "CodeBuddy" },
     // where this build's API keys are made (see keyAccount)
     keys: "https://www.workbuddy.cn/profile/keys",
     models: CN_MODELS,
@@ -263,6 +269,44 @@ const CLIENT_VERSIONS = {
 }
 const appOf = (site) => CLIENT_VERSIONS[site.id]?.app ?? site.app
 const cliOf = (site) => CLIENT_VERSIONS[site.id]?.cli ?? site.cli
+
+// HOST is the system this runs on. Under test it is none, so that the
+// tests see the same on every machine and say themselves when it is Linux.
+const HOST = { os: process.env.NODE_ENV === "test" ? "" : process.platform }
+
+// There is no WorkBuddy desktop app for Linux: what its maker ships there is
+// the CLI, @tencent-ai/codebuddy-code. So on Linux (Docker included) the
+// China build's browser sign-in is made as that CLI, and the account goes on
+// as it: the token's exchange and renewal, the model list and every chat
+// (plugins#3155, issenn). The account carries it, as: "cli", so one that was
+// signed in as the desktop app stays that until it is signed in again, and a
+// sign-in never changes what it is halfway. Carried to a Mac or Windows, the
+// account goes as the desktop app there, which is what runs there.
+// WORKBUDDY_CLIENT=desktop signs in as the desktop app on Linux too.
+//
+// What the CLI sends was read from its 2.191.3 bundle (initClientInfo,
+// UserAgentHttpInterceptor, AuthStateHeaderComposer, the model request's own
+// headers); it was never run. Two things of it are left out: the computer's
+// name (X-Device-Name), and X-Private-Data "false", which it sends where the
+// user lets their chats improve the models: the plugin always says true
+// (plugins#2313). Its X-Device-Token comes from a native collector it has on
+// macOS and Windows only, so on Linux it sends none either.
+const cliSignIn = (site, env = process.env) =>
+  !!site.standalone && HOST.os === "linux" && String(env.WORKBUDDY_CLIENT ?? "").trim().toLowerCase() !== "desktop"
+const isCli = (site, a) => a?.as === "cli" && !!site.standalone && HOST.os === "linux"
+
+// standaloneAgent is that CLI's User-Agent: its platform ("CLI") and its
+// product, both at its version.
+const standaloneAgent = ({ standalone: c }) => `CLI/${c.version} ${c.name}/${c.version}`
+
+// standaloneClient is what the CLI names itself by on a chat and when a
+// sign-in starts
+const standaloneClient = ({ standalone: c }) => ({ "X-Client-Version": c.version, "X-Client-Platform": "linux", "X-Client-Product": c.name })
+
+// pluginHeaders is what a's calls of the plugin API (sign-in, renewal, the
+// account list) carry beside their own headers: nothing for the desktop app,
+// whose User-Agent call() sets.
+const pluginHeaders = (site, a) => (isCli(site, a) ? { "User-Agent": standaloneAgent(site), "X-Product": "SaaS", "X-Request-ID": hex() } : {})
 
 // buildOf is the commit and release date (ms) of the build site's
 // requests ask as, for this computer's platform: cli/product.json's commit
@@ -646,7 +690,7 @@ function heldConversation(site, session) {
     endedIn.delete(endedKey(site, session))
     return undefined
   }
-  const message = `${site.name} ended the sign-in of ${ended.who.size} accounts in this conversation within minutes, so it isn't sent to another account for ${Math.ceil(left / 60_000)} more min. This account is still signed in, and other conversations go on. Start a new conversation, or go on with another provider's model.`
+  const message = `${site.name} ended the sign-in of ${ended.who.size} accounts in this conversation within minutes, so it isn't sent to another account for ${Math.ceil(left / 60_000)} more min. This account's sign-in is left as it is, and other conversations go on. Start a new conversation, or go on with another provider's model.`
   return new Response(JSON.stringify({ error: { message, type: "invalid_request_error", code: "conversation_held" } }), {
     status: 451,
     headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
@@ -872,6 +916,7 @@ function spend(site, a, save, key, said) {
         "X-Auth-Refresh-Source": "plugin",
         "X-Domain": domainOf(site, a),
         ...enterpriseHeaders(a),
+        ...pluginHeaders(site, a),
       }, {}).catch((e) => {
         if (e instanceof WBError) {
           noted(failed, key, { n: (failed.get(key)?.n ?? 0) + 1, e })
@@ -1270,8 +1315,20 @@ function sign(site, a, headers) {
   headers.set("X-Agent-Purpose", "conversation")
   headers.set("X-IDE-Name", "WorkBuddy")
   headers.set("X-IDE-Version", appOf(site))
+  // the last try may have been another account's, signed in as the CLI
+  for (const h of CLI_ONLY) headers.delete(h)
+  if (isCli(site, a)) {
+    headers.set("User-Agent", standaloneAgent(site))
+    headers.set("X-IDE-Type", "CLI")
+    headers.set("X-IDE-Name", "CLI")
+    headers.set("X-IDE-Version", site.standalone.version)
+  }
   for (const [k, v] of Object.entries(enterpriseHeaders(a))) headers.set(k, v)
 }
+
+// CLI_ONLY are the headers the standalone CLI sends on a chat and the
+// desktop app doesn't
+const CLI_ONLY = ["X-Client-Version", "X-Client-Platform", "X-Client-Product", "X-Agent-Core", "X-Feature-Module", "X-Root-Request-ID"]
 
 // cliAgent is the User-Agent WorkBuddy's desktop CLI sends its API calls
 // (a chat, the product config) with: UserAgentHttpInterceptor's
@@ -1324,13 +1381,19 @@ const SDK_ARCH = { x64: "x64", arm64: "arm64", arm: "arm", ia32: "x32", x32: "x3
 // enterprise's own model, or CUSTOM_LOCAL_MODEL_PREFIX "custom-local:").
 const customModel = (model) => typeof model === "string" && /^custom(-local)?:/.test(model)
 
-function chatHeaders(site, headers, model) {
+function chatHeaders(site, headers, model, a) {
   if (customModel(model)) {
     headers.delete("X-Private-Data")
     headers.delete("X-Agent-Intent")
   } else headers.set("X-Private-Data", "true")
   headers.set("X-Agent-Type", "main")
-  if (site.runtime) headers.set("X-Agent-Runtime", site.runtime)
+  if (isCli(site, a)) {
+    // no host set its runtime, which it then calls "other"
+    headers.set("X-Agent-Runtime", "other")
+    headers.set("X-Agent-Core", "agent-cli")
+    headers.set("X-Feature-Module", "cli_local")
+    for (const [k, v] of Object.entries(standaloneClient(site))) headers.set(k, v)
+  } else if (site.runtime) headers.set("X-Agent-Runtime", site.runtime)
   else headers.delete("X-Agent-Runtime")
   headers.set("Accept", "application/json")
   headers.set("X-Stainless-Retry-Count", "0")
@@ -1404,6 +1467,7 @@ async function enterpriseOf(site, a, who) {
     list = await call(at(site, a), "GET", "/v2/plugin/accounts", {
       Authorization: "Bearer " + a.access,
       "X-Domain": domainOf(site, a),
+      ...pluginHeaders(site, a),
     })
   } catch {
     return { id: own, name: "" }
@@ -1987,6 +2051,9 @@ function setIds(headers, ids, who) {
     headers.set("X-Conversation-Request-ID", ids.turn ? own("turn", ids.turn) : hex())
     set.push("X-Conversation-Request-ID")
   }
+  // the CLI says it a second time as the turn's root request, which for the
+  // conversation's own agent is the same (resolveRootRequestId)
+  if (headers.has("X-Agent-Core")) headers.set("X-Root-Request-ID", headers.get("X-Conversation-Request-ID"))
   if (ids.conv && !headers.has("X-Conversation-ID")) {
     headers.set("X-Conversation-ID", own("conversation", ids.conv))
     set.push("X-Conversation-ID")
@@ -2003,7 +2070,11 @@ function scopeOf(a) {
 // reattend sets a chat's ids again for the account it is now sent as, when
 // that is another account than the one they were set for.
 function reattend(headers, ids, was, now) {
-  if (was === now) return ids
+  if (was === now) {
+    // sign took it off with the rest of CLI_ONLY
+    if (headers.has("X-Agent-Core")) headers.set("X-Root-Request-ID", headers.get("X-Conversation-Request-ID"))
+    return ids
+  }
   for (const h of ids.set) headers.delete(h)
   return setIds(headers, ids, now)
 }
@@ -3115,6 +3186,12 @@ const reportSession = randomBytes(16).toString("hex")
 // machineOf is a stable id for this computer, as the client sends one: a
 // hash, so neither the host's name nor the user's is sent.
 let machine
+// deviceID is machineOf written as the CLI writes a device id, a random
+// uuid where the system names no machine: the machine's own id isn't sent.
+function deviceID() {
+  const h = createHash("sha256").update("device|" + machineOf()).digest("hex")
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
 function machineOf() {
   if (machine) return machine
   let user = ""
@@ -3257,7 +3334,9 @@ const TAIL = 16384
 // read to the end. A reply cut off before its end, or not read, sends
 // none: the client reports a send it saw answered.
 function reporting(site, a, t, res) {
-  if (!res.body || !res.ok || a.source === "key") return res
+  // the reports are the desktop app's own words (reportBase), which an
+  // account that chats as the CLI isn't; what the CLI reports isn't known
+  if (!res.body || !res.ok || a.source === "key" || isCli(site, a)) return res
   const start = Date.now()
   const dec = new TextDecoder()
   let tail = ""
@@ -4469,13 +4548,16 @@ const NOT_ENTERPRISE =
 // (applyEnterpriseEndpoint, before its login).
 async function browserSignIn(home, enterprise = "") {
   const site = enterprise ? at(home, { domain: enterprise }) : home
+  // what the account is signed in as, for good (see cliSignIn)
+  const who0 = site.standalone && HOST.os === "linux" ? { as: cliSignIn(site) ? "cli" : "desktop" } : {}
+  const cli = isCli(site, who0)
+  const nobody = { "X-No-Authorization": "true", "X-No-User-Id": "true", "X-No-Enterprise-Id": "true", "X-No-Department-Info": "true" }
   let state
   try {
-    state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(site.platform)}`, {
-      "X-No-Authorization": "true",
-      "X-No-User-Id": "true",
-      "X-No-Enterprise-Id": "true",
-      "X-No-Department-Info": "true",
+    state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(cli ? "CLI" : site.platform)}`, {
+      ...nobody,
+      ...pluginHeaders(site, who0),
+      ...(cli ? { ...standaloneClient(site), "X-Device-Id": deviceID(), "X-Channel-Device-Id": deviceID() } : {}),
     }, {})
   } catch (e) {
     if (e instanceof WBError || e?.name === "AbortError") throw e
@@ -4489,8 +4571,10 @@ async function browserSignIn(home, enterprise = "") {
   // The China build's page hides 企业微信 (WeCom) for a version under 5.8.0
   // (its signin-callback chunk: platform workbuddy and version >= "5.8.0"),
   // so the 2.0.0 sent before offered no WeCom sign-in (shenyebuwu on Discord)
-  url.searchParams.set("version", appOf(site))
-  url.searchParams.set("loginSessionId", hex())
+  // The CLI adds its own version and no loginSessionId: that one is a
+  // WorkBuddy host's (appendHostLoginJourneyParams).
+  url.searchParams.set("version", cli ? site.standalone.version : appOf(site))
+  if (!cli) url.searchParams.set("loginSessionId", hex())
   return {
     url: url.toString(),
     instructions: `Sign in to ${site.name} in the browser; this finishes by itself.`,
@@ -4500,9 +4584,9 @@ async function browserSignIn(home, enterprise = "") {
       try {
         const deadline = Date.now() + SIGN_IN.total
         const q = encodeURIComponent(state.state)
-        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline, signal, url.host)
+        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, cli ? { ...nobody, ...pluginHeaders(site, who0) } : {}, [11217], deadline, signal, url.host)
         if (!token.accessToken) return { type: "failed", error: `${site.name} sent back no token` }
-        let a = merge({}, token)
+        let a = merge(who0, token)
         // a token is valid where it was signed in for: the enterprise's
         // host, whatever domain the answer names, or none
         if (enterprise && endpointOf(home, a) !== site.endpoint) a.domain = enterprise
@@ -4511,6 +4595,7 @@ async function browserSignIn(home, enterprise = "") {
           "X-Domain": domainOf(site, a),
           "X-No-User-Id": "true",
           "X-No-Enterprise-Id": "true",
+          ...(cli ? { "X-No-Department-Info": "true", ...pluginHeaders(site, a) } : {}),
         }, [12151], deadline, signal)
         a.uid = who.uid ?? ""
         const ent = await enterpriseOf(site, a, who)
@@ -4535,6 +4620,7 @@ function success(site, a, name) {
     ...(a.enterpriseId ? { enterpriseId: a.enterpriseId } : {}),
     ...(a.refreshExpiresAt ? { refreshExpiresAt: a.refreshExpiresAt } : {}),
     ...(a.tokenType ? { tokenType: a.tokenType } : {}),
+    ...(a.as ? { as: a.as } : {}),
   }
 }
 
@@ -7300,8 +7386,6 @@ function namesEffort(chat) {
 async function liveModels(site, a) {
   const headers = new Headers()
   sign(site, a, headers)
-  headers.set("User-Agent", cliAgent(site))
-  headers.set("X-Requested-With", "XMLHttpRequest")
   headers.set("Accept", "application/json")
   const res = await fetch(endpointOf(site, a) + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
   const env = await res.json().catch(() => ({}))
@@ -8555,7 +8639,7 @@ function makePlugin(site) {
             const extraConv = completion && chat ? extraConversation(chat, session) : ""
             const signedWith = extraConv ? extraFieldsOn(chat, extraScope(site, a, chat.model, extraConv)) : 0
             if (signedWith) changed = true
-            chatHeaders(site, headers, chat?.model)
+            chatHeaders(site, headers, chat?.model, a)
             let who = scopeOf(a)
             let ids = attendChat(headers, chat, session, who)
             // the growth event WorkBuddy AI's client sends with a chat (#691),
@@ -8659,7 +8743,7 @@ function makePlugin(site) {
                 renewed = true
                 a = newer
                 sign(site, a, headers)
-                chatHeaders(site, headers, model)
+                chatHeaders(site, headers, model, a)
                 ids = reattend(headers, ids, who, (who = scopeOf(a)))
                 const again = await post(b)
                 if (again.ok) accepted(site, a, "a chat")
@@ -8672,7 +8756,7 @@ function makePlugin(site) {
               renewed = true
               a = r.a
               sign(site, a, headers)
-              chatHeaders(site, headers, model)
+              chatHeaders(site, headers, model, a)
               ids = reattend(headers, ids, who, (who = scopeOf(a)))
               const again = await post(b)
               if (again.ok) accepted(site, a, "a chat")
@@ -9265,4 +9349,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { endedIn, wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, AI_ESTIMATE, aiWindows, aiEstimateOption, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { HOST, deviceID, endedIn, wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, AI_ESTIMATE, aiWindows, aiEstimateOption, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

@@ -378,6 +378,22 @@ Each chat carries WorkBuddy's headers:
   `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
   without `X-Private-Data` too.
 
+On Linux (Docker included) a new browser sign-in of the China build is made
+as CodeBuddy's CLI instead, `CLI/2.191.3 CodeBuddy/2.191.3`: there is no
+WorkBuddy desktop app for Linux, the CLI is what its maker ships there. The
+account keeps that (`as: "cli"`), so its token exchange, its renewal, the
+model list and every chat go as the CLI too: `X-IDE-Type`/`X-IDE-Name: CLI`,
+`X-Client-Version`/`-Platform`/`-Product`, `X-Agent-Core: agent-cli`,
+`X-Feature-Module: cli_local`, `X-Agent-Runtime: other` and
+`X-Root-Request-ID` (the send's `X-Conversation-Request-ID`), as read in
+`@tencent-ai/codebuddy-code` 2.191.3, and nothing is reported in the desktop
+app's name. An account signed in before stays the desktop app until it is
+signed in again; on a Mac or Windows every account goes as the desktop app.
+`WORKBUDDY_CLIENT=desktop` signs in as the desktop app on Linux too. Usage,
+the daily check-in and speech are still asked as the desktop app, which is
+where they are. The sign-in's `X-Device-Id` is a hash made for it, not the
+machine's id, and the computer's name, which the CLI sends, is left out.
+
 Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
 native device SDK before each prompt, a `traceparent`, which the CLI
 adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
