@@ -1,20 +1,27 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { activity } from "../lib/activity.mjs";
-import { discoveredNative, inventory } from "../lib/agents.mjs";
+import { agentName, discoveredNative, inventory } from "../lib/agents.mjs";
 import { listBanks } from "../lib/banks.mjs";
 import { browseMemories } from "../lib/memories.mjs";
-import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks } from "../lib/config.mjs";
+import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks, policyId } from "../lib/config.mjs";
 import { ApiError, Hindsight, recallTimeout } from "../lib/hindsight.mjs";
 import { memoryBlock, utf8Prefix } from "../lib/protocol.mjs";
 import { hash } from "../lib/turns.mjs";
-import { testConnection } from "./probe.mjs";
+import { testConnection, testModels } from "./probe.mjs";
 import { createManagement } from "./management.mjs";
 
 const TOKEN_HEADER = "x-hindsight-token";
-const MAX_BODY = 32768;
+const MAX_BODY = 131072;
 const UI = ["workbench.html", "style.css", "workbench.js"];
 const PERIODS = new Set([24, 168, 720]);
+
+// Magpie embeds plugin pages in its Wails WebView. Keep this an exact-origin
+// exception. Loopback and token checks remain in force for all other access.
+const EMBEDDED_ORIGIN = process.platform === "win32"
+  ? "http:" + "//wails.localhost"
+  : "wails:" + "//localhost";
+const EMBEDDED_ORIGINS = new Set([EMBEDDED_ORIGIN]);
 
 async function readBody(req) {
   const contentLength = Number(req.headers.get("content-length"));
@@ -39,16 +46,17 @@ function authorized(req, token) {
 function configView(options, snapshot, rows, hints) {
   const config = configuration(options);
   const agents = new Map(snapshot.agents.map(agent => [agent.id, agent]));
-  for (const name of [...config.agents, ...Object.keys(config.agent_policies), ...hints, ...rows.map(row => row.agent)]) {
-    const id = agentId(name);
+  const used = new Set(hints.map(name => policyId(config, name)).filter(Boolean));
+  for (const name of [...config.agents, ...Object.keys(config.agent_policies), ...used, ...rows.map(row => row.agent)]) {
+    const id = policyId(config, name);
     if (id && agents.size < 192 && !agents.has(id))
-      agents.set(id, { id, name: id === "unknown" ? "未识别调用方" : id });
+      agents.set(id, { id, name: agentName(id) });
   }
   const data = [...agents.values()].map(agent => {
     const id = agent.id === "unknown" ? "" : agent.id;
-    const native = agent.native ?? discoveredNative(snapshot, id);
+    const native = agent.native ?? discoveredNative(snapshot, agentId(id));
     return { ...agent, native,
-      fromUsage: hints.includes(agent.id),
+      fromUsage: used.has(agent.id),
       gatewayBank: gatewayBank(config, agent.id),
       bankOverride: config.agent_mode === "legacy" ? "" : config.agent_policies[agent.id]?.bank ?? "",
       policy: agentPolicy(config, id, native)
@@ -66,11 +74,29 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
   let probe;
   let lastProbeAt = 0;
   let polling;
+  let modelProbe;
+
+  // Bind status to the resolved identity. The host can reapply the same
+  // options after a credential change without replacing this service.
+  function connectionId(config) {
+    return hash([config.hindsight_api, config.bank, config.api_key]);
+  }
+  function savedConnectionId() {
+    try { return connectionId(configuration(options)); } catch { return null; }
+  }
+
+  function draft(input) {
+    if (input.useSavedKey === true) throw new Error("invalid plugin option: api_key");
+    return input.options ?? options;
+  }
 
   async function validateBanks(candidate) {
     let baseline;
     try { baseline = configuration(options); } catch { /* Recovering from invalid settings. */ }
-    const known = baseline?.hindsight_api === candidate.hindsight_api ? gatewayBanks(baseline) : [];
+    // Never assume that an environment variable still grants access. Only
+    // explicit saves reach this branch, typing a draft does not hit the API.
+    const known = baseline?.hindsight_api === candidate.hindsight_api &&
+      !baseline.api_key && !candidate.api_key ? gatewayBanks(baseline) : [];
     const targets = gatewayBanks(candidate).filter(bank => !known.includes(bank));
     if (!targets.length) return [];
     const listing = await listBanks(candidate, { fetcher });
@@ -117,22 +143,23 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     const url = new URL(req.url);
     const path = url.pathname;
     if (req.method === "GET" && ["/", "/workbench", "/test"].includes(path)) return page();
-    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/banks", "/api/memories", "/api/simulate", "/test"].includes(path)) return new Response("Not found", { status: 404 });
+    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/models", "/api/banks", "/api/memories", "/api/simulate", "/test"].includes(path)) return new Response("Not found", { status: 404 });
     const origin = req.headers.get("origin");
-    if (origin !== null && origin !== "null" && !hosts.some(host => origin === "http://" + host))
+    const embedded = EMBEDDED_ORIGINS.has(origin);
+    if (origin !== null && origin !== "null" && !embedded && !hosts.some(host => origin === "http://" + host))
       return new Response("Forbidden", { status: 403 });
     const headers = { "Cache-Control": "no-store" };
-    if (origin === "null") {
-      headers["Access-Control-Allow-Origin"] = "null";
+    if (origin === "null" || embedded) {
+      headers["Access-Control-Allow-Origin"] = origin;
       headers["Access-Control-Allow-Headers"] = TOKEN_HEADER + ", content-type";
       headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
       headers.Vary = "Origin";
     }
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
     if (path === "/ready" && req.method === "GET") {
+      headers["X-Hindsight-Workbench"] = "ready";
+      headers["Access-Control-Expose-Headers"] = "X-Hindsight-Workbench";
       if (!url.searchParams.has("revision")) {
-        headers["X-Hindsight-Workbench"] = "ready";
-        headers["Access-Control-Expose-Headers"] = "X-Hindsight-Workbench";
         return new Response(null, { status: 204, headers });
       }
       // A sandboxed page can wait for the replacement service without using
@@ -145,7 +172,11 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
       return new Response(null, { status: ready ? 204 : 425, headers });
     }
     if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers });
-    if (!authorized(req, token)) return Response.json({ error: "forbidden" }, { status: 403, headers });
+    if (!authorized(req, token)) {
+      headers["X-Hindsight-Workbench"] = "expired";
+      headers["Access-Control-Expose-Headers"] = "X-Hindsight-Workbench";
+      return Response.json({ error: "forbidden" }, { status: 403, headers });
+    }
     const input = await readBody(req);
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       return Response.json({ error: "invalid-input" }, { status: 400, headers });
@@ -153,8 +184,15 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     const reply = data => Response.json(data, { headers });
     try {
       if (path === "/api/local") return reply(await manage(input, options));
+      if (path === "/api/models") {
+        if (input.confirm !== true) return reply({ error: "confirmation-required" });
+        if (modelProbe) return reply({ error: "check-busy" });
+        modelProbe = testModels(configuration(options), fetcher);
+        try { return reply(await modelProbe); }
+        finally { modelProbe = undefined; }
+      }
       if (path === "/api/banks") {
-        return reply(await listBanks(configuration(input.options ?? options), { fetcher }));
+        return reply(await listBanks(configuration(draft(input)), { fetcher }));
       }
       if (path === "/api/memories") {
         try {
@@ -164,12 +202,12 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
         }
       }
       if (path === "/api/simulate") {
-        const candidate = configuration(input.options ?? options);
+        const candidate = configuration(draft(input));
         const query = utf8Prefix(typeof input.query === "string" ? input.query.trim() : "", 8192);
         if (!query) return reply({ error: "empty-query" });
-        const agent = agentId(typeof input.agent === "string" ? input.agent : "") || "claude";
+        const agent = policyId(candidate, input.agent) || "claude";
         const native = await readInventory(false);
-        const policy = agentPolicy(candidate, agent, discoveredNative(native, agent));
+        const policy = agentPolicy(candidate, agent, discoveredNative(native, agentId(agent)));
         const bank = gatewayBank(candidate, agent);
         const bankConfig = { ...candidate, bank };
         const shouldRecall = policy.recall.owner === "gateway";
@@ -204,33 +242,36 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
         }
       }
       if (path === "/api/check" || path === "/test") {
-        const candidate = input.options ?? options;
+        const candidate = draft(input);
         const saved = input.options === undefined;
-        if (probe && saved && probe.saved) {
+        const identity = saved && savedConnectionId();
+        if (probe && identity && identity === probe.identity) {
           return reply(await probe.promise);
         }
         if (probe || Date.now() - lastProbeAt < 1000) return reply({ error: "check-busy" });
         lastProbeAt = Date.now();
         const promise = testConnection(candidate, fetcher);
-        probe = { saved, promise };
+        probe = { identity, promise };
         try {
           const result = await promise;
-          if (saved && candidate === options) checked = result;
+          if (identity && identity !== savedConnectionId()) return reply({ error: "check-busy" });
+          if (identity) checked = { identity, result };
           return reply(result);
         } finally { probe = undefined; }
       }
       const hours = PERIODS.has(input.hours) ? input.hours : 24;
-      const hints = Array.isArray(input.hints) ? input.hints.slice(0, 40).map(agentId).filter(Boolean) : [];
+      const hints = Array.isArray(input.hints) ? input.hints.slice(0, 40).filter(name => agentId(name)) : [];
       const [native, events] = await Promise.all([readInventory(input.refresh === true), stats.summary(hours)]);
       if (path === "/api/preview") {
-        const config = configuration(input.options);
+        const candidate = draft(input);
+        const config = configuration(candidate);
         if (input.verifyBanks === true) {
           try {
             const missing = await validateBanks(config);
             if (missing.length) return reply({ error: "bank-unverified", missing });
-          } catch { return reply({ error: "bank-directory-unavailable" }); }
+          } catch (error) { return reply({ error: "bank-directory-unavailable", reason: error instanceof ApiError ? error.code : "unavailable" }); }
         }
-        return reply(configView(input.options, native, events.rows, hints));
+        return reply(configView(candidate, native, events.rows, hints));
       }
       let config;
       try { config = configuration(options); } catch { /* The settings page can recover invalid saved options. */ }
@@ -238,12 +279,13 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
       return reply({
         ...(config ? configView(options, native, events.rows, hints) : { agents: native.agents, invalid: true }),
         activity: events,
-        connection: checked ?? null,
+        connection: config && checked?.identity === connectionId(config) ? checked.result : null,
         nativeLogs: native.nativeLogs,
         discoveredAt: native.checkedAt
       });
     } catch (error) {
       const invalid = error.message?.startsWith("invalid plugin option:");
+      if (error instanceof ApiError) return reply({ error: error.code });
       return reply(invalid ? { error: "invalid-options", field: error.message.split(": ").at(-1) } : { error: "service-unavailable" });
     }
   }
@@ -251,9 +293,10 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
   return {
     handle,
     options(next) {
-      if (hash(next ?? {}) !== hash(options)) checked = undefined;
       options = next ?? {};
+      if (checked && checked.identity !== savedConnectionId()) checked = undefined;
     },
+    scheduleRecovery() { return manage.scheduleRecovery?.(() => options); },
     poll() {
       let config;
       try { config = configuration(options); } catch { return; }
@@ -278,11 +321,12 @@ export function createWorkbenchPlugin(serve = options => Bun.serve(options), ret
       // the previous process. Never block that handoff on the old listener.
       running?.close();
       service.options(options);
-      let server, timer, retry, attempts = 0;
+      let server, timer, retry, cancelRecovery, attempts = 0;
       const instance = { port, close() {
         if (running !== instance) return;
         running = undefined;
         clearTimeout(retry);
+        cancelRecovery?.();
         clearInterval(timer);
         server?.stop(true);
       } };
@@ -291,6 +335,7 @@ export function createWorkbenchPlugin(serve = options => Bun.serve(options), ret
         if (running !== instance) return;
         try {
           server = serve({ hostname: "127.0.0.1", port, fetch: service.handle });
+          cancelRecovery = service.scheduleRecovery();
           timer = setInterval(service.poll, 15000);
           timer.unref?.();
         } catch (error) {

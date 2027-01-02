@@ -183,9 +183,11 @@ test("inventory labels additional gateway agents from KNOWN", async () => {
   const configDir = join(home, ".config", "magpie");
   await mkdir(configDir, { recursive: true });
   const expected = {
-    mimocode: "MiMoCode", workbuddy: "WorkBuddy", tianshu: "TianShu",
+    mimocode: "MiMo Code", workbuddy: "WorkBuddy", tianshu: "天枢 Tianshu",
+    vscode: "VS Code", claude: "Claude Code", "claude#work": "Claude Code · work",
+    "claude-desktop": "Claude Desktop", agy: "Antigravity CLI", antigravity: "Antigravity",
     qoder: "Qoder", "qoder-cn": "Qoder CN", zcode: "ZCode",
-    kimi: "Kimi", openclaw: "OpenClaw", openmausbot: "OpenMausBot"
+    kimi: "Kimi Code", openclaw: "OpenClaw", openmausbot: "OpenMausBot"
   };
   await writeFile(join(configDir, "applied.json"), JSON.stringify(
     Object.fromEntries(Object.keys(expected).map(id => [id, {}]))
@@ -212,4 +214,20 @@ test("inventory detects Hindsight MCP config without suppressing gateway policy"
   const agy = data.agents.find(a => a.id === "agy");
   assert.equal(agy?.mcp, true);
   assert.notEqual(agy?.native?.recall, "active");
+});
+
+test("activity windows use exactly 24 hourly buckets including the current hour", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-hindsight-window-"));
+  const hour = 3600000;
+  let now = Date.UTC(2026, 11, 17, 10, 30);
+  const events = createActivity({ dir, clock: () => now });
+  for (let i = 0; i <= 24; i++) {
+    if (i) now += hour;
+    events.observe({ agent: "codex", action: "recall", code: "reused", bank: "hermes" });
+    if (i === 10) await events.flush();
+  }
+  const stats = await events.summary(24);
+  assert.equal(stats.series.length, 24);
+  assert.equal(stats.since, Math.floor(now / hour) * hour - 23 * hour);
+  assert.equal(stats.rows.reduce((sum, row) => sum + row.n, 0), 24);
 });

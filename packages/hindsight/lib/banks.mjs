@@ -26,7 +26,7 @@ export async function listBanks(config, { query = "", fetcher = fetch, maxPages 
 export function bankVerifier({ fetcher = fetch, clock = Date.now } = {}) {
   const checks = new Map();
   return (config, timeoutMs = 1500) => {
-    const key = hash([config.hindsight_api, config.bank]);
+    const key = hash([config.hindsight_api, config.bank, config.api_key]);
     const current = checks.get(key);
     if (current && current.until > clock()) return current.promise;
     const entry = { until: clock() + 10000 };

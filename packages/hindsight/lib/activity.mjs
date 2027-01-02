@@ -13,7 +13,9 @@ function clean(value, limit = 128) {
 }
 
 function connection(config) {
-  return hash([config.hindsight_api, config.bank]);
+  const scope = [config.hindsight_api, config.bank];
+  if (config.api_key) scope.push(config.api_key);
+  return hash(scope);
 }
 
 export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
@@ -101,12 +103,14 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
     }
   }
 
+  let commit;
   function insert(db, events) {
+    if (commit) return commit(events);
     const hourly = db.query("INSERT INTO hourly VALUES (?,?,?,?,?,1,?,?,?) ON CONFLICT(hour,agent,bank,action,code) DO UPDATE SET n=n+1,ms=ms+excluded.ms,bytes=bytes+excluded.bytes,last=MAX(last,excluded.last)");
     const recent = db.query("INSERT INTO events(ts,agent,bank,protocol,action,code,ms,bytes) VALUES (?,?,?,?,?,?,?,?)");
     const pending = db.query("INSERT OR IGNORE INTO operations VALUES (?,?,?,?,?,?,?)");
     const revision = db.query("INSERT INTO runtime VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,last=excluded.last WHERE excluded.last>=last");
-    db.transaction(() => {
+    commit = db.transaction(events => {
       for (const event of events) {
         const { ts, agent, bank, protocol, action, code, ms, bytes, operation } = event;
         hourly.run(Math.floor(ts / HOUR) * HOUR, agent, bank, action, code, ms, bytes, ts);
@@ -131,7 +135,8 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
       }
       db.exec("DELETE FROM events WHERE id <= (SELECT MAX(id) - 300 FROM events)");
       db.exec("DELETE FROM operations WHERE rowid <= (SELECT MAX(rowid) - 2048 FROM operations)");
-    })();
+    });
+    commit(events);
   }
 
   async function flush() {
@@ -139,7 +144,9 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
     flushing = (async () => {
       const db = await getDatabase();
       const batch = queue.splice(0);
-      if (!batch.length) return;
+      // An idle summary/poll may be the first call after a lock is released
+      // or the database becomes available again. Retry the backlog on its own.
+      if (!batch.length && (!db || !fallback.length)) return;
       try {
         if (!db) throw new Error("no database");
         insert(db, fallback.concat(batch));
@@ -208,7 +215,8 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
   async function summary(hours = 24) {
     await flush();
     const db = await getDatabase();
-    const since = Math.floor((clock() - hours * HOUR) / HOUR) * HOUR;
+    // Include the current partial hour and exactly hours - 1 previous buckets.
+    const since = (Math.floor(clock() / HOUR) - hours + 1) * HOUR;
     if (!db) {
       const recent = fallback.filter(item => item.ts >= since).map(({ operation, revision, ...item }) => item);
       const buckets = new Map();
