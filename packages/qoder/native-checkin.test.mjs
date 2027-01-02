@@ -183,8 +183,9 @@ test("no Qoder on this machine is ineligible, saying how to get its identity, an
     expect(p.out.outcome).toBe("ineligible")
     expect(p.out.message).toContain("Install Qoder desktop")
     expect(p.out.message).toContain("QODER_RUNTIME_INFO")
-    // no campaigns page is asked; only the usage, for the plan (plugins#1926)
-    expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v2/me/usage"])
+    // no campaigns page is asked; the plan is, then the usage when the plan
+    // reply names no plan (plugins#1926)
+    expect(p.seen.map((x) => x.path)).toEqual(["/api/v2/user/plan", "/sash/api/v2/me/usage"])
     expect(reads).toHaveLength(0)
   } finally {
     nowhere.mockRestore()
@@ -264,11 +265,14 @@ test("a PAT account's refused check-in is failed, not rotated", async () => {
 // free (体验版, userType personal_standard) account no daily credits on any
 // device. Finding none, the check-in said to install Qoder or that Qoder
 // decides per device, so a free user installed it for nothing. The plan is
-// read from the account's usage once nothing was claimable; a plan that
-// isn't free, or a usage that can't be read, keeps the device's reason.
+// read from the account's plan endpoint (as Qoder desktop's
+// account.getUserPlan reads it) once nothing was claimable; a plan that
+// isn't free, or a plan that can't be read, keeps the device's reason.
+const PLAN = "/api/v2/user/plan"
 const USAGE = "/sash/api/v2/me/usage"
+const planReply = (userType) => json({ user_type: userType, is_personal_version: true })
 const usage = (userType) => json({ displayMode: "qoder", qoderUsage: { userType, userQuota: { total: 0, used: 0, remaining: 0, unit: "credits" } } })
-const withPlan = (plan, list) => (u) => (u.pathname === USAGE ? (typeof plan === "string" ? usage(plan) : plan()) : list(u))
+const withPlan = (plan, list) => (u) => (u.pathname === PLAN ? (typeof plan === "string" ? planReply(plan) : plan()) : list(u))
 const nothing = () => json({ campaigns: [] })
 
 test("a free account offered nothing is ineligible for the day, saying free accounts get no daily credits", async () => {
@@ -282,7 +286,7 @@ test("a free account offered nothing is ineligible for the day, saying free acco
     expect(p.out.message).toContain("since 2026-11-19")
     expect(p.out.message).toContain(page)
     expect(p.out.message).not.toContain("decides per device")
-    expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", USAGE])
+    expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", PLAN])
   }
 })
 
@@ -308,6 +312,41 @@ test("a plan that isn't free, or can't be read, keeps the device's reason", asyn
     expect(p.out.outcome).toBe("ineligible")
     expect(p.out.message).toContain("Install Qoder CN desktop")
   }
+})
+
+// 2027-01-02, qoder.com: a paid personal_lite account's usage envelope read
+// personal_standard (the desktop's own read of it "invalid"), so a check-in
+// that found nothing to claim said the account was on the free plan and that
+// installing Qoder wouldn't change that. The plan endpoint said
+// personal_lite (Qoder desktop's account.getUserPlan), and it is the plan
+// the check-in reads now.
+test("a paid plan at the plan endpoint is not free though the usage says personal_standard", async () => {
+  const serve = (u) => {
+    if (u.pathname === PLAN) return json({ user_type: "personal_lite", is_personal_version: true })
+    if (u.pathname === USAGE) return usage("personal_standard")
+    return nothing()
+  }
+  let p = await checkin(QoderAuthPlugin, serve)
+  expect(p.out.outcome).toBe("inactive")
+  expect(p.out.message).toContain("Qoder decides per device")
+  expect(p.out.message).not.toContain("free plan")
+  expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", PLAN])
+  p = await noRuntime(() => checkin(QoderAuthPlugin, serve))
+  expect(p.out.outcome).toBe("ineligible")
+  expect(p.out.message).toContain("Install Qoder desktop")
+  expect(p.out.message).not.toContain("free plan")
+})
+
+test("a plan endpoint that can't be read falls back to the usage's userType", async () => {
+  const serve = (u) => {
+    if (u.pathname === PLAN) return new Response("", { status: 404 })
+    if (u.pathname === USAGE) return usage("personal_standard")
+    return nothing()
+  }
+  const p = await checkin(QoderAuthPlugin, serve)
+  expect(p.out.outcome).toBe("ineligible")
+  expect(p.out.message).toContain("free plan")
+  expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", PLAN, USAGE])
 })
 
 // A Qoder CN membership card (会员卡) still gets the credits, and its plan
