@@ -19,8 +19,8 @@ import {
   MAX_INLINE_BYTES, NativeBackend, PACKAGE_VERSION, PORTABLE_LAYERFS_ROOT,
   Plane0Violation, checkImportLimits, checkSourceDir, createBackend,
   detectLayerfsBinary, enforceOutputBudget, fromNativeBranch,
-  isPathMounted, parseLayerfsVersion, parseProcMountTarget, resolveLayerfsRoot, sanitizeLwwGitRules,
-  stopRootDaemons, toNativeBranch, walkSourceFiles,
+  isPathMounted, linuxHostMountUnavailableReason, parseLayerfsVersion, parseProcMountTarget,
+  resolveLayerfsRoot, sanitizeLwwGitRules, stopRootDaemons, toNativeBranch, walkSourceFiles,
 } from "./layerfs.mjs"
 
 const sha = (s) => createHash("sha256").update(s).digest("hex")
@@ -788,4 +788,45 @@ test("Linux & unprivileged Docker container parity: /proc/mounts parsing and gra
   const closed = await b.closeWorkspace("containerapp", "main", { compact: true, agent: "cloud-agent" })
   expect(closed.alreadyClosed).toBe(true)
   expect(closed.compact.store).toBe("local")
+
+  // 3. Linux preflight detector returns exact headless fallback reason before spawning any mount/daemon
+  const fakeBinDir = mkTmp("p4-test-plugin-fusebin-")
+  expect(linuxHostMountUnavailableReason({ platform: "darwin", uid: 0, hasDevFuse: false, pathEnv: "" })).toBe("")
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 0, hasDevFuse: true, pathEnv: fakeBinDir })).toContain("uid=0")
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 1000, hasDevFuse: false, pathEnv: fakeBinDir })).toContain("/dev/fuse")
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 1000, hasDevFuse: true, pathEnv: fakeBinDir })).toContain("fusermount")
+  writeFileSync(join(fakeBinDir, "fusermount3"), "#!/bin/sh\nexit 0\n")
+  chmodSync(join(fakeBinDir, "fusermount3"), 0o755)
+  expect(linuxHostMountUnavailableReason({ platform: "linux", uid: 1000, hasDevFuse: true, pathEnv: fakeBinDir })).toBe("")
+
+  // 4. Non-/tmp-idle regression (LAYERFS_TEST_HOST_IDLE_MS=60000, fastIdle: false):
+  //    lingering layerfs-daemon holding store.sqlite-wal open after unmount is drained cleanly by close(..., { compact: true })
+  //    with zero "Store sidecar remains after seal" conflict!
+  const longIdleRoot = mkTmp("p4-test-plugin-longidle-")
+  const longIdleBackend = new NativeBackend(
+    { layerfsRoot: longIdleRoot, fastIdle: false },
+    { ...process.env, LAYERFS_ROOT: longIdleRoot, LAYERFS_TEST_HOST_IDLE_MS: "60000", LAYERFS_TEST_HOST_WORKER_IDLE_MS: "60000" },
+  )
+  nativeBackends.push(longIdleBackend)
+  const mountedWs = await longIdleBackend.provision("longidleproj", "main", src, "cloud-agent", { mode: "mounted", modeExplicit: true })
+  expect(mountedWs.path).toBeTruthy()
+  writeFileSync(join(mountedWs.path, "dirty.txt"), "wal-holder\n")
+  await longIdleBackend.checkpoint("longidleproj", "main", "commit before compact", "cloud-agent")
+  await longIdleBackend.fork("longidleproj", "feat-verify", "main", "cloud-agent")
+  await longIdleBackend.fileOp("write", {
+    project: "longidleproj",
+    branch: "feat-verify",
+    path: "/feat.txt",
+    content: "verify compact after seal\n",
+    message: "feat write",
+    agent: "cloud-agent",
+  })
+  await longIdleBackend.merge("longidleproj", "main", "feat-verify", { message: "merge feat-verify", agent: "cloud-agent" })
+  // Close main mount first (leaving 60s-idle daemon alive with 0 open workspaces!), then run headless close(compact: true) on feat-verify
+  const closedMain = await longIdleBackend.closeWorkspace("longidleproj", "main", { discard: true, compact: false, agent: "cloud-agent" })
+  expect(closedMain.closed).toBe(true)
+  const closedFeatCompact = await longIdleBackend.closeWorkspace("longidleproj", "feat-verify", { compact: true, agent: "cloud-agent" })
+  expect(closedFeatCompact.alreadyClosed).toBe(true)
+  expect(closedFeatCompact.compact.store).toBe("local")
+  expect(typeof closedFeatCompact.compact.outcome).toBe("string")
 }, 45000)

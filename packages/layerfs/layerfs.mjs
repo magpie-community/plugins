@@ -106,6 +106,7 @@ export function decodeBranchName(stem) {
 // dots or collisions.
 const NATIVE_PLAIN_BRANCH = /^(?!main$)(?!x-)[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?$/
 const NATIVE_MAIN_WORK_BRANCH = "x.main.ws"
+const isInternalMainWorkBranch = (n) => n === NATIVE_MAIN_WORK_BRANCH || n.startsWith("x.main.ws.")
 
 export function toNativeBranch(branch, nameMap = null) {
   checkBranch(branch)
@@ -125,7 +126,7 @@ export function toNativeBranch(branch, nameMap = null) {
 
 export function fromNativeBranch(nativeName, nameMap = null) {
   if (nativeName === "main") return "main"
-  if (nativeName === NATIVE_MAIN_WORK_BRANCH || nativeName.startsWith("x.tmp.")) return null
+  if (isInternalMainWorkBranch(nativeName) || nativeName.startsWith("x.tmp.")) return null
   if (nativeName.startsWith("x-h-") && nativeName.endsWith("-z"))
     return (nameMap && nameMap[nativeName]) || nativeName
   if (nativeName.startsWith("x-") && nativeName.endsWith("-z")) {
@@ -647,8 +648,7 @@ export class NativeBackend {
     if (
       this.options?.fastIdle === true ||
       this.env?.LAYERFS_TEST_HOST_IDLE_MS ||
-      root.startsWith("/tmp/") ||
-      root.startsWith("/private/tmp/")
+      (this.options?.fastIdle !== false && (root.startsWith("/tmp/") || root.startsWith("/private/tmp/")))
     ) {
       idleEnv.LAYERFS_TEST_HOST_IDLE_MS = this.env?.LAYERFS_TEST_HOST_IDLE_MS || "150"
       idleEnv.LAYERFS_TEST_HOST_WORKER_IDLE_MS = this.env?.LAYERFS_TEST_HOST_WORKER_IDLE_MS || "150"
@@ -770,17 +770,36 @@ export class NativeBackend {
     return data
   }
 
+  async _removeMainWorkBranches(root, store, project, caller = "plugin_layerfs") {
+    const { code, data } = await this._execLfs(root, ["branch", "list", `${store}/${project}`], { caller, check: false })
+    if (code !== 0) return
+    for (const item of data?.items || []) {
+      if (item?.branch && isInternalMainWorkBranch(item.branch)) {
+        await this._execLfs(root, ["branch", "remove", `${store}/${project}`, item.branch], { caller, check: false })
+      }
+    }
+  }
+
+  async _forkMainWorkBranch(root, store, project, caller = "plugin_layerfs") {
+    const first = await this._execLfs(root, ["branch", "fork", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH, "main"], { caller, check: false })
+    if (first.code === 0) return NATIVE_MAIN_WORK_BRANCH
+    const rotated = `x.main.ws.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+    await this._execLfs(root, ["branch", "fork", `${store}/${project}`, rotated, "main"], { caller })
+    return rotated
+  }
+
   async _ensureMainWorkBranch(root, store, project, caller = "plugin_layerfs") {
     const mainInfo = await this._branchGet(root, store, project, "main")
     if (!mainInfo) throw new Error(`no project ${project}`)
-    const wsBranch = await this._execLfs(root, ["branch", "get", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH], { check: false })
-    if (wsBranch.code === 0 && wsBranch.data?.root !== mainInfo.root) {
-      await this._execLfs(root, ["branch", "remove", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH], { caller, check: false })
-      await this._execLfs(root, ["branch", "fork", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH, "main"], { caller })
-    } else if (wsBranch.code !== 0) {
-      await this._execLfs(root, ["branch", "fork", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH, "main"], { caller })
+    const { code, data } = await this._execLfs(root, ["branch", "list", `${store}/${project}`], { caller, check: false })
+    const active = code === 0 ? (data?.items || []).filter((b) => b?.branch && isInternalMainWorkBranch(b.branch)) : []
+    const matching = active.find((b) => b.root === mainInfo.root)
+    if (matching && active.length === 1) {
+      return { commit: mainInfo.commit, workBranch: matching.branch }
     }
-    return mainInfo.commit
+    if (active.length) await this._removeMainWorkBranches(root, store, project, caller)
+    const workBranch = await this._forkMainWorkBranch(root, store, project, caller)
+    return { commit: mainInfo.commit, workBranch }
   }
 
   async _findMountedWorkspace(root, store, project, branch) {
@@ -915,6 +934,13 @@ export class NativeBackend {
 
     if (opts.mode === "headless") return makeHeadlessResult()
 
+    if (opts.modeExplicit !== true) {
+      const preflightReason = linuxHostMountUnavailableReason({
+        pathEnv: this.env?.PATH || process.env.PATH || "",
+      })
+      if (preflightReason) return makeHeadlessResult(preflightReason)
+    }
+
     const existingWs = await this._findMountedWorkspace(root, store, project, branch)
     const scratchBase = this._scratchDir(root, project, branch)
     for (const sub of [".tmp", ".cache", "sqlite"]) mkdirPrivate(join(scratchBase, sub))
@@ -938,8 +964,8 @@ export class NativeBackend {
 
     let mountNativeBranch
     if (branch === "main") {
-      await this._ensureMainWorkBranch(root, store, project, agent)
-      mountNativeBranch = NATIVE_MAIN_WORK_BRANCH
+      const { workBranch } = await this._ensureMainWorkBranch(root, store, project, agent)
+      mountNativeBranch = workBranch
     } else {
       mountNativeBranch = this._encodeBranch(branch, root)
     }
@@ -962,6 +988,14 @@ export class NativeBackend {
         try { rmSync(mountDir, { recursive: true, force: true }) } catch { /* ignore */ }
       }
       if (opts.modeExplicit === true) throw mountErr
+      try { rmSync(scratchBase, { recursive: true, force: true }) } catch { /* ignore */ }
+      if (branch === "main") {
+        await this._removeMainWorkBranches(root, store, project, agent)
+      }
+      const { code: wCode, data: wList } = await this._execLfs(root, ["workspace", "list"], { check: false })
+      if (wCode === 0 && (wList?.items || []).length === 0) {
+        stopRootDaemons(root)
+      }
       return makeHeadlessResult(String(mountErr?.message || mountErr))
     }
     const { data: stats } = await this._execLfs(
@@ -1084,7 +1118,7 @@ export class NativeBackend {
       const { data: cmeta } = await this._execLfs(root, ["commit", "get", `${store}/${project}`, committed.commit], { caller: agent })
       newBytes = cmeta?.new_stored_bytes ?? 0
       if (branch === "main") {
-        const pubArgs = ["branch", "publish", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH]
+        const pubArgs = ["branch", "publish", `${store}/${project}`, ws.branch || NATIVE_MAIN_WORK_BRANCH]
         if (parent) pubArgs.push("--expected", parent)
         const { data: pub } = await this._execLfs(root, pubArgs, { caller: agent })
         finalCommit = pub.commit
@@ -1158,7 +1192,7 @@ export class NativeBackend {
     const ws = await this._findMountedWorkspace(root, store, project, branch)
     if (!ws) {
       if (branch === "main") {
-        await this._execLfs(root, ["branch", "remove", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH], { caller: agent, check: false })
+        await this._removeMainWorkBranches(root, store, project, agent)
       }
       return
     }
@@ -1169,10 +1203,12 @@ export class NativeBackend {
       else spawnSync("umount", ["-l", mountPath], { stdio: "ignore" })
     }
     mkdirPrivate(mountPath)
-    let mountNativeBranch = branch === "main" ? NATIVE_MAIN_WORK_BRANCH : this._encodeBranch(branch, root)
+    let mountNativeBranch
     if (branch === "main") {
-      await this._execLfs(root, ["branch", "remove", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH], { caller: agent, check: false })
-      await this._execLfs(root, ["branch", "fork", `${store}/${project}`, NATIVE_MAIN_WORK_BRANCH, "main"], { caller: agent })
+      await this._removeMainWorkBranches(root, store, project, agent)
+      mountNativeBranch = await this._forkMainWorkBranch(root, store, project, agent)
+    } else {
+      mountNativeBranch = this._encodeBranch(branch, root)
     }
     await this._execLfs(
       root,
@@ -1772,7 +1808,26 @@ export class NativeBackend {
         await this._execLfs(targetRoot, ["branch", "remove", `${targetStore}/${proj}`, this._encodeBranch(br, targetRoot)], { check: false })
       }
     }
-    const { data } = await this._execLfs(targetRoot, ["store", "compact", targetStore])
+    const { code: wCode, data: wList } = await this._execLfs(targetRoot, ["workspace", "list"], { check: false })
+    const noOpenWorkspaces = wCode === 0 && (wList?.items || []).length === 0
+    if (noOpenWorkspaces) {
+      stopRootDaemons(targetRoot)
+    }
+    let res = await this._execLfs(targetRoot, ["store", "compact", targetStore], { check: false })
+    if (res.code !== 0 && noOpenWorkspaces && /sidecar remains after seal/i.test(String(res.data?.message || res.data?.raw || ""))) {
+      stopRootDaemons(targetRoot)
+      sleepSync(200)
+      res = await this._execLfs(targetRoot, ["store", "compact", targetStore], { check: false })
+    }
+    if (res.code !== 0) {
+      const data = res.data
+      const err = new Error(data?.message ? `LayerFS ${data.error || "Error"}: ${data.message}` : `layerfs store compact failed (exit ${res.code})`)
+      err.exitCode = res.code
+      err.layerfsError = data?.error || null
+      err.detail = data
+      throw err
+    }
+    const { data } = res
     return {
       store: targetStore,
       root: targetRoot,
@@ -1983,6 +2038,30 @@ export class NativeBackend {
   }
 }
 
+export function linuxHostMountUnavailableReason({
+  platform = process.platform,
+  uid = typeof process.getuid === "function" ? process.getuid() : -1,
+  hasDevFuse = existsSync("/dev/fuse"),
+  pathEnv = process.env.PATH || "",
+} = {}) {
+  if (platform !== "linux") return ""
+  if (uid === 0) return "Linux host workspace mount refuses uid=0 (root)"
+  if (!hasDevFuse) return "/dev/fuse is unavailable in this environment"
+  const dirs = String(pathEnv || "").split(delimiter).filter(Boolean)
+  const hasFusermount = dirs.some((d) =>
+    ["fusermount3", "fusermount"].some((bin) => {
+      try {
+        const p = join(d, bin)
+        return existsSync(p) && statSync(p).isFile()
+      } catch {
+        return false
+      }
+    }),
+  )
+  if (!hasFusermount) return "fusermount3/fusermount not found on PATH"
+  return ""
+}
+
 export function parseProcMountTarget(rawMp) {
   if (!rawMp) return ""
   return rawMp
@@ -2019,6 +2098,10 @@ export function stopRootDaemons(root) {
   if (!root) return
   let targets = [root]
   try { targets.push(realpathSync(root)) } catch { /* ignore */ }
+  try {
+    const homeReal = realpathSync(join(root, "home"))
+    targets.push(dirname(homeReal))
+  } catch { /* ignore */ }
   targets = [...new Set(targets)]
   // Allow fast-idle (150ms) host workers (`layerfs worker --host`, which carry
   // LAYERFS_ROOT in their environment rather than argv) to flush worker-close.jsonl
@@ -2026,7 +2109,7 @@ export function stopRootDaemons(root) {
   sleepSync(250)
   const psFlags = process.platform === "darwin" ? "axwwE" : "axwwe"
   const psBin = existsSync("/bin/ps") ? "/bin/ps" : "ps"
-  for (let attempt = 0; attempt < 12; attempt++) {
+  for (let attempt = 0; attempt < 16; attempt++) {
     let pids = []
     if (existsSync("/proc")) {
       try {
@@ -2034,6 +2117,11 @@ export function stopRootDaemons(root) {
           if (!/^\d+$/.test(entry)) continue
           const pid = Number(entry)
           if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue
+          try {
+            const statTxt = readFileSync(`/proc/${pid}/stat`, "utf8")
+            const rparen = statTxt.lastIndexOf(")")
+            if (rparen > 0 && statTxt.slice(rparen + 2).trim().startsWith("Z")) continue
+          } catch { /* ignore */ }
           let cmd = "", env = ""
           try { cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ") } catch { continue }
           if (!cmd.includes("layerfs")) continue
@@ -2065,10 +2153,10 @@ export function stopRootDaemons(root) {
     if (!pids.length) return
     if (attempt >= 2) {
       for (const pid of pids) {
-        try { process.kill(pid, attempt >= 8 ? "SIGKILL" : "SIGTERM") } catch { /* gone */ }
+        try { process.kill(pid, attempt >= 12 ? "SIGKILL" : "SIGTERM") } catch { /* gone */ }
       }
     }
-    sleepSync(50)
+    sleepSync(75)
   }
 }
 
