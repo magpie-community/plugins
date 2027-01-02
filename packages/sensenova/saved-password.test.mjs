@@ -69,6 +69,9 @@ test("the password is saved only when the user chose it", async () => {
   // without the user's key (over ssh), and what is kept then is the next test's
   _setCryptoForTests(null)
   const p = await plugin()
+  // as on macOS and Linux: whether a Windows running the tests can encrypt
+  // is that session's (one over SSH can't)
+  _setCryptoForTests(null)
   const run = (savePassword) => method(p).authorize({ username: "u", password: "s3cret-pass", apiKey: "", savePassword }).callback()
   for (const no of [undefined, "", "no"]) {
     const r = await run(no)
