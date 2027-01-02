@@ -568,6 +568,29 @@ A sign-in reads the user info, and a renewal reads it again (outside the token l
 so an account stored by an earlier version shows the phone on the card at its next
 renewal. A failed read changes nothing and never costs a sign-in.
 
+## The plan the card names (since 0.2.123)
+
+The plan shown beside an account's quotas is the plan page's word:
+`GET /api/v2/user/plan` answers `user_type`, the page Qoder desktop's
+`account.getUserPlan` asks. The usage envelope's `userType` is not the plan:
+on qoder.com it says `personal_standard` for a paid `personal_lite` account,
+and Qoder desktop's own read of that page says `invalid` (#1926, #3247), so
+the card named that account Free.
+
+`personal_standard` is still shown as "Free" and any other name as Qoder
+gives it. The plan is remembered per sign-in for an hour, as cursor's
+`GetPlanInfo` cache is, so the frequent usage read doesn't ask for it every
+time; signing in again has another device token, so its plan is asked again.
+A plan page that can't be read leaves the usage's word and takes nothing from
+the quotas. An Enterprise card and QwenWork's account-context name their plan
+themselves and are unchanged.
+
+Measured 2027-01-02 on real accounts: a paid `personal_lite` account (plan
+page `personal_lite`, usage `personal_standard`), two free accounts (both
+pages `personal_standard`), and a paid Qoder CN account (both pages
+`personal_professional`, the plan page answering on `openapi.qoder.com.cn`
+as well).
+
 ## Free credits (since 0.2.99)
 
 The daily check-in's credits are added to the account's add-on credits.
@@ -822,6 +845,9 @@ on qoder.com). The plan never stops a claim: a list that offers
 - Not tried with a real free account: what the campaigns list now
   answers one is taken from the official pages and the reporters'
   cards, not seen.
+- Since 0.2.123: the same page names the plan on the quotas card, where
+  the usage's `userType` had a paid account shown as Free (#3247); see
+  "The plan the card names".
 
 - **List:** `GET <openapi>/sash/api/v1/me/campaigns`: `campaigns[]` with
   `campaignId`, `actionType`, `claimStatus` (`CLAIMABLE`, `CLAIMED`),

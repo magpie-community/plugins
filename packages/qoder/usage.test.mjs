@@ -68,7 +68,9 @@ test("a refused device token is rotated, saved, and the usage read with it", asy
     ],
     signIn: "kept",
   })
-  expect(p.seen).toEqual(["/sash/api/v2/me/usage", "/api/v1/deviceToken/refresh", "/sash/api/v2/me/usage"])
+  // the plan page is asked after the envelope named the plan (#3247); this
+  // fixture answers it with nothing, so the envelope's word stands
+  expect(p.seen).toEqual(["/sash/api/v2/me/usage", "/api/v1/deviceToken/refresh", "/sash/api/v2/me/usage", "/api/v2/user/plan"])
   expect(p.auth()).toMatchObject({ deviceToken: "dt-new", deviceRefresh: "drt-new", access: "jt-one", refresh: "rt-one" })
 })
 
