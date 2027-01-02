@@ -799,13 +799,17 @@ neither site gives the daily credits to a free (体验版) account
 ([Qoder](https://docs.qoder.com/events/100credits),
 [Qoder CN](https://docs.qoder.cn/events/100credits)). When a check-in
 finds nothing to claim, for want of the device identity or because the
-list offers none, it reads the account's usage, and if the plan
-(`userType`) is `personal_standard` it is `ineligible` for the day with a
+list offers none, it reads the account's plan from `GET /api/v2/user/plan`
+(`user_type`, as Qoder desktop's `account.getUserPlan` reads it), and if
+the plan is `personal_standard` it is `ineligible` for the day with a
 message saying so and linking the site's page, instead of saying to
 install Qoder or that Qoder decides per device. A plan that is anything
-else, or a usage that can't be read, keeps those messages. The plan never
-stops a claim: a list that offers `CLAIMABLE` is claimed whatever the
-plan (a Qoder CN membership card, 会员卡, still gets the credits).
+else, or a plan that can't be read, keeps those messages; only when that
+page can't be read is the usage envelope's `userType` taken, as before
+0.2.121 (it says `personal_standard` for a paid `personal_lite` account
+on qoder.com). The plan never stops a claim: a list that offers
+`CLAIMABLE` is claimed whatever the plan (a Qoder CN membership card,
+会员卡, still gets the credits).
 - Since 0.2.90: a list that names the daily campaign without offering it
   (`claimStatus` neither `CLAIMABLE` nor a running `CLAIMED`) was
   "today's credits aren't offered yet", `failed` and asked again all day,

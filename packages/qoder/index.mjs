@@ -3379,6 +3379,24 @@ async function fetchUsage(site, token) {
   return env
 }
 
+// fetchPlan is the account's plan as Qoder's desktop reads it
+// (account.getUserPlan, GET /api/v2/user/plan): user_type names the plan,
+// personal_standard the free one. The usage envelope's userType is not the
+// plan: qoder.com's says personal_standard for a paid personal_lite
+// account (2027-01-02), so the plan is read from here and usage kept only
+// as a fallback when this page can't be read.
+async function fetchPlan(site, token) {
+  const plan = await usageJSON(site, "/api/v2/user/plan", token)
+  return plan && typeof plan === "object" ? plan : {}
+}
+
+// planType is the plan a plan reply names: user_type (or userType), "" when
+// it names none.
+function planType(plan) {
+  const t = plan?.user_type !== undefined ? plan.user_type : plan?.userType
+  return typeof t === "string" ? t.trim() : ""
+}
+
 // The Enterprise envelope links to a page. Read the numbers from Qoder's
 // quota API with the token that read the envelope. If that fails or the
 // reply belongs to another account, the plan alone is still good.
@@ -4729,20 +4747,26 @@ const makePlugin = (site) => async (input) => {
     }
   }
 
-  // The token that read the envelope also reads the Enterprise quota. A
-  // refused device token is rotated once. A PAT sign-in uses its exchanged
-  // job token instead, with no device pair to rotate.
-  const usageEnv = async (getAuth, cred) => {
-    const s = siteOf(site, cred)
-    const pat = cred.patAuth && !cred.deviceToken
-    const read = async (token) => ({ env: await fetchUsage(s, token), token, site: s })
-    if (pat) return read(cred.access)
+  // accountRead reads an account page with the device token; a refused one
+  // is rotated once and the page asked again. A PAT sign-in uses its
+  // exchanged job token instead, with no device pair to rotate.
+  const accountRead = async (getAuth, cred, read) => {
+    if (cred.patAuth && !cred.deviceToken) return read(cred.access)
     try {
       return await read(cred.deviceToken)
     } catch (e) {
       if (!(e instanceof UsageStatus) || (e.status !== 401 && e.status !== 403)) throw e
       return read(await deviceToken(getAuth, cred.deviceToken))
     }
+  }
+
+  // The token that read the envelope also reads the Enterprise quota. A
+  // refused device token is rotated once. A PAT sign-in uses its exchanged
+  // job token instead, with no device pair to rotate.
+  const usageEnv = async (getAuth, cred) => {
+    const s = siteOf(site, cred)
+    const read = async (token) => ({ env: await fetchUsage(s, token), token, site: s })
+    return accountRead(getAuth, cred, read)
   }
 
   // creditsSpent is the credits the account has used of what it has
@@ -4761,14 +4785,22 @@ const makePlugin = (site) => async (input) => {
     }
   }
 
-  // onFreePlan: the account's usage says it is on the free plan, read as
-  // creditsSpent reads it. Asked only once a check-in has found no daily
-  // credits to claim, to say why; false when the site has no such rule or
-  // the usage can't be read, which leaves the reason as it was.
+  // onFreePlan: the account is on the free plan. Asked only once a
+  // check-in has found no daily credits to claim, to say why; false when
+  // the site has no such rule or no plan can be read, which leaves the
+  // reason as it was. The plan endpoint names the plan itself (fetchPlan);
+  // the usage envelope's userType is taken only when that page can't be
+  // read, as it can say personal_standard for a paid account.
   const onFreePlan = async (getAuth, cred) => {
     if (!site.freeCredits || site.usagePath) return false
     try {
       if (cred.lingma) return false
+      const s = siteOf(site, cred)
+      let plan = ""
+      try {
+        plan = planType(await accountRead(getAuth, cred, (token) => fetchPlan(s, token)))
+      } catch {}
+      if (plan) return plan === FREE_PLAN
       return freePlan((await usageEnv(getAuth, cred)).env)
     } catch {
       return false
