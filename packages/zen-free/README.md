@@ -59,7 +59,10 @@ windows and reasoning levels. Use `opencode-zen-free/<model>`, for example
 Retired models and SystemOne models are excluded. The list is asked
 again each time the host lists models (magpie does this on start and every
 hour): a model Zen no longer gives free leaves it, and a new free one joins
-it. A model Zen lists as `-free` that OpenCode's catalog and docs don't
+it. The plugin caches a valid OpenCode catalog in memory for one hour.
+If Zen's list is unavailable, a model retired during that hour can still
+appear and return 404 until the catalog is refreshed.
+A model Zen lists as `-free` that OpenCode's catalog and docs don't
 describe yet (or can't be read) is offered too, on Chat Completions, as
 OpenCode asks a model with no package of its own. When Zen's list can't be
 read, the last list is kept, less any model OpenCode's catalog has retired
