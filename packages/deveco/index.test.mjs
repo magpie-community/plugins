@@ -493,6 +493,14 @@ describe("chat", () => {
 
 describe("usage", () => {
   const auth = { type: "oauth", access: "at-1", refresh: JWT, expires: 60 * 60 * 1000, username: "alice" }
+  const quotaReply = () =>
+    json(200, {
+      data: {
+        userHourly: { enabled: true, nextResetTime: "2026-12-04T10:00:00Z", usage: { tokens: { total: 200, used: 50, remaining: 150 } } },
+        userWeekly: { enabled: false },
+      },
+    })
+  const calledQuota = (studio) => studio.calls.some((c) => c.url.pathname === "/sse/codeGenie/queryUsageQuota")
 
   test("reads the credit balance", async () => {
     const studio = fakeStudio({
@@ -515,7 +523,57 @@ describe("usage", () => {
         }),
     })
     const u = await plugin(studio, { now: () => 0 }).auth.usage(async () => auth)
-    expect(u.windows).toEqual([{ name: "Hourly", used: 25, amount: 50, limit: 200, resetsAt: "2026-12-04T10:00:00.000Z" }])
+    expect(u.windows).toEqual([{ name: "Daily", used: 25, amount: 50, limit: 200, resetsAt: "2026-12-04T10:00:00.000Z" }])
+    expect(calledQuota(studio)).toBe(true)
+  })
+
+  test("falls back to the token windows on a bare 401 and on 401 with code 124002", async () => {
+    for (const reply of [
+      () => new Response("", { status: 401 }),
+      () => json(401, { code: 124002 }),
+    ]) {
+      const studio = fakeStudio({
+        "POST /codeGenie/credit/query": reply,
+        "POST /sse/codeGenie/queryUsageQuota": quotaReply,
+      })
+      const u = await plugin(studio, { now: () => 0 }).auth.usage(async () => auth)
+      expect(u.windows).toEqual([{ name: "Daily", used: 25, amount: 50, limit: 200, resetsAt: "2026-12-04T10:00:00.000Z" }])
+      expect(u.signIn).toBeUndefined()
+      expect(calledQuota(studio)).toBe(true)
+    }
+  })
+
+  test("reads string business codes like numbers", async () => {
+    const off = fakeStudio({
+      "POST /codeGenie/credit/query": () => json(200, { code: "409" }),
+      "POST /sse/codeGenie/queryUsageQuota": quotaReply,
+    })
+    const u = await plugin(off, { now: () => 0 }).auth.usage(async () => auth)
+    expect(u.windows.map((w) => w.name)).toEqual(["Daily"])
+    expect(calledQuota(off)).toBe(true)
+
+    // A string 401 is still a refused sign-in, not a fallback.
+    const refused = fakeStudio({ "POST /codeGenie/credit/query": () => json(200, { code: "401" }) })
+    const r = await plugin(refused, { now: () => 0 }).auth.usage(async () => auth)
+    expect(r.signIn).toBe("expired")
+    expect(r.windows).toEqual([])
+    expect(calledQuota(refused)).toBe(false)
+
+    // errorCode is also sent as a string and still ends the sign-in.
+    const refusedErr = fakeStudio({ "POST /codeGenie/credit/query": () => json(200, { errorCode: "4016" }) })
+    const e = await plugin(refusedErr, { now: () => 0 }).auth.usage(async () => auth)
+    expect(e.signIn).toBe("expired")
+    expect(calledQuota(refusedErr)).toBe(false)
+  })
+
+  test("treats a 409 HTTP status with an off code as credits being off", async () => {
+    const studio = fakeStudio({
+      "POST /codeGenie/credit/query": () => json(409, { code: 409 }),
+      "POST /sse/codeGenie/queryUsageQuota": quotaReply,
+    })
+    const u = await plugin(studio, { now: () => 0 }).auth.usage(async () => auth)
+    expect(u.windows.map((w) => w.name)).toEqual(["Daily"])
+    expect(calledQuota(studio)).toBe(true)
   })
 
   test("an unauthenticated answer ends the sign-in, other failures keep it", async () => {

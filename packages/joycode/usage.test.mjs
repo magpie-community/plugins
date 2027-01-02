@@ -42,11 +42,13 @@ test('maps actual IDE quota schema including zero usage and expiry text', async 
   assert.equal(result.windows[0].limit, 10000)
   assert.match(result.windows[0].display, /剩余 10,000/)
   assert.match(result.windows[0].display, /2026年11月11日/)
-  assert.equal(result.windows[0].resetsAt, undefined)
-  // 23:59:59 on 2026-11-11 in China, shown as "将于 … 过期", not a reset.
+  // The seat's package is the month cycle's quota and comes back when the
+  // cycle ends (docs, 价格 §1.2 席位配额按月重置): 23:59:59 on 2026-11-11 in
+  // China is its reset, not an expiry.
+  assert.equal(result.windows[0].resetsAt, '2026-11-11T15:59:59.000Z')
+  assert.equal(result.windows[0].runsOutAt, undefined)
+  assert.equal(result.windows[0].runsOut, undefined)
   assert.equal(result.until, '2026-11-11T15:59:59.000Z')
-  assert.equal(result.windows[0].runsOutAt, '2026-11-11T15:59:59.000Z')
-  assert.equal(result.windows[0].runsOut, 10000)
 })
 
 test('plan expiry accepts the IDE date phrases and ignores text that is not a date', async (t) => {
@@ -62,9 +64,9 @@ test('plan expiry accepts the IDE date phrases and ignores text that is not a da
   ]) {
     const result = await run(() => Response.json({ code: 0, data: { usageItems: [{ ...item, expireText }] } }))
     assert.equal(result.until, until, expireText)
-    assert.equal(result.windows[0].runsOutAt, until, expireText)
-    assert.equal(result.windows[0].runsOut, until ? 10000 : undefined, expireText)
-    assert.equal(result.windows[0].resetsAt, undefined)
+    assert.equal(result.windows[0].resetsAt, until, expireText)
+    assert.equal(result.windows[0].runsOutAt, undefined, expireText)
+    assert.equal(result.windows[0].runsOut, undefined, expireText)
     assert.match(result.windows[0].display, new RegExp(expireText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   }
 })
@@ -76,17 +78,36 @@ test('plan expiry follows the package row, and otherwise the earliest pool', asy
     { title: '加油包', used: 0, total: 100, remain: 100, usedPercent: 0, expireText: '2026-11-01' },
   ] } }))
   assert.equal(packaged.until, '2026-12-01T15:59:59.000Z')
-  assert.equal(packaged.windows[0].runsOutAt, '2026-12-01T15:59:59.000Z')
-  assert.equal(packaged.windows[0].runsOut, 10000)
+  // the seat's own quota resets at the cycle's end …
+  assert.equal(packaged.windows[0].resetsAt, '2026-12-01T15:59:59.000Z')
+  assert.equal(packaged.windows[0].runsOutAt, undefined)
+  // … a resource package is good for a month from its own purchase and only lapses
   assert.equal(packaged.windows[1].runsOutAt, '2026-11-01T15:59:59.000Z')
   assert.equal(packaged.windows[1].runsOut, 100)
-  assert.ok(packaged.windows.every(window => window.resetsAt === undefined))
+  assert.equal(packaged.windows[1].resetsAt, undefined)
 
   const pools = await run(() => Response.json({ code: 0, data: { usageItems: [
     { title: '套餐积分', used: 0, total: 100, remain: 100, usedPercent: 0, expireText: '2026-12-01' },
     { title: '加油包', used: 0, total: 100, remain: 100, usedPercent: 0, expireText: '2026-11-01' },
   ] } }))
   assert.equal(pools.until, '2026-11-01T15:59:59.000Z')
+  // a row that doesn't name its type is not taken for the seat's quota: it lapses
+  assert.ok(pools.windows.every(window => window.resetsAt === undefined && window.runsOutAt))
+})
+
+test('an overspent bucket loses what it has left, never a negative amount', async (t) => {
+  const run = mockQuota(t)
+  const seat = await run(() => Response.json({ code: 0, data: { usageItems: [{ ...item, used: 10605, remain: -605, usedPercent: 106 }] } }))
+  assert.equal(seat.windows[0].used, 106)
+  assert.equal(seat.windows[0].resetsAt, '2026-11-11T15:59:59.000Z')
+  assert.equal(seat.windows[0].runsOut, undefined)
+
+  const pack = await run(() => Response.json({ code: 0, data: { usageItems: [
+    { ...item, used: 10605, remain: -605, usedPercent: 106 },
+    { title: '加油包', used: 120, total: 100, remain: -20, usedPercent: 120, expireText: '2026-11-01' },
+  ] } }))
+  assert.equal(pack.windows[1].runsOutAt, '2026-11-01T15:59:59.000Z')
+  assert.equal(pack.windows[1].runsOut, 0)
 })
 
 test('multiple pools preserve balances without one exhausted pool blocking the account', async (t) => {

@@ -29,7 +29,7 @@ Credentials are stored by Magpie / OpenCode's own auth store; this plugin does n
 - **Chat & streaming**: SSE streaming and non-streaming over `/api/aidevops/autocomate/rest/autowork/v2/{conversation,task,execute}`, mapping `model.unavailable` to HTTP 503.
 - **Multi-turn session reuse**: reuses server-side conversation/task state when the message prefix matches (toggleable via `session_reuse`).
 - **Tool calling & images**: XML tool-call streaming bridge (plus optional virtual MCP mode via `mcp_tool_mode`), native `FUNCTION_CALL_*` normalization, and inline base64 image uploads.
-- **Points balance card**: displays seat, addon, gift, and standalone pack points when signed in with cookies.
+- **Points balance card**: displays seat, addon, gift, and standalone pack points when signed in with cookies. It routes on one combined `总积分` (total points) window by **available balance** (`balance`, only 0 counts as exhausted), because the upstream `usedPoints` is a cumulative counter that can exceed `totalPoints` while points are still available. The four pools stay visible as aside rows with their own semantics: seat points refresh per subscription cycle (`resetsAt` from `seatPointsNextUpdate`); gift points are granted daily (500/day, valid 30 days, stackable) plus a one-time 5000 for new users, and expire by batch; addon packs expire; standalone packs carry no expiry field in the API. When the gift/addon detail endpoints list grant batches, remaining balance is allocated earliest-expiry-first to show when the soonest expiring credits are lost (`runsOutAt`/`runsOut`, an inference validated against the same-wallet DuMate reading); if detail is unavailable those fields are simply omitted.
 
 ## Author
 

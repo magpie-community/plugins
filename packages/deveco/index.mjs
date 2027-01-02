@@ -924,11 +924,19 @@ export function createPlugin({
     try {
       body = await res.json()
     } catch {}
-    if (body?.code === 401 || body?.errorCode === 4016 || body?.errorCode === 5002) throw expired("DevEco Code refused this sign-in; sign in again")
-    const notBuilt = res.status === 404 || res.status === 501 || (res.status === 401 && body?.code === 124002)
-    const disabled = res.status === 200 && body?.code === 409
+    // Business codes arrive as numbers or as strings (the SSE error frames send
+    // strings), so compare them as numbers: "401" still ends the sign-in and
+    // "409" still means credits are off.
+    const code = Number(body?.code)
+    const errorCode = Number(body?.errorCode)
+    if (code === 401 || errorCode === 4016 || errorCode === 5002) throw expired("DevEco Code refused this sign-in; sign in again")
+    // Credits not on for this account: a bare HTTP 401, the 401 with 124002
+    // code, 404/501, or a 409 refusal (HTTP 200 or 409) all fall back to the
+    // token windows. The business 401 check above runs first.
+    const notBuilt = res.status === 404 || res.status === 501 || res.status === 401
+    const disabled = (res.status === 200 || res.status === 409) && code === 409
     if (!notBuilt && !disabled) {
-      if (res.status !== 200 || body?.code !== 200) throw new Error(body?.message || `DevEco Code credits answered HTTP ${res.status}`)
+      if (res.status !== 200 || code !== 200) throw new Error(body?.message || `DevEco Code credits answered HTTP ${res.status}`)
       const num = (v) => (v === "" || v == null ? NaN : Number(v))
       const balance = num(body.data?.availableCredit)
       if (!Number.isFinite(balance)) throw new Error("DevEco Code sent no credit balance")
@@ -955,7 +963,9 @@ export function createPlugin({
     } catch {}
     if (!q.ok) throw new Error(`DevEco Code quota answered HTTP ${q.status}`)
     const windows = []
-    for (const [key, name] of [["userHourly", "Hourly"], ["userWeekly", "Weekly"], ["userMonthly", "Monthly"]]) {
+    // DevEco Code's field is named userHourly, but that window is the daily
+    // token allowance: it resets every day at 16:00 UTC (00:00 Beijing).
+    for (const [key, name] of [["userHourly", "Daily"], ["userWeekly", "Weekly"], ["userMonthly", "Monthly"]]) {
       const w = quota?.data?.[key]
       if (!w?.enabled) continue
       const u = Object.values(w.usage ?? {})[0]

@@ -64,7 +64,7 @@ OrcaTerm's user agreement reserves everything it has not explicitly granted:
 
 - **2.3** — "本条及本协议其他条款未明示授权的其他一切权利仍由腾讯保留，您在行使这些权利时须另外取得腾讯的书面许可。"
 - **2.1** — defines the service as OrcaTerm itself (remote connection, sign-in, file management).
-  The built-in AI allowance (1000 questions a month on the basic edition, 6000 on professional) is a
+  The built-in AI allowance (1,000 AI points a month on the free basic edition, 3,000 on professional) is a
   resource entitlement attached to the product; it is never described as an API callable from
   elsewhere.
 
@@ -300,10 +300,14 @@ answer without a usage block.
 
 ## Quota
 
-`auth.usage` reads `DescribeUserBillingStatus` and reports the `hunyuan_ai` row — the AI answer
-allowance, 1000 questions a month on the basic edition — as `amount / limit` with its reset date.
+`auth.usage` reads `DescribeUserBillingStatus` and reports the `hunyuan_ai` row — the AI service
+points allowance: 1,000 points a month on the free basic edition, 3,000 on professional. It is
+reported as `amount / limit` (unit `points`) with its reset date; points refresh monthly, unused
+points don't carry over, and each request deducts points by model multiplier and content size.
 The other rows there (session sharing, secrets, space) are not shown: they are unrelated resources,
 and session sharing's unlimited `-1` would read as an exhausted account.
+A `hunyuan_ai` row with no positive `quotaLimit` or no usable `quotaUsed` is left out as well:
+showing `0 / 0`, or a missing count as 0% used, would claim an allowance that isn't there.
 
 QR accounts use the same access token as the official client's `ot_session` cookie, sent only to
 `https://orcaterm.com/cgi/api`. Console-cookie accounts use `api.orcaterm.cloud.tencent.com`.
@@ -315,7 +319,7 @@ Both sign-in methods can show the allowance; scanning does not require console c
 bun test
 ```
 
-179 tests over fifteen files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
+316 tests over seventeen files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
 
 | file | what it holds |
 | --- | --- |
@@ -324,7 +328,7 @@ bun test
 | `stream.test.mjs` | the SSE → OpenAI chunk conversion |
 | `chunks.test.mjs` | frames that look cumulative but aren't; a frame split across chunks; a reset mid-stream; cancelling reaching the upstream |
 | `peek.test.mjs` | a refusal read from the head of the stream becoming 429/401/502, and a real answer surviving the peek |
-| `usage.test.mjs` | which `usageStats` row is the AI allowance |
+| `usage.test.mjs` | which `usageStats` row is the AI allowance; zero-limit and missing-usage rows are left out |
 | `audit.test.mjs` | invalid callback bodies; envelope whitespace and examples; EOF error frames; JSON error codes; reader cleanup; read failures and cancellation |
 | `identity.test.mjs` | stable identity across QR re-sign-ins with rotated tokens or changed nicknames; distinct users staying separate; token user ID fallback; refusing missing identity; renewal and account-scoped backfill preserving credentials and metadata |
 | `leak.test.mjs` | #564: the reported envelope, hand-written envelopes that aren't JSON, an envelope sent as thinking or kept in the history, a new upstream conversation on every request, and nothing added to another provider's request |
@@ -369,7 +373,8 @@ GLM、Kimi。provider id：`orcaterm`。
   另有 `res.wx.qq.com`（提供微信的 `wxLogin.js`，不发送登录凭据）与 `open.weixin.qq.com`
   （二维码 iframe，只接收 OrcaTerm 签发的 `appid`、`redirect_uri` 和 `state`，不发送登录凭据）；
   这两个只在扫码登录时加载，cookie 登录不会碰。除此之外不发往任何地方。
-- **额度**：`magpie quota` 显示每月问答次数（基础版 1000 次）与重置日期。微信扫码账号通过
+- **额度**：`magpie quota` 显示每月 AI 服务积分（基础版 1,000 积分，专业版 3,000 积分）与重置日期；
+  积分每月刷新、当月未用完不结转，按模型倍率和实际内容量扣除。微信扫码账号通过
   `orcaterm.com` 的产品接口读取额度，使用已有 OAuth token 的 `ot_session` cookie，无需控制台凭据；
   控制台 cookie 账号继续通过 `api.orcaterm.cloud.tencent.com` 查询。
 - **失败会如实报错**：上游把失败写在 SSE 里（`data: [ERROR]: …`），HTTP 状态仍是 200。

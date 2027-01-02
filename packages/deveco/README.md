@@ -105,7 +105,9 @@ sign-in, and its usage says why; signing in again asks Huawei at once. The hold 
 ## Usage
 
 The account's credits from `codeGenie/credit/query`. Where credits aren't on for the account,
-the hourly, weekly and monthly windows of `queryUsageQuota`.
+the daily, weekly and monthly windows of `queryUsageQuota`. The vendor's key for the daily window
+is `userHourly`, but it is the 500M-token-a-day allowance that resets at 16:00 UTC (00:00 Beijing),
+so the card names it `Daily`.
 
 ---
 
@@ -132,6 +134,6 @@ magpie plugin login deveco
 
 登录时插件在 `127.0.0.1` 的 10101、34567–34570 端口等待回调（与 DevEco Code 相同，请不要同时登录两者），
 用 tempToken 换取 JWT，再换取 30 分钟有效的 access token；JWT 作为长期凭据，magpie 会在到期前 5 分钟续期。
-模型列表来自账号自己的 `codeGenie/modelConfig`；用量显示积分，未开通积分的账号显示小时、周、月额度。
+模型列表来自账号自己的 `codeGenie/modelConfig`；用量显示积分，未开通积分的账号显示每日、每周、每月额度（厂商字段名为 `userHourly`，实际是每日 5 亿 Token、每日 16:00 UTC 归零）。
 华为提示账号被停用时，返回 403，写明华为的原话和恢复时间（北京时间；没写时间则为一天）；在那之前不再用这次登录发对话请求，
 用量里也写明原因。重新登录会马上再问一次。

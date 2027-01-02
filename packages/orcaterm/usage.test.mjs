@@ -36,6 +36,7 @@ test("the AI allowance is reported as used out of its limit", async () => {
   expect(u.windows[0].name).toBe("AI Q&A")
   expect(u.windows[0].amount).toBe(370)
   expect(u.windows[0].limit).toBe(1000)
+  expect(u.windows[0].unit).toBe("points")
   expect(u.windows[0].used).toBe(37)
   expect(u.plan).toContain("basic")
 })
@@ -51,6 +52,31 @@ test("rows that are not the AI allowance are left out", async () => {
   )
   expect(u.windows).toHaveLength(0)
   expect(u.error).toBeTruthy()
+})
+
+// A zero total is not "0% used, 100% left": it is no allowance to show. The
+// row is left out and the card says the allowance couldn't be read.
+test("a zero quotaLimit row is left out instead of reading as 0% used", async () => {
+  const u = await usage(() =>
+    billing([{ feature: "hunyuan_ai", quotaLimit: 0, quotaUsed: 0, quotaEndDate: "2027-01-25T16:00:00Z" }]),
+  )
+  expect(u.windows).toEqual([])
+  expect(u.error).toBe("OrcaTerm returned no AI question allowance field")
+})
+
+// Missing (or non-numeric) quotaUsed is unknown usage, not 0: it must not make
+// a NaN window that the host normalises to used: 0.
+test("a missing or unreadable quotaUsed yields no window", async () => {
+  for (const row of [
+    { feature: "hunyuan_ai", quotaLimit: 1000, quotaEndDate: "2027-01-25T16:00:00Z" },
+    { feature: "hunyuan_ai", quotaLimit: 1000, quotaUsed: null },
+    { feature: "hunyuan_ai", quotaLimit: 1000, quotaUsed: "n/a" },
+  ]) {
+    const u = await usage(() => billing([row]))
+    expect(u.windows).toEqual([])
+    expect(u.error).toBe("OrcaTerm returned no AI question allowance field")
+    expect(JSON.stringify(u)).not.toContain("NaN")
+  }
 })
 
 // A refusal here is the sign-in's, and magpie should mark the account

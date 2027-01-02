@@ -4677,19 +4677,30 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
           const windows = []
           for (const st of stats) {
             const feature = st?.feature ?? ""
-            // hunyuan_ai = the AI Q&A turn quota; the other features are session
-            // sharing / keys / storage, which aren't what we want
+            // hunyuan_ai = the AI service points allowance (monthly, unused
+            // points don't carry over; deducted by model multiplier and content
+            // size); the other features are session sharing / keys / storage
             if (feature !== "hunyuan_ai") continue
             const limit = Number(st.quotaLimit)
-            const used = Number(st.quotaUsed)
-            if (!Number.isFinite(limit) || limit < 0) continue
+            // A non-positive limit is no allowance at all (-1 means unlimited for
+            // other features, 0 means not granted), not a 0%-used window. A
+            // missing quotaUsed is unknown usage; Number(undefined) would be NaN
+            // and the host would turn it into used: 0.
+            const rawUsed = st.quotaUsed
+            const used = rawUsed == null || rawUsed === "" ? NaN : Number(rawUsed)
+            if (!Number.isFinite(limit) || limit <= 0) continue
+            if (!Number.isFinite(used)) continue
             windows.push({
               name: "AI Q&A",
-              used: limit > 0 ? Math.min(999, Math.round((used / limit) * 100)) : 0,
+              used: Math.min(999, Math.round((used / limit) * 100)),
               display: `${used} / ${limit}`,
               amount: used,
               limit,
-              unit: "questions",
+              // Since 2026-12-09 the allowance is AI service points, not a
+              // count of questions (OrcaTerm's AI points notice and billing
+              // page: 1,000 points a month on the free basic edition, 3,000
+              // on professional).
+              unit: "points",
               ...(st.quotaEndDate ? { resetsAt: toIso(st.quotaEndDate) } : {}),
               ...(st.quotaStartDate && st.quotaEndDate
                 ? {
