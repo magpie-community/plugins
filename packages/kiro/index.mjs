@@ -1687,6 +1687,35 @@ function formatText(req) {
   return "Respond with a single JSON value and nothing else, matching this JSON schema:\n" + JSON.stringify(f.schema) + "."
 }
 
+// MAX_LENGTH is the largest maxLength Kiro takes in a tool's schema; a
+// request with a larger one is a 400, "'maxLength' must not exceed 4194304.
+// (TOOL_SCHEMA_INVALID)". Qoder CN's own tools say 13334357, for an image
+// in base64 (yetone/magpie#12220).
+const MAX_LENGTH = 4_194_304
+// Keys of a schema that hold values, not schemas, and those that hold
+// schemas by name, where "maxLength" or "default" is a parameter's name.
+const SCHEMA_VALUES = new Set(["const", "default", "enum", "example", "examples"])
+const SCHEMA_NAMES = new Set(["$defs", "definitions", "dependentSchemas", "patternProperties", "properties"])
+
+// boundedSchema is the schema with every maxLength over MAX_LENGTH lowered
+// to it, at any depth. The caller's isn't changed: what holds one is copied,
+// and a schema with none is given back as it is.
+function boundedSchema(s, names = false) {
+  if (!s || typeof s !== "object") return s
+  const schema = !names && !Array.isArray(s)
+  let out = s
+  for (const k of Object.keys(s)) {
+    const v = s[k]
+    let next = v
+    if (schema && k === "maxLength") next = typeof v === "number" && v > MAX_LENGTH ? MAX_LENGTH : v
+    else if (!schema || !SCHEMA_VALUES.has(k)) next = boundedSchema(v, schema && SCHEMA_NAMES.has(k))
+    if (next === v) continue
+    if (out === s) out = Array.isArray(s) ? [...s] : { ...s }
+    out[k] = next
+  }
+  return out
+}
+
 // inputSchema is a tool's input schema as Kiro takes it: one whose root
 // says type "object". Kiro answers 400 REQUEST_BODY_INVALID to a root with
 // properties and no type (Haiku 5.5: the same schema with the type added
@@ -1697,6 +1726,7 @@ function formatText(req) {
 // caller's schema isn't changed: the root is copied.
 function inputSchema(s) {
   if (!s || typeof s !== "object" || Array.isArray(s) || !Object.keys(s).length) return { type: "object", properties: {} }
+  s = boundedSchema(s)
   if (s.type === undefined) return { type: "object", ...s }
   if (Array.isArray(s.type) && s.type.includes("object") && s.type.every((t) => t === "object" || t === "null")) return { ...s, type: "object" }
   return s
@@ -2593,6 +2623,9 @@ function failure(status, body, id) {
   if (msg.includes("INSUFFICIENT_MODEL_CAPACITY")) return { status: 503, message: msg }
   if (msg.includes("MONTHLY_REQUEST_COUNT") || msg.includes("USAGE_LIMIT")) return { status: 429, message: "usage limit reached: " + msg }
   if (msg.includes(USER_RATE)) return { status: 429, message: userRate(msg, id) }
+  // a tool's schema Kiro won't take, another provider may: magpie asks the
+  // group's next member and rests no account (X-Magpie-Shape-Refused)
+  if (status === 400 && msg.includes("TOOL_SCHEMA_INVALID")) return { status, message: msg, shape: true }
   return { status, message: msg }
 }
 
@@ -2624,12 +2657,14 @@ const ERROR_TYPES = { 400: "invalid_request_error", 401: "authentication_error",
 const errorType = (status) => ERROR_TYPES[status] ?? "api_error"
 // Each failure says X-Magpie-Sign-In: kept, as the built-in never marked
 // an account lapsed (see gone). One Kiro said when to ask again (waitOf)
-// says it as Retry-After, in whole seconds, for magpie to wait as long.
-const errorResponse = (status, message, wait) =>
+// says it as Retry-After, in whole seconds, for magpie to wait as long. One
+// over the request's shape alone (failure's shape) says so.
+const errorResponse = (status, message, wait, shape) =>
   new Response(JSON.stringify({ type: "error", error: { type: errorType(status), message } }), {
     status,
     headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept",
-      ...(wait > 0 ? { "Retry-After": String(Math.ceil(wait / 1000)) } : {}) },
+      ...(wait > 0 ? { "Retry-After": String(Math.ceil(wait / 1000)) } : {}),
+      ...(shape ? { "X-Magpie-Shape-Refused": "1" } : {}) },
   })
 
 // requestID is the ID Kiro gave its answer, which its support asks for:
@@ -3441,7 +3476,7 @@ async function generate(creds, auth, req, signal, conversation) {
   const hosted = hostedSearch(req)
   if (hosted?.error) return errorResponse(400, hosted.error)
   const first = await ask(creds, auth, req, model, budget, signal, conversation)
-  if (!first.res) return errorResponse(first.status, first.message, first.wait)
+  if (!first.res) return errorResponse(first.status, first.message, first.wait, first.shape)
   const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope, prompted.get(first.res))
   return kept(await reply(it, model, req.stream === true, toolNames(req)))
 }
