@@ -38,7 +38,9 @@ function rig(conf = {}, { limits, installed = true, ...more } = {}) {
       ? fs.writeFileSync(at("bin/doubao.cmd"), `@"${process.execPath}" "${fake}" %*\r\n`)
       : fs.writeFileSync(at("bin/doubao"), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 })
   if (installed) install()
-  const { Path, PATH, DOUBAO_WORK_CLI, DOUBAO_WORK_HOME, ...rest } = process.env
+  const { Path, PATH, DOUBAO_WORK_CLI, DOUBAO_WORK_HOME, ...own } = process.env
+  // the proxies of the shell the tests run in aren't the test's
+  const rest = Object.fromEntries(Object.entries(own).filter(([k]) => !/_proxy$/i.test(k)))
   const env = { ...rest, PATH: at("bin") + path.delimiter + (Path ?? PATH), FAKE_DOUBAO: at("conf.json"), FAKE_DOUBAO_LOG: at("log"), MAGPIE_SECRET: "x", HTTPS_PROXY: "http://127.0.0.1:9" }
   const find = () => { const f = WINDOWS ? at("bin/doubao.cmd") : at("bin/doubao"); return fs.existsSync(f) ? f : "" }
   const make = () => new DoubaoCli({ env, home: at("home"), find, dir: at("state"), tmp: at("tmp"), limits: { look: 0, list: 8000, start: 8000, cancel: 500, end: 500, ...limits }, ...more })
