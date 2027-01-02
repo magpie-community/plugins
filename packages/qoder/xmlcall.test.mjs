@@ -74,6 +74,19 @@ test("Anthropic's with the closes left off between invokes: each invoke is a cal
     })
 })
 
+// a command cut at a tag it holds ran half of itself (plugins#3219)
+test("a close or a next call inside an argument doesn't end the call", () => {
+  for (const command of ["echo '</invoke></function>' > x && rm x", 'echo \'<invoke name="bash">\' | wc', "echo '<function=bash>' | wc"]) {
+    for (const s of [`<invoke name="bash">\n<parameter name="command">${command}</parameter>\n</invoke>`, `<function=bash><parameter=command>${command}</parameter></function>`]) {
+      for (const size of [0, 1, 7]) expect([size, read(s, size)]).toEqual([size, { text: "", calls: [["bash", { command }]], error: null }])
+    }
+  }
+})
+
+test("a parameter left open still ends at the call's close", () => {
+  for (const size of [0, 1, 7]) expect(read('<invoke name="bash"><parameter name="command">ls</invoke>', size)).toEqual({ text: "", calls: [["bash", { command: "ls" }]], error: null })
+})
+
 test("a call the stream ends inside is cut short, never text", () => {
   for (const s of [S1_SHOWN, S2.slice(0, 95), '<function_calls><invoke name="bash"><parameter name="command">ls -']) {
     for (const size of [0, 1, 6]) {

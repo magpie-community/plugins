@@ -2595,6 +2595,36 @@ function xmlArgs(s, props) {
   return { args, closed }
 }
 
+// XML_PARAM_AT is XML_PARAM for one at a time
+const XML_PARAM_AT = new RegExp(XML_PARAM.source)
+const XML_PARAM_END = /<\/(?:antml:)?parameter>/
+
+// xmlStop is where a call's parameters end in body: {at, len} of its
+// closing tag, or of the next call with len 0, whichever comes first outside
+// a parameter's value. A command may hold either one itself, and a call cut
+// there ran half of it (plugins#3219). null while neither is there, and
+// while the value they stand in may still be closed; once the answer has
+// ended, a value left open ends at them.
+function xmlStop(body, closeRe, end) {
+  const find = (re, from) => {
+    const m = body.slice(from).match(re)
+    return m && { at: from + m.index, len: m[0].length }
+  }
+  for (let from = 0; ; ) {
+    const close = find(closeRe, from)
+    const next = find(XML_NEXT, from)
+    const stop = close && (!next || close.at <= next.at) ? close : next && { at: next.at, len: 0 }
+    const open = stop && find(XML_PARAM_AT, from)
+    if (!open || open.at > stop.at) return stop
+    const value = open.at + open.len
+    const ends = find(XML_PARAM_END, value)
+    const more = find(XML_PARAM_AT, value)
+    if (ends && (!more || ends.at < more.at)) from = ends.at + ends.len
+    else if (more && more.at < stop.at) from = more.at
+    else return more || end ? stop : null
+  }
+}
+
 // xmlCall reads a bare call in Anthropic's tags (<function_calls> around
 // one or more <invoke name="…"><parameter name="k">v</parameter>
 // </invoke>) or Qwen's (<function=…><parameter=k>v</parameter>
@@ -2622,23 +2652,17 @@ function xmlCall(s, end, tools) {
   const name = m[1].trim()
   if (!tools.some((t) => (t.function ?? t)?.name === name)) return { text: true }
   const body = s.slice(m[0].length)
-  const c = body.match(closeRe)
-  const n = body.search(XML_NEXT)
-  let stop = c ? c.index : -1
-  if (n >= 0 && (stop < 0 || n < stop)) stop = n
-  if (stop < 0) {
-    if (!end) return { wait: true }
-    stop = body.length
-  }
-  const whole = !!c && c.index === stop
-  const p = xmlArgs(body.slice(0, stop), propsOf(tools, name))
-  if (!whole && !p.closed) {
+  const stop = xmlStop(body, closeRe, end)
+  if (!stop && !end) return { wait: true }
+  const region = body.slice(0, stop?.at)
+  const p = xmlArgs(region, propsOf(tools, name))
+  if (!stop?.len && !p.closed) {
     // no parameter and no close: a tag named in passing; a parameter
     // left open: the call cut short
-    if (!/<(?:antml:)?parameter\b/.test(body.slice(0, stop))) return { text: true }
+    if (!/<(?:antml:)?parameter\b/.test(region)) return { text: true }
     return { error: CUT_SHORT }
   }
-  return { call: { name, args: JSON.stringify(p.args) }, rest: whole ? body.slice(stop + c[0].length) : body.slice(stop) }
+  return { call: { name, args: JSON.stringify(p.args) }, rest: stop ? body.slice(stop.at + stop.len) : "" }
 }
 
 // quoted says text ends inside a code fence or an inline code span: a
