@@ -20,10 +20,10 @@ async function start() {
   const q = u.searchParams
   expect(q.get("client_id")).toBe("ono9krqynydwx5")
   expect(q.get("login_channel")).toBe("native_ide")
-  // a Trae CN device in its clients' 16-digit shape (#194)
-  expect(q.get("device_id")).toMatch(/^[1-9]\d{15}$/)
+  // a Trae CN device in the shape its clients register: 15 digits, 64 hex
+  expect(q.get("device_id")).toMatch(/^[1-9]\d{14}$/)
   expect(q.get("x_device_id")).toBe(q.get("device_id"))
-  expect(q.get("machine_id")).toMatch(/^[0-9a-f]{32}$/)
+  expect(q.get("machine_id")).toMatch(/^[0-9a-f]{64}$/)
   const cb = new URL(q.get("auth_callback_url"))
   expect(cb.hostname).toBe("127.0.0.1")
   expect(cb.pathname).toBe("/authorize")

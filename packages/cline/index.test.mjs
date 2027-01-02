@@ -408,6 +408,107 @@ test("the held pair is kept per rotation chain, so no account is sent on another
 	expect(saved.length).toBe(0)
 })
 
+test("a refresh refused as spent while another process saves its renewal uses theirs, not expired (plugins#1909)", async () => {
+	const { client: c, saved, store, seed } = client()
+	const hooks = await ClinePlugin({ client: c })
+	serve([
+		// another process of magpie's spent r1 a moment before this one
+		["/auth/refresh", () => Response.json({ error: "invalid_grant", error_description: "refresh token already used" }, { status: 400 })],
+		[chatUrl, () => Response.json({ ok: true })],
+	])
+	seed({ type: "oauth", access: "jwt1", refresh: "r1", expires: Date.now() + 1000, uid: "cu1", accountId: "a@b.c" })
+	// and saves what it got ~300ms later
+	const t = setTimeout(() => seed({ type: "oauth", access: "jwt2", refresh: "r2", expires: Date.now() + 3600_000, uid: "cu1", accountId: "a@b.c" }), 300)
+	try {
+		const l = await hooks.auth.loader(store)
+		const res = await l.fetch(chatUrl, chatInit())
+		expect(res.status).toBe(200)
+		expect(res.headers.get("X-Magpie-Sign-In")).not.toBe("expired")
+		expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+		expect(calls.find((x) => x.url === chatUrl).init.headers.get("Authorization")).toBe("Bearer workos:jwt2")
+		expect(saved.length).toBe(0)
+	} finally {
+		clearTimeout(t)
+	}
+})
+
+test("a renewal whose save fails is tried three times, logged, and saved at the next use (plugins#1909)", async () => {
+	const { client: c, saved, store, seed } = client()
+	const logs = []
+	c.app.log = async (input) => {
+		logs.push(input.body)
+	}
+	const set = c.auth.set
+	let tries = 0
+	let busy = true
+	c.auth.set = async (input) => {
+		tries++
+		if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+		return set(input)
+	}
+	const hooks = await ClinePlugin({ client: c })
+	serve([
+		["/auth/refresh", () => Response.json({ success: true, data: { accessToken: "jwt2", refreshToken: "r2", expiresAt: new Date(Date.now() + 3600_000).toISOString(), userInfo: { clineUserId: "cu1" } } })],
+		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ ok: true })],
+	])
+	seed({ type: "oauth", access: "jwt1", refresh: "r1", expires: Date.now() + 1000, uid: "cu1", accountId: "a@b.c" })
+	const l = await hooks.auth.loader(store)
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(tries).toBe(3)
+	expect(logs.length).toBe(1)
+	expect(logs[0].level).toBe("error")
+	expect(logs[0].service).toBe("cline")
+	expect(logs[0].message).toContain("EBUSY")
+	// the store still holds the spent token
+	expect((await store()).refresh).toBe("r1")
+	expect(saved.length).toBe(0)
+	// the store works again: the next use saves the renewal, once
+	busy = false
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(saved.length).toBe(1)
+	expect(saved[0].refresh).toBe("r2")
+	expect(saved[0].access).toBe("jwt2")
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(saved.length).toBe(1)
+	expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+	expect(calls.filter((x) => x.url === chatUrl).map((x) => x.init.headers.get("Authorization"))).toEqual(["Bearer workos:jwt2", "Bearer workos:jwt2", "Bearer workos:jwt2"])
+	expect(logs.length).toBe(1)
+})
+
+test("auth.refresh given the spent token after a renewal whose save failed hands over that renewal, not a second spend (plugins#1909)", async () => {
+	const { client: c, saved, store, seed } = client()
+	const set = c.auth.set
+	let busy = true
+	c.auth.set = async (input) => {
+		if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+		return set(input)
+	}
+	const hooks = await ClinePlugin({ client: c })
+	serve([
+		["/auth/refresh", () => Response.json({ success: true, data: { accessToken: "jwt2", refreshToken: "r2", expiresAt: new Date(Date.now() + 3600_000).toISOString(), userInfo: { clineUserId: "cu1" } } })],
+		// r1 is spent: a second spend is turned away
+		["/auth/refresh", () => Response.json({ error: "invalid_grant", error_description: "refresh token already used" }, { status: 400 })],
+		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ ok: true })],
+	])
+	seed({ type: "oauth", access: "jwt1", refresh: "r1", expires: Date.now() + 1000, uid: "cu1", accountId: "a@b.c" })
+	const l = await hooks.auth.loader(store)
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect((await store()).refresh).toBe("r1")
+	busy = false
+	// magpie renews the stored sign-in, which still holds the spent token
+	const got = await hooks.auth.refresh(await store())
+	expect(got).toMatchObject({ access: "jwt2", refresh: "r2" })
+	expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+	// handed over: magpie saves it, and a use before that save doesn't save
+	// it again under magpie
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(saved.length).toBe(0)
+	expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+})
+
 test("concurrent requests collapse to one refresh", async () => {
 	const { client: c, store, seed } = client()
 	const hooks = await ClinePlugin({ client: c })
@@ -583,7 +684,7 @@ test("usage reads the account's balance", async () => {
 		["/users/cu1/balance", () => Response.json({ success: true, data: { totalCredits: 1000, usedCredits: 250 } })],
 	])
 	const out = await hooks.auth.usage(async () => ({ type: "api", key: "ck", accountId: "a@b.c" }))
-	expect(out.signIn).toBe("kept")
+	expect(out.signIn).toBe("renewed")
 	expect(out.plan).toBe("Usage-Billing")
 	expect(out.user).toBe("a@b.c")
 	expect(out.windows.length).toBe(1)
@@ -645,7 +746,7 @@ test("an account without ClinePass (usage-limits 404) has its balance alone, and
 		["/users/cu1/balance", () => Response.json({ success: true, data: { balance: 1000000 } })],
 	])
 	const out = await hooks.auth.usage(async () => ({ type: "api", key: "ck" }))
-	expect(out.signIn).toBe("kept")
+	expect(out.signIn).toBe("renewed")
 	expect(out.error).toBeUndefined()
 	expect(out.windows).toEqual([])
 	expect(out.balance).toBe("$1.00")
@@ -747,6 +848,33 @@ test("neither read: the balance's failure is the card's error", async () => {
 	const out = await hooks.auth.usage(async () => ({ type: "api", key: "ck" }))
 	expect(out.windows).toEqual([])
 	expect(out.error).toContain("HTTP 502")
+})
+
+// A clean read of users/me, the balance and the limits is the bearer
+// requests send working now, so it says "renewed" and takes off a lapse
+// magpie marked before (a request's 401), as agy-cli (plugins#2309) and
+// agy-tui (0.1.96) do. It said "kept" unless the read had renewed the
+// token, which leaves magpie's mark as it is: the account stayed signed out
+// while it read fine. A read that failed in part still says "kept".
+test("a clean usage read says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+	const { client: c } = client()
+	const hooks = await ClinePlugin({ client: c })
+	const read = (balance) => serve([
+		passLimits,
+		["/users/me", () => Response.json({ success: true, data: { clineUserId: "cu1" } })],
+		["/users/cu1/balance", balance],
+	])
+	read(() => Response.json({ success: true, data: { balance: 1000000 } }))
+	const auth = async () => ({ type: "oauth", access: "jwt", refresh: "r", expires: Date.now() + 3600_000, uid: "cu1" })
+	const clean = await hooks.auth.usage(auth)
+	expect(clean.error).toBeUndefined()
+	expect(clean.windows).toEqual(passWindows)
+	expect(clean.signIn).toBe("renewed")
+	expect(calls.some((x) => x.url.includes("/auth/refresh"))).toBe(false)
+	read(() => new Response("bad gateway", { status: 502 }))
+	const partial = await hooks.auth.usage(auth)
+	expect(partial.windows).toEqual(passWindows)
+	expect(partial.signIn).toBe("kept")
 })
 
 test("limitWindows leaves out what it doesn't know", () => {
@@ -1163,9 +1291,11 @@ test("pinBody pins a GLM model to Z.ai's API, keeping the body's prefix", () => 
 
 // sdytman (#feedback, 10-20): Cline sends glm-5.3-flash through OpenRouter,
 // not Vercel's AI Gateway, and OpenRouter ignores providerOptions.gateway.only.
-// It reads a top-level provider.only with its own slug, "z-ai". DeepSeek's
-// v4.1 flash models go through Vercel and keep providerOptions.
-test("pinBody pins glm-5.3-flash by OpenRouter's provider.only, keeping the body's prefix", () => {
+// It reads a top-level provider.only with its own slug, "z-ai". Cline
+// currently ignores that field too, so the request works but is not pinned.
+// DeepSeek's v4.1 flash models go through Vercel and use providerOptions when
+// pinned (Cline refuses that field; see the pinUpstream tests below).
+test("pinBody writes glm-5.3-flash's OpenRouter provider.only, which Cline currently ignores without error", () => {
 	const { pinBody, pinned } = _internal
 	const body = `{"model":"cline-pass/glm-5.3-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`
 	const out = pinBody(body, JSON.parse(body), true)
@@ -1225,19 +1355,31 @@ test("without pinUpstream a usage-billed DeepSeek request goes as sent", async (
 	expect(calls[0].init.body).toBe(JSON.stringify(sent))
 })
 
-// ---- ClinePass's DeepSeek models: pinned to DeepSeek by default ------------------
+// ---- ClinePass's DeepSeek models: pinned only when pinUpstream is on -------------
 //
 // hy125245 on X (10-23): on ClinePass the server's own routing for a model wins
 // over providerOptions.gateway.only alone (a fake upstream was served all the
 // same); with the gateway's capability filter beside it, has: ["vision",
 // "implicit-caching"], the request went to DeepSeek (finalProvider
 // "deepseek") and a fake upstream was refused with "no matching upstream".
+// Since 2026-11-06 Cline refuses the field outright, so it is sent only when
+// the user asks for the pin, and that refusal is reported with a hint.
 
 const PASS_PIN = (images) => ({ gateway: { only: ["deepseek"], has: [...(images ? ["vision"] : []), "implicit-caching"] } })
 
-test("a ClinePass DeepSeek request is pinned to DeepSeek by default, vision asked only of a model that takes images", async () => {
+test("a ClinePass DeepSeek request goes as sent unless pinUpstream is on", async () => {
 	const { client: c } = client()
 	const hooks = await ClinePlugin({ client: c })
+	serve([[chatUrl, () => Response.json({ ok: true })]])
+	const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }), { id: "cline", options: {} })
+	const sent = { model: "cline-pass/deepseek-v4.1-flash", messages: [] }
+	await l.fetch(chatUrl, chatInit(sent))
+	expect(calls[0].init.body).toBe(JSON.stringify(sent))
+})
+
+test("with pinUpstream on a ClinePass DeepSeek request is pinned to DeepSeek, vision asked only of a model that takes images", async () => {
+	const { client: c } = client()
+	const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
 	serve([0, 1, 2, 3].map(() => [chatUrl, () => Response.json({ ok: true })]))
 	const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }), { id: "cline", options: {} })
 	const msgs = [{ role: "user", content: "hi" }]
@@ -1254,7 +1396,7 @@ test("a ClinePass DeepSeek request is pinned to DeepSeek by default, vision aske
 
 test("the models hook's catalog says which ClinePass DeepSeek model the pin asks vision of", async () => {
 	const { client: c } = client()
-	const hooks = await ClinePlugin({ client: c })
+	const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
 	serve([
 		["/ai/cline/recommended-models", () => Response.json({ clinePass: [{ id: "cline-pass/deepseek-v4.1-flash" }, { id: "cline-pass/deepseek-v4-pro" }] })],
 		["/ai/cline/models", () => Response.json({ data: [
@@ -1273,7 +1415,9 @@ test("the models hook's catalog says which ClinePass DeepSeek model the pin asks
 
 test("the user's own provider or providerOptions on a ClinePass DeepSeek request is left as they set it, and never retried without it", async () => {
 	const { client: c } = client()
-	const hooks = await ClinePlugin({ client: c })
+	// pinUpstream on, so the plugin has a pin of its own the user's field
+	// must win over (with no pin by default, nothing would be guarded)
+	const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
 	const own = [
 		// hy125245's extra body, word for word
 		{ model: "cline-pass/deepseek-v4.1-flash-1017", messages: [], providerOptions: { gateway: { only: ["deepseek"], has: ["vision", "implicit-caching"] } } },
@@ -1295,44 +1439,41 @@ test("the user's own provider or providerOptions on a ClinePass DeepSeek request
 	expect(res.map((r) => r.status)).toEqual([200, 400, 200, 200])
 })
 
-for (const [why, status, answer] of [
-	["no upstream matches the pin", 400, { error: "no matching upstream" }],
-	["no upstream matches the pin (OpenAI's error shape)", 404, { error: { message: "No matching upstream for cline-pass/deepseek-v4-pro" } }],
-	["DeepSeek's upstream is down", 503, { error: { message: "upstream unavailable" } }],
-]) {
-	test(`a default pin that fails because ${why} goes once more as sent`, async () => {
-		const { client: c } = client()
-		const hooks = await ClinePlugin({ client: c })
-		serve([
-			[chatUrl, () => Response.json(answer, { status })],
-			[chatUrl, () => new Response("data: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })],
-		])
-		const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }), { id: "cline", options: {} })
-		const sent = { model: "cline-pass/deepseek-v4.1-flash-1017", messages: [{ role: "user", content: "hi" }], stream: true }
-		const res = await l.fetch(chatUrl, chatInit(sent))
-		expect(res.status).toBe(200)
-		expect(await res.text()).toBe("data: {}\n\n")
-		expect(calls.length).toBe(2)
-		expect(JSON.parse(calls[0].init.body).providerOptions).toEqual(PASS_PIN(true))
-		expect(calls[1].init.body).toBe(JSON.stringify(sent))
-		// the retry carries the same account and Cline's headers
-		expect(new Headers(calls[1].init.headers).get("Authorization")).toBe("Bearer ck")
-		expect(new Headers(calls[1].init.headers).get("X-CLIENT-TYPE")).toBe(CLIENT.type)
-	})
-}
-
-test("the unpinned retry runs once: its own failure is the answer", async () => {
+test("a client's own providerOptions refused by Cline is passed through, not blamed on pinUpstream", async () => {
 	const { client: c } = client()
-	const hooks = await ClinePlugin({ client: c })
+	// pinUpstream on: the client's field is still theirs, and the refusal theirs
+	const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
+	const own = { model: "cline-pass/deepseek-v4.1-flash", messages: [], providerOptions: { gateway: { only: ["deepseek"] } } }
 	serve([
-		[chatUrl, () => Response.json({ error: "no matching upstream" }, { status: 400 })],
-		[chatUrl, () => Response.json({ error: { message: "upstream unavailable" } }, { status: 503 })],
-		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ error: { message: 'Error 403: client-supplied "providerOptions" model routing is not supported' } }, { status: 403 })],
 	])
 	const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }), { id: "cline", options: {} })
-	const res = await l.fetch(chatUrl, chatInit({ model: "cline-pass/deepseek-v4-pro", messages: [] }))
-	expect(res.status).toBe(503)
-	expect(calls.length).toBe(2)
+	const res = await l.fetch(chatUrl, chatInit(own))
+	expect(res.status).toBe(403)
+	const body = await res.json()
+	expect(body.error.message).toBe('Error 403: client-supplied "providerOptions" model routing is not supported')
+	expect(calls.length).toBe(1)
+	expect(calls[0].init.body).toBe(JSON.stringify(own))
+})
+
+test("a pinUpstream DeepSeek request Cline refuses says how to turn the pin off, and is not retried", async () => {
+	const { client: c } = client()
+	const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
+	serve([
+		[chatUrl, () => Response.json({ error: { message: 'Error 403: client-supplied "providerOptions" model routing is not supported' } }, { status: 403 })],
+	])
+	const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }), { id: "cline", options: {} })
+	const res = await l.fetch(chatUrl, chatInit({ model: "cline-pass/deepseek-v4.1-flash", messages: [] }))
+	expect(res.status).toBe(403)
+	const body = await res.json()
+	expect(body.error.type).toBe("cline_error")
+	expect(body.error.message).toContain("Turn off the plugin's pinUpstream option")
+	// magpie's Upstream tick never sets this option, so the hint names the option, not the tick
+	expect(body.error.message).not.toMatch(/tick/i)
+	expect(body.error.message).toContain("glm-5.3-flash")
+	expect(body.error.message).toContain("not actually pinned")
+	expect(calls.length).toBe(1)
+	expect(JSON.parse(calls[0].init.body).providerOptions).toEqual(PASS_PIN(true))
 })
 
 test("a pinned request the account was refused is not retried without the pin", async () => {
@@ -1344,7 +1485,7 @@ test("a pinned request the account was refused is not retried without the pin", 
 		[400, { error: { message: "messages: field required" } }],
 	]) {
 		const { client: c } = client()
-		const hooks = await ClinePlugin({ client: c })
+		const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
 		serve([[chatUrl, () => Response.json(answer, { status })]])
 		const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }), { id: "cline", options: {} })
 		const res = await l.fetch(chatUrl, chatInit({ model: "cline-pass/deepseek-v4.1-flash", messages: [] }))
@@ -1366,8 +1507,12 @@ test("other models go as sent: ClinePass's non-DeepSeek, the free DeepSeek and u
 	expect(calls.map((x) => x.init.body)).toEqual(models.map((model) => JSON.stringify({ model, messages: [] })))
 })
 
-test("pinUpstream set off leaves ClinePass's DeepSeek models unpinned; set on, they are pinned with no way back", async () => {
-	for (const [plugin, provider] of [[{ pinUpstream: false }, undefined], [undefined, { id: "cline", options: { pinUpstream: "false" } }]]) {
+test("pinUpstream off, including by default, leaves ClinePass's DeepSeek models unpinned; on, they are pinned and a 400 is not undone", async () => {
+	for (const [plugin, provider] of [
+		[undefined, undefined],
+		[{ pinUpstream: false }, undefined],
+		[undefined, { id: "cline", options: { pinUpstream: "false" } }],
+	]) {
 		const { client: c } = client()
 		const hooks = await ClinePlugin({ client: c }, plugin)
 		serve([[chatUrl, () => Response.json({ ok: true })]])
@@ -1378,10 +1523,7 @@ test("pinUpstream set off leaves ClinePass's DeepSeek models unpinned; set on, t
 	}
 	const { client: c } = client()
 	const hooks = await ClinePlugin({ client: c }, { pinUpstream: true })
-	serve([
-		[chatUrl, () => Response.json({ error: "no matching upstream" }, { status: 400 })],
-		[chatUrl, () => Response.json({ ok: true })],
-	])
+	serve([[chatUrl, () => Response.json({ error: "no matching upstream" }, { status: 400 })]])
 	const l = await hooks.auth.loader(async () => ({ type: "api", key: "ck" }))
 	const res = await l.fetch(chatUrl, chatInit({ model: "cline-pass/deepseek-v4.1-flash", messages: [] }))
 	// the user asked for DeepSeek's own API only: that is kept, not undone
@@ -1390,12 +1532,14 @@ test("pinUpstream set off leaves ClinePass's DeepSeek models unpinned; set on, t
 	expect(JSON.parse(calls[0].init.body).providerOptions).toEqual(PASS_PIN(true))
 })
 
-test("unpinWorthy is a missing upstream or a 5xx, never an account's refusal", () => {
-	const { unpinWorthy, hasImages } = _internal
-	expect(unpinWorthy(400, `{"error":"no matching upstream"}`)).toBe(true)
-	expect(unpinWorthy(404, "No available providers for this model")).toBe(true)
-	expect(unpinWorthy(502, "")).toBe(true)
-	for (const s of [400, 401, 402, 403, 429]) expect(unpinWorthy(s, `{"error":"nope"}`)).toBe(false)
+test("routingRejected reads Cline's exact providerOptions refusal, and nothing looser", () => {
+	const { routingRejected, hasImages } = _internal
+	const exact = 'Error 403: client-supplied "providerOptions" model routing is not supported'
+	expect(routingRejected(403, exact)).toBe(true)
+	expect(routingRejected(403, JSON.stringify({ error: { message: exact } }))).toBe(true)
+	expect(routingRejected(401, exact)).toBe(false)
+	expect(routingRejected(403, "providerOptions not supported")).toBe(false)
+	expect(routingRejected(403, "prefix: " + exact)).toBe(false)
 	expect(hasImages(`{"messages":[{"content":[{"type": "image_url"}]}]}`)).toBe(true)
 	expect(hasImages(`{"messages":[{"content":"type image_url"}]}`)).toBe(false)
 })

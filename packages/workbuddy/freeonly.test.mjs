@@ -59,6 +59,23 @@ for (const [plugin, site, url] of [
     expect(o.default).toBeUndefined()
   })
 
+  // plugins#590 (anewuser6937): the switch read in English in magpie's
+  // Chinese window, and a one-model list looked broken. Its words come in
+  // each of magpie's languages, within magpie's caps (60 and 300), and it
+  // says the list leaves models out while it is on.
+  test(`${site}: says its words in magpie's languages, and that it filters the list`, async () => {
+    const h = await plugin({ client: {} })
+    const o = h.auth.options.find((x) => x.key === _internal.FREE_ONLY)
+    expect(o.filtersModels).toBe(true)
+    for (const lang of ["zh", "zh-TW", "ja", "de"]) {
+      expect(o.labels[lang].length).toBeGreaterThan(0)
+      expect(o.labels[lang].length).toBeLessThanOrEqual(60)
+      expect(o.descriptions[lang]).toContain(site === "workbuddy" ? "WorkBuddy" : "WorkBuddy AI")
+      expect(o.descriptions[lang].length).toBeLessThanOrEqual(300)
+    }
+    expect(o.labels.zh).toBe("仅免费模型")
+  })
+
   test(`${site}: on, the list holds only the free models; off, all of them`, async () => {
     serve()
     const auth = { type: "api", key: KEY }
@@ -67,11 +84,11 @@ for (const [plugin, site, url] of [
     await on.config(cfg)
     expect(Object.keys(await on.provider.models(cfg.provider[site], { auth }))).toEqual(["hy3"])
     const off = await plugin({ client: {}, magpie: magpieWith({}) })
-    expect(Object.keys(await off.provider.models(cfg.provider[site], { auth }))).toEqual(["hy3", "glm-5.3", "hy4-preview", "auto", "claude-sonnet-5"])
+    expect(Object.keys(await off.provider.models(cfg.provider[site], { auth }))).toEqual(["hy3", "glm-5.3", "hy4-preview", "auto", "claude-sonnet-5", "workbuddy-tts", "workbuddy-transcribe"])
     // the other site's switch is its own
     const other = site === "workbuddy" ? "workbuddy-ai" : "workbuddy"
     const theirs = await plugin({ client: {}, magpie: magpieWith({ [other]: { free_only: true } }) })
-    expect(Object.keys(await theirs.provider.models(cfg.provider[site], { auth }))).toHaveLength(5)
+    expect(Object.keys(await theirs.provider.models(cfg.provider[site], { auth }))).toHaveLength(7)
   })
 
   test(`${site}: on, a list that can't be read is a failure, not the built-in list`, async () => {

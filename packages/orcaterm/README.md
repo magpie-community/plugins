@@ -141,8 +141,10 @@ is in that page's HTML — so only do that behind something that restricts who c
 bind accepts the page from this machine's own interface addresses, so reaching it by LAN address
 works; every other origin is refused.
 
-The token is renewed before it expires through `OAuthRefreshToken`, so a normal session never asks
-you to scan again.
+The token is renewed before it expires through `OAuthRefreshToken`. magpie renews it when the
+account is used (a request, a usage read) in the last 90 minutes of the token's two hours: OrcaTerm
+drops the sign-in together with an expired token, after which renewal is `SESSION_EXPIRED` for good
+and only a new scan helps (#675). An account nothing touches for the whole two hours still expires.
 
 ### Paste the cookie pair (fallback)
 
@@ -230,8 +232,12 @@ The earlier turns are **not** sent as `historyMessages` — they go in as a plai
 `input.input`, and `historyMessages` is always empty. Two reasons, both measured: a history entry's
 kind lives in `type` (`human`/`ai`), not `role`, and the wrong shape fails inside upstream's own
 handler with `[type] is not a function`; and with the right shape the text comes back echoed into the
-answer. A transcript is what the assistant reads reliably — and magpie hands every request a fresh
-session id, so nothing can rely on server-side conversation state anyway.
+answer. A transcript is what the assistant reads reliably.
+
+Every request goes up as a new upstream conversation. OrcaTerm keeps a conversation's turns by its
+id, so an id used twice put upstream's copy of the earlier turns — the assistant's own output format
+and its JSON envelopes — in front of a transcript that already had them, and two sessions that
+shared an id read each other's (#564).
 
 The upstream answers in SSE frames whose `content` is that frame's addition (and whose
 `fullContent`, when present, is everything so far); those become OpenAI deltas, with reasoning kept in
@@ -239,14 +245,54 @@ The upstream answers in SSE frames whose `content` is that frame's addition (and
 
 If a reply starts like the assistant's JSON envelope, its text is held until the reply ends so a
 JSON example followed by more explanation cannot be mistaken for metadata. Plain prose and
-reasoning still stream normally. Leading whitespace and JSON fences are accepted.
+reasoning still stream normally. Leading whitespace and JSON fences are accepted, and so is an
+envelope whose answer has bare line breaks or quotes, which isn't JSON. A reply that comes only as
+thinking, and an earlier reply an agent sends back in the envelope's shape, are read for their
+answer the same way.
 
 Two consequences worth knowing:
 
-- **No tool calls.** The assistant runs its own tools server-side and never emits `tool_calls`, so
-  the models are declared with `tool_call: false`. A client's tool calls and their results are
-  written into the conversation as text so nothing is lost, but the agent does the calling itself.
+- **Tools go over the prompt.** The assistant's request carries no tools of its own (it runs its own
+  server-side, and the request leaves them empty), so an agent's tools are written into the prefix as
+  instructions: each tool's name, description and arguments, and the shape to answer a call in,
+  `{"tool_calls":[{"name":…,"arguments":{…}}]}`. Past calls go back into the transcript in that same
+  shape, so the model copies the shape the plugin reads. The models are still declared with
+  `tool_call: false` for OpenCode on its own; magpie's gateway sends the agent's tools either way.
 - **No images.** `image_url` parts become an `[image]` note.
+
+A call in the reply is read back as an OpenAI `tool_calls` entry, and the turn finishes with
+`tool_calls`, streamed or not, and also when the reply came only as thinking. A call counts when it
+stands on lines of its own: the JSON payload (bare or in a fence), or `name({…})` /
+`functions.name({…})` for a tool the request declared, with or without a `[called tool]` line before
+it — the shape this plugin used to write past calls in, which models kept copying. Before 0.1.10
+nothing read it, so a Codex turn ended on `exec_command({"cmd":…,"yield_time_ms":30000})` as its
+answer and the agent stopped. In a stream a line that may be a call is held until it closes and its
+line ends, so none of it goes out as text. Among prose, a call must carry its tool's required
+arguments, so an example the model explains is left as text; a string written as the arguments goes
+into the tool's one property (`apply_patch`'s `input`). A call in a sentence or in backticks is
+prose. With no tools, or `tool_choice: "none"`, nothing is read as a call.
+
+The models still write other calls into the answer text sometimes — DeepSeek's `<｜｜DSML｜｜ invoke name="…">`
+blocks, or the `<tool_call>` shape — because the request declares no tools for them to be a call to.
+That block is not an answer: the text stops where it begins, and the turn ends with an error frame
+(the stream) or a 502 (a request that isn't streamed). Sending it on as prose is what the agent then
+reads as its reply, and what the user sees as a turn that stops inside a tag.
+
+What magpie can do with that error depends on when it arrives. Its gateway holds a stream for
+another account only until the first content has gone out, so a reply that opens with the call fails
+over, while one that streamed prose first reaches the agent as a mid-stream error and no failover
+happens — and the same prompt tends to produce the same call on the next account too. A 502 is a
+passing status there, so the same account is asked again before another is tried.
+
+A call being shown rather than written — inside a code fence or in backticks — is prose, not a call,
+and the reply goes on. The rule is trae's, so a client quoting a file, a log or a page about the
+format is not answered with an error.
+
+An `ask` is unwrapped the same way, to its `question` with the `options` under it one per line, and
+in every shape it arrives in: a complete object, a hand-written one with a bare line break inside the
+question, one the stream ended inside, and one appended after prose — where a `completion`'s envelope
+is dropped as bookkeeping but an ask's is the part the user has to answer. Only an `ask` is read this
+way; another action's `question` is a note, not an answer.
 
 Token counts are not reported: the upstream returns none, and an estimate passed off as real usage
 would make both cost and context accounting wrong. A caller that asks for `include_usage` gets the
@@ -269,7 +315,7 @@ Both sign-in methods can show the allowance; scanning does not require console c
 bun test
 ```
 
-101 tests over nine files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
+179 tests over fifteen files. No test signs in and none talks to Tencent: the chat tests replace `fetch`, and the only sockets are the loopback listeners used by the callback tests.
 
 | file | what it holds |
 | --- | --- |
@@ -281,6 +327,12 @@ bun test
 | `usage.test.mjs` | which `usageStats` row is the AI allowance |
 | `audit.test.mjs` | invalid callback bodies; envelope whitespace and examples; EOF error frames; JSON error codes; reader cleanup; read failures and cancellation |
 | `identity.test.mjs` | stable identity across QR re-sign-ins with rotated tokens or changed nicknames; distinct users staying separate; token user ID fallback; refusing missing identity; renewal and account-scoped backfill preserving credentials and metadata |
+| `leak.test.mjs` | #564: the reported envelope, hand-written envelopes that aren't JSON, an envelope sent as thinking or kept in the history, a new upstream conversation on every request, and nothing added to another provider's request |
+| `renew.test.mjs` | #675: under magpie's renewal rule, an account used once an hour is renewed before its 2h token expires, and a fresh token is not renewed again |
+| `textcall.test.mjs` | DSML, `<tool_call>` and the other written-out call blocks ending the turn with `text_tool_call`, and a shown one (fenced, backticked) staying prose |
+| `jsoncall.test.mjs` | plugins#1114: `{"tool_calls":[…]}` written as the answer, with no tools to be a call to, ending the turn the same way |
+| `refresh-token.test.mjs` | #675: renewal from the desktop client's refresh token |
+| `toolcall.test.mjs` | aaron0x10's report: Codex's `exec_command({…"yield_time_ms":30000})` after prose, cut at every character; the JSON payload bare and fenced; the envelope; thinking; `apply_patch`'s string; the plugin's own `fetch` streamed and not; prose that only looks like a call; the transcript's tool instructions and past calls |
 | `review.test.mjs` | the cases the reviews turned up: a reply containing `{"action": …}` is not truncated (including one character at a time, and one that ends mid-envelope); the JSON 429 is a 429; pacers are per account; only nine models are listed; a chat makes exactly one request and it is not `/conversation`; and `/cb` refuses a foreign `Origin`, a rebinding page, and a `state` it did not issue |
 
 `chunks.test.mjs`'s cancel case fails if `releaseUpstream()` is removed, so the leak stays fixed.
@@ -295,7 +347,9 @@ GLM、Kimi。provider id：`orcaterm`。
 > 这可能不符合腾讯云的服务条款，接口也可能随时变更。使用风险（包括账号受限）由使用者自行承担。
 
 - **登录**：首选**微信扫码**（`magpie plugin login orcaterm` 第一项），拿到的是 OrcaTerm 自己的
-  OAuth accessToken —— 两小时有效、自动续期、只能用于 OrcaTerm。备选是粘贴 `uin` + `skey`：
+  OAuth accessToken —— 两小时有效、只能用于 OrcaTerm。到期前 90 分钟内账号被用到（请求、读用量）时
+  magpie 会自动续期；令牌一旦过期，OrcaTerm 会连同登录会话一起作废，续期只会返回 `SESSION_EXPIRED`，
+  只能重新扫码（#675）。两小时内完全没被用到的账号仍会过期。备选是粘贴 `uin` + `skey`：
   这两个是**腾讯云控制台的完整会话 cookie**，不是 OrcaTerm 专用令牌 —— 拿到它们就能在腾讯云范围内
   以你的身份操作，包括你的服务器和账单。**不要用持有生产资源的账号**，想试就用一个名下没有东西的独立账号。
 - **条款**：OrcaTerm 用户协议 2.3 保留所有未明示授权的权利，2.1 把服务限定为 OrcaTerm 本身；
@@ -322,9 +376,13 @@ GLM、Kimi。provider id：`orcaterm`。
   插件会先读流头，把配额用完/限流回成 429、登录失效回成 401 并标记账号，这样 magpie 才会换账号
   或让账号歇着，而不是把失败当成一次正常回答。限流还有一条**不走 SSE** 的路径：HTTP 200 +
   `{"code":429,…}` 的 JSON，同样回成 429，并让该账号的限流器进入冷却。
-- **多轮上下文**：magpie 每个请求都给新的 session id，所以服务端会话状态靠不住；之前的轮次以
-  transcript 形式写进 `input.input`，`historyMessages` 恒为空。
-- **不做工具调用、不支持图片**：助手在服务端跑自己的工具，插件只做文本往返。
+- **多轮上下文**：之前的轮次以 transcript 形式写进 `input.input`，`historyMessages` 恒为空；
+  每个请求在上游都是一个新会话，不复用会话 id —— 复用时上游会把它自己存的旧轮次（助手的输出格式和
+  JSON 信封）再加一遍，两个会话共用一个 id 时还会读到对方的（#564）。
+- **回复信封**：上游回复是助手自己的 JSON 信封（`{"action":"completion","taskCompletion":"…"}`），
+  插件只把 `taskCompletion` 交出去；信封里有未转义的换行或引号、只出现在思考里、或被 agent 当作历史
+  回复再发回来时，也一样只取答案。
+- **工具走提示词、不支持图片**：agent 的工具写进提示词，模型按 `{"tool_calls":[…]}` 或 `name({…})` 单独成行写出的调用会还给 agent 作为 `tool_calls`；图片只留一个 `[image]` 说明。
 
 ## License
 

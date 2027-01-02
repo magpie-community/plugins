@@ -32,6 +32,8 @@ const status = (plan = {}) => ({
 async function run(a, reply) {
   const seen = []
   globalThis.fetch = async (url, init) => {
+    // the account's models: one, not free, so the windows count every model
+    if (String(url).endsWith("/GetCliModelConfigs")) return new Response(new _internal.PB().bytes(1, new _internal.PB().bytes(22, "kimi-k3-high")).done())
     seen.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) })
     return reply()
   }
@@ -205,7 +207,7 @@ test("a variant the user picked stays in the list, at its own effort", () => {
 // (m.Images || catalog.SeesImages): models.dev's word, from the catalog cache
 test("only a model models.dev says takes images is given image input", () => {
   const { seesImages, runtimeModel, configModel, forgetImages } = _internal
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   const dir = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "magpie")
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, "models.json"), JSON.stringify({

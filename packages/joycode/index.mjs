@@ -39,6 +39,7 @@ const SDK = {
   anthropic: '@ai-sdk/anthropic',
 }
 const LOGIN_TYPE = 'PIN_JD_CLOUD'
+const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 // Verified against JoyCode's live gateway, not the Codex model catalogue.
 // GPT-6 Sol and GPT-5.6 Sol accept none; only minimal needs changing there.
@@ -47,6 +48,20 @@ const LOW_EFFORT_FALLBACKS = new Map([
   ['GPT-6.1 Sol', ['none', 'minimal']],
   ['GPT-6 Sol', ['minimal']],
   ['GPT-5.6 Sol', ['minimal']],
+])
+
+// Input lengths verified against JoyCode; conservative context claims, not exact model limits.
+const VERIFIED_CONTEXT_LIMITS = new Map([
+  ['GPT-6 Astra', 900000],
+  ['GPT-6.1 Sol', 900000],
+  ['GLM-5.3', 900000],
+  ['DeepSeek-V4.1-Flash', 1000000],
+  // The account catalogue ships this with the -1017/-agent suffixes now, so the
+  // older 'DeepSeek-V4.1-Flash' key no longer matches. A chat with 519,490
+  // input tokens completed on this exact id on 2026-12-03; 500,000 is that
+  // rounded down. About 900k on the same plan is rejected with 1051 (TPM), so
+  // declaring 1,000,000 would let a host grow a session into a rate-limit wall.
+  ['DeepSeek-V4.1-Flash-1017-agent', 500000],
 ])
 
 // HMAC signing key, extracted from the JoyCode IDE's bundled extension.js.
@@ -80,21 +95,21 @@ const MODELS = {
     limit: { context: 200000, output: 64000 },
     reasoning: true,
     tool_call: true,
-    modalities: { input: ['text', 'image'] },
+    modalities: { input: ['text'] },
   },
   'MiniMax-M3-agent': {
     name: 'MiniMax M3',
     limit: { context: 200000, output: 64000 },
     reasoning: true,
     tool_call: true,
-    modalities: { input: ['text', 'image'] },
+    modalities: { input: ['text'] },
   },
   'Doubao-Seed-2.0-pro-agent': {
     name: 'Doubao Seed 2.0 Pro',
     limit: { context: 200000, output: 64000 },
     reasoning: true,
     tool_call: true,
-    modalities: { input: ['text', 'image'] },
+    modalities: { input: ['text'] },
   },
 }
 
@@ -130,26 +145,74 @@ function buildGatewayUrl(functionId) {
   return u.toString()
 }
 
+// The gateway's grey-release gate checks the caller identity the IDE sends:
+// without these two headers, an entitled account is still answered
+// AI_GRAY_ACCESS_DENIED (verified 2026-12-02). The version is the IDE
+// extension's, not the desktop app's; override it when JoyCode moves on.
+const IDE_VERSION = process.env.JOYCODE_IDE_VERSION || '0.7.0'
+const IDE_HEADERS = { 'X-JoyCode-Caller': 'IDE', 'X-JoyCode-IDE-Version': IDE_VERSION }
+
 /** Credential headers the gateway expects (ptKey is the account auth). */
 function buildGatewayHeaders(ptKey, tenant, loginType = LOGIN_TYPE) {
   return {
     ptkey: ptKey,
     logintype: loginType,
     ...(tenant ? { tenant: encodeURIComponent(tenant) } : {}),
+    ...IDE_HEADERS,
   }
 }
 
-/** JoyCode's model catalogue names the wire protocol in extJson.adapterType. */
-function adapterProtocol(model) {
+function modelExtJson(model) {
   let ext = model?.extJson
   if (typeof ext === 'string') {
     try { ext = JSON.parse(ext) } catch { ext = undefined }
   }
+  return ext
+}
+
+/** JoyCode's model catalogue names the wire protocol in extJson.adapterType. */
+function adapterProtocol(model) {
+  const ext = modelExtJson(model)
   const type = ext?.adapterType ?? model?.adapterType
   if (typeof type !== 'string') return 'chat'
   if (type === 'anthropic') return 'anthropic'
   if (type === 'openai-response' || type === 'openai-responses' || type === 'responses') return 'responses'
   return 'chat'
+}
+
+function reasoningEfforts(reasoning) {
+  if (!Array.isArray(reasoning?.efforts)) return []
+  return [...new Set(reasoning.efforts.map(effort => effort?.value).filter(value => EFFORTS.has(value)))]
+}
+
+function reasoningVariants(reasoning, protocol) {
+  const efforts = reasoningEfforts(reasoning)
+  if (efforts.length && protocol === 'chat' && reasoning.sendThinking === true &&
+    reasoning.toggle === true && !efforts.includes('none')) efforts.unshift('none')
+  return Object.fromEntries(efforts.map(effort => [
+    effort,
+    protocol === 'anthropic' ? { effort } : { reasoningEffort: effort },
+  ]))
+}
+
+function applyChatThinking(payload, reasoning) {
+  if (!reasoning || payload.thinking !== undefined) return
+  const effort = payload.reasoning_effort
+  if (effort === 'none' && reasoning.toggle === true) {
+    payload.thinking = { type: 'disabled' }
+    delete payload.reasoning_effort
+  } else if (effort !== 'none' && reasoningEfforts(reasoning).includes(effort)) {
+    payload.thinking = { type: 'enabled' }
+  }
+}
+
+function accountContext(model, baseContext) {
+  const verifiedLimit = VERIFIED_CONTEXT_LIMITS.get(model?.chatApiModel)
+  const directoryContext = modelExtJson(model)?.contextWindowByPlatform?.['JoyCode Desktop']
+  if (verifiedLimit === undefined || !Number.isFinite(directoryContext) || directoryContext <= 0 ||
+    !Number.isFinite(baseContext) || baseContext <= 0 || directoryContext <= baseContext) return baseContext
+  const conservativeLimit = Math.floor(Math.min(directoryContext, verifiedLimit) / 100000) * 100000
+  return Math.max(baseContext, conservativeLimit)
 }
 
 function requestPath(input) {
@@ -257,6 +320,8 @@ function flattenBody(payload) {
     ],
     stream: payload.stream === true,
     ...(payload.stream ? {} : { max_tokens: 64000 }),
+    ...(payload.reasoning_effort !== undefined ? { reasoning_effort: payload.reasoning_effort } : {}),
+    ...(payload.thinking !== undefined ? { thinking: payload.thinking } : {}),
   }
 }
 
@@ -377,11 +442,49 @@ async function browserLogin() {
 
 // ---------------------------------------------------------------- chat responses
 
+const JSON_BODY_LIMIT = 8 * 1024 * 1024
+const GRAY_ACCESS_DENIED = 'AI_GRAY_ACCESS_DENIED'
+
 function chatError(status, code, message) {
   return Response.json({ error: { type: 'upstream_error', code, message } }, {
     status,
     headers: { 'x-magpie-sign-in': status === 401 ? 'expired' : 'kept' },
   })
+}
+
+/**
+ * Business code from a JSON body, read off a clone so the original response
+ * can still be normalized. Non-JSON (SSE) returns nothing. cancel() is not
+ * awaited: the clone's tee waits until the original body is read.
+ */
+async function gatewayFailure(response) {
+  if (!response?.body) return {}
+  let clone
+  try { clone = response.clone() } catch { return {} }
+  const reader = clone.body.getReader()
+  const decoder = new TextDecoder()
+  let prefix = ''
+  let bytes = 0
+  try {
+    while (bytes <= 65536) {
+      const next = await reader.read()
+      if (next.done) break
+      bytes += next.value.byteLength
+      prefix += decoder.decode(next.value, { stream: true })
+      if (prefix.trim() && !prefix.trimStart().startsWith('{')) break
+    }
+    prefix += decoder.decode()
+  } catch {
+    return {}
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+  if (!prefix.trimStart().startsWith('{')) return {}
+  let json
+  try { json = JSON.parse(prefix) } catch { return {} }
+  const code = json?.error?.code ?? json?.code
+  const message = json?.error?.message ?? json?.message ?? json?.msg
+  return { code, message: typeof message === 'string' ? message : undefined }
 }
 
 function isSuccessfulJson(json, protocol) {
@@ -427,7 +530,8 @@ function normalizeAnthropicSse(source) {
     }
 
     if (body.startsWith('data: event: ')) {
-      if (heldEvent) controller.enqueue(encoder.encode(heldEvent.text + heldEvent.ending))
+      // A name another name replaced never got its data: it is left out instead of
+      // reaching the client as a bare event line.
       heldEvent = { text: `event: ${body.slice('data: event: '.length)}`, ending }
       return
     }
@@ -460,42 +564,267 @@ function normalizeAnthropicSse(source) {
     flush(controller) {
       pending += decoder.decode()
       if (pending) processLine(pending, controller)
-      if (heldEvent) controller.enqueue(encoder.encode(heldEvent.text + heldEvent.ending))
+      // A wrapped name whose data never arrived names nothing: it is left out instead
+      // of reaching the client as a bare event line.
     },
   }))
 }
 
 /**
- * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}`.
- * Remove that extra layer without waiting for the response to finish.
+ * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}` and each event
+ * name as `data: event: …`, ended by a blank line of its own. Remove that extra layer and
+ * join each event name to its data without waiting for the response to finish.
  * Standard Responses SSE, and every other line, is passed through unchanged.
  */
 function normalizeResponsesSse(source) {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let pending = ''
+  let frameLines = []
+  let awaitingData = false
+  let sawOutput = false
+  let terminalSeen = false
+  let stopAfterError = false
+  let atEventBoundary = true
+  let lineEnding = '\n'
+  let lastLineEnding = '\n'
+
+  const nonEmpty = value => typeof value === 'string' && value.length > 0
+  // The event types that end a response. Only a payload that says so counts.
+  const isTerminalType = value => value === 'response.completed' || value === 'response.incomplete'
+    || value === 'response.failed' || value === 'error'
+  const nonZeroCode = code => {
+    if (typeof code === 'number') return code !== 0
+    if (typeof code === 'string') {
+      if (!code.trim()) return false
+      const numeric = Number(code)
+      return !Number.isFinite(numeric) || numeric !== 0
+    }
+    return code !== undefined && code !== null && code !== false
+  }
+
+  const hasVisibleContent = content => Array.isArray(content) && content.some(part =>
+    part?.type === 'output_text' ? nonEmpty(part.text)
+      : part?.type === 'refusal' && nonEmpty(part.refusal))
+
+  const hasValidOutputItem = item => {
+    if (!item || typeof item !== 'object' || typeof item.type !== 'string') return false
+    if (item.type === 'reasoning') {
+      return (Array.isArray(item.summary) && item.summary.some(part =>
+        part?.type === 'summary_text' && nonEmpty(part.text))) || nonEmpty(item.encrypted_content)
+    }
+    if (item.type === 'message') {
+      return nonEmpty(item.content) || hasVisibleContent(item.content)
+    }
+    if (item.type.endsWith('_call')) {
+      return Object.entries(item).some(([key, value]) => key !== 'type' && value !== undefined && value !== null)
+    }
+    return false
+  }
+
+  const hasValidOutput = output => Array.isArray(output) && output.some(hasValidOutputItem)
+
+  const observeOutput = event => {
+    if (!event || typeof event !== 'object') return
+    const type = event.type
+    if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
+      if (nonEmpty(event.delta) || nonEmpty(event.text)) sawOutput = true
+    } else if (type === 'response.refusal.delta' || type === 'response.refusal.done') {
+      if (nonEmpty(event.delta) || nonEmpty(event.refusal)) sawOutput = true
+    } else if (type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done') {
+      sawOutput = true
+    } else if (type === 'response.reasoning_summary_text.delta' && nonEmpty(event.delta)) {
+      sawOutput = true
+    } else if (type === 'response.output_item.added' || type === 'response.output_item.done') {
+      if (hasValidOutputItem(event.item)) sawOutput = true
+    } else if (type === 'response.content_part.added' || type === 'response.content_part.done') {
+      if (hasVisibleContent([event.part])) sawOutput = true
+    } else if (typeof type === 'string' && /^response\.[a-z_]+_call\./.test(type)) {
+      sawOutput = true
+    }
+  }
+
+  const emitError = (controller, event, ending = '\n', needsSeparator = false, previousEnding = ending) => {
+    const prefix = needsSeparator ? (previousEnding ? previousEnding : `${ending}${ending}`) : ''
+    controller.enqueue(encoder.encode(`${prefix}data: ${JSON.stringify(event)}${ending}${ending}`))
+  }
+
+  const processFrame = (controller, delimited = true) => {
+    if (!frameLines.length) return
+    const lines = frameLines
+    frameLines = []
+    awaitingData = false
+    atEventBoundary = delimited
+    if (stopAfterError) return
+
+    let eventName = ''
+    const data = []
+    for (const entry of lines) {
+      if (entry.body.startsWith('event:')) eventName = entry.body.slice(6).trim()
+      if (entry.body.startsWith('data:')) data.push(entry.body.slice(5).replace(/^ /, ''))
+    }
+
+    let payload
+    if (data.length) {
+      try { payload = JSON.parse(data.join('\n')) } catch {}
+    }
+    // The type the payload itself carries. An event name cannot stand in for it.
+    const payloadType = typeof payload?.type === 'string' ? payload.type : ''
+
+    // A frame not ended by a blank line is where the stream was cut. SSE only hands a
+    // client a frame at its blank line, so it is left out and the error flush appends
+    // ends the stream on its own. Check this before converting any business failure.
+    if (!delimited) {
+      atEventBoundary = true
+      return
+    }
+
+    if (payload && typeof payload === 'object' && payload.status === 'FAILED_RESPONSE' && nonZeroCode(payload.code)) {
+      emitError(controller, { ...payload, type: 'error' }, lines.find(entry => entry.ending)?.ending || '\n')
+      terminalSeen = true
+      stopAfterError = true
+      return
+    }
+
+    // [DONE] does not replace a missing terminal event, but must survive after one.
+    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]' && !terminalSeen && eventName !== 'done') {
+      atEventBoundary = true
+      return
+    }
+
+    // A name on its own says nothing about the response: only data can end it.
+    const type = payloadType || (data.length ? eventName : '')
+
+    // A terminal event name whose payload did not parse, or did not carry a type of its
+    // own, cannot finish the response: the frame is left out and the flush ends the
+    // stream with the error.
+    if (!payloadType && isTerminalType(type)) return
+
+    if (type === 'response.completed') {
+      const output = payload?.response?.output ?? payload?.output
+      if (!sawOutput && !hasValidOutput(output)) {
+        emitError(controller, {
+          type: 'error',
+          code: 'empty_response',
+          message: 'JoyCode 返回空响应',
+          ...(payload?.sequence_number === undefined ? {} : { sequence_number: payload.sequence_number }),
+        }, lines.find(entry => entry.ending)?.ending || '\n')
+        terminalSeen = true
+        stopAfterError = true
+        return
+      }
+    }
+
+    observeOutput(payload)
+    // Only a payload that parsed ends the response.
+    if (isTerminalType(payloadType)) {
+      terminalSeen = true
+    }
+    controller.enqueue(encoder.encode(lines.map(entry => entry.text).join('')))
+    return true
+  }
 
   const processLine = (line, controller) => {
+    if (stopAfterError) return 'discard'
     const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : line.endsWith('\r') ? '\r' : ''
     const body = ending ? line.slice(0, -ending.length) : line
-    const normalized = body.startsWith('data: data: ')
-      ? `data: ${body.slice('data: data: '.length)}${ending}`
-      : line
-    controller.enqueue(encoder.encode(normalized))
+    const unwrappedEvent = body.startsWith('data: event: ')
+    const comment = body.startsWith(':')
+    // Standalone and wrapped-event heartbeats must not wait for data; a comment inside a
+    // standard frame stays in place. An unterminated comment is dropped with the cut frame.
+    if (comment && ending && (awaitingData || !frameLines.length)) {
+      controller.enqueue(encoder.encode(line))
+      lineEnding = ending
+      lastLineEnding = ending
+      return 'emit'
+    }
+    const normalizedBody = body.startsWith('data: data: ')
+      ? `data: ${body.slice('data: data: '.length)}`
+      : unwrappedEvent
+        ? `event: ${body.slice('data: event: '.length)}`
+        : body
+    if (!body && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) {
+      // The unwrapped event name is followed by a blank line of its own. Hold that
+      // separator back so the name and its data leave as one standard SSE event.
+      lastLineEnding = ending
+      lineEnding = ending
+      return 'discard'
+    }
+    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, wrapped: unwrappedEvent })
+    if (unwrappedEvent) awaitingData = true
+    if (ending) lineEnding = ending
+    lastLineEnding = ending
+    if (body) {
+      atEventBoundary = false
+      return 'append'
+    }
+    return processFrame(controller) === true ? 'emit' : 'discard'
+  }
+
+  // SSE permits LF, CRLF, and a lone CR as line endings. Treat a trailing CR as a line
+  // end right away. If the next chunk supplies an LF, it belongs to that exact ending:
+  // preserve it in the stored line (or emit it when the line was already forwarded),
+  // without letting it be parsed as another line.
+  let crTail = null
+  let scanFrom = 0
+  const decodeChunk = (chunk, controller) => {
+    let text = decoder.decode(chunk, { stream: true })
+    if (!text) return text
+    if (crTail && text.startsWith('\n')) {
+      if (crTail === 'append') {
+        const last = frameLines.at(-1)
+        last.text += '\n'
+        last.ending = '\r\n'
+      } else if (crTail === 'emit') {
+        controller.enqueue(encoder.encode('\n'))
+      }
+      lineEnding = '\r\n'
+      lastLineEnding = '\r\n'
+      text = text.slice(1)
+    }
+    crTail = null
+    return text
+  }
+  const nextLineEnd = () => {
+    for (let i = scanFrom; i < pending.length; i++) {
+      if (pending[i] === '\n') return i + 1
+      if (pending[i] !== '\r') continue
+      return i + (pending[i + 1] === '\n' ? 2 : 1)
+    }
+    scanFrom = pending.length
+    return -1
   }
 
   return source.pipeThrough(new TransformStream({
     transform(chunk, controller) {
-      pending += decoder.decode(chunk, { stream: true })
-      let newline
-      while ((newline = pending.indexOf('\n')) !== -1) {
-        processLine(pending.slice(0, newline + 1), controller)
-        pending = pending.slice(newline + 1)
+      pending += decodeChunk(chunk, controller)
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        const line = pending.slice(0, end)
+        const atTrailingCR = end === pending.length && line.endsWith('\r')
+        const disposition = processLine(line, controller)
+        pending = pending.slice(end)
+        scanFrom = 0
+        crTail = atTrailingCR ? disposition : null
       }
     },
     flush(controller) {
       pending += decoder.decode()
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        processLine(pending.slice(0, end), controller)
+        pending = pending.slice(end)
+        scanFrom = 0
+      }
       if (pending) processLine(pending, controller)
+      if (frameLines.length) processFrame(controller, false)
+      if (!terminalSeen) {
+        emitError(controller, {
+          type: 'error',
+          code: 'incomplete_response',
+          message: 'JoyCode 响应流未正常终止',
+        }, lineEnding, !atEventBoundary, lastLineEnding || `${lineEnding}${lineEnding}`)
+      }
     },
   }))
 }
@@ -526,10 +855,18 @@ async function normalizeResponse(response, protocol = 'chat') {
     return chatError(502, 'empty_response', 'JoyCode 返回空响应')
   }
   if (prefix.trimStart().startsWith('{')) {
-    while (bytes <= 1024 * 1024) {
+    if (bytes > JSON_BODY_LIMIT) {
+      await reader.cancel()
+      return chatError(502, 'response_too_large', 'JoyCode 响应超过 8MB')
+    }
+    while (true) {
       const next = await reader.read()
       if (next.done) break
       bytes += next.value.byteLength
+      if (bytes > JSON_BODY_LIMIT) {
+        await reader.cancel()
+        return chatError(502, 'response_too_large', 'JoyCode 响应超过 8MB')
+      }
       prefix += decoder.decode(next.value, { stream: true })
     }
     await reader.cancel()
@@ -538,7 +875,7 @@ async function normalizeResponse(response, protocol = 'chat') {
     try { json = JSON.parse(prefix) } catch {}
     if (json?.error || (json?.code !== undefined && Number(json.code) !== 0)) {
       const code = json.error?.code ?? json.code
-      const status = code === 'AI_GRAY_ACCESS_DENIED' ? 403 : Number(code) === 401 ? 401 : 502
+      const status = code === GRAY_ACCESS_DENIED ? 403 : Number(code) === 401 ? 401 : 502
       const message = json.error?.message ?? json.message ?? json.msg
       return chatError(status, code, typeof message === 'string' ? message.slice(0, 500) : 'JoyCode 请求被拒绝')
     }
@@ -602,6 +939,26 @@ async function fetchAccountData(auth, functionId, body = {}) {
   return json.data ?? json
 }
 
+/**
+ * JoyCode sends a calendar phrase such as "有效期至 2026年11月11日", not an
+ * instant. 23:59:59 that China calendar day is the last moment the IDE still
+ * calls valid, and it is what magpie prints on the account-card tooltip.
+ * This is plan expiry, not a quota-window reset, so callers must not copy it
+ * onto resetsAt — that tooltip line would say the credits reset.
+ */
+function expiryUntil(text) {
+  if (typeof text !== 'string' || !text) return undefined
+  const match = text.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/)
+    ?? text.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
+  if (!match) return undefined
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (!Number.isInteger(year) || year < 2000 || month < 1 || month > 12 || day < 1) return undefined
+  if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return undefined
+  return new Date(Date.UTC(year, month - 1, day, 15, 59, 59)).toISOString()
+}
+
 function quotaFromData(data) {
   const items = data?.usageItems
   if (!Array.isArray(items) || !items.length) throw new Error('JoyCode 暂未返回额度数据')
@@ -611,21 +968,35 @@ function quotaFromData(data) {
   }
   const format = value => new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 }).format(value)
   const plans = [...new Set(items.map(item => item.badge).filter(value => typeof value === 'string' && value))]
+  const dated = items.flatMap(item => {
+    const until = expiryUntil(item.expireText)
+    return until ? [{ until, plan: typeof item.badge === 'string' && item.badge }] : []
+  })
+  const expiries = dated.filter(item => item.plan).map(item => item.until)
+  const until = (expiries.length ? expiries : dated.map(item => item.until)).sort()[0]
   return {
     ...(plans.length ? { plan: plans.join(' / ') } : {}),
+    ...(until ? { until } : {}),
     // Different buckets may overlap; do not manufacture a summed balance.
     ...(items.length === 1 ? { balance: `${format(items[0].remain)} ${items[0].unit || '积分'}` } : {}),
-    windows: items.map(item => ({
-      name: item.title,
-      used: item.usedPercent,
-      amount: item.used,
-      limit: item.total,
-      unit: item.unit || '积分',
-      display: `${format(item.used)} / ${format(item.total)} · 剩余 ${format(item.remain)}${item.expireText ? ` · ${item.expireText}` : ''}`,
-      // Bucket applicability is unspecified, and free models can remain usable.
-      // Show the balance without blocking the entire account at 100%.
-      aside: true,
-    })),
+    windows: items.map(item => {
+      const expires = expiryUntil(item.expireText)
+      return {
+        name: item.title,
+        used: item.usedPercent,
+        amount: item.used,
+        limit: item.total,
+        unit: item.unit || '积分',
+        display: `${format(item.used)} / ${format(item.total)} · 剩余 ${format(item.remain)}${item.expireText ? ` · ${item.expireText}` : ''}`,
+        // The card composes its own "used / limit" line and ignores display.
+        // runsOutAt is the hover line "N 积分 将于 … 过期". resetsAt would
+        // be mislabeled "重置于".
+        ...(expires ? { runsOutAt: expires, runsOut: item.remain } : {}),
+        // Bucket applicability is unspecified, and free models can remain usable.
+        // Show the balance without blocking the entire account at 100%.
+        aside: true,
+      }
+    }),
   }
 }
 
@@ -645,16 +1016,23 @@ function billingScene(value, depth = 0) {
   }
 }
 
-async function accountModels(provider, { auth } = {}) {
+function isCatalogueModel(model) {
+  return typeof model?.chatApiModel === 'string' && !!model.chatApiModel &&
+    !model.hidden && !model.isHidden &&
+    (!model.modelFunctionType || ['ALL', 'chat', 'agent'].includes(model.modelFunctionType))
+}
+
+async function accountModels(provider, { auth } = {}, loadCatalogue) {
   if (auth?.type !== 'api' || !auth.key) return provider.models
   const [catalogue, pricing] = await Promise.allSettled([
-    fetchAccountData(auth, 'joycode_modelList'),
+    loadCatalogue(auth),
     fetchAccountData(auth, 'plugin_config', { sceneType: 'billingRate' }),
   ])
   for (const result of [catalogue, pricing]) {
     if (result.status === 'rejected' && result.reason?.signIn === 'expired') throw result.reason
   }
-  if (catalogue.status !== 'fulfilled' || !Array.isArray(catalogue.value)) return provider.models
+  // An empty catalogue is a glitch, not "this account has no models".
+  if (catalogue.status !== 'fulfilled' || !Array.isArray(catalogue.value) || catalogue.value.length === 0) return provider.models
   const scene = pricing.status === 'fulfilled' ? billingScene(pricing.value) : undefined
   const tenant = auth.metadata?.tenant?.trim()
   const excluded = (scene?.excludeTenants ?? []).some(value => typeof value === 'string' && value.trim() === tenant)
@@ -662,14 +1040,15 @@ async function accountModels(provider, { auth } = {}) {
     ? scene.billingRates.map(row => [row.chatApiModel, multiplier(row.billingRate)]) : [])
   const models = {}
   for (const model of catalogue.value) {
-    const id = model?.chatApiModel
-    if (typeof id !== 'string' || !id || model.hidden || model.isHidden ||
-      (model.modelFunctionType && !['ALL', 'chat', 'agent'].includes(model.modelFunctionType))) continue
+    if (!isCatalogueModel(model)) continue
+    const id = model.chatApiModel
     const base = provider.models?.[id] ?? {}
     const features = Array.isArray(model.features) ? model.features : []
     const image = features.includes('vision')
     const rate = multiplier(model.billingRate) ?? rates.get(id)
     const protocol = adapterProtocol(model)
+    const variants = reasoningVariants(modelExtJson(model)?.reasoning, protocol)
+    const baseContext = Number.isFinite(model.maxTotalTokens) ? model.maxTotalTokens : base.limit?.context ?? 200000
     // Remove old rate fields so unavailable pricing never becomes fake free usage.
     const { rate: oldRate, rateWas, free, ...rest } = base
     models[id] = {
@@ -679,14 +1058,18 @@ async function accountModels(provider, { auth } = {}) {
       api: { id, url: `${BASE}/v1`, npm: SDK[protocol] },
       limit: {
         ...base.limit,
-        context: Number.isFinite(model.maxTotalTokens) ? model.maxTotalTokens : base.limit?.context ?? 200000,
+        context: accountContext(model, baseContext),
         output: Number.isFinite(model.respMaxTokens) ? model.respMaxTokens : base.limit?.output ?? 64000,
       },
       capabilities: {
         ...base.capabilities,
+        // the catalogue's levels say it reasons; a model it gives none for
+        // keeps what was said of it before (MODELS, the user's config)
+        ...(Object.keys(variants).length ? { reasoning: true } : {}),
         toolcall: features.includes('function_call'),
         input: { ...base.capabilities?.input, text: true, image },
       },
+      ...(Object.keys(variants).length ? { variants } : {}),
       modalities: { input: image ? ['text', 'image'] : ['text'] },
       ...(rate !== undefined ? { rate, free: rate === 0 } : {}),
     }
@@ -698,6 +1081,23 @@ async function accountModels(provider, { auth } = {}) {
 
 export const JoyCodeAuthPlugin = async (_input, options) => {
   const flatten = options?.flatten === true
+  const chatThinkingByAccount = new Map()
+  const accountKey = auth => JSON.stringify([
+    auth.key, auth.metadata?.tenant?.trim() ?? '', auth.metadata?.loginType || LOGIN_TYPE,
+  ])
+  const loadCatalogue = async auth => {
+    const catalogue = await fetchAccountData(auth, 'joycode_modelList')
+    if (Array.isArray(catalogue) && catalogue.length) {
+      const chatThinking = new Map()
+      for (const model of catalogue) {
+        if (!isCatalogueModel(model) || adapterProtocol(model) !== 'chat') continue
+        const reasoning = modelExtJson(model)?.reasoning
+        if (reasoning?.sendThinking === true) chatThinking.set(model.chatApiModel, reasoning)
+      }
+      chatThinkingByAccount.set(accountKey(auth), chatThinking)
+    }
+    return catalogue
+  }
 
   return {
     // Provider + models available before anyone signs in.
@@ -711,7 +1111,7 @@ export const JoyCodeAuthPlugin = async (_input, options) => {
       }
     },
 
-    provider: { id: PROVIDER, models: accountModels },
+    provider: { id: PROVIDER, models: (provider, context) => accountModels(provider, context, loadCatalogue) },
 
     auth: {
       provider: PROVIDER,
@@ -744,6 +1144,8 @@ export const JoyCodeAuthPlugin = async (_input, options) => {
         const tenant = (auth.metadata?.tenant ?? '').trim()
         const loginType = auth.metadata?.loginType || LOGIN_TYPE
         if (!ptKey) return {}
+        const key = accountKey(auth)
+        let cataloguePromise
         // Resolve native chat identity once per account loader, never globally.
         let identityPromise
         const identity = () => {
@@ -772,7 +1174,8 @@ export const JoyCodeAuthPlugin = async (_input, options) => {
             }
 
             // Preserve chat structure; the IDE also adds authenticated metadata.
-            const account = await identity()
+            // The host payload is parsed once. A gray denial refreshes identity
+            // and resends that same payload; effort rewrites must not run twice.
             const request = input instanceof Request ? input : undefined
             let source = init?.body
             if (source === undefined && request) source = await request.clone().text()
@@ -783,40 +1186,58 @@ export const JoyCodeAuthPlugin = async (_input, options) => {
                 : new TextDecoder().decode(source)
             const payload = JSON.parse(source)
             const protocol = requestProtocol(request ?? input, payload)
+            if (protocol === 'chat' && typeof payload.reasoning_effort === 'string' && payload.thinking === undefined) {
+              // A restarted host may already have a persisted model list.
+              if (!chatThinkingByAccount.has(key)) {
+                cataloguePromise ??= loadCatalogue(auth).catch(() => { cataloguePromise = undefined })
+                await cataloguePromise
+              }
+              applyChatThinking(payload, chatThinkingByAccount.get(key)?.get(payload.model))
+            }
             if (protocol === 'responses' && LOW_EFFORT_FALLBACKS.get(payload.model)?.includes(payload.reasoning?.effort)) {
               payload.reasoning = { ...payload.reasoning, effort: 'low' }
             }
             const forwarded = protocol === 'responses' ? withoutUnstoredReasoningIds(payload) : payload
-            const body = JSON.stringify({
-              ...(flatten && protocol === 'chat' ? flattenBody(payload) : forwarded),
-              ...account,
-              language: 'UNKNOWN',
-            })
+            const functionId = FUNCTION_IDS[protocol]
 
-            // 2) URL: fresh signature per request, on the model's wire protocol.
-            const url = buildGatewayUrl(FUNCTION_IDS[protocol])
-
-            // 3) Headers: keep what magpie synthesized (content-type, …),
-            //    add the gateway credentials, drop the OpenAI-style bearer
-            //    JoyCode does not understand.
-            const headers = new Headers(init?.headers ?? request?.headers)
-            for (const [k, v] of Object.entries(buildGatewayHeaders(ptKey, account.tenant, loginType))) {
-              headers.set(k, v)
+            const send = async () => {
+              const account = await identity()
+              const body = JSON.stringify({
+                ...(flatten && protocol === 'chat' ? flattenBody(payload) : forwarded),
+                ...account,
+                language: 'UNKNOWN',
+              })
+              const url = buildGatewayUrl(functionId)
+              // Rebuild headers per attempt so an empty tenant cannot stick.
+              const headers = new Headers(init?.headers ?? request?.headers)
+              headers.delete('tenant')
+              for (const [k, v] of Object.entries(buildGatewayHeaders(ptKey, account.tenant, loginType))) {
+                headers.set(k, v)
+              }
+              headers.delete('authorization')
+              headers.delete('x-api-key')
+              headers.delete('content-length')
+              headers.delete('host')
+              const resp = await fetch(url, {
+                ...init,
+                method: init?.method ?? request?.method,
+                headers,
+                body,
+                signal: init?.signal ?? request?.signal,
+              })
+              return { resp, account }
             }
-            headers.delete('authorization')
-            headers.delete('x-api-key')
-            headers.delete('content-length')
-            headers.delete('host')
 
-            // 4) Forward (...init carries the abort signal).
-            const resp = await fetch(url, {
-              ...init,
-              method: init?.method ?? request?.method,
-              headers,
-              body,
-              signal: init?.signal ?? request?.signal,
-            })
-
+            let { resp } = await send()
+            const failure = await gatewayFailure(resp)
+            // Missing account fields are cached with the first userInfo. One
+            // refresh can recover; a second denial is the gateway's answer.
+            // Other 403s (a bad signature, a clock) are not retried.
+            if (failure.code === GRAY_ACCESS_DENIED) {
+              await resp.body?.cancel?.().catch(() => {})
+              identityPromise = undefined
+              ;({ resp } = await send())
+            }
             return normalizeResponse(resp, protocol)
           },
         }

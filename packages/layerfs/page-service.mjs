@@ -19,10 +19,11 @@
 // (pageHost / plugin.Warm), so the service is there by the time the
 // frame lands.
 //
-// The service starts only once a store exists (index.mjs's gates: a
-// projects folder holding entries, and a backend answering real
-// projects). A user with no store gets no service, no files, nothing
-// written under ~.
+// The service starts when the host loads, store or no store (a WebKit
+// frame whose jump is refused keeps saying "Connecting…" for good).
+// With no store, index.mjs answers an empty recording without building
+// the backend: the page shows its empty state, and nothing is written
+// under ~.
 //
 // Security — the trajectory names workspace paths and file contents,
 // and any website can point a sandboxed iframe at 127.0.0.1, so:
@@ -74,7 +75,7 @@ const htmlLang = (lang) => {
 // the shell carries two markers, one for the style, one for the
 // scripts. Everything is inlined — the service has no asset routes to
 // probe — and the data script sits before the UI scripts that read it.
-function compose(pageDir, data, lang) {
+function compose(pageDir, data, lang, opts = {}) {
   const shell = readFileSync(join(pageDir, "trajectory.html"), "utf8")
   const css = readFileSync(join(pageDir, "style.css"), "utf8")
   const view = readFileSync(join(pageDir, "view.js"), "utf8")
@@ -82,9 +83,15 @@ function compose(pageDir, data, lang) {
   if (!shell.includes("<!-- layerfs:style -->") || !shell.includes("<!-- layerfs:scripts -->"))
     throw new Error("trajectory.html is missing its injection markers")
   const json = JSON.stringify(data).replace(/</g, "\\u003c")
-  const theme = JSON.stringify({ lang: String(lang || "").slice(0, 20) }).replace(/</g, "\\u003c")
+  const mode = opts.theme === "dark" || opts.theme === "light" ? opts.theme : ""
+  const wall = !!opts.wall
+  const themeObj = { lang: String(lang || "").slice(0, 20) }
+  if (mode) themeObj.dark = mode === "dark"
+  if (wall) themeObj.wall = true
+  const theme = JSON.stringify(themeObj).replace(/</g, "\\u003c")
+  const attrs = `lang="${htmlLang(lang)}"${mode ? ` data-theme="${mode}"` : ""}${wall ? " data-magpie-wall" : ""}`
   return shell
-    .replace('<html lang="en">', `<html lang="${htmlLang(lang)}">`)
+    .replace('<html lang="en">', `<html ${attrs}>`)
     .replace("<!-- layerfs:style -->", `<style>${css}</style>`)
     .replace("<!-- layerfs:scripts -->",
       `<script>globalThis.LayerfsTheme = ${theme};</script>` +
@@ -109,6 +116,8 @@ export function startPageService({ backend, port, pageDir }) {
         "Content-Type": "text/html; charset=utf-8",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
+        // only magpie's window may frame it, not any website
+        "Content-Security-Policy": `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`,
       })
       res.end(body)
     }
@@ -126,17 +135,19 @@ export function startPageService({ backend, port, pageDir }) {
       err(403, "this service answers navigations, not cross-origin reads")
       return
     }
-    let path = "", lang = ""
+    let path = "", lang = "", mode = "", wall = false
     try {
       const u = new URL(req.url, "http://127.0.0.1")
       path = u.pathname
       lang = u.searchParams.get("lang") || ""
+      mode = u.searchParams.get("theme") || ""
+      wall = u.searchParams.get("wall") === "1"
     } catch { /* a malformed target is not a route */ }
     if (req.method !== "GET" || path !== "/") { err(404, "no such route"); return }
     let data
     try { data = await backend.trajectory() } catch { err(500, "the trajectory could not be read"); return }
     let html
-    try { html = compose(dir, data, lang) } catch { err(500, "the page could not be composed"); return }
+    try { html = compose(dir, data, lang, { theme: mode, wall }) } catch { err(500, "the page could not be composed"); return }
     send(200, html)
   })
   server.on("error", () => { /* a held port or a refused bind: no service */ })

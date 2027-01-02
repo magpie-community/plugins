@@ -67,5 +67,16 @@
       { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "*** Inc" }] } }] },
       { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "and ***" }, { "functionCall": { "name": "acme", "args": {} } }] }, "finishReason": "STOP" }] }],
     "response": { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "acme", "thought": true }, { "text": "acme" }] } }] },
-    "expect_response": { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "***", "thought": true }, { "text": "***" }] } }] } }
+    "expect_response": { "candidates": [{ "content": { "role": "model", "parts": [{ "text": "***", "thought": true }, { "text": "***" }] } }] } },
+  { "name": "a pattern that does not compile is ignored, and the words still guard",
+    "options": { "words": ["project-x"], "patterns": ["("] },
+    "request": { "model": "m", "messages": [{ "role": "user", "content": "tell me about project-x" }] },
+    "reject": { "status": 400, "message": "project-x" } },
+  { "name": "only an invalid pattern guards nothing and turns nothing away",
+    "options": { "patterns": ["[a-"] },
+    "request": { "model": "m", "messages": [{ "role": "user", "content": "hello" }] } },
+  { "name": "an invalid pattern does not stop reply masking",
+    "options": { "words": ["acme"], "patterns": ["*bad"], "action": "mask", "replies": true },
+    "response": { "content": [{ "type": "text", "text": "acme" }] },
+    "expect_response": { "content": [{ "type": "text", "text": "***" }] } }
 ]

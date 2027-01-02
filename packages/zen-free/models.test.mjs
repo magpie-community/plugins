@@ -114,6 +114,30 @@ test("reads the console docs' endpoint table, and Jev stays out as SystemOne", a
   assert.deepEqual(Object.keys(models), ["step-5-preview-free"]);
 });
 
+// Rows as the same table reads since it moved to services/site on
+// 2026-11-06 (anomalyco/opencode#62229), from OpenCode's dev branch on
+// 2026-12-03 (plugins#1883).
+const siteDocs = [
+  "| Jev 1.13 Free               | jev-1.13-free               | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |",
+  "| Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |",
+  "| Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |",
+  "| Nemotron 3.5 Super VL Free  | nemotron-3.5-super-vl-free  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |",
+].join("\n");
+
+test("reads the docs' table where it is now, and the snapshot says the same (#1883)", async () => {
+  const { parseProtocolDocs, bootstrapProtocols } = await subject;
+  const protocols = parseProtocolDocs(siteDocs);
+  assert.deepEqual(protocols, {
+    "jev-1.13-free": "systemone",
+    "big-pickle": "chat",
+    "iceman-free": "chat",
+    "nemotron-3.5-super-vl-free": "chat",
+  });
+  for (const [id, protocol] of Object.entries(protocols)) {
+    assert.equal(bootstrapProtocols[id], protocol, id);
+  }
+});
+
 // The catalog's 200000 for deepseek-v4.1-flash-free is low. The model's
 // upstream usage on 2026-10-26 was in 576 + cache_read 258,048 = 258,624
 // tokens, and the request got a 200; 258,624 is therefore the measured

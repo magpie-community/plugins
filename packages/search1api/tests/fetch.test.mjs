@@ -48,7 +48,7 @@ const oauth = () => ({
   issuer: baseUrl, tokenEndpoint: `${baseUrl}/token`,
 });
 
-test("fetch stub: all six tools preserve wire bodies, defaults and complete JSON responses", async (t) => {
+test("fetch stub: the search tools preserve wire bodies, defaults and complete JSON responses", async (t) => {
   const payload = {
     query: "fixture", intent: { sources: ["github"], time_range: "week" },
     results: [{ source: "github", relevance: 0.9, published_date: "2026-10-23", metadata: { stars: 0 } }],
@@ -68,11 +68,22 @@ test("fetch stub: all six tools preserve wire bodies, defaults and complete JSON
     ["sitemap", { url: "https://example.com" }, { url: "https://example.com" }],
     ["trending", { service: "github", maxResults: 4 }, { search_service: "github", max_results: 4 }],
     ["trending", { service: "hackernews" }, { search_service: "hackernews", max_results: 10 }],
+    ["trending", { service: "x", maxResults: 5 }, { search_service: "x", max_results: 5 }],
+    ["crawl", { url: "https://example.com", highlights: "price" }, { url: "https://example.com", highlights: { query: "price" } }],
+    ["crawl", { url: "https://example.com", highlights: "price", includeContent: true },
+      { url: "https://example.com", highlights: { query: "price", include_content: true } }],
+    ["crawl", { url: "https://example.com", summary: true }, { url: "https://example.com", summary: {} }],
+    ["crawl", { url: "https://example.com", summaryPrompt: "  in Chinese  ", includeContent: true },
+      { url: "https://example.com", summary: { prompt: "in Chinese", include_content: true } }],
+    ["maps", { query: "coffee" }, { query: "coffee" }],
+    ["maps", { query: "coffee", country: "de", language: "de", latitude: 52.5, longitude: 13.4, zoom: 15, page: 2, maxResults: 5 },
+      { query: "coffee", country: "de", language: "de", location: { latitude: 52.5, longitude: 13.4, zoom: 15 }, page: 2, max_results: 5 }],
+    ["query_dataset", { dataset: "gta6", query: "fastest car", maxResults: 3 }, { dataset: "gta6", query: "fastest car", max_results: 3 }],
   ];
   for (const [name, args, body] of cases) {
     assert.deepEqual(JSON.parse(await plugin.tool[name].execute(args, context())), payload);
     const call = f.calls.at(-1);
-    assert.equal(call.url, `${baseUrl}/${name}`);
+    assert.equal(call.url, `${baseUrl}/${name === "query_dataset" ? "dataset" : name}`);
     assert.equal(call.method, "POST");
     assert.equal(call.headers.Authorization, "Bearer fixture-key");
     assert.equal(call.headers["Content-Type"], "application/json");
@@ -108,6 +119,14 @@ test("fetch stub: invalid arguments are refused before any request", async (t) =
     ["ask", { query: "x".repeat(501) }], ["ask", { query: "test", maxResults: 3 }],
     ["crawl", { url: "not a url" }], ["sitemap", { url: null }],
     ["trending", { service: "reddit" }], ["search", []],
+    ["crawl", { url: "https://example.com", highlights: "" }], ["crawl", { url: "https://example.com", summary: "yes" }],
+    ["maps", { query: "coffee", page: 2 }], ["maps", { query: "coffee", latitude: 1 }], ["maps", { query: "coffee", country: "usa" }],
+    ["maps", { query: "coffee", zoom: 10 }], ["maps", { query: "coffee", latitude: 91, longitude: 0 }],
+    ["query_dataset", { dataset: "gta5", query: "car" }], ["query_dataset", { query: "car" }],
+    ["social", { platform: "x" }], ["social", { platform: "myspace", endpoint: "profile" }],
+    ["social", { platform: "instagram", endpoint: "search", query: "cats" }], ["social", { platform: "x", endpoint: "profile" }],
+    ["ecommerce", { platform: "wayfair", endpoint: "search", query: "sofa" }], ["ecommerce", { platform: "amazon", endpoint: "search", page: 0, query: "x" }],
+    ["deepcrawl", {}], ["deepcrawl", { url: "https://example.com", includePaths: Array(21).fill("/a") }],
   ];
   for (const [name, args] of cases) await assert.rejects(plugin.tool[name].execute(args, context()));
   assert.equal(f.calls.length, 0);

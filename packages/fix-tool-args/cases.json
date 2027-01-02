@@ -1,0 +1,3684 @@
+[
+ {
+  "name": "repair: the spark-x2.6 shape - quotes dropped around a glob value, split across chunks",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "call_1",
+          "type": "function",
+          "function": {
+           "name": "ops_glob",
+           "arguments": "{\"pat"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "function": {
+           "arguments": "tern\":**/*fd86512e*}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   },
+   {
+    "data": "[DONE]"
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "call_1",
+         "type": "function",
+         "function": {
+          "name": "ops_glob",
+          "arguments": "{\"pattern\":\"**/*fd86512e*\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   },
+   "[DONE]"
+  ]
+ },
+ {
+  "name": "repair: a bare key and a trailing comma",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c2",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{pattern:**/*x*,}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c2",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"pattern\":\"**/*x*\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: valid arguments are joined unchanged",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c3",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"file_path\":\"a.txt\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c3",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"file_path\":\"a.txt\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: two parallel calls in one finish chunk",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "f0",
+           "arguments": "{\"x\":1}"
+          }
+         },
+         {
+          "index": 1,
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "f1",
+           "arguments": "{\"y\":"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 1,
+          "function": {
+           "arguments": "plain}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "f0",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "f1",
+          "arguments": "{\"y\":\"plain\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "pass: text and reasoning chunks are untouched",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "role": "assistant",
+        "content": "hello"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "thinking"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "stop"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "pass: mode off leaves a broken call alone",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "options": {
+   "mode": "off"
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c4",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":x}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "pass: unreparable arguments are handed over as they came",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c5",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\": [1,,2]}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c5",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\": [1,,2]}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "pass: garbage events never throw",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": "nope"
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      null
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "delta": {
+        "tool_calls": [
+         null
+        ]
+       },
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "pass: empty arguments become {}",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c6",
+          "type": "function",
+          "function": {
+           "name": "todo",
+           "arguments": ""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c6",
+         "type": "function",
+         "function": {
+          "name": "todo",
+          "arguments": "{}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a bare value keeps its internal spaces",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c7",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"path\":C:/x y}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c7",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"path\":\"C:/x y\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a bare shell command with spaces",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c8",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":ls -la /tmp}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c8",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"ls -la /tmp\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: multiple spaces in a bare value stay in it",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c9",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"path\":C:/Program  Files/x}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c9",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"path\":\"C:/Program  Files/x\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a tab inside a bare value is escaped",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c10",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":ls\t-la /tmp}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c10",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"ls\\t-la /tmp\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: separator whitespace before the delimiter stays outside the quotes",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c11",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":ls -la }"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c11",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"ls -la\" }"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a bare value before a comma and another property",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c12",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"path\":C:/x y, \"cmd\":ls -la}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c12",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"path\":\"C:/x y\", \"cmd\":\"ls -la\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a quoted value with escapes is kept while a bare one is repaired",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c13",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\":\"say \\\"hi\\\" \\\\ ok\",\"path\":C:/x y}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c13",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":\"say \\\"hi\\\" \\\\ ok\",\"path\":\"C:/x y\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a trailing comma after a bare number",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c14",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\":1,}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c14",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "pass: a bare value a comma would split is left broken",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "c15",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":ls a, b}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c15",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":ls a, b}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: #14676 shape - an invalid escape in a string is doubled",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e1",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"file_path\":\"D:\\Work\\project\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e1",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"file_path\":\"D:\\\\Work\\\\project\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: valid escapes stay as they came",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e2",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":\"a\\nb\\tc\\\"d\\\\e\\/f\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e2",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"p\":\"a\\nb\\tc\\\"d\\\\e\\/f\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a valid \\uXXXX escape is kept",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e3",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":\"\\u0041\\u00e9\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e3",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"p\":\"\\u0041\\u00e9\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: an incomplete \\u escape is treated as invalid",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e4",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":\"\\u12\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e4",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"p\":\"\\\\u12\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a chunk with a fragment keeps its content and role",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "role": "assistant",
+        "content": "Looking ",
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "h1",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"p\":"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "function": {
+           "arguments": "\"x\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "role": "assistant",
+       "content": "Looking "
+      }
+     }
+    ]
+   },
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "h1",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"p\":\"x\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: the finish chunk keeps its reasoning_content",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "h2",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "done"
+       },
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "reasoning_content": "done",
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "h2",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key name is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-name",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{name:foo}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-name",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"name\":\"foo\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key file_path is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-file_path",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{file_path:foo}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-file_path",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"file_path\":\"foo\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key timeout is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-timeout",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{timeout:30}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-timeout",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"timeout\":30}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key id is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-id",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{id:foo}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-id",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"id\":\"foo\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare literal and number values are not quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "lit",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\":true,\"b\":false,\"c\":null,\"d\":42,\"e\":-1.5,\"f\":1e3}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "lit",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":true,\"b\":false,\"c\":null,\"d\":42,\"e\":-1.5,\"f\":1e3}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value 'npm test' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-npm ",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":npm test}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-npm ",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"npm test\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value 'find . -name x' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-find",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":find . -name x}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-find",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"find . -name x\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value 'test.js' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-test",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":test.js}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-test",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"test.js\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value '2026-12-03' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-2026",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":2026-12-03}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-2026",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"2026-12-03\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a chunk with only tool_calls keeps its usage and id",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "id": "chatcmpl-1",
+     "model": "m",
+     "usage": {
+      "total_tokens": 7
+     },
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "u1",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "id": "chatcmpl-1",
+    "model": "m",
+    "usage": {
+     "total_tokens": 7
+    },
+    "choices": [
+     {
+      "index": 0,
+      "delta": {}
+     }
+    ]
+   },
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "u1",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"x\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a second choice keeps its content and carries the flushed calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "content": "text first"
+       }
+      },
+      {
+       "index": 1,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "s1",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"y\":1}"
+          }
+         }
+        ]
+       },
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "content": "text first"
+      }
+     },
+     {
+      "index": 1,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "s1",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"y\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "pass: a stream that ends at [DONE] without finish_reason loses the held call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "d1",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"z\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": "[DONE]"
+   }
+  ],
+  "expect_events": [
+   "[DONE]"
+  ]
+ },
+ {
+  "name": "hold: a fragment with no index or id continues the last held call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "n1",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "function": {
+           "arguments": ":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "n1",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a space after ':' keeps the value (the #14676 bytes)",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "sp",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"file_path\": D:\\\\Work\\\\project}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "sp",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"file_path\": \"D:\\\\\\\\Work\\\\\\\\project\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a space after ':' before a bare value",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "sp",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\": ls -la /tmp}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "sp",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\": \"ls -la /tmp\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a space after ':' before true and a number next to a repaired value",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "sp",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\": true, \"b\": C:/y, \"c\": 50}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "sp",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\": true, \"b\": \"C:/y\", \"c\": 50}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a space after ':' before a quoted-looking broken value",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "sp",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\": x, \"b\": C:/y}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "sp",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\": \"x\", \"b\": \"C:/y\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: #14676 exact shape - a quoted Windows path with a space after ':'",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "call_14676",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"file_path\": \"D:\\Work\\project\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "call_14676",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"file_path\": \"D:\\\\Work\\\\project\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a bare key that looks like a literal, a number or - is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "call_keys",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{true:1, false:2, null:3, 123:\"x\", -k:4}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "call_keys",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"true\":1, \"false\":2, \"null\":3, \"123\":\"x\", \"-k\":4}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a fragment that repeats the call's id and has no index continues that call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "c1",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"a\""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "c1",
+          "function": {
+           "arguments": ":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c1",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: two whole calls that share an id and have no index stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: an unnamed whole call after a complete call with the same id starts a new call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "function": {
+           "arguments": "{\"x\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "",
+          "arguments": "{\"x\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a repairable whole call and a new whole call with the same id stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{x:1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: an explicit index 1 and an index-less new id stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 1,
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "u",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 1,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 2,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "u",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a new call after another choice finishes gets a fresh slot on its own choice",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "A",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"a\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 1,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "B",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"b\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      },
+      {
+       "index": 1,
+       "delta": {}
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 1,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "C",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"c\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 1,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "A",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     },
+     {
+      "index": 1,
+      "delta": {}
+     }
+    ]
+   },
+   {
+    "choices": [
+     {
+      "index": 1,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "B",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"b\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "C",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"c\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: an explicit index that lands on an index-less call's slot is a call of its own (#2299)",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "u",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "u",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: the moved index's later pieces follow it, and the vendor's next index gets a slot of its own (#2299)",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "a",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"n\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "b",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"n\""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "function": {
+           "arguments": ":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 1,
+          "id": "c",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"n\":3}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "a",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"n\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "b",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"n\":2}"
+         }
+        },
+        {
+         "index": 2,
+         "id": "c",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"n\":3}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ }
+]

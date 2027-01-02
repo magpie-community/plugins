@@ -107,4 +107,15 @@ test("date says what is wrong", async () => {
   await expect(call("date", { date: "2026-10-16", add: "3 fortnights" })).rejects.toThrow("no duration unit")
   await expect(call("date", { date: "2026-10-16", add: "1.5mo" })).rejects.toThrow("whole")
   await expect(call("date", { timeZone: "Mars/Olympus" })).rejects.toThrow("no time zone")
+  // an ISO duration with no parts is not a zero duration, and a dangling
+  // T names no time either; a written zero still is one
+  await expect(call("date", { date: "2026-10-16", add: "PT" })).rejects.toThrow("not a duration")
+  await expect(call("date", { date: "2026-10-16", add: "-PT" })).rejects.toThrow("not a duration")
+  await expect(call("date", { date: "2026-10-16", add: "P1DT" })).rejects.toThrow("not a duration")
+  expect(await call("date", { date: "2026-10-16", add: "P0D" })).toMatchObject({ iso: "2026-10-16T00:00:00.000Z" })
+  expect(await call("date", { date: "2026-10-16", add: "PT0S" })).toMatchObject({ iso: "2026-10-16T00:00:00.000Z" })
+  // an offset past the clock's own range is no such date, not a shift
+  await expect(call("date", { date: "2026-10-16T09:30+02:99" })).rejects.toThrow("no such date")
+  await expect(call("date", { date: "2026-10-16T09:30+24:00" })).rejects.toThrow("no such date")
+  expect(await call("date", { date: "2026-10-16T09:30+14:00" })).toMatchObject({ iso: "2026-10-15T19:30:00.000Z" })
 })

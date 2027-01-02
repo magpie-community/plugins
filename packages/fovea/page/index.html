@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fovea · evidence</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="i18n.js"></script>
+  <script src="report.js"></script>
+  <script src="live.js"></script>
+  <script src="measure.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <svg class="eye" viewBox="0 0 128 128" aria-hidden="true">
+        <circle cx="64" cy="64" r="58" fill="none" stroke="currentColor" stroke-opacity=".16" stroke-width="6"/>
+        <circle cx="64" cy="64" r="42" fill="none" stroke="currentColor" stroke-opacity=".4" stroke-width="7"/>
+        <circle cx="64" cy="64" r="25" fill="none" stroke="currentColor" stroke-opacity=".8" stroke-width="8"/>
+        <circle cx="64" cy="64" r="10" class="dot"/>
+      </svg>
+      <div class="hero-text">
+        <h1>fovea <span data-t="heroTitle"></span></h1>
+        <p data-t="heroLine"></p>
+      </div>
+      <span id="source" class="pill">—</span>
+    </header>
+
+    <section class="stats" data-t-label="statsLabel">
+      <div class="stat"><span class="label" data-t="before"></span><strong id="before">—</strong><small data-t="chars"></small></div>
+      <div class="stat"><span class="label" data-t="after"></span><strong id="after">—</strong><small data-t="chars"></small></div>
+      <div class="stat accent"><span class="label" data-t="saved"></span><strong id="saved">—</strong><small id="changed">—</small></div>
+    </section>
+
+    <section class="panel" aria-labelledby="strip-title">
+      <div class="head"><h2 id="strip-title" data-t="stripTitle"></h2><span id="strip-note" class="hint">—</span></div>
+      <div class="strip" aria-hidden="true">
+        <i class="m old"></i><i class="m old"></i><i class="m old"></i>
+        <span class="dots"><b></b><b></b><b></b></span>
+        <i class="m old"></i><i class="m old"></i>
+        <i class="m win"></i><i class="m win"></i><i class="m win"></i>
+      </div>
+      <p class="cap" data-t="stripCap"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="size-title">
+      <div class="head"><h2 id="size-title" data-t="sizeTitle"></h2><span id="ratio" class="pill">—</span></div>
+      <div class="bar"><span data-t="raw"></span><div class="track"><i class="fill raw"></i></div><output id="raw-bar">—</output></div>
+      <div class="bar"><span data-t="slim"></span><div class="track"><i id="slim-fill" class="fill slim"></i></div><output id="slim-bar">—</output></div>
+      <p class="cap" data-t="sizeCap"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="cache-title">
+      <div class="head"><h2 id="cache-title" data-t="cacheTitle"></h2><span id="prefix-badge" class="pill">—</span></div>
+      <div class="bar"><span data-t="withoutPlugin"></span><div class="track"><i id="baseline-prefix-fill" class="fill raw"></i></div><output id="baseline-prefix">—</output></div>
+      <div class="bar"><span data-t="withPlugin"></span><div class="track"><i id="fovea-prefix-fill" class="fill slim"></i></div><output id="fovea-prefix">—</output></div>
+      <p class="cap" data-t="cacheCap"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="try-title">
+      <div class="head"><h2 id="try-title" data-t="tryTitle"></h2><span class="pill" data-t="tryLocal"></span></div>
+      <p class="cap"><span data-t="tryCapA"></span><code>messages</code><span data-t="tryCapOr"></span><code>input</code><span data-t="tryCapB"></span></p>
+      <div class="controls">
+        <label><span data-t="mode"></span>
+          <select id="mode">
+            <option value="off" data-t="modeOff"></option>
+            <option value="auto" data-t="modeAuto"></option>
+            <option value="always" data-t="modeAlways"></option>
+          </select>
+        </label>
+        <label><span data-t="keep"></span><input id="keep" type="number" min="0" max="1000" value="4"></label>
+        <label><span data-t="step"></span><input id="step" type="number" min="1" max="1000" value="4"></label>
+      </div>
+      <textarea id="input" spellcheck="false" placeholder='{"model":"...","messages":[…]}' data-t-label="inputLabel"></textarea>
+      <div class="actions">
+        <button id="analyze" type="button" data-t="analyze"></button>
+        <button id="clear" type="button" class="quiet" data-t="clear"></button>
+        <span id="error" role="status"></span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="live-title">
+      <div class="head"><h2 id="live-title" data-t="liveTitle"></h2><span id="live-source" class="pill" data-t="liveNone"></span></div>
+      <div id="live-summary" class="live-grid">
+        <p class="cap"><span data-t="liveCapA"></span><code>live-benchmark.mjs</code><span data-t="liveCapB"></span></p>
+      </div>
+      <p class="cap" data-t="liveCap"></p>
+    </section>
+
+    <section class="panel note" aria-labelledby="proof-title">
+      <h2 id="proof-title" data-t="proofTitle"></h2>
+      <p data-t="proofText"></p>
+      <p id="limits"></p>
+    </section>
+  </main>
+</body>
+</html>

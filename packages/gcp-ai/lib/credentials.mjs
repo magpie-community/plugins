@@ -1,19 +1,19 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import { promisify } from "node:util"
 import { configRoot, expandPath, home, openSignInWindow, validateProject } from "./browser.mjs"
+import { take } from "./lock.mjs"
 
 const execute = promisify(execFile)
 const loginTimeout = 10 * 60 * 1000
 
-// gcloud owns refresh tokens and its on-disk token cache. This module reads
-// them and, only when no ADC exists at all, has gcloud make one from the Chrome
-// sign-in already in progress; it never handles token material itself.
-// Never include command output in failures: it can contain credential material.
+// gcloud owns the ADC file and creates it during sign-in. Its authorized-user
+// credentials can also refresh an access token directly, without a subprocess.
+// Never include command output or credential material in failures.
 //
 // A Google account's ADC is one file in one config directory, so a second
 // account on the same machine gets a directory of its own. Cloud SDK reads
@@ -96,6 +96,21 @@ export function command(name, args) {
   return { file: process.env.ComSpec || "cmd.exe", args: windowsCommand(program, args), options: { windowsVerbatimArguments: true } }
 }
 
+// Report only recognized failure reasons. gcloud output can contain OAuth
+// URLs, credential data, and local paths, so none of it goes into the error.
+function gcloudFailure(message, code, stderr, advice) {
+  const status = Number.isInteger(code) ? " (exit code " + code + ")" : ""
+  let reason = ""
+  if (/^ERROR: \(gcloud\.auth\.[^)]+\) You do not currently have an active account selected\./m.test(stderr)) {
+    reason = " No active Google Cloud account is selected."
+  } else if (/^ERROR: \(gcloud\.auth\.application-default\.[^)]+\) Your default credentials were not found\./m.test(stderr)) {
+    reason = " Application Default Credentials are missing."
+  } else if (/^ERROR: \(gcloud\.auth\.application-default\.login\) Failed to start a local webserver listening on any port /m.test(stderr)) {
+    reason = " gcloud could not start the local OAuth callback server. Check whether a local process or firewall is blocking it."
+  }
+  return new Error(message + status + "." + reason + " " + advice)
+}
+
 export async function runGcloud(args, options = {}) {
   try {
     const started = command("gcloud", [...args, "--quiet"])
@@ -107,7 +122,9 @@ export async function runGcloud(args, options = {}) {
     if (error.code === "ENOENT") throw new Error("gcloud CLI was not found; install Google Cloud CLI and make it available on PATH")
     if (error.killed) throw new Error("gcloud timed out while reading Google Cloud credentials; retry after checking connectivity")
     const adc = args.includes("application-default")
-    throw new Error(`gcloud could not read Google Cloud credentials or configuration. Run ${adc ? "gcloud auth application-default login" : "gcloud auth login"} yourself in a terminal, and check the active gcloud configuration.`)
+    const login = adc ? "gcloud auth application-default login" : "gcloud auth login"
+    throw gcloudFailure("gcloud could not read Google Cloud credentials or configuration", error.code, error.stderr,
+      "Run " + login + " yourself in a terminal, and check the active gcloud configuration.")
   }
 }
 
@@ -205,15 +222,29 @@ export async function resolveIdentity(options = {}, run = runGcloud) {
 // identity has no email. The token it prints can ask Google that question
 // directly; the answer is the same account the token bills to. A failure here
 // is not a credential failure: it only leaves the account unnamed.
-export async function accountOf(token, request = fetch) {
+export async function identityOf(token, request = fetch) {
   try {
     const response = await request("https://openidconnect.googleapis.com/v1/userinfo", {
       headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000),
     })
     if (!response.ok) return undefined
     const body = await response.json()
-    return typeof body.email === "string" ? validateAccount(body.email) : undefined
+    // `email` is the display label; `sub` is the stable identity used to
+    // reject a different Google account after an email rename or replacement.
+    // Keep a valid subject even when Google's response has no usable email:
+    // a successful response that names another account must not look offline.
+    const subject = typeof body?.sub === "string" && body.sub ? body.sub : undefined
+    if (typeof body?.email !== "string") return subject ? { subject } : {}
+    try {
+      return { account: validateAccount(body.email), ...(subject ? { subject } : {}) }
+    } catch {
+      return subject ? { subject } : {}
+    }
   } catch { return undefined }
+}
+
+export async function accountOf(token, request = fetch) {
+  return (await identityOf(token, request))?.account
 }
 
 // Which projects the signed-in account could actually serve. Cloud Resource
@@ -272,24 +303,98 @@ export async function listUsableProjects(token, request = fetch) {
   }
 }
 
-export function tokenProvider(options = {}, run = runGcloud) {
-  let pending
-  // print-access-token can return a token near expiry. Do not assume it has a
-  // fresh one-hour lifetime; gcloud checks expiry and refreshes on each call.
-  // Simultaneous requests still share a single subprocess. The mode is resolved
-  // once per call chain so an identity resolved earlier pins it.
-  return () => {
-    pending ??= (async () => {
-      const mode = await effectiveAuthMode(options)
-      const args = mode === "adc"
-        ? ["auth", "application-default", "print-access-token"]
-        : ["auth", "print-access-token", `--account=${await resolveAccount(options, run)}`]
-      const token = await run(args, options)
-      if (!token || /\s/.test(token)) throw new Error(`gcloud returned an empty or invalid access token; run ${mode === "adc" ? "gcloud auth application-default login" : "gcloud auth login"} yourself in a terminal`)
-      return token
-    })().finally(() => { pending = undefined })
-    return pending
+// All callers for an identity share a cache and in-flight refresh, so a
+// background endpoint probe and a real request do not refresh separately.
+// The cache is keyed by the fetch function it was given, so a fetch the caller
+// has dropped can be collected and the tokens it fetched go with it. The
+// default fetch is one function, and real callers still share one cache per
+// identity through it. `run` stays in the inner key so two injected runners
+// never serve each other's token.
+const tokenCaches = new WeakMap()
+const callerIds = new WeakMap()
+let nextCallerId = 0
+function callerId(fn) {
+  if (!callerIds.has(fn)) callerIds.set(fn, ++nextCallerId)
+  return callerIds.get(fn)
+}
+
+function tokenState(options, run, request) {
+  let states = tokenCaches.get(request)
+  if (!states) tokenCaches.set(request, states = new Map())
+  const key = JSON.stringify([
+    cloudsdkConfig(options) || "", options.project || "", options.account || "",
+    options.authMode || process.env.VERTEX_GCLOUD_AUTH_MODE || "auto",
+    callerId(run),
+  ])
+  let state = states.get(key)
+  // The first provider for an identity supplies its injected run and request.
+  if (!state) states.set(key, state = { pending: undefined, cached: undefined, refreshing: undefined, run, request })
+  return state
+}
+
+export function tokenProvider(options = {}, run = runGcloud, request = fetch) {
+  const state = tokenState(options, run, request)
+  // Only the OAuth response supplies an expiry; gcloud can print a token near
+  // expiry, so its result is shared concurrently but never cached here. Resolve
+  // auto mode on every call before using the cache, since ADC can be removed.
+  const getToken = async () => {
+    const mode = await effectiveAuthMode(options)
+    if (mode === "adc" && state.cached && Date.now() < state.cached.until) return state.cached.token
+    if (!state.pending || state.pending.mode !== mode) {
+      const promise = (async () => {
+        if (mode === "adc") {
+          try {
+            const credentials = JSON.parse(await readFile(await adcFile(options), "utf8"))
+            const { client_id, client_secret, refresh_token } = credentials
+            if (credentials.type !== "authorized_user" || ![client_id, client_secret, refresh_token].every((value) => typeof value === "string" && value)) throw new Error()
+            const started = Date.now()
+            const response = await state.request("https://oauth2.googleapis.com/token", {
+              method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+              body: new URLSearchParams({ client_id, client_secret, refresh_token, grant_type: "refresh_token" }),
+              signal: AbortSignal.timeout(10000), redirect: "error",
+            })
+            if (!response.ok) throw new Error()
+            const body = await response.json()
+            const lifetime = body.expires_in
+            if (typeof body.access_token !== "string" || !body.access_token || /\s/.test(body.access_token)) throw new Error()
+            // An invalidated refresh must not put its old token back in the cache.
+            if (typeof lifetime === "number" && Number.isFinite(lifetime) && lifetime > 0 && state.pending?.promise === promise) {
+              state.cached = { token: body.access_token, until: started + Math.max(0, lifetime - 60) * 1000 }
+            }
+            return body.access_token
+          } catch { /* gcloud handles other ADC types and reports credential failures. */ }
+        }
+        const args = mode === "adc"
+          ? ["auth", "application-default", "print-access-token"]
+          : ["auth", "print-access-token", `--account=${await resolveAccount(options, state.run)}`]
+        const token = await state.run(args, options)
+        if (!token || /\s/.test(token)) throw new Error(`gcloud returned an empty or invalid access token; run ${mode === "adc" ? "gcloud auth application-default login" : "gcloud auth login"} yourself in a terminal`)
+        return token
+      })()
+      const current = { mode, promise }
+      state.pending = current
+      void promise.finally(() => { if (state.pending === current) state.pending = undefined }).catch(() => {})
+    }
+    return state.pending.promise
   }
+  getToken.invalidate = () => {
+    state.cached = undefined
+    state.pending = undefined
+  }
+  // A 401 drops the cached token and fetches again. Concurrent 401s share this
+  // promise. invalidate() and then getToken() does not: the second invalidate
+  // clears the in-flight entry the first refresh just started.
+  getToken.refresh = () => {
+    if (state.refreshing) return state.refreshing
+    state.cached = undefined
+    state.pending = undefined
+    const refreshing = getToken().finally(() => {
+      if (state.refreshing === refreshing) state.refreshing = undefined
+    })
+    state.refreshing = refreshing
+    return refreshing
+  }
+  return getToken
 }
 
 // This is only a Chrome Console login. gcloud authentication must already be
@@ -356,7 +461,11 @@ export async function beginAdcLogin(options = {}, run = spawn) {
     clearTimeout(timer)
     announce(found[0].trim())
   }
-  child.stderr?.on("data", scan)
+  let stderr = ""
+  child.stderr?.on("data", (chunk) => {
+    stderr = (stderr + String(chunk)).slice(-8192)
+    scan(chunk)
+  })
   child.stdout?.on("data", scan)
   const done = new Promise((resolve, reject) => {
     const expiry = setTimeout(() => {
@@ -368,12 +477,14 @@ export async function beginAdcLogin(options = {}, run = spawn) {
     child.once("error", (error) => finish(new Error(error.code === "ENOENT"
       ? "gcloud CLI was not found; installing it lets this plugin set up ADC from the Chrome sign-in"
       : "gcloud could not be started to set up ADC")))
-    child.once("exit", async (code) => {
+    // Stderr can still deliver the error after the process exits.
+    child.once("close", async (code) => {
       if (code !== 0) {
         const written = await stat(file).then((s) => s.mtimeMs > before).catch(() => false)
         // A new ADC file means the sign-in worked; only the quota-project probe
         // after it failed, which this plugin does not depend on.
-        if (!written) return finish(new Error("gcloud could not set up ADC from the Chrome sign-in; run gcloud auth application-default login yourself in a terminal"))
+        if (!written) return finish(gcloudFailure("gcloud could not set up ADC from the Chrome sign-in", code, stderr,
+          "Run gcloud auth application-default login yourself in a terminal."))
       }
       finish()
     })
@@ -411,6 +522,8 @@ export function adcDirectoryFor(account, root = adcRoot()) {
 // already owns gets a short hash of the full address appended; the first
 // account keeps the readable name.
 const disambiguated = (account, root) => join(root, `adc-${adcSlug(account)}-${createHash("sha256").update(account.toLowerCase()).digest("hex").slice(0, 6)}`)
+const subjectDirectory = (account, subject, root) => join(root, `adc-${adcSlug(account)}-sub-${createHash("sha256").update(subject).digest("hex")}`)
+const accountKeyFor = (account, subject) => `${account}#${createHash("sha256").update(subject).digest("hex").slice(0, 12)}`
 
 // Where this account's own ADC lives, whether or not it exists yet. The
 // readable directory is read first, so the check costs nothing for the usual
@@ -452,12 +565,15 @@ export function gcloudDefaultDirectory() {
 export const isGcloudDefault = (directory) => expandPath(directory) === expandPath(gcloudDefaultDirectory())
 
 const ADC_DIRS = "adc-"
+const ADC_FILE = "application_default_credentials.json"
+// 0.1.1 staged unnamed sign-ins in mkdtemp(join(root, "adc-pending-")), which
+// appends six alphanumeric characters with no "-". Every validated email has
+// "@" and therefore produces a "-" after the local-part in adcSlug(account).
+const LEGACY_PENDING_ADC = /^adc-pending-[0-9A-Za-z]{6}$/
 
-// The Google accounts this plugin has already filed an ADC for, as the
-// directories under its own root name them. A sign-in compares the account its
-// new ADC belongs to against this: an account already here is an overwrite and
-// is not recorded again. A directory that exists without an ADC file is not one
-// of them — an interrupted run must not make its account look signed in.
+// Inventory of managed ADC directories, used to choose the first/add-account
+// consent page. These directory labels are NOT Google account identities.
+// Duplicate detection resolves each credential's current subject separately.
 //
 // The machine's own gcloud ADC is deliberately not part of this set. It is a
 // different credential in a different place, read by every other Google client
@@ -466,13 +582,19 @@ const ADC_DIRS = "adc-"
 export async function knownAccounts(options = {}) {
   const root = options.adcRoot ? expandPath(options.adcRoot) : adcRoot()
   const known = new Set()
-  for (const name of await readdir(root).catch(() => [])) {
-    if (!name.startsWith(ADC_DIRS)) continue
-    // A staging directory is one a sign-in made before it knew whose ADC it
-    // was writing. Its suffix is random, not an account, so counting it would
-    // add a name nobody can sign in as and let a later sign-in match it.
-    if (name.startsWith(`${ADC_DIRS}pending-`)) continue
-    if (await hasAdc({ cloudsdkConfig: join(root, name) })) known.add(name.slice(ADC_DIRS.length))
+  const names = await readdir(root).catch((error) => {
+    if (error.code === "ENOENT") return []
+    throw error
+  })
+  for (const name of names) {
+    if (!name.startsWith(ADC_DIRS) || LEGACY_PENDING_ADC.test(name)) continue
+    // Staging directories use a separate hidden prefix, so a legitimate
+    // account whose email starts with "pending-" remains discoverable.
+    const present = await lstat(join(root, name, "application_default_credentials.json")).then(() => true, (error) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return false
+      throw error
+    })
+    if (present) known.add(name.slice(ADC_DIRS.length))
   }
   return known
 }
@@ -483,6 +605,56 @@ async function adcOwner(options = {}) {
   try {
     return await accountOf(await tokenProvider({ authMode: "adc", ...options })())
   } catch { return undefined }
+}
+
+// The plugin's own directory that already holds an ADC of this Google
+// subject. Legacy directories keep their old email names after a rename, so
+// every managed ADC is resolved rather than deriving its location from the
+// current email. Only a regular directory directly under the root is ever
+// handed back, since a sign-in of the same subject writes into it.
+//
+// A directory here is not an account in magpie: removing an account there
+// tells the plugin nothing, and its ADC stays behind (CryptoSarom on X). So
+// finding one is not a refusal. The sign-in renews that directory's ADC and
+// the host keeps one account per subject (auth.same), whether its row is
+// still there or was removed. An ADC whose subject can't be read (revoked,
+// or left from an account removed long ago) is left as it is and decides
+// nothing; the new ADC goes to a directory of its own.
+async function registeredSubject(subject, root) {
+  for (const name of await knownAccounts({ adcRoot: root })) {
+    const directory = join(root, `${ADC_DIRS}${name}`)
+    const entry = await lstat(directory).catch(() => undefined)
+    if (!entry?.isDirectory() || entry.isSymbolicLink()
+      || dirname(await realpath(directory)) !== await realpath(root)) continue
+    const owner = await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })()
+      .then(identityOf).catch(() => undefined)
+    if (owner?.subject === subject) return directory
+  }
+}
+
+// Whether another Google account (another subject) has an ADC here under
+// this email: then the host's account key needs the subject's suffix.
+async function registeredEmail(account, subject, root) {
+  for (const name of await knownAccounts({ adcRoot: root })) {
+    const directory = join(root, `${ADC_DIRS}${name}`)
+    const owner = await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })()
+      .then(identityOf).catch(() => undefined)
+    if (owner?.account?.toLowerCase() === account.toLowerCase() && owner.subject !== subject) return true
+  }
+  return false
+}
+
+// Names only allocate storage. A collision does not mean the same account:
+// the subject comparison must have finished before choosing a free directory.
+async function availableAdcDirectory(account, subject, root) {
+  for (const directory of [adcDirectoryFor(account, root), disambiguated(account, root), subjectDirectory(account, subject, root)]) {
+    const occupied = await lstat(directory).then(() => true, (error) => {
+      if (error.code === "ENOENT") return false
+      throw error
+    })
+    if (!occupied) return directory
+  }
+  throw stopped("The ADC storage paths are occupied; existing files were kept and no new account was added")
 }
 
 // Google's own "add another account" page. Console is the fallback destination
@@ -531,7 +703,7 @@ function chooseProject({ projects, who, options = {} }) {
 
 // Which Google account this sign-in serves.
 //
-// Signing in is the one thing a browser this plugin drives cannot do: Google
+// Local sign-in uses an ordinary Chrome window because Google
 // refuses a sign-in from a browser that has a DevTools client attached ("This
 // browser or app may not be secure"), and every way of driving Chrome — a
 // debugging port, a debugging pipe — is such a client. Hiding the marks it is
@@ -563,11 +735,13 @@ function signInUrl(consentUrl, known) {
 
 export async function startLogin(options = {}, openWindow = openSignInWindow) {
   const wanted = authMode(options)
+  const { cdpURL } = options
   const limit = Number(options.loginTimeout) > 0 ? Number(options.loginTimeout) : loginTimeout
   // Snapshot existing ADC accounts before this run writes credentials, so its
   // own ADC cannot make a newly approved account look like an existing one.
   const registered = await knownAccounts(options)
-  let window
+  let window, signing
+  let committed = false
   let login
   let finished = false
   let cancelled = false
@@ -584,7 +758,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         await login.done.catch(() => {})
       }
       const opened = await Promise.resolve(window).catch(() => undefined)
-      if (opened) await opened.close().catch(() => {})
+      if (opened) await opened.close({ discard: !committed }).catch(() => {})
     })()
     return closing
   }
@@ -599,6 +773,10 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
     let createdDirectory = false
     let chromeError
     let adcEmail
+    let accountId
+    let googleIdentity
+    let releaseRegistration
+    let renewing
     // An existing directory is never removed, even if this run made its ADC.
     // Conversely, an unnamed sign-in gets a unique directory that this run can
     // safely remove or rename without touching another sign-in's files.
@@ -611,42 +789,23 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
     // read-only import, including recovery after consent succeeded but project
     // selection failed. It neither adds another ADC nor needs another consent
     // window; the host can save its project once the caller supplies it.
-    if (pinned && wanted !== "gcloud") {
+    if (pinned && wanted !== "gcloud" && !cdpURL) {
       const found = await resolveIdentity({ ...options, authMode: "adc" })
-      const owner = await accountOf(await tokenProvider(found)())
-      if (!owner) throw stopped("The existing ADC was kept, but its Google account could not be confirmed; no account was recorded")
-      return { ...found, account: owner, creditsSession: "unavailable", warning: "Existing ADC imported; the Chrome Console session was not checked" }
+      const owner = await identityOf(await tokenProvider(found)())
+      if (!owner?.subject) throw stopped("The existing ADC was kept, but its Google subject could not be confirmed; no account was recorded")
+      return { ...found, ...owner, creditsSession: "unavailable", warning: "Existing ADC imported; the Chrome Console session was not checked" }
     }
     // Saving and reading ADC happens while the window is still open. A failure
     // here leaves through the block below, whose finally closes it.
     try {
       if (creating) {
-        if (account) {
-          // Login writes one directory and it is always this plugin's own, named
-          // for the account. A directory the plugin didn't create — a
-          // CLOUDSDK_CONFIG the user set, gcloud's default — is read at most:
-          // pointing gcloud's consent flow at it overwrote another account's ADC
-          // while the sign-in said nothing had been added.
-          directory = await adcDirectoryToCreate(account, root)
-          if (isGcloudDefault(directory)) throw stopped("Cannot create sign-in credentials in the machine's default gcloud directory")
-          // An ADC this plugin already filed for the account is an overwrite
-          // rather than a new account: refusing here means no window opens and
-          // the file is never written a second time. The machine's own ADC does
-          // not count — it belongs to gcloud, is only ever read, and signing in
-          // adds this plugin's own credential beside it.
-          if (await hasAdc({ cloudsdkConfig: directory })) {
-            throw stopped("That account was already signed in and its ADC already existed, so no new account or ADC was added. Sign in again with a different Google account")
-          }
-          await mkdir(dirname(directory), { recursive: true, mode: 0o700 })
-          try {
-            await mkdir(directory, { mode: 0o700 })
-            createdDirectory = true
-          } catch (error) { if (error.code !== "EEXIST") throw error }
-        } else {
-          await mkdir(root, { recursive: true, mode: 0o700 })
-          directory = await mkdtemp(join(root, "adc-pending-"))
-          createdDirectory = true
-        }
+        // OAuth must identify the account before duplicate detection. Always
+        // stage consent in a fresh directory, even when an email was supplied.
+        // An existing email-named directory is never overwritten or treated as
+        // proof that this is the same Google account.
+        await mkdir(root, { recursive: true, mode: 0o700 })
+        directory = await mkdtemp(join(root, ".adc-pending-"))
+        createdDirectory = true
         login = await beginAdcLogin({ ...options, cloudsdkConfig: directory })
       }
       const consentUrl = login ? await login.url : undefined
@@ -655,12 +814,10 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         await login.done
         throw stopped("gcloud did not provide a consent page; no new account was added. Start the sign-in again")
       }
-      // One undriven Chrome opens directly on AddSession with gcloud's consent
-      // URL. Its window stays open until ADC is saved and read; only then does
-      // this plugin close it. It is closed below, in this block's finally, on
-      // every path out of the sign-in.
-      window = openWindow({ profile: options.profile, url: signInUrl(consentUrl, registered), headless: false })
-      const signing = await window
+      // A fresh context has no previous account to switch away from.
+      const url = cdpURL ? consentUrl || consoleUrl(undefined) : signInUrl(consentUrl, registered)
+      window = openWindow({ profile: options.profile, profileDirectory: options.profileDirectory, url, headless: false, ...(cdpURL ? { cdpURL } : {}) })
+      signing = await window
       await new Promise((resolve, reject) => {
         const expiry = setTimeout(() => reject(stopped(`Google sign-in did not finish within ${Math.round(limit / 60000)} minutes; start the sign-in again and approve the consent page in the window that opens`)), limit)
         expiry.unref?.()
@@ -674,68 +831,46 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
     // which every return and failure below goes through. The other closer is
     // the caller (close), on a cancellation or its timeout.
     try {
-      if (creating && chromeError) {
-        await discard()
-        throw chromeError
-      }
+      if ((creating || cdpURL) && chromeError) throw chromeError
       if (creating) {
         // A successful gcloud exit is not proof of a new ADC: login.file is set
         // only when there was no file before this run. Reapproving an existing
         // ADC must not turn an overwrite into a new account record.
         if (!login.file) {
           await discard()
-          throw stopped("That account was already signed in and its ADC already existed, so no new account or ADC was added. Sign in again with a different Google account")
+          throw stopped("The staging ADC already existed; refusing to replace credentials, so no new account was added")
         }
         if (!(await hasAdc({ cloudsdkConfig: directory }))) {
           await discard()
           throw stopped("Google sign-in created no readable ADC, so no new account was added. Start the sign-in again")
         }
-        adcEmail = await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })()
-          .then((token) => accountOf(token)).then((email) => email?.toLowerCase()).catch(() => undefined)
-        if (!adcEmail) {
-          // An unnamed sign-in staged its ADC in a directory with a random
-          // suffix; keeping it would leave a refresh token on disk that nothing
-          // ever names again. A named sign-in's directory is the account's own,
-          // so its ADC is kept and only the row is left unwritten.
-          if (createdDirectory && !account) {
-            await discard()
-            throw stopped("The Google account identity could not be confirmed after consent, so the credentials this run wrote were removed; no new account was recorded. Start the sign-in again")
-          }
-          throw stopped("The ADC was kept, but the Google account identity could not be confirmed; no new account was recorded. Check the credentials before signing in again")
+        // Keep Google's stable subject from the first login, before an email
+        // can change. Email alone cannot establish continuity across a rename.
+        googleIdentity = await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })()
+          .then(identityOf).catch(() => undefined)
+        adcEmail = googleIdentity?.account?.toLowerCase()
+        if (!adcEmail || !googleIdentity?.subject) {
+          throw stopped("The Google account email and subject could not be confirmed after consent; no new account was recorded")
         }
-        // Only accounts already filed under the plugin's own root count here.
-        // The machine's default ADC is independent: this sign-in may create the
-        // plugin's first ADC for that same email without touching the default.
-        // The account's own directory is asked rather than the snapshot's slug,
-        // which two different addresses can share. A named sign-in just wrote
-        // that directory itself, so only another directory can be a duplicate.
-        const existing = await adcDirectoryOwnedBy(adcEmail, root)
-        if (existing !== directory && await hasAdc({ cloudsdkConfig: existing })) {
-          await discard()
-          throw stopped(`${adcEmail} was already signed in, so no new ADC was added. Sign in again with a different Google account`)
-        }
+        // Serialize subject comparison AND registration across processes. Two
+        // simultaneous logins with different email labels must not both add
+        // the same subject. Staging directories are excluded from the scan.
+        releaseRegistration = await take(`${root}.registration`, { timeout: limit })
+        // The same subject's directory, when there is one, is renewed below
+        // rather than refused: its account may have been removed in magpie,
+        // which leaves the directory behind (CryptoSarom on X).
+        renewing = await registeredSubject(googleIdentity.subject, root)
+        // Magpie also keys the host record by accountId. If another managed
+        // ADC currently owns this email under a different subject, keep both
+        // accounts distinct with a stable subject-derived suffix.
+        accountId = await registeredEmail(adcEmail, googleIdentity.subject, root)
+          ? accountKeyFor(adcEmail, googleIdentity.subject) : adcEmail
+        if (cancelled) throw stopped("Google sign-in was stopped; no new account was saved")
+        // An explicit email is a user-selection constraint, not a dedup key.
+        // Without a verified subject for that hint, do not silently approve a
+        // different account on the person's behalf.
         if (account && adcEmail !== account.toLowerCase()) {
-          await discard()
           throw stopped(`The consent page approved ${adcEmail}, not ${account}; no new account or ADC was saved. Sign in again and choose ${account} on Google's consent page.`)
-        }
-        if (!account && createdDirectory) {
-          // The readable directory unless another account already owns it, in
-          // which case this one gets its own hashed name beside it.
-          const own = await adcDirectoryToCreate(adcEmail, root)
-          if (isGcloudDefault(own)) {
-            await discard()
-            throw stopped("Cannot move sign-in credentials into the machine's default gcloud directory")
-          }
-          // A concurrent sign-in may have registered the account since the
-          // snapshot. Even an empty existing folder belongs to an earlier run
-          // and is never replaced by this run's staging directory.
-          const exists = await stat(own).then(() => true, (error) => { if (error.code === "ENOENT") return false; throw error })
-          if (exists) {
-            await discard()
-            throw stopped(`${adcEmail} was already signed in or its ADC directory already exists, so no new account or ADC was added. Sign in again with a different Google account`)
-          }
-          await rename(directory, own)
-          directory = own
         }
       }
       // A new ADC arrives with no project to serve yet. The one it is filed
@@ -768,7 +903,27 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
           throw failure
         }
       }
-      let found
+      let found, cdpSession
+      if (creating) {
+        // Reject a foreign Console session before replacing an existing subject's ADC.
+        if (cdpURL) cdpSession = await signing.save(googleIdentity)
+        if (cancelled) throw stopped("Google sign-in was stopped; no new account was saved")
+        if (renewing) {
+          // The subject's own directory takes the new ADC in one rename, so a
+          // read of it sees the old file or the new one, never neither. It
+          // was there before this run, so nothing below removes it.
+          await rename(join(directory, ADC_FILE), join(renewing, ADC_FILE))
+          await rm(directory, { recursive: true, force: true })
+          directory = renewing
+          createdDirectory = false
+          login.file = undefined
+          tokenProvider({ authMode: "adc", cloudsdkConfig: renewing }).invalidate()
+        } else {
+          const own = await availableAdcDirectory(adcEmail, googleIdentity.subject, root)
+          await rename(directory, own)
+          directory = own
+        }
+      }
       try {
         found = await resolveIdentity({
           ...options,
@@ -776,15 +931,17 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
           // resolver rather than guessed at from Console or gcloud.
           ...(project ? { project } : {}),
           ...(creating ? { authMode: "adc", account: adcEmail } : {}),
+          ...(pinned && wanted !== "gcloud" ? { authMode: "adc" } : {}),
           ...(directory ? { cloudsdkConfig: directory } : {}),
         })
       } catch (error) {
         if (!creating || error.code !== "VERTEX_PROJECT_REQUIRED") throw error
         // Consent already succeeded. Keep the account and ADC location available
         // even though the host cannot save a complete record without a project;
-        // repeating OAuth would only hit the duplicate-account guard next time.
+        // repeating OAuth would only renew this same ADC.
         return {
           account: adcEmail, authMode: "adc", cloudsdkConfig: directory, creditsSession: "ready",
+          ...(googleIdentity?.subject ? { subject: googleIdentity.subject } : {}),
           warning: `ADC for ${adcEmail} was saved in ${directory}, but no Google Cloud project was selected. To finish registration without signing in again, set project to the project ID selected in Console, set cloudsdkConfig to this directory, and leave account unset.`,
         }
       }
@@ -794,11 +951,26 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
       let owner = found.account
       if (!creating) {
         const token = await tokenProvider(found)()
-        owner ??= found.authMode === "adc" ? await accountOf(token) : undefined
+        googleIdentity = await identityOf(token)
+        if (!googleIdentity?.subject) throw stopped("The Google subject could not be confirmed; no account was recorded")
+        owner ??= found.authMode === "adc" ? googleIdentity?.account : undefined
+        if (cdpURL) cdpSession = await signing.save({ account: googleIdentity.account || owner, subject: googleIdentity.subject })
       }
-      const identity = owner ? { ...found, account: owner } : found
+      const identity = {
+        ...found,
+        ...(owner ? { account: owner } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(googleIdentity?.subject ? { subject: googleIdentity.subject } : {}),
+      }
       if (chromeError) return { ...identity, creditsSession: "unavailable", warning: chromeError.message }
-      return { ...identity, creditsSession: "ready" }
+      if (cdpURL && (cancelled || !cdpSession)) throw stopped("External Console sign-in did not finish; retry")
+      committed = true
+      return { ...identity, creditsSession: "ready", ...(cdpSession ? { cdpSession } : {}) }
+    } catch (error) {
+      // This run owns only its staged/new ADC. Every identity, duplicate,
+      // cancellation or storage failure leaves pre-existing ADCs untouched.
+      if (creating) await discard()
+      throw error
     } finally {
       // The sign-in's window, whatever the outcome, is closed here: one window,
       // opened once, and the person never has to close it. A gcloud still
@@ -808,7 +980,7 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         login.child.kill("SIGKILL")
         await login.done.catch(() => {})
       }
-      await close()
+      try { await close() } finally { await releaseRegistration?.() }
     }
   })()
   // The host may await the callback later. Retain failures as a result without

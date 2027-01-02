@@ -59,6 +59,140 @@ test("registers provider with interpolated account id in models.dev-driven confi
   });
 });
 
+const GEMMA = "@cf/google/gemma-4-26b-a4b-it";
+const QWEN = "@cf/qwen/qwen3.8-27b";
+const INKLING = "@cf/thinkingmachines/inkling-2-small";
+
+function reasoningCatalog() {
+  const catalog = fakeCatalog();
+  const models = catalog["cloudflare-workers-ai"].models;
+  models[GEMMA] = { reasoning: true, reasoning_options: [{ type: "toggle" }] };
+  models[QWEN] = {
+    reasoning: true,
+    reasoning_options: [
+      { type: "toggle" },
+      { type: "effort", values: ["low", "medium"] },
+      { type: "effort", values: ["medium", "xhigh"] },
+    ],
+  };
+  models[INKLING] = { reasoning: true, reasoning_options: [{ type: "effort", values: ["none", "high"] }] };
+  models.noOptions = { reasoning: true };
+  return catalog;
+}
+
+test("config and provider.models expose only the advertised efforts and toggle choices", async () => {
+  const catalog = reasoningCatalog();
+  catalog["cloudflare-workers-ai"].models.explicit = {
+    reasoning: true,
+    reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "none", "high"] }],
+  };
+  const plugin = await CloudflareWorkersAIPlugin({}, opts(catalog));
+  const cfg = {};
+  await plugin.config(cfg);
+  const configured = cfg.provider["cloudflare-workers-ai"].models;
+  const discovered = await plugin.provider.models({}, { auth: { key: "tok" } });
+  for (const models of [configured, discovered]) {
+    for (const [id, efforts] of [
+      [GEMMA, ["none", "high"]],
+      [QWEN, ["none", "low", "medium", "xhigh"]],
+      ["explicit", ["low", "none", "high"]],
+      [INKLING, ["none", "high"]],
+      ["@cf/deepseek/deepseek-r1", ["low", "high"]],
+      ["noOptions", []],
+    ]) {
+      assert.deepEqual(Object.keys(models[id].variants), efforts, id);
+      for (const effort of efforts) assert.deepEqual(models[id].variants[effort], { reasoningEffort: effort });
+    }
+  }
+  assert.deepEqual(Object.keys(configured[GEMMA]).sort(), [
+    "attachment", "cost", "interleaved", "limit", "modalities", "name", "reasoning", "tool_call", "variants",
+  ]);
+  assert.deepEqual(Object.keys(discovered[GEMMA]).sort(), [
+    "api", "capabilities", "cost", "id", "limit", "name", "providerID", "release_date", "status", "variants",
+  ]);
+});
+
+async function thinkingLoader(catalog = reasoningCatalog()) {
+  const sent = [];
+  const plugin = await CloudflareWorkersAIPlugin({}, {
+    accountId: ACCOUNT_ID,
+    discoveryTTLMs: 0,
+    fetchImpl: async (url, init) => {
+      if (url.includes("models.dev")) return Response.json(catalog);
+      sent.push(init);
+      return new Response("{}");
+    },
+  });
+  const loader = await plugin.auth.loader(async () => ({ key: "tok" }));
+  return { plugin, loader, sent, chat: loader.baseURL + "/chat/completions" };
+}
+
+test("toggle chat requests translate each off signal and keep unrelated options", async () => {
+  const { plugin, loader, sent, chat } = await thinkingLoader();
+  await plugin.config({});
+  for (const signal of [
+    { reasoning_effort: "none" },
+    { reasoning: { effort: "none" } },
+    { thinking: { type: "disabled" } },
+    { enable_thinking: false },
+    { reasoning_effort: "none", thinking: { type: "enabled" }, enable_thinking: true, chat_template_kwargs: [1] },
+  ]) {
+    const body = JSON.stringify({ model: GEMMA, messages: [], ...signal });
+    await loader.fetch(chat, { method: "POST", body });
+    assert.deepEqual(JSON.parse(sent.at(-1).body), {
+      model: GEMMA, messages: [], chat_template_kwargs: { enable_thinking: false },
+    });
+    assert.equal(sent.at(-1).headers.get("content-type"), "application/json");
+  }
+  const body = JSON.stringify({
+    model: QWEN,
+    reasoning: { effort: "none", summary: "auto" },
+    chat_template_kwargs: { enable_thinking: true, other: 1 },
+  });
+  await loader.fetch(new Request(chat + "/", { method: "POST", body }));
+  assert.deepEqual(JSON.parse(sent.at(-1).body), {
+    model: QWEN,
+    reasoning: { summary: "auto" },
+    chat_template_kwargs: { enable_thinking: false, other: 1 },
+  });
+});
+
+test("positive efforts, native none, non-chat requests and non-JSON bodies pass through", async () => {
+  const { plugin, loader, sent, chat } = await thinkingLoader();
+  await plugin.config({});
+  for (const [model, effort] of [[GEMMA, "high"], [QWEN, "low"], [QWEN, "xhigh"], [INKLING, "none"]]) {
+    const body = JSON.stringify({ model, reasoning_effort: effort }, null, 2);
+    await loader.fetch(chat, { method: "POST", body });
+    assert.equal(sent.at(-1).body, body);
+  }
+  const body = JSON.stringify({ model: GEMMA, reasoning_effort: "none" });
+  await loader.fetch(loader.baseURL + "/embeddings", { method: "POST", body });
+  assert.equal(sent.at(-1).body, body);
+  const bytes = new Uint8Array([0xff, 0, 1]);
+  await loader.fetch(new Request(chat, { method: "POST", body: bytes }));
+  assert.deepEqual(new Uint8Array(sent.at(-1).body), bytes);
+});
+
+test("the loader uses only the last successful catalog for thinking toggles", async () => {
+  const catalog = reasoningCatalog();
+  const { plugin, loader, sent, chat } = await thinkingLoader(catalog);
+  const body = JSON.stringify({ model: GEMMA, reasoning_effort: "none" });
+  const send = () => loader.fetch(chat, { method: "POST", body });
+  await send();
+  assert.equal(sent.at(-1).body, body, "no guessing before discovery");
+  await plugin.config({});
+  const models = catalog["cloudflare-workers-ai"].models;
+  delete catalog["cloudflare-workers-ai"].models;
+  await plugin.provider.models({}, { auth: { key: "tok" } });
+  await send();
+  assert.equal(JSON.parse(sent.at(-1).body).chat_template_kwargs.enable_thinking, false);
+  models[GEMMA] = models[INKLING];
+  catalog["cloudflare-workers-ai"].models = models;
+  await plugin.provider.models({}, { auth: { key: "tok" } });
+  await send();
+  assert.equal(sent.at(-1).body, body, "refresh removed the toggle");
+});
+
 test("init succeeds without accountId option (no load-time throw)", async () => {
   const noOpts = await CloudflareWorkersAIPlugin({}, { fetchImpl: async () => new Response("{}") });
   const cfg = {};
@@ -122,7 +256,7 @@ test("auth loader forwards chat/completions with bearer token", async () => {
   assert.match(seen.url, /\/chat\/completions$/);
 });
 
-test("auth loader rejects unknown models but passes other endpoints through", async () => {
+test("auth loader rejects unknown chat models but forwards other endpoints", async () => {
   const plugin = await CloudflareWorkersAIPlugin({}, opts());
   const cfg = {}; await plugin.config(cfg); // prime the model catalog
   const result = await plugin.auth.loader(async () => ({ key: "tok", metadata: { accountId: "" } }));
@@ -137,7 +271,7 @@ test("auth loader rejects unknown models but passes other endpoints through", as
       ),
     /last known Workers AI catalog/
   );
-  // Non-chat paths are forwarded untouched to the same base URL
+
   let forwarded = "";
   const o2 = opts();
   o2.fetchImpl = async (url) => {
@@ -148,13 +282,194 @@ test("auth loader rejects unknown models but passes other endpoints through", as
     return new Response("{}", { status: 200 });
   };
   const p2 = await CloudflareWorkersAIPlugin({}, o2);
+  const cfg2 = {}; await p2.config(cfg2); // the catalog must be primed to exercise the guard
   const r2 = await p2.auth.loader(async () => ({ key: "tok" }));
-  const resp2 = await r2.fetch(`${r2.baseURL}/embeddings`, {
+  for (const path of ["embeddings", "rerank", "audio/speech", "audio/transcriptions"]) {
+    const resp = await r2.fetch(`${r2.baseURL}/${path}`, {
+      method: "POST",
+      body: JSON.stringify({ model: path === "embeddings" ? "@cf/baai/bge-small-en-v1.5" : "@cf/nope" }),
+    });
+    assert.equal(resp.status, 200, path);
+    assert.ok(forwarded.endsWith(`/${path}`), path);
+  }
+});
+
+test("embeddinggemma-2 uses Cloudflare's run endpoint and unwraps its OpenAI response", async () => {
+  const payload = {
+    id: "embd-test",
+    object: "list",
+    data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }],
+    usage: { prompt_tokens: 8, total_tokens: 8 },
+  };
+  let seen;
+  const o = opts();
+  o.fetchImpl = async (url, init) => {
+    if (typeof url === "string" && url.includes("models.dev")) {
+      return new Response(JSON.stringify(fakeCatalog()));
+    }
+    seen = { url, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ result: payload, success: true, errors: [], messages: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json", "content-length": "999", "content-encoding": "gzip" },
+    });
+  };
+  const plugin = await CloudflareWorkersAIPlugin({}, o);
+  const cfg = {}; await plugin.config(cfg);
+  const loader = await plugin.auth.loader(async () => ({ key: "tok", metadata: { accountId: ACCOUNT_ID } }));
+  const resp = await loader.fetch(`${loader.baseURL}/embeddings`, {
     method: "POST",
-    body: JSON.stringify({ text: "x" }),
+    body: JSON.stringify({ model: "@cf/google/embeddinggemma-2", input: ["test"] }),
   });
-  assert.equal(resp2.status, 200);
-  assert.match(forwarded, /\/embeddings$/);
+  assert.equal(seen.url, `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/google/embeddinggemma-2`);
+  assert.deepEqual(seen.body, { model: "@cf/google/embeddinggemma-2", input: ["test"] });
+  assert.deepEqual(await resp.json(), payload);
+  assert.equal(resp.headers.get("content-length"), null);
+  assert.equal(resp.headers.get("content-encoding"), null);
+});
+
+test("the chat guard covers a trailing slash and skips bodies it cannot read", async () => {
+  let seen;
+  const o = opts();
+  o.fetchImpl = async (url, init) => {
+    if (typeof url === "string" && url.includes("models.dev")) {
+      return new Response(JSON.stringify(fakeCatalog()));
+    }
+    seen = { url, body: init.body };
+    return new Response("{}", { status: 200 });
+  };
+  const plugin = await CloudflareWorkersAIPlugin({}, o);
+  const cfg = {}; await plugin.config(cfg);
+  const loader = await plugin.auth.loader(async () => ({ key: "tok", metadata: { accountId: ACCOUNT_ID } }));
+
+  await assert.rejects(
+    async () =>
+      loader.fetch(`${loader.baseURL}/chat/completions/`, {
+        method: "POST",
+        body: JSON.stringify({ model: "@cf/nope" }),
+      }),
+    /last known Workers AI catalog/
+  );
+
+  const known = await loader.fetch(`${loader.baseURL}/chat/completions/`, {
+    method: "POST",
+    body: JSON.stringify({ model: "@cf/meta/llama-3-8b-instruct", messages: [] }),
+  });
+  assert.equal(known.status, 200);
+  assert.ok(seen.url.endsWith("/chat/completions/"));
+
+  const noModel = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ messages: [] }),
+  });
+  assert.equal(noModel.status, 200);
+
+  const notJson = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    body: "model=@cf/nope",
+  });
+  assert.equal(notJson.status, 200);
+  assert.equal(seen.body, "model=@cf/nope");
+});
+
+test("non-chat requests keep their body, headers and query string", async () => {
+  let seen;
+  const o = opts();
+  o.fetchImpl = async (url, init) => {
+    if (typeof url === "string" && url.includes("models.dev")) {
+      return new Response(JSON.stringify(fakeCatalog()));
+    }
+    seen = { url, init };
+    return new Response("{}", { status: 200 });
+  };
+  const plugin = await CloudflareWorkersAIPlugin({}, o);
+  const cfg = {}; await plugin.config(cfg);
+  const loader = await plugin.auth.loader(async () => ({ key: "tok", metadata: { accountId: ACCOUNT_ID } }));
+  const body = JSON.stringify({ model: "@cf/baai/bge-m3", input: ["x"] });
+  const resp = await loader.fetch(`${loader.baseURL}/embeddings?dimensions=1024`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-aig-authorization": "z", "cf-aig-metadata": "m" },
+    body,
+  });
+  assert.equal(resp.status, 200);
+  assert.equal(seen.url, `${loader.baseURL}/embeddings?dimensions=1024`);
+  assert.equal(seen.init.body, body);
+  assert.equal(seen.init.headers.get("authorization"), "Bearer tok");
+  assert.equal(seen.init.headers.get("content-type"), "application/json");
+  assert.equal(seen.init.headers.get("cf-aig-authorization"), "z");
+  assert.equal(seen.init.headers.get("cf-aig-metadata"), "m");
+});
+
+test("the embeddinggemma-2 reroute keeps the query string and leaves other bases and paths alone", async () => {
+  const seen = [];
+  const o = opts();
+  o.fetchImpl = async (url, init) => {
+    if (typeof url === "string" && url.includes("models.dev")) {
+      return new Response(JSON.stringify(fakeCatalog()));
+    }
+    seen.push({ url, body: init.body });
+    return new Response(JSON.stringify({ result: { data: [] }, success: true }), { status: 200 });
+  };
+  const plugin = await CloudflareWorkersAIPlugin({}, o);
+  const cfg = {}; await plugin.config(cfg);
+  const loader = await plugin.auth.loader(async () => ({ key: "tok", metadata: { accountId: ACCOUNT_ID } }));
+
+  await loader.fetch(`${loader.baseURL}/embeddings?dimensions=256`, {
+    method: "POST",
+    body: JSON.stringify({ model: "@cf/google/embeddinggemma-2", input: ["x"] }),
+  });
+  assert.equal(
+    seen.at(-1).url,
+    `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/google/embeddinggemma-2?dimensions=256`
+  );
+
+  await loader.fetch(`${loader.baseURL}/embeddings`, {
+    method: "POST",
+    body: JSON.stringify({ model: "@cf/baai/bge-m3", input: ["x"] }),
+  });
+  assert.ok(seen.at(-1).url.endsWith("/ai/v1/embeddings"));
+
+  await assert.rejects(
+    async () =>
+      loader.fetch(`${loader.baseURL}/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "@cf/google/embeddinggemma-2", messages: [] }),
+      }),
+    /last known Workers AI catalog/
+  );
+
+  const proxy = await CloudflareWorkersAIPlugin({}, { ...o, baseTemplate: "https://example.com/proxy" });
+  const proxyCfg = {}; await proxy.config(proxyCfg);
+  const proxyLoader = await proxy.auth.loader(async () => ({ key: "tok", metadata: { accountId: ACCOUNT_ID } }));
+  await proxyLoader.fetch("https://api.cloudflare.com/client/v4/accounts/whatever/ai/v1/embeddings", {
+    method: "POST",
+    body: JSON.stringify({ model: "@cf/google/embeddinggemma-2", input: ["x"] }),
+  });
+  assert.equal(seen.at(-1).url, "https://example.com/proxy/embeddings");
+});
+
+test("embeddinggemma-2 passes a failed or result-less response through unchanged", async () => {
+  const cases = [
+    { status: 400, body: { success: false, errors: [{ code: 8006, message: "bad input" }] } },
+    { status: 200, body: { success: true, messages: [] } },
+  ];
+  for (const c of cases) {
+    const o = opts();
+    o.fetchImpl = async (url) => {
+      if (typeof url === "string" && url.includes("models.dev")) {
+        return new Response(JSON.stringify(fakeCatalog()));
+      }
+      return new Response(JSON.stringify(c.body), { status: c.status, headers: { "content-type": "application/json" } });
+    };
+    const plugin = await CloudflareWorkersAIPlugin({}, o);
+    const cfg = {}; await plugin.config(cfg);
+    const loader = await plugin.auth.loader(async () => ({ key: "tok", metadata: { accountId: ACCOUNT_ID } }));
+    const resp = await loader.fetch(`${loader.baseURL}/embeddings`, {
+      method: "POST",
+      body: JSON.stringify({ model: "@cf/google/embeddinggemma-2", input: ["x"] }),
+    });
+    assert.equal(resp.status, c.status);
+    assert.deepEqual(await resp.json(), c.body);
+  }
 });
 
 test("a models.dev outage must not take chat requests down (request path never refreshes)", async () => {
@@ -236,16 +551,20 @@ test("usage reports free-allocation window with next UTC midnight reset", async 
 
 test("paid-only models are flagged (Paid) in config and provider.models", async () => {
   const catalog = fakeCatalog();
-  catalog["cloudflare-workers-ai"].models["@cf/zai-org/glm-5.3"] = {
-    name: "GLM 5.3",
-    limit: { context: 128000, output: 32000 },
-    modalities: { input: ["text"], output: ["text"] },
-  };
+  for (const id of ["@cf/zai-org/glm-5.3", "@cf/thinkingmachines/inkling-2-small"]) {
+    catalog["cloudflare-workers-ai"].models[id] = {
+      name: id,
+      limit: { context: 128000, output: 32000 },
+      modalities: { input: ["text"], output: ["text"] },
+    };
+  }
   const o = opts(catalog);
   const plugin = await CloudflareWorkersAIPlugin({}, o);
   const cfg = {};
   await plugin.config(cfg);
-  assert.match(cfg.provider["cloudflare-workers-ai"].models["@cf/zai-org/glm-5.3"].name, /Paid/, "config decoration");
+  for (const id of ["@cf/zai-org/glm-5.3", "@cf/thinkingmachines/inkling-2-small"]) {
+    assert.match(cfg.provider["cloudflare-workers-ai"].models[id].name, /Paid/, "config decoration");
+  }
   assert.equal(cfg.provider["cloudflare-workers-ai"].meta, undefined);
   const pm = cfg.provider["cloudflare-workers-ai"].models["@cf/meta/llama-3-8b-instruct"];
   assert.doesNotMatch(pm.name, /Paid/, "free model not flagged");
@@ -522,4 +841,22 @@ test("any other 429 keeps its own words: no Retry-After is added", async () => {
   assert.equal(resp.status, 429);
   assert.equal(resp.headers.get("retry-after"), null, "only a 3036 may name the midnight rest");
   assert.equal(JSON.parse(await resp.text()).errors[0].code, 700003, "body preserved");
+});
+
+// Archivemylife on X (agy-cli's sibling): a list handed back as the
+// account's own after a failed read dropped the models the user picked
+test("provider.models after a failed read keeps the fell-back mark", async () => {
+  let fail = false;
+  const o = opts();
+  o.discoveryTTLMs = 0;
+  o.fetchImpl = async () => (fail ? new Response("boom", { status: 502 }) : new Response(JSON.stringify(fakeCatalog())));
+  const plugin = await CloudflareWorkersAIPlugin({}, o);
+  const auth = { type: "api", key: "tok", metadata: { accountId: ACCOUNT_ID } };
+  const good = await plugin.provider.models({ models: {} }, { auth });
+  assert.ok(good["@cf/meta/llama-3-8b-instruct"]);
+  assert.equal(good[Symbol.for("magpie.fellBack")], undefined);
+  fail = true;
+  const kept = await plugin.provider.models({ models: {} }, { auth });
+  assert.deepEqual(Object.keys(kept), Object.keys(good));
+  assert.equal(kept[Symbol.for("magpie.fellBack")], true);
 });

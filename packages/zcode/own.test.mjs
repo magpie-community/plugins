@@ -10,7 +10,7 @@ import { join } from "node:path"
 
 let ZCodeAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   process.env.ZCODE_CREDENTIAL_SECRET = "test-seed"
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
 })
@@ -23,9 +23,19 @@ function enc(text) {
   const data = Buffer.concat([c.update(text, "utf8"), c.final()])
   return "enc:v1:" + [iv, c.getAuthTag(), data].map((b) => b.toString("base64url")).join(".")
 }
-function zcodeHas(store, setting = {}) {
+// ZCode 3.18 writes its values enc:v2 (#1196): the key by the source the
+// envelope names — env here, the test's ZCODE_CREDENTIAL_SECRET — hashed
+// into the envelope, checked before the payload is opened.
+function enc2(text, key = createHash("sha256").update("test-seed").digest()) {
+  const iv = randomBytes(12)
+  const c = createCipheriv("aes-256-gcm", key, iv)
+  const data = Buffer.concat([c.update(text, "utf8"), c.final()])
+  const payload = [iv, c.getAuthTag(), data].map((b) => b.toString("base64url")).join(".")
+  return `enc:v2:env:${createHash("sha256").update(key).digest("hex").slice(0, 24)}:${payload}`
+}
+function zcodeHas(store, setting = {}, E = enc) {
   mkdirSync(dir(), { recursive: true })
-  writeFileSync(join(dir(), "credentials.json"), JSON.stringify(Object.fromEntries(Object.entries(store).map(([k, v]) => [k, enc(v)]))))
+  writeFileSync(join(dir(), "credentials.json"), JSON.stringify(Object.fromEntries(Object.entries(store).map(([k, v]) => [k, E(v)]))))
   writeFileSync(join(dir(), "setting.json"), JSON.stringify(setting))
 }
 const KEY = "account-provider:coding-plan:account:zai-individual-coding-plan:account:u1:api-key"
@@ -55,6 +65,16 @@ test("the sign-in takes ZCode's account and key, and follows ZCode after", async
   expect(_internal.stateOf(auth)).toMatchObject({ key: "", token: "tok-team", org: "org1", project: "p1", jwt: "j2" })
 })
 
+test("the computer the sign-in's state names survives following ZCode", async () => {
+  zcodeHas({ [KEY]: "id1.secret1", zcodejwttoken: "Bearer j1", "oauth:zai:user_info": JSON.stringify({ email: "ada@phone.local" }) })
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  const computer = { platform: "darwin", arch: "arm64", osVersion: "24.6.0", language: "ja-JP", timezone: "Asia/Tokyo" }
+  const auth = { ...got, type: "oauth", refresh: JSON.stringify({ ...JSON.parse(got.refresh), computer }) }
+  expect(_internal.stateOf(auth)).toMatchObject({ computer, key: "id1.secret1", jwt: "j1" })
+})
+
 test("with ZCode signed out, the sign-in says so", async () => {
   zcodeHas({})
   const hooks = await ZCodeAuthPlugin({ client: {} })
@@ -62,6 +82,51 @@ test("with ZCode signed out, the sign-in says so", async () => {
   const got = await (await m.authorize()).callback()
   expect(got.type).toBe("failed")
   expect(got.error).toContain("ZCode isn't signed in")
+})
+
+// ZCode 3.18 writes its values enc:v2 (#1196); the key comes from the
+// source the envelope names, and its user_info keeps id/username/
+// displayName where 3.17 kept email/name/user_id.
+test("the sign-in reads ZCode 3.18's enc:v2 credentials, and follows ZCode after (#1196)", async () => {
+  const v2 = (store, setting) => zcodeHas(store, setting, enc2)
+  v2({ [KEY]: "id1.secret1", zcodejwttoken: "Bearer j1", "oauth:zai:user_info": JSON.stringify({ id: "u9", username: "bo", displayName: "Bo" }) })
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.type).toBe("success")
+  expect(got.accountId).toBe("Bo")
+  expect(got.uid).toBe("u9")
+  expect(got.access).toBe("id1.secret1")
+  const auth = { ...got, type: "oauth" }
+  expect(_internal.stateOf(auth)).toMatchObject({ key: "id1.secret1", jwt: "j1" })
+
+  // ZCode renews its session, still enc:v2
+  v2({ [KEY]: "id2.secret2", zcodejwttoken: "j2", "oauth:zai:user_info": JSON.stringify({ id: "u9", displayName: "Bo" }) })
+  expect(_internal.stateOf(auth)).toMatchObject({ key: "id2.secret2", jwt: "j2" })
+})
+
+// the envelope's hash tells the right key without opening the store: a
+// value keyed elsewhere is not opened with this machine's
+test("an enc:v2 value this machine's key doesn't open is not read as a sign-in", async () => {
+  zcodeHas({ zcodejwttoken: "Bearer j1" }, {}, (v) => enc2(v, createHash("sha256").update("another-seed").digest()))
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.type).toBe("failed")
+  expect(got.error).toContain("ZCode isn't signed in")
+})
+
+// a sign-in added while 3.18's form was unreadable was named by the
+// fallback alone ("ZCode", no uid of its own); with the form reading
+// again it follows ZCode's account — no other could it have been named
+// for. One that carried a uid still keeps to it.
+test("the app sign-in named by the fallback alone follows ZCode's 3.18 account", async () => {
+  zcodeHas({ [KEY]: "id1.secret1", zcodejwttoken: "j1", "oauth:zai:user_info": JSON.stringify({ id: "u9", displayName: "Bo" }) }, {}, enc2)
+  const legacy = { type: "oauth", accountId: "ZCode", access: "stale", refresh: JSON.stringify({ source: "zcode", device: "d1", site: "zai", base: "https://api.z.ai/api/anthropic", key: "", jwt: "stale" }) }
+  expect(_internal.stateOf(legacy)).toMatchObject({ key: "id1.secret1", jwt: "j1" })
+
+  const uid = { ...legacy, accountId: "Ada", uid: "u1" }
+  expect(_internal.stateOf(uid)).toMatchObject({ key: "", jwt: "stale" })
 })
 
 test("a sign-in not ZCode's keeps its own key", () => {
@@ -252,6 +317,52 @@ test("ZCode 3.16's key location gives the coding plan its key", async () => {
   expect(sent[0]).toEqual(["GET", "https://api.z.ai/api/biz/v1/organization/o/projects/p/api_keys/copy/gone", "Bearer tok-z"])
 })
 
+// ZCode 4.2 writes the key location as project-key-location:v2 — the same
+// array and value as v1, a new prefix alone. The account's v2 entry is read
+// where its v1 would be; another account's v2 is left alone; and an account
+// whose stale v1 sits beside its v2, first in the file, still has the v2
+// asked — it is what 4.2 wrote last, where the key now lives.
+test("ZCode 4.2's v2 key location gives the coding plan its key", async () => {
+  const loc = (ver, fam, account) =>
+    `project-key-location:${ver}:` + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", fam, account, null, 1, "non-team"]))
+  zcodeHas(
+    {
+      zcodejwttoken: "Bearer j1",
+      "oauth:bigmodel:access_token": "tok-b12",
+      "oauth:bigmodel:user_info": JSON.stringify({ id: "u12", email: "q12@example.com" }),
+      // the account's own stale v1, kept beside its v2 and first in the file
+      [loc("v1", "bigmodel", "u12")]: JSON.stringify({ organizationId: "org12", projectId: "proj12", apiKeyId: "k12old" }),
+      [loc("v2", "bigmodel", "u12")]: JSON.stringify({ organizationId: "org12", projectId: "proj12", apiKeyId: "k12" }),
+      // another account's v2 location is left alone
+      [loc("v2", "bigmodel", "u13")]: JSON.stringify({ organizationId: "org13", projectId: "proj13", apiKeyId: "k13" }),
+      // another account's stale v1 too
+      [loc("v1", "bigmodel", "u14")]: JSON.stringify({ organizationId: "org14", projectId: "proj14", apiKeyId: "k14" }),
+    },
+    { providerFamilyDomain: "bigmodel" },
+  )
+  const sent = []
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input)
+    sent.push([init.method ?? "GET", url])
+    if (url.includes("/api_keys/copy/k12")) return Response.json({ code: 200, data: { secretKey: "sec12" } })
+    if (url.includes("/api/biz/subscription/list")) return Response.json({ code: 200, data: [{ productName: "GLM Coding Pro", status: "VALID" }] })
+    if (url.includes("/zcode-plan/billing/balance")) return Response.json({ code: 0, data: { plans: [] } })
+    return new Response("{}", { status: 404 })
+  }
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.type).toBe("success")
+  const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
+  expect(s).toMatchObject({ key: "k12.sec12", site: "bigmodel", base: "https://open.bigmodel.cn/api/anthropic" })
+  const urls = sent.map(([, u]) => u).join(" ")
+  expect(urls).toContain("/api_keys/copy/k12")
+  expect(urls).not.toContain("k12old")
+  expect(urls).not.toContain("k13")
+  expect(urls).not.toContain("k14")
+  _internal.routes.clear()
+})
+
 // dinghao-8 (#439): the same ZCode 3.16 sign-in's model list. models() read
 // the sign-in without its key, so plansOf took it for a Start Plan one and
 // listed that plan's models: GLM-5.3, which ZCode's config gives
@@ -314,4 +425,69 @@ test("ZCode 3.16's key location lists the coding plan's models", async () => {
   )
   _internal.routes.clear()
   await expect(hooks.provider.models({ models: {} }, { auth: { ...z, type: "oauth" } })).rejects.toThrow("coding plan key")
+})
+
+// ZCode 3.18's China sign-in keeps its identity under zai_cn. Losing it
+// makes every gift-only account "ZCode" and lets it follow a different
+// account's session when the app switches users.
+test("the app's China sign-in keeps its identity and follows only that user", async () => {
+  const as = (id) => JSON.stringify({ email: "ada@phone.local", user_id: id })
+  zcodeHas({
+    zcodejwttoken: "Bearer china-a",
+    "oauth:active_provider": "zai_cn",
+    "oauth:zai_cn:user_info": as("china-user-a"),
+  })
+  const auth = await appSignIn()
+  expect(auth.accountId).toBe("ada")
+  expect(auth.uid).toBe("china-user-a")
+
+  zcodeHas({
+    zcodejwttoken: "Bearer china-renewed",
+    "oauth:active_provider": "zai_cn",
+    "oauth:zai_cn:user_info": as("china-user-a"),
+  })
+  expect((await _internal.stateOf(auth)).jwt).toBe("china-renewed")
+
+  // Two accounts may share the same display name; the uid guards them.
+  zcodeHas({
+    zcodejwttoken: "Bearer china-b",
+    "oauth:active_provider": "zai_cn",
+    "oauth:zai_cn:user_info": as("china-user-b"),
+  })
+  expect((await _internal.stateOf(auth)).jwt).toBe("china-a")
+})
+
+test.each(["zai_cn", "zai", "bigmodel"])("the app's active %s identity wins over another provider's cached profile", async (active) => {
+  const store = { zcodejwttoken: "Bearer active-session", "oauth:active_provider": active }
+  for (const family of ["zai", "zai_cn", "bigmodel"])
+    store[`oauth:${family}:user_info`] = JSON.stringify({ email: `${family}@example.com`, user_id: `user-${family}` })
+  zcodeHas(store)
+  const auth = await appSignIn()
+  expect(auth.accountId).toBe(`${active}@example.com`)
+  expect(auth.uid).toBe(`user-${active}`)
+})
+
+// ZCode 3.18 writes credentials.json's values as "enc:v2:os:…", which this
+// plugin can't read: the sign-in and the card say so, never "sign in again"
+// (#1196). The values are the shape the reporter showed, not real ones.
+test("ZCode 3.18's enc:v2 credentials are named as unreadable, not as signed out", async () => {
+  mkdirSync(dir(), { recursive: true })
+  const v2 = "enc:v2:os:" + "A".repeat(24) + ":" + "B".repeat(312)
+  writeFileSync(join(dir(), "credentials.json"), JSON.stringify({ zcodejwttoken: v2, "oauth:bigmodel:access_token": v2, "oauth:active_provider": v2 }))
+  writeFileSync(join(dir(), "setting.json"), "{}")
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.type).toBe("failed")
+  expect(got.error).toMatch(/ZCode 3\.18 keeps its sign-in in a new form/)
+
+  // an account signed in before: its card's gift line says why, too
+  const line = _internal.giftSignIn({ source: "zcode", key: "id1.secret1" }, false)
+  expect(line.display).toMatch(/ZCode 3\.18 keeps its sign-in in a new form/)
+  // a browser sign-in with no session is still asked to sign in again
+  expect(_internal.giftSignIn({ key: "id1.secret1" }, false).display).toBe("this sign-in has no ZCode session: sign in again")
+
+  // enc:v1 again: back to the old words
+  zcodeHas({})
+  expect(_internal.giftSignIn({ source: "zcode", key: "id1.secret1" }, false).display).toBe("this sign-in has no ZCode session: sign in again")
 })

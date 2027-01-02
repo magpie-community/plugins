@@ -1,12 +1,16 @@
 {
   "name": "@magpie-community/opencode-qoder-auth",
-  "version": "0.2.50",
-  "description": "Qoder and QwenWork (千问办公) subscriptions in OpenCode and magpie: qoder.com, qoder.cn, gateway.qwenwork.cn and the enterprise flagship (VPC)",
+  "version": "0.2.119",
+  "description": "Qoder and QwenWork (千问办公) subscriptions in OpenCode and magpie: qoder.com, qoder.cn, gateway.qwenwork.cn, qwenwork.ai (QwenWork Intl) and the enterprise flagship, VPC and dedicated domains",
   "type": "module",
-  "main": "./index.mjs",
-  "exports": "./index.mjs",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
   "files": [
     "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
     "README.md",
     "LICENSE-CLIProxyAPI"
   ],
@@ -17,6 +21,7 @@
     "qoder",
     "qoder-cn",
     "qwenwork",
+    "qwenwork-intl",
     "千问办公"
   ],
   "license": "MIT",

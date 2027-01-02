@@ -64,11 +64,22 @@ GitHub login.
   | x_ai | `@ai-sdk/openai-compatible` | chat completions |
   | google | `@ai-sdk/google` | generateContent |
 
+- **Thread and prompt:** like Zed's editor, each request names its
+  `thread_id` and `prompt_id`. The thread comes from the conversation's
+  session (or, without one, its first user message), so every turn of one
+  conversation is one thread. The prompt changes with each message the user
+  sends and stays the same through the tool calls that answer it. Both are
+  UUIDs hashed with a per-process salt, so they name nothing they were made
+  from.
 - **Request changes, as magpie makes them:**
   - Anthropic: the request loses `stream`, since the cloud always streams.
     Every `tool_result` gets `is_error` (Zed's cloud refuses one without it).
   - xAI: `max_tokens` becomes `max_completion_tokens`.
   - Gemini: the model is named in the request as `models/<id>`.
+    `thinkingConfig.thinkingLevel` is sent uppercase (`HIGH`) and
+    `toolConfig.functionCallingConfig.mode` lowercase (`auto`), the only
+    spellings Zed's cloud parses. A model's effort variants are keyed
+    lowercase (`low`, `high`) whatever case Zed's model list uses.
 - **Replies:**
   - Zed's newline-delimited lines are sent back as each API's own
     server-sent events.
@@ -79,7 +90,10 @@ GitHub login.
     (chat) reply that has already said something, and has no tool call
     half written, ends cut short instead, with a note saying so, a `stop`
     and `[DONE]` (#91). magpie's gateway can go on with an Anthropic or
-    Responses reply cut short, but not with a chat one.
+    Responses reply cut short, but not with a chat one. An agent that
+    doesn't speak Chat Completions itself (Claude Code, Codex) gets the
+    error there too and asks again, since 0.1.23 (#2685), with a magpie
+    that names the API the agent speaks (`x-magpie-caller-api`).
   - A 402 means the plan doesn't include Zed's hosted models, or its
     allowance is used up.
 

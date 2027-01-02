@@ -83,17 +83,30 @@ inline response budget and lossless `0600` spill files for oversized outputs):
 ## Trajectory Page
 
 The package declares the **LayerFS trajectory** (`轨迹`) page served by the
-plugin host's localhost-only `page-service.mjs` (`pagePort`, default `43717`,
-no CORS, Origin-refused, Host-checked, `X-Content-Type-Options: nosniff`). It
-starts lazily only once a `LAYERFS_ROOT` holds at least one project and renders
-live commits, branches, byte-dedup curves, and calling-agent badges without ever
-writing into the installed plugin folder.
+plugin host's localhost-only `page-service.mjs` (`magpie.page.service`, default
+port `43717`, configurable via `pagePort`):
+
+- **Remote & local forwarding (`magpie.page.service`):** `page/index.html`
+  navigates to Magpie's authenticated service forward when opened from `magpie web`,
+  a remote browser, or Docker (`#1228`), and falls back to `http://127.0.0.1:<port>/`
+  on older hosts.
+- **Zero-write startup & host-handover recovery:** The service starts at host
+  load so frames never hang on `"Connecting…"`. When `LAYERFS_ROOT` has no
+  initialized Store yet, it serves the empty state without instantiating
+  `NativeBackend` or creating any directory on disk, reloading every 5 seconds
+  until the first `provision` lands. Failed port binds during host handovers
+  retry automatically with bounded 1–30 s backoff.
+- **Loopback & framing security:** Emits no CORS headers, refuses any `Origin`
+  header and non-loopback `Host` headers, serves `X-Content-Type-Options: nosniff`
+  and `Content-Security-Policy: frame-ancestors` restricted to Magpie's window,
+  syncs Magpie theme and wallpaper tokens over `postMessage`, and never writes
+  into the installed `page/` directory.
 
 ## Develop & Test
 
 ```sh
-bun test packages/layerfs/      # pure-native LayerFS v2.0+ integration & page suites
-bun scripts/check.mjs layerfs   # plugin contract & tool schema verification
+bun test packages/layerfs/      # pure-native LayerFS v2.0+ integration, lifecycle & page suites
+bun scripts/check.mjs layerfs   # plugin contract, port, framing & tool schema verification
 ```
 
 Zero runtime npm dependencies; MIT licensed.

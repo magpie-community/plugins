@@ -3,7 +3,8 @@
 // Google's and xAI's — asked through cloud.zed.dev, as the Zed editor asks
 // them. Ported from magpie's built-in Zed account (internal/zed,
 // internal/provider/zed*.go, internal/gateway/zed.go), which was read from
-// Zed's source (github.com/zed-industries/zed, 1.23.0):
+// Zed's source (github.com/zed-industries/zed, 1.23.0; the requests' headers
+// checked again against 1.33.0):
 //
 //   - Sign-in: an RSA-2048 key is made, a port of 127.0.0.1 listened on, and
 //     zed.dev/native_app_signin opened with the port and the key's public
@@ -24,6 +25,7 @@
 // fetch below wraps it, and turns Zed's lines back into that provider's own
 // server-sent events.
 
+import { breakToolRefLoops } from "./ref-loops.mjs"
 import crypto from "node:crypto"
 import http from "node:http"
 
@@ -32,7 +34,7 @@ const PROVIDER = "zed"
 const SITE = "https://zed.dev"
 const CLOUD = "https://cloud.zed.dev"
 // the Zed release the requests say they come from
-const VERSION = "1.23.0"
+const VERSION = "1.33.0"
 const SUCCEEDED = SITE + "/native_app_signin_succeeded"
 // the base URL the AI SDK is given; the fetch sends every request to
 // CLOUD/completions, whatever path the SDK adds
@@ -376,7 +378,15 @@ function variant(provider, effort) {
   return { reasoningEffort: effort }
 }
 
-const effortsOf = (m) => (m.supported_effort_levels ?? []).map((e) => e?.value).filter(Boolean)
+// effortsOf is the efforts a model lists, lowercase whatever case /models
+// writes them in. Zed's /models came to list a Gemini model's levels
+// uppercase (LOW, MEDIUM, HIGH), so the variants were keyed LOW and carried
+// thinkingLevel "LOW": hosts that map efforts by key (magpie's pi profile)
+// matched none of them, and @ai-sdk/google, whose thinkingLevel is
+// minimal/low/medium/high, refuses an uppercase one (Yezike-yyy, #215). A
+// variant keeps the AI SDK's spelling; the gemini wire in providerRequest
+// uppercases the level for Zed.
+const effortsOf = (m) => [...new Set((m.supported_effort_levels ?? []).map((e) => e?.value).filter((v) => typeof v === "string" && v).map((v) => v.toLowerCase()))]
 
 // entry is a model as OpenCode's config declares it.
 function entry(m) {
@@ -538,6 +548,86 @@ async function bodyText(body) {
   return await new Response(body).text()
 }
 
+// ---- the thread a request belongs to ----------------------------------------------
+//
+// Zed's editor names every completion's thread and prompt: CompletionBody's
+// thread_id is the agent thread's id (a UUID made once per thread) and
+// prompt_id one made again for each message the user sends, the same
+// through the tool calls that answer it (zed crates/cloud_llm_client
+// CompletionBody, crates/agent thread.rs build_completion_request and
+// advance_prompt_id). The plugin sent neither, so to Zed's cloud every
+// request was a thread of its own; a Gemini 4 Argon conversation of 180k to
+// 230k tokens read no cache on any of 11 requests (plugins#731), where Zed
+// bills Argon's implicit cache hits for its own editor's threads.
+//
+// SESSION carries the conversation magpie (or OpenCode) names a request by,
+// from the chat.headers hook to the loader's fetch. It goes no further.
+const SESSION = "x-magpie-zed-session"
+
+// SALT is what the ids are derived with, so they say nothing of the session
+// or the words they were made from. New in each process.
+const SALT = crypto.randomBytes(16).toString("hex")
+
+// uuidOf is a version 4 UUID made of a hash's first 16 bytes: the shape of
+// the ids Zed's editor sends.
+function uuidOf(s) {
+  const b = Buffer.from(crypto.createHash("sha256").update(SALT + "|" + s).digest().subarray(0, 16))
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = b.toString("hex")
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+// textOf is the words a message's content says: a string, or its text parts
+// (Anthropic's and Chat's text blocks, Responses' input_text, Gemini's
+// parts). Tool results, images and calls say none.
+function textOf(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content
+    .map((p) => (p && typeof p === "object" && typeof p.text === "string" && !p.thought && p.type !== "tool_result" ? p.text : ""))
+    .join("")
+}
+
+// prompts is what each message the user wrote says, in order, in the
+// request's own API: a turn carrying only tool results (Anthropic's user
+// turn of tool_result blocks, Gemini's functionResponse parts, Chat's tool
+// role, Responses' function_call_output) is the answer to a call, not a
+// message the user sent.
+function prompts(wire, req) {
+  let turns = []
+  if (wire === "gemini") turns = (Array.isArray(req.contents) ? req.contents : []).filter((c) => (c?.role ?? "user") === "user").map((c) => textOf(c.parts))
+  else if (wire === "responses") {
+    if (typeof req.input === "string") turns = [req.input]
+    else turns = (Array.isArray(req.input) ? req.input : []).filter((m) => m?.role === "user" && (m.type ?? "message") === "message").map((m) => textOf(m.content))
+  } else turns = (Array.isArray(req.messages) ? req.messages : []).filter((m) => m?.role === "user").map((m) => textOf(m.content))
+  return turns.filter((t) => t.trim())
+}
+
+// threadOf is the request's thread_id and prompt_id, as Zed's editor sends
+// them: the thread from the session magpie (or OpenCode) names, else from the
+// conversation's first user message, which every later turn repeats; the
+// prompt from the thread and how many messages the user has sent in it, so
+// the tool calls answering one message share its prompt_id and the next
+// message gets a new one. The account (its user id) is part of both, so one
+// conversation two accounts answer is a thread of each's own. {} when the
+// request names neither a session nor a user message.
+function threadOf(wire, req, session, who) {
+  const said = prompts(wire, req)
+  const key = session ? "session|" + session : said.length ? "first|" + said[0] : ""
+  if (!key) return {}
+  const thread = uuidOf("zed-thread|" + who + "|" + key)
+  return { thread_id: thread, prompt_id: uuidOf("zed-prompt|" + thread + "|" + said.length) }
+}
+
+// sessionOf takes the session a chat.headers hook named off the headers,
+// with the header: it goes no further than here.
+function sessionOf(headers) {
+  if (!headers) return ""
+  const h = new Headers(headers)
+  return String(h.get(SESSION) ?? "").trim().slice(0, 128)
+}
+
 // wireOf is the API a request was written in, from the path the AI SDK
 // sent it to, and the model named in a Gemini path.
 function wireOf(url) {
@@ -614,12 +704,60 @@ function withoutSystemTurns(messages) {
   return out
 }
 
+// Zed's cloud parses a Google request with its own serde enums (zed
+// crates/google_ai), which take fewer spellings than Google's API does:
+// ThinkingLevel is UPPERCASE only (MINIMAL, LOW, MEDIUM, HIGH) and
+// FunctionCallingMode lowercase only (auto, any, none).
+//   - The tool-calling mode, as the AI SDK and magpie's Code Assist envelope
+//     write it (AUTO, ANY, NONE), was answered 400 "failed to parse Google AI
+//     request: unknown variant `AUTO`, expected one of `auto`, `any`, `none`",
+//     so every turn that declared a tool failed (atticuskk, magpie#4657).
+//     VALIDATED, which Zed has no variant for, is asked as auto.
+//   - The thinking level, as the AI SDK and magpie's own translation write it
+//     (high), was answered "unknown variant `high`, expected one of
+//     `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`" (#215). An empty one is left out.
+// geminiEnums spells both as Zed takes them (ump45nose, #587).
+const ZED_MODE = { AUTO: "auto", ANY: "any", NONE: "none", VALIDATED: "auto", MODE_UNSPECIFIED: "auto" }
+
+function geminiEnums(req) {
+  const tc = req.generationConfig?.thinkingConfig
+  if (tc && typeof tc.thinkingLevel === "string") {
+    if (tc.thinkingLevel) tc.thinkingLevel = tc.thinkingLevel.toUpperCase()
+    else delete tc.thinkingLevel
+  }
+  const fc = req.toolConfig?.functionCallingConfig
+  if (fc && typeof fc.mode === "string") fc.mode = ZED_MODE[fc.mode.toUpperCase()] ?? fc.mode.toLowerCase()
+}
+
 // providerRequest is the request as Zed takes it for its provider's API,
 // and whether the caller asked for a stream (Zed always streams).
 function providerRequest(wire, req, model) {
   switch (wire) {
     case "anthropic": {
       const stream = !!req.stream
+      // Zed's cloud parses context_management into its own enum (zed
+      // crates/anthropic), which has only compact_20260112, and edits is
+      // required: any other edit (Claude Code's clear_thinking_20251015,
+      // clear_tool_uses_20250919) is answered 400 "unknown variant …,
+      // expected `compact_20260112`" (nllay, #636). Only compaction goes on,
+      // and without one the field is left out.
+      if ("context_management" in req) {
+        const cm = req.context_management
+        const edits = Array.isArray(cm?.edits) ? cm.edits.filter((e) => e?.type === "compact_20260112") : []
+        if (edits.length) req.context_management = { ...cm, edits }
+        else delete req.context_management
+      }
+      // Zed's cloud parses thinking.display into its own enum too, which has
+      // only omitted and summarized: Claude Code's "updates" was answered 400
+      // "unknown variant `updates`, expected `omitted` or `summarized`"
+      // (gogoing1024, #708). "highlights" goes as summarized, the thinking
+      // still shown; "updates" or any other is left out, as Claude Code
+      // itself sends it again after Anthropic's API refuses one.
+      const th = req.thinking
+      if (th && typeof th === "object" && "display" in th && th.display !== "omitted" && th.display !== "summarized") {
+        if (th.display === "highlights") th.display = "summarized"
+        else delete th.display
+      }
       // Zed's Anthropic request has no stream field: the cloud always streams
       delete req.stream
       // Zed's cloud refuses a tool result without is_error ("missing field
@@ -630,6 +768,13 @@ function providerRequest(wire, req, model) {
         }
       }
       if (Array.isArray(req.messages)) req.messages = withoutSystemTurns(req.messages)
+      // Zed's cloud takes a message's content as blocks only: a string, which
+      // Anthropic's own API takes as one text block, is answered 400 "failed
+      // to parse Anthropic request: invalid type: string, expected a
+      // sequence" (magpie's model test sends "hi" so; Been on Discord)
+      for (const m of Array.isArray(req.messages) ? req.messages : []) {
+        if (typeof m?.content === "string") m.content = asBlocks(m.content)
+      }
       return { req, stream }
     }
     case "responses": {
@@ -651,7 +796,13 @@ function providerRequest(wire, req, model) {
       delete req.session_id
       delete req.sessionId
       req.model = "models/" + model
-      return { req }
+      geminiEnums(req)
+      // a tool schema whose $refs loop through required fields (Codex's
+      // request_environment_input) is answered 400 "ref loops are only
+      // supported if they include optional or nullable property values" by
+      // Google for the whole request: such loops are broken (ref-loops.mjs,
+      // plugins#2183)
+      return { req: breakToolRefLoops(req).body }
     }
   }
 }
@@ -794,13 +945,22 @@ function eventError(wire, ev) {
 // broke off after it said something, as zen-free does (#91): magpie's
 // gateway can go on with an Anthropic or Responses reply cut short, not
 // with a Chat one, and failing it would throw away what the client was
-// already shown.
+// already shown. Only for a client that speaks Chat (speaksChat): one that
+// speaks another API is given the error, which its agent asks again on,
+// where the note and a stop end its turn (#2685).
 const CUT_SHORT_NOTE = "(The reply was cut short: Zed closed the stream before it finished. Ask again to go on.)"
+
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
 
 // chatSaid follows a streamed chat reply's choices: which wrote text,
 // which have finished, and whether a tool call was begun (its arguments
 // may be half written, so a reply cut short after one stays an error).
-function chatSaid() {
+// noted false: a choice still open is never ended with the note.
+function chatSaid(noted) {
   const wrote = new Set()
   const open = new Set()
   const tools = new Set()
@@ -820,12 +980,14 @@ function chatSaid() {
       }
     },
     // the frames that end the reply cut short, or undefined when it must
-    // fail: nothing said, or a tool call begun and not finished
+    // fail: nothing said, a tool call begun and not finished, or a choice
+    // still open for a client that takes no note
     end() {
       if (!open.size && !tools.size && !done.size) return undefined
       if ([...tools].some((i) => !done.has(i))) return undefined
       const left = [...open].filter((i) => !done.has(i)).sort((a, b) => a - b)
       if (!left.length) return ["data: [DONE]\n\n"]
+      if (!noted) return undefined
       const chunk = (choices) => sse("chat", { id: meta?.id ?? "chatcmpl-cut-short", object: "chat.completion.chunk", created: meta?.created ?? Math.floor(Date.now() / 1000), model: meta?.model, choices })
       return [
         chunk(left.map((index) => ({ index, delta: { content: (wrote.has(index) ? "\n\n" : "") + CUT_SHORT_NOTE }, finish_reason: null }))),
@@ -842,7 +1004,7 @@ function chatSaid() {
 // provider's own error event, a reply that broke off or ended without an
 // answer — is answered as a refused request with its status (a 429, a 402
 // is another account's turn), not a 200 whose stream carries it.
-async function streamed(wire, res) {
+async function streamed(wire, res, noted) {
   const wrapped = !!res.headers.get("x-zed-server-supports-status-messages")
   const it = lines(res.body, wrapped)
   const head = []
@@ -886,7 +1048,7 @@ async function streamed(wire, res) {
         else if (wire === "responses") put(`event: error\ndata: ${JSON.stringify(errorBody(wire, status, message))}\n\n`)
         else put(`data: ${JSON.stringify(errorBody(wire, status, message))}\n\n`)
       }
-      const chat = wire === "chat" ? chatSaid() : null
+      const chat = wire === "chat" ? chatSaid(noted) : null
       for (const ev of head) {
         chat?.see(ev)
         put(sse(wire, ev))
@@ -979,6 +1141,7 @@ function responsesWhole(events) {
 function chatWhole(events) {
   let out = null
   const choices = []
+  const open = new Map() // "choice:index" -> the call being written there
   for (const ev of events) {
     out ??= { id: ev.id, object: "chat.completion", created: ev.created, model: ev.model }
     if (ev.usage) out.usage = ev.usage
@@ -989,7 +1152,17 @@ function chatWhole(events) {
       if (d.reasoning_content) ch.message.reasoning_content = (ch.message.reasoning_content ?? "") + d.reasoning_content
       for (const t of d.tool_calls ?? []) {
         const calls = (ch.message.tool_calls ??= [])
-        const tc = (calls[t.index ?? 0] ??= { id: "", type: "function", function: { name: "", arguments: "" } })
+        // a new id at an index in use is a new call, not more of the open
+        // one: two calls at one index ran together as {"a"}{"b"}
+        // (plugins#930). No id, or the same one, goes on with it.
+        const key = `${c.index ?? 0}:${t.index ?? 0}`
+        let tc = open.get(key)
+        if (!tc || (t.id && tc.id && t.id !== tc.id)) {
+          tc = { id: "", type: "function", function: { name: "", arguments: "" } }
+          if (calls[t.index ?? 0]) calls.push(tc)
+          else calls[t.index ?? 0] = tc
+          open.set(key, tc)
+        }
         if (t.id) tc.id = t.id
         if (t.function?.name) tc.function.name += t.function.name
         if (t.function?.arguments) tc.function.arguments += t.function.arguments
@@ -1058,8 +1231,10 @@ async function complete(s, url, init) {
   if (!req || typeof req !== "object") return errorResponse(w.wire, 400, "an unreadable request")
   const id = w.model ?? String(req.model ?? "")
   const vendor = vendors.get(id) ?? WIRE_VENDOR[w.wire]
+  // read before providerRequest moves anything: the turns as the caller wrote them
+  const ids = threadOf(w.wire, req, sessionOf(init?.headers), s.userId ?? "")
   const { req: pr, stream = w.stream } = providerRequest(w.wire, req, id)
-  const body = JSON.stringify({ provider: vendor, model: id, provider_request: pr })
+  const body = JSON.stringify({ ...ids, provider: vendor, model: id, provider_request: pr })
   let res
   let renewed = false
   let moved = false
@@ -1114,7 +1289,7 @@ async function complete(s, url, init) {
     const [status, msg] = refusal(res.status, await res.text())
     return errorResponse(w.wire, status, msg)
   }
-  return stream ? streamed(w.wire, res) : whole(w.wire, res)
+  return stream ? streamed(w.wire, res, speaksChat(init?.headers)) : whole(w.wire, res)
 }
 
 // ---- usage ----------------------------------------------------------------------------
@@ -1188,6 +1363,13 @@ export async function ZedAuthPlugin({ client } = {}) {
         models: { ...Object.fromEntries(MODELS.map((m) => [m.id, entry(m)])), ...(was.models ?? {}) },
       }
     },
+    // the conversation a request belongs to, for the fetch below to name
+    // its thread by as Zed's editor does (threadOf). Zed's requests only.
+    "chat.headers": async (input, output) => {
+      const id = input?.model?.providerID ?? input?.provider?.info?.id
+      if (id !== PROVIDER || !input?.sessionID || !output?.headers) return
+      output.headers[SESSION] = String(input.sessionID).slice(0, 128)
+    },
     provider: {
       id: PROVIDER,
       // the models the account may call, as Zed's /models lists them now
@@ -1235,7 +1417,7 @@ export async function ZedAuthPlugin({ client } = {}) {
             if (!s) throw new Error("not signed in to Zed")
             s.save = save
             const url = input instanceof Request ? input.url : String(input)
-            if (input instanceof Request) init = { method: input.method, body: await input.text(), signal: input.signal, ...init }
+            if (input instanceof Request) init = { method: input.method, headers: input.headers, body: await input.text(), signal: input.signal, ...init }
             return complete(s, url, init)
           },
         }
@@ -1249,4 +1431,4 @@ export async function ZedAuthPlugin({ client } = {}) {
 }
 
 // for tests
-export const _internal = { said, eventError, stateOf, parseModels, entry, providerRequest, wireOf, refusal, failedStatus, decrypt, padded, signedInWith, complete, vendors, tokens, lists, orgOf, planOf, picked, who, planName, usage }
+export const _internal = { said, eventError, stateOf, parseModels, entry, model, providerRequest, wireOf, refusal, failedStatus, decrypt, padded, signedInWith, complete, vendors, tokens, lists, orgOf, planOf, picked, who, planName, usage, threadOf, prompts, SESSION }

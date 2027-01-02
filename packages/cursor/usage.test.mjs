@@ -59,7 +59,13 @@ test("the period's three windows, reset at the cycle's end", async () => {
   expect(seen.find((r) => r.url === PERIOD)).toEqual({
     url: PERIOD,
     method: "POST",
-    headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
+    headers: {
+      Authorization: `Bearer ${tok}`,
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+      "user-agent": "connect-es/1.6.1",
+      ...(Intl.DateTimeFormat().resolvedOptions().timeZone ? { "x-cursor-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+    },
     body: "{}",
   })
   const at = new Date(1792833042000).toISOString()
@@ -83,6 +89,46 @@ test("the card names the plan as cursor-agent about does (GetPlanInfo's planName
   const again = await run(a, reply)
   expect(again.u.plan).toBe("Pro+")
   expect(again.seen.map((r) => r.url)).not.toContain(PLAN)
+})
+
+test("the plan's billing-cycle end is until, not the weekly reset", async () => {
+  const billingEnd = 1800080978185
+  const weeklyEnd = 1798612191903
+  const plan = { planInfo: { planName: "Premium", billingCycleEnd: String(billingEnd), includedUsagePeriod: "INCLUDED_USAGE_PERIOD_WEEKLY", includedUsageResetsAt: String(weeklyEnd) }, isMerged: true }
+  const period = { billingCycleStart: String(weeklyEnd - 7 * 86400_000), billingCycleEnd: String(weeklyEnd), planUsage: { autoPercentUsed: 10, apiPercentUsed: 0, totalPercentUsed: 10 }, autoBucketModels: ["default"] }
+  const { u } = await run(fresh(), (url) => (url === PLAN ? Response.json(plan) : url === HARD ? Response.json({ noUsageBasedAllowed: true }) : Response.json(period)))
+  expect(u.until).toBe(new Date(billingEnd).toISOString())
+  expect(u.until).not.toBe(new Date(weeklyEnd).toISOString())
+  expect(u.windows[0]).toMatchObject({ name: "Weekly", resetsAt: new Date(weeklyEnd).toISOString() })
+})
+
+test("a plan without a usable billing-cycle end carries no until", async () => {
+  for (const billingCycleEnd of [undefined, "", "soon", "0", "-1"]) {
+    const { u } = await run(fresh(), (url) =>
+      url === PLAN ? Response.json({ planInfo: { planName: "Pro", ...(billingCycleEnd === undefined ? {} : { billingCycleEnd }) } }) : Response.json({ planUsage: { autoPercentUsed: 1, totalPercentUsed: 1 } }),
+    )
+    expect(u.until).toBeUndefined()
+    expect(u.plan).toBe("Pro")
+  }
+})
+
+test("a Free plan doesn't end, so its cycle's end is no until", async () => {
+  for (const planName of ["Free", "free", "Hobby"]) {
+    const { u } = await run(fresh(), (url) =>
+      url === PLAN ? Response.json({ planInfo: { planName, billingCycleEnd: "1800080978185" } }) : Response.json({ planUsage: { autoPercentUsed: 1, totalPercentUsed: 1 } }),
+    )
+    expect(u.until).toBeUndefined()
+    expect(u.plan).toBe(planName)
+  }
+})
+
+test("a plan's until is kept with the plan for the hour", async () => {
+  const a = fresh()
+  const billingEnd = 1800080978185
+  await run(a, (url) => (url === PLAN ? Response.json({ planInfo: { planName: "Pro", billingCycleEnd: String(billingEnd) } }) : Response.json({ planUsage: { autoPercentUsed: 1, totalPercentUsed: 1 } })))
+  const { u, seen } = await run(a, (url) => (url === PLAN ? new Response("no", { status: 500 }) : Response.json({ planUsage: { autoPercentUsed: 1, totalPercentUsed: 1 } })))
+  expect(seen.map((r) => r.url)).not.toContain(PLAN)
+  expect(u.until).toBe(new Date(billingEnd).toISOString())
 })
 
 test("a plan Cursor doesn't say leaves the card's plan out", async () => {
@@ -120,7 +166,7 @@ test("a model asked for by its bare name counts in the pool its sized ids are in
 })
 
 test("an enterprise plan's spend is no planUsage window", async () => {
-  expect((await run(fresh(), () => Response.json({ spendLimitUsage: {} }))).u).toEqual({ windows: [], signIn: "kept" })
+  expect((await run(fresh(), () => Response.json({ spendLimitUsage: {} }))).u).toEqual({ windows: [], signIn: "renewed" })
 })
 
 const SUMMARY = "https://cursor.com/api/usage-summary"
@@ -253,7 +299,7 @@ test("an enterprise summary that can't be read leaves the card empty, as before"
       if (url === SUMMARY) return reply()
       return Response.json({ billingCycleEnd: "1792925602350" })
     })
-    expect(u).toEqual({ windows: [], signIn: "kept" })
+    expect(u).toEqual({ windows: [], signIn: "renewed" })
   }
 })
 
@@ -273,7 +319,7 @@ test("a refused token is the status magpie says", async () => {
 
 test("a run-out sign-in says so, and asks nothing", async () => {
   const { u, seen } = await run({ ...auth, access: jwt(1) }, () => Response.json({}))
-  expect(u).toEqual({ error: "Cursor's sign-in has run out; sign in to Cursor again", windows: [], signIn: "kept" })
+  expect(u).toEqual({ error: "Cursor's sign-in has run out; sign in to Cursor again", windows: [], signIn: "expired" })
   expect(seen).toEqual([])
 })
 
@@ -286,13 +332,13 @@ test("anything expired is the built-in's 401", () => {
     expect(says(m)).toEqual({ status: 401, message: m + " — sign in to Cursor again in magpie" })
 })
 
-// The built-in's usage read neither marked nor cleared the account, so each
-// read says kept, a clean one too.
-test("a usage read keeps the account, clean or not", async () => {
+// A clean read clears the account's mark, a refused one leaves it, and a
+// token whose own time is over marks it (#3127).
+test("a usage read says what it means for the account", async () => {
   const PERIOD_OK = () => Response.json({ billingCycleEnd: "1792833042000", planUsage: { autoPercentUsed: 1, apiPercentUsed: 2, totalPercentUsed: 3 } })
-  expect((await run(fresh(), PERIOD_OK)).u.signIn).toBe("kept")
+  expect((await run(fresh(), PERIOD_OK)).u.signIn).toBe("renewed")
   expect((await run(fresh(), () => new Response("no", { status: 401 }))).u.signIn).toBe("kept")
-  expect((await run({ ...auth, access: jwt(1) }, PERIOD_OK)).u.signIn).toBe("kept")
+  expect((await run({ ...auth, access: jwt(1) }, PERIOD_OK)).u.signIn).toBe("expired")
 })
 
 // the gateway names the provider before a plugin's error
@@ -412,6 +458,8 @@ test("a team's org-wide on-demand pool is the allowance: its spend is shown, and
       { name: "Cursor Models", used: 57.81428571428572, resetsAt: at, aside: true },
       { name: "Other Models", used: 100, resetsAt: at, aside: true },
       { name: "On-demand", used: (100 * 6334270) / 45120000, display: "$63,342.70 / $451,200.00 (you: $198.55)", resetsAt: at },
+      // its bonusSpend: the IDE's "+$141.51 free usage on us"
+      { name: "Free usage", used: 0, display: "+$141.51 on us", resetsAt: at, aside: true },
       { name: "Total", used: 64.604, resetsAt: at, aside: true },
     ])
   }
@@ -497,17 +545,35 @@ test("a merged plan's included usage is one Weekly window for every model, with 
 
 test("a merged plan whose period is a month says Monthly, and a numeric enum is read too", async () => {
   const { u } = await run(fresh(), (url) =>
-    url === PLAN ? Response.json({ ...mergedPlan, planInfo: { ...mergedPlan.planInfo, includedUsagePeriod: 1 } }) : url === HARD ? Response.json({ noUsageBasedAllowed: true }) : Response.json(mergedPeriod),
+    url === PLAN ? Response.json({ ...mergedPlan, planInfo: { ...mergedPlan.planInfo, includedUsagePeriod: 1 } }) : url === HARD ? Response.json({ noUsageBasedAllowed: true }) : Response.json({ ...mergedPeriod, billingCycleStart: String(1793683212396 - 30 * 86400_000) }),
   )
-  expect(u.windows).toEqual([{ name: "Monthly", used: 21.9, resetsAt: weekEnd }])
+  expect(u.windows).toEqual([{ name: "Monthly", used: 21.9, resetsAt: weekEnd, span: 30 * 86400 }])
 })
 
 test("a merged plan that may spend on-demand keeps its Weekly aside and shows the On-demand", async () => {
   const { u } = await run(fresh(), (url) => (url === PLAN ? Response.json(mergedPlan) : url === HARD ? Response.json({ hardLimit: 50 }) : Response.json({ ...mergedPeriod, spendLimitUsage: { limitType: "user", individualUsed: 1000 } })))
   expect(u.windows).toEqual([
     { name: "Weekly", used: 21.9, resetsAt: weekEnd, span: 604800, aside: true },
-    { name: "On-demand", used: 20, display: "$10.00 / $50.00", resetsAt: weekEnd },
+    { name: "On-demand", used: 20, display: "$10.00 / $50.00", resetsAt: weekEnd, span: 604800 },
   ])
+})
+
+// plugins#1499: magpie's Usage table puts a window in the column for its
+// span. Every window that resets at the billing cycle's end runs from its
+// start, which GetCurrentPeriodUsage (epoch ms) and usage-summary (ISO)
+// send beside the end.
+test("billing-cycle windows say the cycle's length as span, when its start is sent", async () => {
+  const end = 1792833042000, start = end - 31 * 86400_000
+  const period = { billingCycleStart: String(start), billingCycleEnd: String(end), planUsage: { autoPercentUsed: 10, apiPercentUsed: 20, totalPercentUsed: 15 } }
+  const { u } = await run(fresh(), (url) => (url === HARD ? Response.json({ hardLimit: 50 }) : Response.json({ ...period, spendLimitUsage: { limitType: "user", individualUsed: 1000 } })))
+  expect(u.windows.map((w) => [w.name, w.span])).toEqual([["Cursor Models", 31 * 86400], ["Other Models", 31 * 86400], ["On-demand", 31 * 86400], ["Total", 31 * 86400]])
+  const { billingCycleStart, ...noStart } = period
+  for (const p of [noStart, { ...period, billingCycleStart: String(end) }, { ...period, billingCycleStart: "soon" }]) {
+    const { u: v } = await run(fresh(), () => Response.json(p))
+    expect(v.windows.map((w) => w.span)).toEqual([undefined, undefined, undefined])
+  }
+  const { u: e } = await run(fresh(), (url) => (url === SUMMARY ? Response.json({ ...enterprise(), billingCycleStart: "2026-10-01T00:00:00.000Z" }) : Response.json({ spendLimitUsage: {} })))
+  expect(e.windows.map((w) => [w.name, w.span])).toEqual([["Enterprise", 31 * 86400], ["On-demand", 31 * 86400]])
 })
 
 test("a merged plan's Grok Bot goes after its Weekly", async () => {

@@ -229,6 +229,44 @@ async function refresh(a) {
 	return p
 }
 
+// SETTLE_MS are the waits, one after another, for a save another process of
+// magpie's may be making when Cline turned a refresh token away: the two spent
+// it at once, and the one Cline answered saves what it got a moment after. The
+// sign-in is gone only once the store still holds the token turned away after
+// them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+// storedNewer is the sign-in as stored now when it holds a refresh token other
+// than those named (spent ones), waiting SETTLE_MS for one; else undefined.
+async function storedNewer(getAuth, ...spent) {
+	for (const ms of [0, ..._internal.settleMs]) {
+		if (ms) await sleep(ms)
+		const now = authOf(await getAuth().catch(() => undefined))
+		if (now.type === "oauth" && now.refresh && !spent.includes(now.refresh)) return now
+	}
+}
+
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn) fn
+// runs as before, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+// the sign-in as saved now) is thrown on, and nothing is renewed: run without
+// it, fn could spend a refresh token another host spent and saved a moment
+// before (plugins#2156).
+async function inLock(client, id, fn) {
+	const lock = client?.auth?.lock
+	if (typeof lock !== "function") return fn(undefined)
+	let ran = false
+	let out
+	await lock.call(client.auth, { path: { id } }, async (stored) => {
+		ran = true
+		out = await fn(stored)
+	})
+	return ran ? out : fn(undefined)
+}
+
 // ---- the device sign-in ----------------------------------------------------------
 
 // deviceAuthorize starts the flow: a code to approve in the browser
@@ -787,6 +825,15 @@ function usageOf(me, balance, limits) {
 // deepseek-v4.1-flash-1017 go through Vercel. An exact entry is a model
 // name; the others match a name's start, the first match winning. magpie's
 // built-in ClinePass has the same table (internal/provider/cline.go).
+//
+// Since 2026-11-06 Cline answers a client-supplied providerOptions routing
+// field with 403 "client-supplied \"providerOptions\" model routing is not
+// supported" (magpie#5442). A providerOptions pin is therefore attempted
+// only when pinUpstream is on; an exact 403 is reported with a hint to turn
+// it off, never retried unpinned. The top-level provider.only path
+// (glm-5.3-flash) is not rejected, but Cline currently ignores it: in live
+// replies routing.finalProvider stayed "openai-compatible-private", so the
+// request works without being actually pinned.
 const MAKERS = [
 	{ name: "glm-5.3-flash", exact: true, upstream: "z-ai", openRouter: true },
 	{ name: "deepseek", upstream: "deepseek" },
@@ -794,13 +841,15 @@ const MAKERS = [
 ]
 
 // pinned is where a DeepSeek or GLM model of Cline's is pinned when the
-// pinUpstream option is on (magpie's built-in ClinePass has the same tick):
+// pinUpstream option is on (magpie's Upstream tick is its own, not this option):
 // { upstream, openRouter }, DeepSeek's own API for DeepSeek's, Z.ai's for
 // GLM, openRouter true for a model Cline sends through OpenRouter. Cline's
 // routers otherwise pick among the providers serving the model, and some
 // answer worse than the maker's own API, which also keeps the prompt cache.
-// A cline-free/ model is left to Cline, as is every other maker's model:
-// null.
+// Cline currently ignores the top-level provider field (live replies kept
+// routing.finalProvider "openai-compatible-private"), so the openRouter path
+// is sent without error but does not pin. A cline-free/ model is left to
+// Cline, as is every other maker's model: null.
 function pinned(on, model) {
 	if (!on || typeof model !== "string" || model.startsWith("cline-free/")) return null
 	const name = model.slice(model.lastIndexOf("/") + 1).toLowerCase()
@@ -811,8 +860,8 @@ function pinned(on, model) {
 // PASS_DEEPSEEK is a ClinePass DeepSeek model: cline-pass/deepseek-…
 const PASS_DEEPSEEK = /^cline-pass\/deepseek/i
 
-// passPin is where a ClinePass DeepSeek request is pinned by default:
-// DeepSeek's own API, with the gateway's capability filter beside it
+// passPin is where a ClinePass DeepSeek request is pinned when pinUpstream
+// is on: DeepSeek's own API, with the gateway's capability filter beside it
 // (hy125245 on X, 10-23). On ClinePass the server's own routing for the
 // model wins over gateway.only alone, and a fake upstream in only was
 // served all the same; with has beside it, the request went to DeepSeek
@@ -820,22 +869,21 @@ const PASS_DEEPSEEK = /^cline-pass\/deepseek/i
 // matching upstream". has names what the upstream must do: cache a
 // repeated prefix by itself ("implicit-caching") and, for a model that
 // takes images, take them ("vision") — never for a text-only model
-// (deepseek-v4-pro), whose upstreams it would all rule out.
+// (deepseek-v4-pro), whose upstreams it would all rule out. Cline now
+// refuses providerOptions; the fetch path reports that refusal with a hint.
 const passPin = (images) => ({ gateway: { only: ["deepseek"], has: [...(images ? ["vision"] : []), "implicit-caching"] } })
 
-// pinOf is the field a request for model is pinned by, or null: a
-// ClinePass DeepSeek model always (unless pinUpstream is set off), with
-// fallback true when it is magpie's default rather than the user's
-// pinUpstream, so a request the pin can't be served under goes again as
-// sent; and, with pinUpstream on, the makers' table above.
-function pinOf(on, model, images, off = false) {
-	if (typeof model !== "string") return null
-	if (PASS_DEEPSEEK.test(model) && !off) return { key: "providerOptions", value: passPin(images), fallback: !on }
+// pinOf is the field a request for model is pinned by, or null: with
+// pinUpstream on, a ClinePass DeepSeek model asks for DeepSeek with the
+// gateway's capability filter, and the makers' table above; off, nothing.
+function pinOf(on, model, images) {
+	if (!on || typeof model !== "string") return null
+	if (PASS_DEEPSEEK.test(model)) return { key: "providerOptions", value: passPin(images) }
 	const pin = pinned(on, model)
 	if (!pin) return null
 	return pin.openRouter
-		? { key: "provider", value: { only: [pin.upstream] }, fallback: false }
-		: { key: "providerOptions", value: { gateway: { only: [pin.upstream] } }, fallback: false }
+		? { key: "provider", value: { only: [pin.upstream] } }
+		: { key: "providerOptions", value: { gateway: { only: [pin.upstream] } } }
 }
 
 // withField is body with "key":value written in at the end, so the rest of
@@ -856,8 +904,8 @@ const ownsRouting = (chat) => chat?.providerOptions !== undefined || chat?.provi
 
 // pinBody is the request's body with its pin written in (pinOf), or the
 // body as sent
-function pinBody(body, chat, on, images = false, off = false) {
-	const pin = ownsRouting(chat) ? null : pinOf(on, chat?.model, images, off)
+function pinBody(body, chat, on, images = false) {
+	const pin = ownsRouting(chat) ? null : pinOf(on, chat?.model, images)
 	return pin ? withField(body, pin.key, pin.value) : body
 }
 
@@ -865,19 +913,21 @@ function pinBody(body, chat, on, images = false, off = false) {
 // a bare image part)
 const hasImages = (body) => /"type"\s*:\s*"(?:image_url|image|input_image)"/.test(body)
 
-// NO_UPSTREAM is the gateway saying no upstream meets the pin
-const NO_UPSTREAM = /no (?:matching|available|eligible) (?:upstream|provider|endpoint)s?|no upstream/i
-
-// unpinWorthy is a pinned request's failure that the same request unpinned
-// may well not meet: no upstream matching the pin, or the pinned upstream
-// failing (a 5xx). An account's refusal (401, 402, 403, 429) is the
-// account's, whatever the pin.
-const unpinWorthy = (status, text) => status >= 500 || NO_UPSTREAM.test(String(text ?? ""))
+// routingRejected is Cline refusing a client-supplied providerOptions
+// routing field. The field is read from the error envelope when there is
+// one, so a JSON-escaped message reads the same as a plain one.
+const ROUTING_REJECTION = /^(?:Error\s+403:\s*)?client-supplied\s+["“]providerOptions["”]\s+model routing is not supported\.?$/i
+function routingRejected(status, text) {
+	if (status !== 403) return false
+	let msg = String(text ?? "")
+	const j = safeJson(msg)
+	if (typeof j?.error?.message === "string") msg = j.error.message
+	else if (typeof j?.message === "string") msg = j.message
+	return ROUTING_REJECTION.test(msg.trim())
+}
 
 // isOn is whether an option is set: true, or "true" in a config written by hand
 const isOn = (v) => v === true || v === "true"
-// isOff is an option set off in so many words: false, or "false"
-const isOff = (v) => v === false || v === "false"
 
 export const ClinePlugin = async ({ client } = {}, options = {}) => {
 	// the accounts fresh renewed this run: the sign-in mark comes off on the
@@ -898,23 +948,44 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 	// vision upstream only for a model that has one
 	const images = new Map(DEFAULT_MODELS.map((m) => [m.id, !!m.input?.image]))
 
-	// remember saves a refreshed pair where magpie keeps it
+	// renewals whose save failed, by the refresh token the store held when each
+	// was made: while the store still holds it, the pair is saved again at the
+	// account's next use (fresh). Another renewal saved meanwhile stands.
+	const unsaved = new Map()
+
+	// remember saves a refreshed pair where magpie keeps it, tried three
+	// times: Cline has spent the token it replaces, so one that never reaches
+	// the store signs the account out at the next start (plugins#1909). One
+	// that still fails is said in magpie's log. true when saved, false when
+	// not, undefined with no store.
 	const remember = async (next) => {
+		if (typeof client?.auth?.set !== "function") return undefined
+		let why
+		for (let i = 0; i < 3; i++) {
+			if (i) await sleep(100 * i)
+			try {
+				await client.auth.set({
+					path: { id: PROVIDER },
+					body: {
+						type: "oauth",
+						access: next.access,
+						refresh: next.refresh,
+						expires: next.expires,
+						uid: next.uid ?? "",
+						email: next.email ?? "",
+						name: next.name ?? "",
+						accountId: next.accountId ?? "",
+					},
+				})
+				return true
+			} catch (e) {
+				why = e
+			}
+		}
 		try {
-			await client?.auth?.set?.({
-				path: { id: PROVIDER },
-				body: {
-					type: "oauth",
-					access: next.access,
-					refresh: next.refresh,
-					expires: next.expires,
-					uid: next.uid ?? "",
-					email: next.email ?? "",
-					name: next.name ?? "",
-					accountId: next.accountId ?? "",
-				},
-			})
+			await client.app?.log?.({ body: { service: PROVIDER, level: "error", message: `saving the renewed Cline sign-in: ${why?.message ?? why}; tried again at its next use` } })
 		} catch {}
+		return false
 	}
 
 	// refreshes are serialized: the refresh token is single-use, and two
@@ -944,35 +1015,77 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 	// renewed, and the rotated pair saved back. A transient refresh failure
 	// keeps the token that is still good, as Cline's own client does; only a
 	// token that has actually expired is the sign-in gone.
-	const fresh = (getAuth) =>
-		locked(async () => {
-			const a = authOf(await getAuth())
-			if (a.type === "api") {
-				if (!a.key) throw new Lapsed("Cline: no API key; add one to the account")
-				return { bearer: a.key, renewed: false, accountId: a.accountId }
-			}
-			if (!a.access && !a.refresh) throw new Lapsed("Cline: not signed in")
-			if (a.access && a.expires - Date.now() > REFRESH_LEAD) return { ...a, bearer: bearerOf(a), renewed: false }
-			// a pair this run already rotated is newer than the one getAuth
-			// still hands back: use it rather than re-spending a spent token
-			const h = held.get(a.refresh)
-			const r = h ? { ...a, access: h.access, refresh: h.refresh, expires: h.expires } : a
-			if (r.access && r.expires - Date.now() > REFRESH_LEAD) return { ...r, bearer: bearerOf(r), renewed: false }
-			if (!r.refresh) throw new Lapsed("Cline's access token has expired and there is no refresh token; sign in to Cline again")
-			let next
-			try {
-				next = await spend(a, r)
-			} catch (e) {
-				// a token that is still good rides on through a refresh that
-				// failed for a while; an expired one is the sign-in gone
-				if (!e?.expired && r.access && r.expires - Date.now() > RETRYABLE_GRACE) return { ...r, bearer: bearerOf(r), renewed: false }
-				throw e
-			}
-			await remember(next)
-			const cred = { ...next, bearer: bearerOf(next), renewed: true }
-			renewals.add(cred)
-			return cred
-		})
+	// A renewal fresh makes is made holding magpie's renewal lock of the
+	// account too (client.auth.lock, inLock): another host of magpie's renews
+	// the same sign-in under it, and a refresh token Cline sees twice revokes
+	// the sign-in (plugins#332, plugins#2156, yetone/magpie#8763). Under it
+	// the sign-in as stored now is taken when it holds another refresh token:
+	// renewed and saved by that host meanwhile. The host lock comes first and
+	// this run's lock inside it: magpie calls auth.refresh holding the host
+	// lock, and auth.refresh takes this run's, so the other order would wait
+	// on each other.
+	const fresh = async (getAuth) => {
+		const a = authOf(await getAuth())
+		if (!due(a)) return locked(() => freshNow(getAuth))
+		return inLock(client, PROVIDER, (stored) => locked(() => freshNow(getAuth, 0, stored)))
+	}
+
+	// due is whether a's sign-in is to be renewed before a request: neither
+	// its token nor the pair this run rotated it to is good long enough.
+	const due = (a) => {
+		if (a.type === "api" || !a.refresh) return false
+		if (a.access && a.expires - Date.now() > REFRESH_LEAD) return false
+		const h = held.get(a.refresh)
+		return !(h?.access && h.expires - Date.now() > REFRESH_LEAD)
+	}
+
+	// freshNow is fresh's work, under the lock. again counts the re-reads after
+	// a refused refresh. stored is the sign-in as magpie stores it now, read
+	// under its renewal lock.
+	const freshNow = async (getAuth, again = 0, stored) => {
+		let a = authOf(await getAuth())
+		const s = stored === undefined ? undefined : authOf(stored)
+		if (s?.type === "oauth" && s.access && s.refresh && s.refresh !== a.refresh && !held.has(s.refresh)) a = s
+		// a renewal whose save failed: saved now, the store still holding
+		// the token it spent
+		const pending = a.refresh && unsaved.get(a.refresh)
+		if (pending && (await remember(pending))) unsaved.delete(a.refresh)
+		if (a.type === "api") {
+			if (!a.key) throw new Lapsed("Cline: no API key; add one to the account")
+			return { bearer: a.key, renewed: false, accountId: a.accountId }
+		}
+		if (!a.access && !a.refresh) throw new Lapsed("Cline: not signed in")
+		if (a.access && a.expires - Date.now() > REFRESH_LEAD) return { ...a, bearer: bearerOf(a), renewed: false }
+		// a pair this run already rotated is newer than the one getAuth
+		// still hands back: use it rather than re-spending a spent token
+		const h = held.get(a.refresh)
+		const r = h ? { ...a, access: h.access, refresh: h.refresh, expires: h.expires } : a
+		if (r.access && r.expires - Date.now() > REFRESH_LEAD) return { ...r, bearer: bearerOf(r), renewed: false }
+		if (!r.refresh) throw new Lapsed("Cline's access token has expired and there is no refresh token; sign in to Cline again")
+		let next
+		try {
+			next = await spend(a, r)
+		} catch (e) {
+			// spent by someone else (another process of magpie's), who saved
+			// the new pair, or is saving it: that one is used. The sign-in is
+			// gone only when the store still holds the one turned away
+			// (plugins#1909).
+			if (e?.expired && again < 3 && (await storedNewer(getAuth, a.refresh, r.refresh))) return freshNow(getAuth, again + 1)
+			// a token that is still good rides on through a refresh that
+			// failed for a while; an expired one is the sign-in gone
+			if (!e?.expired && r.access && r.expires - Date.now() > RETRYABLE_GRACE) return { ...r, bearer: bearerOf(r), renewed: false }
+			throw e
+		}
+		// a save that failed is made again at the account's next use, while
+		// the store still holds a's token
+		if ((await remember(next)) === false) {
+			unsaved.set(a.refresh, next)
+			while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+		} else unsaved.delete(a.refresh)
+		const cred = { ...next, bearer: bearerOf(next), renewed: true }
+		renewals.add(cred)
+		return cred
+	}
 
 	const signedInError = (e) =>
 		errorResponse({
@@ -1000,8 +1113,11 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			)
 			let me = null
 			let lastErr = null
+			let meRead = false
+			let balanceRead = false
 			try {
 				me = await clineApi(`${API}/users/me`, { headers: authz })
+				meRead = true
 			} catch (e) {
 				if (e?.expired) throw e
 				lastErr = e
@@ -1011,6 +1127,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			for (const id of ids) {
 				try {
 					balance = await clineApi(`${API}/users/${encodeURIComponent(id)}/balance`, { headers: authz })
+					balanceRead = true
 					break
 				} catch (e) {
 					lastErr = e
@@ -1024,7 +1141,15 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 				const why = String(lim.e?.message ?? lim.e).replace(/^Cline(?: request failed)?:?\s*/, "")
 				out.error = "ClinePass limits couldn't be read" + (why.startsWith("(") ? " " : ": ") + why
 			}
-			return { ...out, user: firstOf(cred.accountId, cred.email, cred.uid, ids[0]), signIn: renewed(cred) ? "renewed" : "kept" }
+			// users/me, the balance and the limits (or ClinePass's 404) all
+			// answered just now for the bearer requests send (fresh()), so the
+			// sign-in works: "renewed" takes off a lapse magpie marked before
+			// (a request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96)
+			// do. "kept" left the account signed out in magpie while it read
+			// fine. A read that failed in part still says "kept", unless this
+			// read renewed the token.
+			const clean = meRead && balanceRead && !lim.e
+			return { ...out, user: firstOf(cred.accountId, cred.email, cred.uid, ids[0]), signIn: clean || renewed(cred) ? "renewed" : "kept" }
 		} catch (e) {
 			return { windows: [], error: e?.message ?? String(e), signIn: e?.expired ? "expired" : "kept" }
 		}
@@ -1059,6 +1184,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			// saves what this gives (it is merged over the sign-in): only what
 			// changed comes back, and remember isn't called here.
 			refreshLead: RENEW_LEAD,
+			rotating: true,
 			refresh: (auth) =>
 				locked(async () => {
 					const a = authOf(auth)
@@ -1068,7 +1194,13 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 					// yet saying so: that pair, not another spend
 					const h = held.get(a.refresh)
 					const r = h ? { ...a, access: h.access, refresh: h.refresh, expires: h.expires } : a
-					if (h && r.access && r.expires - Date.now() > RENEW_LEAD) return { access: r.access, refresh: r.refresh, expires: r.expires }
+					// a renewal whose save failed is handed over here, and magpie
+					// saves it: no longer saved again at the next use, which
+					// could come between this and magpie's save (plugins#1909)
+					if (h && r.access && r.expires - Date.now() > RENEW_LEAD) {
+						unsaved.delete(a.refresh)
+						return { access: r.access, refresh: r.refresh, expires: r.expires }
+					}
 					let next
 					try {
 						next = await spend(a, r)
@@ -1078,6 +1210,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 						if (e?.expired) throw Object.assign(new Error(String(e.message ?? e).replace(/^Cline: /, "")), { signIn: "expired" })
 						throw e
 					}
+					unsaved.delete(a.refresh)
 					const out = { access: next.access, refresh: next.refresh, expires: next.expires }
 					for (const k of ["uid", "email", "name", "accountId"]) if (next[k] && next[k] !== a[k]) out[k] = next[k]
 					return out
@@ -1088,9 +1221,6 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 				// pinUpstream: the plugin's own option, or the provider's in
 				// OpenCode's config (provider.cline.options.pinUpstream)
 				const pin = isOn(options?.pinUpstream) || isOn(provider?.options?.pinUpstream)
-				// set off in so many words, nothing is pinned, ClinePass's
-				// DeepSeek models included
-				const unpinned = isOff(options?.pinUpstream) || isOff(provider?.options?.pinUpstream)
 				if (a?.type !== "oauth" && a?.type !== "api") return {}
 				return {
 					baseURL: API,
@@ -1102,18 +1232,16 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 						if (!/\/chat\/completions$/.test(new URL(url).pathname))
 							return errorResponse({ status: 404, message: "only chat completions are served" })
 						let body
-						// sent is the body as the client sent it; fallback is a
-						// default pin's way back to it
-						let sent
-						let fallback = false
+						// appliedPin is the pin this request carries, if any
+						let appliedPin = null
 						try {
-							body = sent = await bodyText(input, init)
+							body = await bodyText(input, init)
 							const chat = JSON.parse(body)
 							if (!chat || typeof chat !== "object" || Array.isArray(chat)) throw new Error("not a chat completion")
-							const p = ownsRouting(chat) ? null : pinOf(pin, chat.model, images.get(chat.model) || hasImages(body), unpinned)
+							const p = ownsRouting(chat) ? null : pinOf(pin, chat.model, images.get(chat.model) || hasImages(body))
 							if (p) {
 								body = withField(body, p.key, p.value)
-								fallback = p.fallback
+								appliedPin = p
 							}
 						} catch {
 							return errorResponse({ status: 400, message: "a request that isn't a chat completion" })
@@ -1139,22 +1267,22 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 						} catch (e) {
 							return signed(errorResponse({ status: 502, message: String(e?.message ?? e) }), renewed(cred))
 						}
-						// a default pin never fails a request that would have
-						// worked: no upstream matching it, or the pinned one
-						// down, and the request goes once more as sent
-						if (!res.ok && fallback) {
+						if (!res.ok) {
 							const text = (await res.text()).slice(0, 1 << 20)
-							if (!unpinWorthy(res.status, text)) return signed(errorResponse(failure(res.status, text)), renewed(cred))
-							try {
-								res = await fetch(url, { ...init, method: init?.method ?? "POST", headers, body: sent, signal })
-							} catch (e) {
-								return signed(errorResponse({ status: 502, message: String(e?.message ?? e) }), renewed(cred))
-							}
+							// Cline now refuses client-supplied providerOptions
+							// routing. A pin the user asked for stays a failure;
+							// the message says how to let Cline route instead.
+							if (appliedPin?.key === "providerOptions" && routingRejected(res.status, text))
+								return signed(
+									errorResponse({
+										status: 403,
+										message:
+												`Cline refused the providerOptions pin (HTTP 403: client-supplied "providerOptions" model routing is not supported). Turn off the plugin's pinUpstream option (in magpie: magpie plugin options @magpie-community/opencode-cline-auth '{"pinUpstream": false}'; in OpenCode: the plugin's or provider.cline's options) and let Cline route the model itself; glm-5.3-flash still works, but Cline ignores its top-level provider field, so it is not actually pinned.`,
+									}),
+									renewed(cred),
+								)
+							return signed(errorResponse(failure(res.status, text)), renewed(cred))
 						}
-						// a renewed token cleared the lapse mark whatever the
-						// request then met, a refused one included (qoder's
-						// renewed()): the failure is reported, the mark stays off
-						if (!res.ok) return signed(errorResponse(failure(res.status, (await res.text()).slice(0, 1 << 20))), renewed(cred))
 						return signed(await unwrapped(res), renewed(cred))
 					},
 				}
@@ -1188,6 +1316,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 
 // for tests
 export const _internal = {
+	settleMs: SETTLE_MS,
 	firstOf,
 	compactNumber,
 	toMs,
@@ -1212,7 +1341,7 @@ export const _internal = {
 	pinned,
 	pinOf,
 	pinBody,
-	unpinWorthy,
+	routingRejected,
 	hasImages,
 	unwrapped,
 	clientHeaders,

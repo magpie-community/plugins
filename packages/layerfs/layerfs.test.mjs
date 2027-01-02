@@ -13,12 +13,13 @@ import { connect as netConnect, createServer as netServer } from "node:net"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { LayerfsTools } from "./index.mjs"
+import { startOnFreePort } from "../../scripts/free-port.mjs"
 import {
   BILI_LAYERFS_ROOT, BILI_ROOT_DIR, IMPORT_MAX_FILES, LayerfsBinaryNotFoundError,
   MAX_INLINE_BYTES, NativeBackend, PACKAGE_VERSION, PORTABLE_LAYERFS_ROOT,
   Plane0Violation, checkImportLimits, checkSourceDir, createBackend,
   detectLayerfsBinary, enforceOutputBudget, fromNativeBranch,
-  parseLayerfsVersion, resolveLayerfsRoot, sanitizeLwwGitRules,
+  isPathMounted, parseLayerfsVersion, parseProcMountTarget, resolveLayerfsRoot, sanitizeLwwGitRules,
   stopRootDaemons, toNativeBranch, walkSourceFiles,
 } from "./layerfs.mjs"
 
@@ -65,11 +66,16 @@ function fixture() {
   return src
 }
 
-const freePort = () => new Promise((resolve, reject) => {
-  const s = netServer()
-  s.once("error", reject)
-  s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)) })
-})
+async function startNativeService(cfgDir, options = {}) {
+  return startOnFreePort(
+    async (port) => {
+      const tools = await LayerfsTools({ directory: cfgDir }, { ...options, pagePort: port })
+      await serviceData(`http://127.0.0.1:${port}/`, (x) => Array.isArray(x.projects), 3000)
+      return tools
+    },
+    { taken: (error) => /never served/.test(String(error?.message ?? error)) },
+  )
+}
 
 async function nativeTools(opts = { exec: true }) {
   const sandbox = mkTmp("p4-test-plugin-env-")
@@ -83,12 +89,13 @@ async function nativeTools(opts = { exec: true }) {
   delete process.env.MAGPIE_LAYERFS_EXEC
   delete process.env.MAGPIE_LAYERFS_PAGE_PORT
 
-  const port = await freePort()
   const src = fixture()
-  const { tool } = await LayerfsTools(
-    { directory: cfgDir },
-    { ...opts, layerfsRoot, spillDir, pagePort: port, fastIdle: true },
-  )
+  const { port, value: { tool } } = await startNativeService(cfgDir, {
+    ...opts,
+    layerfsRoot,
+    spillDir,
+    fastIdle: true,
+  })
   const cleanupBackend = await createBackend({ layerfsRoot, spillDir, fastIdle: true })
   nativeBackends.push(cleanupBackend)
 
@@ -618,19 +625,27 @@ test("native v2.0.1 exec: disabled by default, native-APFS SQLITE_SCRATCH_DIR WA
   }
 }, 60000)
 
-test("native v2.0.1 trajectory HTTP page-service: lazy Store gate, Origin/Host/route hardening, XSS </script> escaping, per-agent events, and read-only page/ dir", async () => {
+test("native v2.0.1 trajectory HTTP page-service: zero-write empty state, CSP frame-ancestors, #1228 forward, Origin/Host/route hardening, XSS </script> escaping, per-agent events, and read-only page/ dir", async () => {
   const pageDir = join(import.meta.dir, "page")
   const pageFilesBefore = readdirSync(pageDir).sort()
+  const expectedCsp = `frame-ancestors 'self' http://127.0.0.1:* http://localhost:* ${process.platform === "win32" ? "http://wails.localhost:*" : "wails:"}`
 
-  // (a) Empty / uninitialized LAYERFS_ROOT starts no service and writes nothing
+  // (a) Absent or uninitialized LAYERFS_ROOT answers empty state (so frames never hang) while writing zero files/dirs on disk
   const emptyRoot = mkTmp("p4-test-plugin-empty-")
-  const emptyPort = await freePort()
-  await LayerfsTools({ directory: mkTmp("p4-test-plugin-cfg-") }, { layerfsRoot: emptyRoot, pagePort: emptyPort })
-  await new Promise((r) => setTimeout(r, 250))
-  await expect(fetch(`http://127.0.0.1:${emptyPort}/`)).rejects.toThrow()
+  rmSync(emptyRoot, { recursive: true, force: true })
+  const emptyCfg = mkTmp("p4-test-plugin-cfg-")
+  const { port: emptyPort } = await startNativeService(emptyCfg, { layerfsRoot: emptyRoot, fastIdle: true })
+  const emptyAns = await serviceData(`http://127.0.0.1:${emptyPort}/`, (x) => Array.isArray(x.projects))
+  expect(emptyAns.data.projects).toEqual([])
+  expect(emptyAns.html).toContain('id="empty"')
+  expect(existsSync(emptyRoot)).toBe(false)
+
+  mkdirSync(emptyRoot, { recursive: true })
+  writeFileSync(join(emptyRoot, "unrelated.txt"), "x")
+  expect((await serviceData(`http://127.0.0.1:${emptyPort}/`, (x) => Array.isArray(x.projects))).data.projects).toEqual([])
   expect(existsSync(join(emptyRoot, "home"))).toBe(false)
 
-  // (b) Live native project serves trajectory HTML with full security headers, XSS escaping, and per-agent events
+  // (b) Live native project serves trajectory HTML with full security headers, #1228 forward params, XSS escaping, and per-agent events
   const ctx = await nativeTools()
   try {
     const evil = "x</script><script>alert(1)</script>y"
@@ -666,8 +681,15 @@ test("native v2.0.1 trajectory HTTP page-service: lazy Store gate, Origin/Host/r
     expect(res.status).toBe(200)
     expect(res.headers.get("content-type")).toContain("text/html")
     expect(res.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(res.headers.get("content-security-policy")).toBe(expectedCsp)
     expect(res.headers.get("cache-control")).toContain("no-store")
     expect(res.headers.get("access-control-allow-origin")).toBeNull()
+
+    // #1228: forwarded page request with Host 127.0.0.1:<port>, no Origin, lang/theme/wall query
+    const forwarded = await rawRequest(ctx.port, `127.0.0.1:${ctx.port}`, "/?lang=zh&theme=dark&wall=1")
+    expect(forwarded).toMatch(/^HTTP\/1\.1 200/)
+    expect(forwarded).toContain('<html lang="zh" data-theme="dark" data-magpie-wall>')
+    expect(forwarded).toContain('id="graph"')
 
     // Cross-origin, DNS-rebinding Host, and non-root asset probes are all refused
     for (const origin of ["null", "https://evil.example"]) {
@@ -682,10 +704,20 @@ test("native v2.0.1 trajectory HTTP page-service: lazy Store gate, Origin/Host/r
     }
 
     // A fresh LayerfsTools instance on the same initialized LAYERFS_ROOT serves existing projects immediately
-    const secondPort = await freePort()
-    await LayerfsTools({ directory: ctx.cfgDir }, { layerfsRoot: ctx.layerfsRoot, pagePort: secondPort, fastIdle: true })
+    const { port: secondPort } = await startNativeService(ctx.cfgDir, { layerfsRoot: ctx.layerfsRoot, fastIdle: true })
     const second = await serviceData(`http://127.0.0.1:${secondPort}/`, (d) => d.projects.some((p) => p.name === "website"))
     expect(second.data.backend).toBe("native")
+
+    // And provisioning on emptyRoot makes the original empty-store service serve the new project on reload
+    const { value: { tool: emptyTool } } = await startNativeService(emptyCfg, { layerfsRoot: emptyRoot, fastIdle: true })
+    const emptyCleanup = await createBackend({ layerfsRoot: emptyRoot, fastIdle: true })
+    nativeBackends.push(emptyCleanup)
+    await emptyTool.provision.execute(
+      { project: "firstproj", source: ctx.src, mode: "headless" },
+      { agent: "test", abort: AbortSignal.timeout(20000) },
+    )
+    const promoted = await serviceData(`http://127.0.0.1:${emptyPort}/`, (d) => d.projects.some((p) => p.name === "firstproj"))
+    expect(promoted.data.backend).toBe("native")
 
     // Package's page/ folder was never written to, linked, or mutated
     expect(readdirSync(pageDir).sort()).toEqual(pageFilesBefore)
@@ -695,3 +727,65 @@ test("native v2.0.1 trajectory HTTP page-service: lazy Store gate, Origin/Host/r
     await ctx.cleanup()
   }
 }, 60000)
+
+test("Linux & unprivileged Docker container parity: /proc/mounts parsing and graceful headless fallback lifecycle (provision -> checkpoint -> fork -> file -> merge -> close)", async () => {
+  // 1. /proc/mounts mountpoint parser handles plain paths and octal-escaped spaces (\040)
+  const sampleProcMounts = [
+    "overlay / overlay rw,relatime 0 0",
+    "127.0.0.1:/ /tmp/lfs\\040mount/ws nfs rw,nodev,nosuid 0 0",
+    "layerfs /var/lib/layerfs/mounts/proj/main fuse.layerfs rw 0 0",
+  ].join("\n")
+  expect(parseProcMountTarget("/tmp/lfs\\040mount/ws")).toBe("/tmp/lfs mount/ws")
+  expect(isPathMounted("/tmp/lfs mount/ws", { procMountsText: sampleProcMounts })).toBe(true)
+  expect(isPathMounted("/var/lib/layerfs/mounts/proj/main", { procMountsText: sampleProcMounts })).toBe(true)
+  expect(isPathMounted("/var/lib/layerfs/mounts/proj/other", { procMountsText: sampleProcMounts })).toBe(false)
+
+  // 2. When OS mounts are unavailable (e.g. Docker cap_drop: [ALL], no /dev/fuse, or uid=0 --host refusal):
+  //    - explicit mode: "mounted" fails fast with the real mount error
+  //    - omitted mode (default) falls back cleanly to headless with mountFallbackReason, and supports full checkpoint -> fork -> file -> merge -> close
+  const root = mkTmp("p4-test-plugin-container-")
+  const src = fixture()
+  const b = await createBackend({ layerfsRoot: root, fastIdle: true })
+  nativeBackends.push(b)
+
+  await expect(
+    b.provision("containerapp", "main", src, "cloud-agent", {
+      mode: "mounted",
+      modeExplicit: true,
+      _forceMountUnavailable: "fusermount3: /dev/fuse not permitted (cap_drop ALL)",
+    }),
+  ).rejects.toThrow("fusermount3")
+
+  const prov = await b.provision("containerapp", "main", src, "cloud-agent", {
+    mode: "mounted",
+    modeExplicit: false,
+    _forceMountUnavailable: "fusermount3: /dev/fuse not permitted (cap_drop ALL)",
+  })
+  expect(prov.path).toBeNull()
+  expect(prov.mode).toBe("headless")
+  expect(prov.mountFallbackReason).toContain("fusermount3")
+
+  const cpHeadless = await b.checkpoint("containerapp", "main", "noop headless checkpoint", "cloud-agent")
+  expect(cpHeadless.mode).toBe("headless")
+  expect(cpHeadless.unchanged).toBe(true)
+  expect(cpHeadless.commit).toBe(prov.commit)
+
+  const forked = await b.fork("containerapp", "worker-1", "main", "cloud-agent")
+  expect(forked.copiedBytes).toBe(0)
+  const written = await b.fileOp("write", {
+    project: "containerapp",
+    branch: "worker-1",
+    path: "/container.txt",
+    content: "cloud headless ok\n",
+    message: "headless write in container",
+    agent: "cloud-agent",
+  })
+  expect(written.commit).toBeTruthy()
+  const merged = await b.merge("containerapp", "main", "worker-1", { message: "merge worker-1", agent: "cloud-agent" })
+  expect(merged.outcome).toBe("merged")
+  const readMain = await b.fileOp("read", { project: "containerapp", branch: "main", path: "/container.txt" })
+  expect(readMain.text).toBe("cloud headless ok\n")
+  const closed = await b.closeWorkspace("containerapp", "main", { compact: true, agent: "cloud-agent" })
+  expect(closed.alreadyClosed).toBe(true)
+  expect(closed.compact.store).toBe("local")
+}, 45000)

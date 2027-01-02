@@ -1,0 +1,807 @@
+[
+  {
+    "name": "a custom prompt replaces the title request",
+    "options": {
+      "prompt": "TITLE: {session_description} @ {today}. Reply with <title>x</title>",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "You are coming up with a succinct title and git branch name for a coding session based on the provided description.\n<description>Fix the login button on mobile</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "TITLE: Fix the login button on mobile @ 12.3. Reply with <title>x</title>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a custom prompt without the description gets it appended",
+    "options": {
+      "prompt": "Make a short title.",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Make a short title.\n\nHere is the session description:\n<description>Fix login</description>\n\nWrap the title in <title> tags."
+        }
+      ]
+    }
+  },
+  {
+    "name": "another system prompt is left alone",
+    "options": {
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You are a helpful assistant.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a title prompt without a description is left alone",
+    "options": {
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session"
+        }
+      ]
+    }
+  },
+  {
+    "name": "content blocks are rewritten in place",
+    "options": {
+      "prompt": "T: {session_description}. Reply with <title>x</title>",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": [
+        {
+          "type": "text",
+          "text": "You write short session titles. Reply with only the tagged fields."
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "git branch name for a coding session\n<description>Fix login</description>"
+            }
+          ]
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": [
+        {
+          "type": "text",
+          "text": "You write short session titles. Reply with only the tagged fields."
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "T: Fix login. Reply with <title>x</title>"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "off leaves the request as it came",
+    "options": {
+      "enabled": false,
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "another protocol is left alone",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "claude-code CLI title request keeps billing and identity blocks byte-identical and cleans non-streamed JSON reply when opted in",
+    "options": {
+      "targets": ["claude-code"],
+      "sanitizeResponse": true,
+      "prompt": "Format title as {rule} for: {session_description}. Return JSON {\"title\": \"...\"}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "claude-haiku-4-5",
+      "tools": [],
+      "system": [
+        { "type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.316; cc_entrypoint=cli" },
+        { "type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude." },
+        { "type": "text", "text": "You are naming a coding session so the user can pick it out of a long list of sessions. Return JSON with a single \"title\" field." }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "<session>\nFix timeout in webhook worker\n</session>\n\nWrite the title in the predominant language of the session — a stray word or code token in another language doesn't change it, and neither does the English of these instructions."
+            }
+          ]
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "claude-haiku-4-5",
+      "tools": [],
+      "system": [
+        { "type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.316; cc_entrypoint=cli" },
+        { "type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude." },
+        { "type": "text", "text": "You write short session titles. Return JSON with a single \"title\" field." }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Format title as 12.3 | {verb}丨{topic} for: \nFix timeout in webhook worker\n. Return JSON {\"title\": \"...\"}"
+            }
+          ]
+        }
+      ]
+    },
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "```json\n{\"title\": \"\\\"12.3 | 修复｜Webhook超时\\\"\"}\n```"
+        }
+      ]
+    },
+    "expect_response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"title\":\"12.3 | 修复丨Webhook超时\"}"
+        }
+      ]
+    }
+  },
+  {
+    "name": "claude-desktop-chat is opt-in and ignored by default",
+    "options": {
+      "prompt": "CHAT: {session_description} <title>x</title>",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write a title for an agent chat session.\n<description>Plan a weekend trip</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "claude-desktop-chat rewrites when enabled in targets",
+    "options": {
+      "targets": ["claude-desktop-chat"],
+      "prompt": "CHAT: {session_description} <title>x</title>",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write a title for an agent chat session.\n<description>Plan a weekend trip</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "CHAT: Plan a weekend trip <title>x</title>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "onResponse sanitizes non-streamed XML title quotes, full-width bar, and branch slug when opted in",
+    "options": {
+      "sanitizeResponse": true,
+      "prompt": "T: {session_description} <title>x</title> <branch>claude/x</branch>",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "T: Fix login <title>x</title> <branch>claude/x</branch>"
+        }
+      ]
+    },
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "```xml\n<title>\"12.3 | 排查｜移动端\n登录失败\"</title>\n<branch>Claude/Mobile_Login Bug!!</branch>\n```"
+        }
+      ]
+    },
+    "expect_response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "<title>12.3 | 排查丨移动端 登录失败</title>\n<branch>claude/mobile-login-bug</branch>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "onResponse leaves HTTP error responses untouched",
+    "status": 429,
+    "options": {
+      "sanitizeResponse": true,
+      "prompt": "T: {session_description} <title>x</title>",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "T: Fix login <title>x</title>"
+        }
+      ]
+    },
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "<title>\"12.3 | 排查｜error\"</title>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "custom matcher rewrites OpenAI Chat protocol and cleans non-streamed plain reply",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "targets": [],
+      "sanitizeResponse": true,
+      "rule": "[{verb}] {topic}",
+      "prompt": "Name this: {session_description}",
+      "matchers": [
+        {
+          "protocol": "chat",
+          "systemIncludes": "Generate a short conversation title",
+          "promptIncludes": "Conversation:",
+          "outputFormat": "plain",
+          "rewriteSystem": true
+        }
+      ]
+    },
+    "request": {
+      "model": "gpt-4o-mini",
+      "messages": [
+        { "role": "system", "content": "Generate a short conversation title." },
+        { "role": "user", "content": "Conversation: Build a dark mode toggle" }
+      ]
+    },
+    "expect_request": {
+      "model": "gpt-4o-mini",
+      "messages": [
+        { "role": "system", "content": "You write short session titles. Reply with only the title." },
+        { "role": "user", "content": "Name this: Conversation: Build a dark mode toggle" }
+      ]
+    },
+    "response": {
+      "choices": [
+        {
+          "message": {
+            "role": "assistant",
+            "content": "```text\n\"[Feat] Dark mode toggle\"\nExtra note\n```"
+          }
+        }
+      ]
+    },
+    "expect_response": {
+      "choices": [
+        {
+          "message": {
+            "role": "assistant",
+            "content": "[Feat] Dark mode toggle"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "custom matcher on OpenAI Responses keeps instructions byte-identical even with rewriteSystem",
+    "ctx": {
+      "protocol": "responses"
+    },
+    "options": {
+      "targets": [],
+      "sanitizeResponse": true,
+      "prompt": "Title for {session_description}",
+      "matchers": [
+        {
+          "protocol": "responses",
+          "systemIncludes": "Summarize into a title",
+          "promptIncludes": "<topic>",
+          "descriptionTag": "topic",
+          "outputFormat": "plain",
+          "rewriteSystem": true
+        }
+      ]
+    },
+    "request": {
+      "model": "gpt-5-mini",
+      "instructions": "Summarize into a title.",
+      "input": [
+        {
+          "role": "user",
+          "content": [{ "type": "input_text", "text": "<topic>Migrate Redis cache</topic>" }]
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "gpt-5-mini",
+      "instructions": "Summarize into a title.",
+      "input": [
+        {
+          "role": "user",
+          "content": [{ "type": "input_text", "text": "Title for Migrate Redis cache" }]
+        }
+      ]
+    },
+    "response": {
+      "output": [
+        {
+          "type": "message",
+          "content": [{ "type": "output_text", "text": "`Migrate Redis cache`" }]
+        }
+      ]
+    },
+    "expect_response": {
+      "output": [
+        {
+          "type": "message",
+          "content": [{ "type": "output_text", "text": "Migrate Redis cache" }]
+        }
+      ]
+    }
+  },
+  {
+    "name": "custom matcher rewrites Gemini protocol and preserves thought parts",
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "options": {
+      "targets": [],
+      "sanitizeResponse": true,
+      "prompt": "Gemini title: {session_description}",
+      "matchers": [
+        {
+          "protocol": "gemini",
+          "systemIncludes": "Name this chat",
+          "promptIncludes": "First turn:",
+          "outputFormat": "plain",
+          "rewriteSystem": true
+        }
+      ]
+    },
+    "request": {
+      "systemInstruction": { "parts": [{ "text": "Name this chat briefly." }] },
+      "contents": [
+        { "role": "user", "parts": [{ "text": "First turn: Refactor auth middleware" }] }
+      ]
+    },
+    "expect_request": {
+      "systemInstruction": { "parts": [{ "text": "You write short session titles. Reply with only the title." }] },
+      "contents": [
+        { "role": "user", "parts": [{ "text": "Gemini title: First turn: Refactor auth middleware" }] }
+      ]
+    },
+    "response": {
+      "candidates": [
+        {
+          "content": {
+            "parts": [
+              { "thought": true, "text": "\"internal reasoning\"" },
+              { "text": "\"Refactor auth middleware\"" }
+            ]
+          }
+        }
+      ]
+    },
+    "expect_response": {
+      "candidates": [
+        {
+          "content": {
+            "parts": [
+              { "thought": true, "text": "\"internal reasoning\"" },
+              { "text": "Refactor auth middleware" }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "agents and models filters skip non-matching traffic",
+    "ctx": {
+      "protocol": "anthropic",
+      "agent": "codex"
+    },
+    "options": {
+      "agents": ["claude-desktop"],
+      "prompt": "T: {session_description} <title>x</title>",
+      "branch": false
+    },
+    "request": {
+      "model": "anthropic/claude-haiku-4-5",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "agents and models filters match with provider prefix",
+    "ctx": {
+      "protocol": "anthropic",
+      "agent": "claude-desktop"
+    },
+    "options": {
+      "agents": ["claude-desktop"],
+      "models": ["claude-haiku"],
+      "prompt": "T: {session_description} <title>x</title>",
+      "branch": false
+    },
+    "request": {
+      "model": "anthropic/claude-haiku-4-5",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "anthropic/claude-haiku-4-5",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "T: Fix login <title>x</title>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "codex 0.172 thread_title preserves instructions, text.format schema and environment_context",
+    "ctx": {
+      "protocol": "responses"
+    },
+    "options": {
+      "targets": ["codex"],
+      "prompt": "CODEX: {session_description} @ {today}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "gpt-5.2-codex",
+      "stream": true,
+      "instructions": "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.",
+      "tools": [],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "codex_output_schema",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "required": ["title"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [{ "type": "input_text", "text": "<environment_context>\n  <current_date>2026-12-03</current_date>\n</environment_context>" }]
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Do not answer the request.\n\nUser prompt:\nFix flaky websocket reconnect test"
+            }
+          ]
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "gpt-5.2-codex",
+      "stream": true,
+      "instructions": "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.",
+      "tools": [],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "codex_output_schema",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "required": ["title"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [{ "type": "input_text", "text": "<environment_context>\n  <current_date>2026-12-03</current_date>\n</environment_context>" }]
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [{ "type": "input_text", "text": "CODEX: Fix flaky websocket reconnect test @ 12.3\n\nReturn JSON with a single \"title\" field." }]
+        }
+      ]
+    }
+  },
+  {
+    "name": "codex normal coding turn with tools is never hijacked",
+    "ctx": {
+      "protocol": "responses"
+    },
+    "options": {
+      "targets": ["codex"],
+      "prompt": "CODEX: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "gpt-5.2-codex",
+      "stream": true,
+      "instructions": "You are Codex, based on GPT-5.",
+      "tools": [{ "type": "function", "name": "shell" }],
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Generate a concise, single-line task title of at most 36 characters.\n\nUser prompt:\nQuoted prompt inside a real coding turn"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "dsh first-prompt streamed title rewrites system and extracts JSON messages on chat",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "targets": ["dsh"],
+      "prompt": "DSH: {session_description} @ {today}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "deepseek-chat",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Create a concise title for an AI coding-assistant session from the supplied human messages.\nReturn only the title on one line, **in plain text of natural language**, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.\nUse the language of the messages.\nAim for about 5 words in non-CJK languages or 10 CJK characters.\nIf the messages give little to name, still return a short best-effort title, such as Greeting, instead of explaining."
+        },
+        {
+          "role": "user",
+          "content": "Generate the session title from this JSON array of human messages:\n[{\"seq\":1,\"text\":\"排查 Redis 连接池泄漏\"}]"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "deepseek-chat",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You write short session titles. Reply with only the title."
+        },
+        {
+          "role": "user",
+          "content": "DSH: 排查 Redis 连接池泄漏 @ 12.3"
+        }
+      ]
+    }
+  },
+  {
+    "name": "dsh all-prompts streamed refresh extracts currentTitle and messages on anthropic",
+    "ctx": {
+      "protocol": "anthropic"
+    },
+    "options": {
+      "targets": ["dsh"],
+      "prompt": "DSH-UPDATE:\n{session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "deepseek-chat",
+      "stream": true,
+      "system": "Create a concise title for an AI coding-assistant session from the supplied human messages.\nReturn only the title on one line, **in plain text of natural language**, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.\nUse the language of the messages.\nAim for about 5 words in non-CJK languages or 10 CJK characters.\nIf the messages give little to name, still return a short best-effort title, such as Greeting, instead of explaining.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Update the session title from this JSON object:\n{\"currentTitle\":\"12.3 | 排查丨Redis泄漏\",\"messages\":[{\"seq\":1,\"text\":\"排查 Redis 泄漏\"},{\"seq\":2,\"text\":\"顺便优化连接池配置\"}]}"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "deepseek-chat",
+      "stream": true,
+      "system": "You write short session titles. Reply with only the title.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "DSH-UPDATE:\nCurrent title: 12.3 | 排查丨Redis泄漏\n\n排查 Redis 泄漏\n顺便优化连接池配置"
+        }
+      ]
+    }
+  },
+  {
+    "name": "default sanitizeResponse off leaves model output unmodified",
+    "options": {
+      "prompt": "T: {session_description} <title>x</title>",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "T: Fix login <title>x</title>"
+        }
+      ]
+    },
+    "response": {
+      "content": [
+        {
+          "type": "text",
+          "text": "<title>\"12.3 | 排查｜登录\"</title>"
+        }
+      ]
+    }
+  }
+]

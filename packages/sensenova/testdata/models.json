@@ -1,0 +1,118 @@
+{
+  "data": [
+    {
+      "id": "sensenova-6.8-flash-lite",
+      "created": 1786377600,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "context_length": 262144,
+      "max_output_length": 65536,
+      "businesses": [
+        "tokenplan",
+        "metered"
+      ]
+    },
+    {
+      "id": "kimi-k3",
+      "created": 1790611200,
+      "input_modalities": [
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "context_length": 1048576,
+      "max_output_length": 131072,
+      "businesses": [
+        "tokenplan",
+        "metered"
+      ]
+    },
+    {
+      "id": "deepseek-flash",
+      "created": 1792512000,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "context_length": 1048576,
+      "max_output_length": 393216,
+      "businesses": [
+        "tokenplan"
+      ]
+    },
+    {
+      "id": "sensenova-6.8-flash",
+      "created": 1793548800,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "context_length": 1048576,
+      "max_output_length": 131072,
+      "businesses": [
+        "tokenplan",
+        "metered"
+      ]
+    },
+    {
+      "id": "glm-5.3",
+      "created": 1793721600,
+      "input_modalities": [
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "context_length": 1048576,
+      "max_output_length": 131072,
+      "businesses": [
+        "tokenplan",
+        "metered"
+      ]
+    },
+    {
+      "id": "sensenova-u1.6-lite",
+      "created": 1795449600,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "image"
+      ],
+      "businesses": [
+        "tokenplan",
+        "metered"
+      ]
+    },
+    {
+      "id": "sensenova-6.9-flash",
+      "created": 1797177600,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "context_length": 1048576,
+      "max_output_length": 393216,
+      "businesses": [
+        "tokenplan",
+        "metered"
+      ]
+    }
+  ]
+}

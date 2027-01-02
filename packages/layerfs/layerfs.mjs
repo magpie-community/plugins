@@ -517,6 +517,8 @@ function checkNestedMergeUnits(units) {
 
 // ---- NativeBackend (Pure LayerFS v2.0.0+ CLI/Store Driver) -------------------
 
+const _rootExecQueues = new Map()
+
 export class NativeBackend {
   kind = "native"
 
@@ -537,6 +539,7 @@ export class NativeBackend {
     this.spillDir = opts.spillDir || DEFAULT_SPILL_DIR
     this._initializedRoots = new Map() // root -> storeName
     this._projectRoots = new Map()     // project -> root
+    this._knownProjects = new Set()    // `${root}::${store}::${project}`
   }
 
   _metaDir(root = this.root) { return join(root, ".plugin-meta") }
@@ -662,7 +665,8 @@ export class NativeBackend {
   }
 
   _execLfs(root, args, { stdin = null, caller = "plugin_layerfs", check = true, timeoutMs = 120000 } = {}) {
-    return new Promise((resolvePromise, rejectPromise) => {
+    const key = resolve(root || this.root)
+    const run = () => new Promise((resolvePromise, rejectPromise) => {
       const safeCaller = (caller || "plugin_layerfs").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64) || "plugin_layerfs"
       const fullArgs = [...args, "--caller", safeCaller, "--json", "--detail"]
       const child = spawn(this.binPath, fullArgs, {
@@ -710,6 +714,13 @@ export class NativeBackend {
         child.stdin.end()
       }
     })
+    const prev = _rootExecQueues.get(key) ?? Promise.resolve()
+    const next = prev.then(run, run)
+    const tail = next.then(() => undefined, () => undefined).finally(() => {
+      if (_rootExecQueues.get(key) === tail) _rootExecQueues.delete(key)
+    })
+    _rootExecQueues.set(key, tail)
+    return next
   }
 
   async _ensureRoot(root = this.root) {
@@ -845,8 +856,9 @@ export class NativeBackend {
     const root = await this._rootForProject(project, sourceDir)
     const store = await this._ensureRoot(root)
     let created = { created: false, skipped: [] }
+    const projKey = `${root}::${store}::${project}`
 
-    if (!(await this._projectExists(root, store, project))) {
+    if (!this._knownProjects.has(projKey) && !(await this._projectExists(root, store, project))) {
       if (!sourceDir)
         throw new Error("source is required: the directory to import when the project is first created — pass the directory the user chose for this project")
       created = await this.importProject(project, sourceDir, {
@@ -855,8 +867,10 @@ export class NativeBackend {
         configDir: opts.configDir,
         agent,
       })
-    } else if (sourceDir) {
-      checkSourceDir(sourceDir, { configDir: opts.configDir, storeRoot: root })
+      this._knownProjects.add(projKey)
+    } else {
+      this._knownProjects.add(projKey)
+      if (sourceDir) checkSourceDir(sourceDir, { configDir: opts.configDir, storeRoot: root })
     }
 
     this._projectRoots.set(project, root)
@@ -864,11 +878,28 @@ export class NativeBackend {
     if (!bInfo) throw new Error(`no branch ${branch} in project ${project}`)
     const headId = bInfo.commit
 
-    if (opts.mode === "headless") {
-      const { data: stats } = await this._execLfs(root, ["project", "stats", `${store}/${project}`, "--branch", this._encodeBranch(branch, root)])
+    const makeHeadlessResult = async (mountFallbackReason = "") => {
+      const { data: stats } = await this._execLfs(
+        root,
+        ["project", "stats", `${store}/${project}`, "--branch", branch === "main" ? "main" : this._encodeBranch(branch, root)],
+        { caller: agent },
+      )
+      if (mountFallbackReason) {
+        this.recordEvent({
+          kind: "provision",
+          project,
+          branch,
+          path: null,
+          mode: "headless",
+          mountFallbackReason,
+          commit: headId,
+          ...(agent ? { agent } : {}),
+        }, root)
+      }
       return {
         path: null,
         mode: "headless",
+        ...(mountFallbackReason ? { mountFallbackReason } : {}),
         project,
         branch,
         backend: this.kind,
@@ -881,6 +912,8 @@ export class NativeBackend {
         ...(created.skipped?.length ? { importSkipped: created.skipped.length, skippedSecrets: created.skipped } : {}),
       }
     }
+
+    if (opts.mode === "headless") return makeHeadlessResult()
 
     const existingWs = await this._findMountedWorkspace(root, store, project, branch)
     const scratchBase = this._scratchDir(root, project, branch)
@@ -915,11 +948,22 @@ export class NativeBackend {
     if (existsSync(mountDir) && !isPathMounted(mountDir)) rmSync(mountDir, { recursive: true, force: true })
     mkdirPrivate(mountDir)
     const wsName = this._wsName(project, branch)
-    const { data: mounted } = await this._execLfs(
-      root,
-      ["workspace", "mount", `${store}/${project}`, mountNativeBranch, "--host", "--name", wsName, "--path", mountDir],
-      { caller: agent },
-    )
+    let mounted
+    try {
+      if (opts._forceMountUnavailable) throw new Error(String(opts._forceMountUnavailable))
+      const res = await this._execLfs(
+        root,
+        ["workspace", "mount", `${store}/${project}`, mountNativeBranch, "--host", "--name", wsName, "--path", mountDir],
+        { caller: agent },
+      )
+      mounted = res.data
+    } catch (mountErr) {
+      if (existsSync(mountDir) && !isPathMounted(mountDir)) {
+        try { rmSync(mountDir, { recursive: true, force: true }) } catch { /* ignore */ }
+      }
+      if (opts.modeExplicit === true) throw mountErr
+      return makeHeadlessResult(String(mountErr?.message || mountErr))
+    }
     const { data: stats } = await this._execLfs(
       root,
       ["project", "stats", `${store}/${project}`, "--branch", branch === "main" ? "main" : mountNativeBranch],
@@ -987,7 +1031,33 @@ export class NativeBackend {
     const root = await this._rootForProject(project)
     const store = await this._ensureRoot(root)
     const ws = await this._findMountedWorkspace(root, store, project, branch)
-    if (!ws) throw new Error(`no workspace for ${project}/${branch}; provision it first`)
+    if (!ws) {
+      const bInfo = await this._branchGet(root, store, project, branch)
+      if (!bInfo) throw new Error(`no workspace for ${project}/${branch}; provision it first`)
+      const nb = branch === "main" ? "main" : this._encodeBranch(branch, root)
+      const { data: stats } = await this._execLfs(root, ["project", "stats", `${store}/${project}`, "--branch", nb], { caller: agent })
+      const { data: stores } = await this._execLfs(root, ["store", "list", "--with", "stats"], { caller: agent })
+      const storedBytes = (stores?.items || []).find((s) => s.store === store)?.size ?? 0
+      const logicalBytes = stats?.size ?? 0
+      const files = stats?.file_count ?? 0
+      return {
+        commit: bInfo.commit,
+        parent: bInfo.commit,
+        branch,
+        mode: "headless",
+        message: message || "Checkpoint",
+        unchanged: true,
+        added: 0,
+        modified: 0,
+        deleted: 0,
+        files,
+        logicalBytes,
+        newBytes: 0,
+        storedBytes,
+        savedBytes: logicalBytes,
+        backend: this.kind,
+      }
+    }
 
     const lwwMounted = join(ws.path, ".lww")
     if (existsSync(lwwMounted) && statSync(lwwMounted).isFile()) {
@@ -1851,6 +1921,13 @@ export class NativeBackend {
   }
 
   async trajectory() {
+    this._trajectoryInFlight ??= this._buildTrajectory().finally(() => {
+      this._trajectoryInFlight = null
+    })
+    return this._trajectoryInFlight
+  }
+
+  async _buildTrajectory() {
     const st = await this.status()
     const projects = []
     if (st.projects.length) {
@@ -1906,14 +1983,37 @@ export class NativeBackend {
   }
 }
 
-function isPathMounted(targetPath) {
+export function parseProcMountTarget(rawMp) {
+  if (!rawMp) return ""
+  return rawMp
+    .replace(/\\040/g, " ")
+    .replace(/\\011/g, "\t")
+    .replace(/\\012/g, "\n")
+    .replace(/\\134/g, "\\")
+}
+
+export function isPathMounted(targetPath, { procMountsText } = {}) {
   if (!targetPath) return false
   let canonical = targetPath
   try { canonical = realpathSync(targetPath) } catch { /* may already be gone */ }
-  const res = spawnSync("/sbin/mount", [], { encoding: "utf8" })
-  if (res.status !== 0) return false
+  const procText = typeof procMountsText === "string"
+    ? procMountsText
+    : (existsSync("/proc/mounts") ? (() => { try { return readFileSync("/proc/mounts", "utf8") } catch { return null } })() : null)
+  if (typeof procText === "string") {
+    return procText.split("\n").some((line) => {
+      if (!line) return false
+      const mp = parseProcMountTarget(line.split(" ")[1])
+      return Boolean(mp) && (mp === canonical || mp === targetPath)
+    })
+  }
+  const mountCmd = existsSync("/sbin/mount") ? "/sbin/mount" : "mount"
+  const res = spawnSync(mountCmd, [], { encoding: "utf8" })
+  if (res.status !== 0 || !res.stdout) return false
   return res.stdout.split("\n").some((line) => line.includes(` on ${canonical} `) || line.includes(` on ${targetPath} `))
 }
+
+const _sleepBuf = new Int32Array(new SharedArrayBuffer(4))
+const sleepSync = (ms) => { Atomics.wait(_sleepBuf, 0, 0, ms) }
 
 export function stopRootDaemons(root) {
   if (!root) return
@@ -1923,12 +2023,28 @@ export function stopRootDaemons(root) {
   // Allow fast-idle (150ms) host workers (`layerfs worker --host`, which carry
   // LAYERFS_ROOT in their environment rather than argv) to flush worker-close.jsonl
   // and exit cleanly before the caller deletes `root`.
-  spawnSync("/bin/sleep", ["0.25"])
+  sleepSync(250)
+  const psFlags = process.platform === "darwin" ? "axwwE" : "axwwe"
+  const psBin = existsSync("/bin/ps") ? "/bin/ps" : "ps"
   for (let attempt = 0; attempt < 12; attempt++) {
     let pids = []
+    if (existsSync("/proc")) {
+      try {
+        for (const entry of readdirSync("/proc")) {
+          if (!/^\d+$/.test(entry)) continue
+          const pid = Number(entry)
+          if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue
+          let cmd = "", env = ""
+          try { cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ") } catch { continue }
+          if (!cmd.includes("layerfs")) continue
+          try { env = readFileSync(`/proc/${pid}/environ`, "utf8").replace(/\0/g, " ") } catch { /* ignore */ }
+          if (targets.some((t) => cmd.includes(t) || env.includes(`LAYERFS_ROOT=${t}`))) pids.push(pid)
+        }
+      } catch { /* ignore */ }
+    }
     for (const pat of targets) {
       const p = spawnSync("pgrep", ["-fl", pat], { encoding: "utf8" })
-      if (p.status === 0 && p.stdout.trim()) {
+      if (p.status === 0 && p.stdout?.trim()) {
         for (const line of p.stdout.trim().split("\n")) {
           if (!line.includes("layerfs")) continue
           const pid = Number(line.trim().split(/\s+/)[0])
@@ -1936,11 +2052,11 @@ export function stopRootDaemons(root) {
         }
       }
     }
-    const pse = spawnSync("/bin/ps", ["eww", "-o", "pid=,command="], { encoding: "utf8" })
+    const pse = spawnSync(psBin, [psFlags, "-o", "pid=,command="], { encoding: "utf8" })
     if (pse.status === 0 && pse.stdout) {
       for (const line of pse.stdout.split("\n")) {
         if (!line.includes("layerfs")) continue
-        if (!targets.some((t) => line.includes(`LAYERFS_ROOT=${t}`))) continue
+        if (!targets.some((t) => line.includes(t) || line.includes(`LAYERFS_ROOT=${t}`))) continue
         const pid = Number(line.trim().split(/\s+/)[0])
         if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) pids.push(pid)
       }
@@ -1952,7 +2068,7 @@ export function stopRootDaemons(root) {
         try { process.kill(pid, attempt >= 8 ? "SIGKILL" : "SIGTERM") } catch { /* gone */ }
       }
     }
-    spawnSync("/bin/sleep", ["0.05"])
+    sleepSync(50)
   }
 }
 

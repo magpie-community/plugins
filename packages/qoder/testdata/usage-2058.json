@@ -1,0 +1,80 @@
+{
+  "displayMode": "qoder",
+  "qoderUsage": {
+    "userId": "<redacted>",
+    "userType": "personal_ultra",
+    "usageType": "credits",
+    "totalUsagePercentage": 0.21,
+    "isQuotaExceeded": false,
+    "expiresAt": 1798819200000,
+    "refreshAt": 1798819200000,
+    "upgradeUrl": "https://qoder.com/pricing?client=qoder",
+    "userQuota": { "total": 20000, "used": 6511, "remaining": 13489, "percentage": 0.33, "unit": "credits" },
+    "addOnQuota": { "total": 100, "used": 0, "remaining": 100, "percentage": 0, "unit": "credits", "detailUrl": "https://qoder.com/account/usage" },
+    "dedicatedResourcePackages": [
+      {
+        "id": "<redacted>",
+        "name": "act-20261203-307",
+        "description": "growth-campaign:act-20261203-307:grant:<redacted>",
+        "total": 10000,
+        "used": 0,
+        "remaining": 10000,
+        "percentage": 0,
+        "unit": "credits",
+        "expiresAt": 1796659139000,
+        "available": true,
+        "status": "QUOTA_DETAIL_STATUS_ACTIVE",
+        "displayLabels": [
+          {
+            "dimension": "description",
+            "value": "sota model series description",
+            "valueI18n": {
+              "en-US": "SOTA Exclusive Credits: used first when you select the Sonus model in the model selector.",
+              "zh-CN": "SOTA 专属积分：在模型选择器中选择 Sonus 模型时优先抵扣该积分。"
+            }
+          },
+          {
+            "dimension": "title",
+            "value": "sota model series",
+            "valueI18n": {
+              "en-US": "SOTA Exclusive Credits",
+              "zh-CN": "SOTA 专属积分"
+            }
+          }
+        ]
+      },
+      {
+        "id": "<redacted>",
+        "name": "act-20261201-170",
+        "description": "growth-campaign:act-20261201-170:grant:<redacted>",
+        "total": 1000,
+        "used": 0,
+        "remaining": 1000,
+        "percentage": 0,
+        "unit": "credits",
+        "expiresAt": 1797523139000,
+        "available": true,
+        "status": "QUOTA_DETAIL_STATUS_ACTIVE",
+        "displayLabels": [
+          {
+            "dimension": "description",
+            "value": "qbot model series description",
+            "valueI18n": {
+              "en-US": "QBot Exclusive Credits: used first when you chat with QBot.",
+              "zh-CN": "QBot 专属积分：QBot 运行时优先抵扣该积分。"
+            }
+          },
+          {
+            "dimension": "title",
+            "value": "qbot model series",
+            "valueI18n": {
+              "en-US": "QBot Exclusive Credits",
+              "zh-CN": "QBot 专属积分"
+            }
+          }
+        ]
+      }
+    ],
+    "isPlanQuotaProrated": false
+  }
+}

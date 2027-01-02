@@ -1,0 +1,22 @@
+{
+  "name": "magpie-fleet-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fleet client CLI for syncing Magpie models and unified MCP hub configuration",
+  "type": "module",
+  "bin": {
+    "magpie-fleet": "bin/magpie-fleet.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check bin/magpie-fleet.mjs && node --check src/core.mjs && node --check src/harness-compat.mjs && node --check src/remote.mjs && node --check src/mcp-targets.mjs && node --check src/model-targets.mjs && node --check src/planner.mjs"
+  },
+  "dependencies": {
+    "jsonc-parser": "3.3.1",
+    "smol-toml": "1.9.1",
+    "yaml": "2.9.0"
+  }
+}

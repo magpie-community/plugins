@@ -7,11 +7,14 @@
 // came. Nothing leaves the machine: the plugin's fetch is the fake here.
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { homedir, tmpdir } from "node:os"
-import { realpathSync } from "node:fs"
+import { realpathSync, rmSync } from "node:fs"
+import { join } from "node:path"
 
 let ZCodeAuthPlugin, _internal
 async function setup() {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  // the suspension file goes under the sandbox HOME, whatever the shell set
+  process.env.XDG_STATE_HOME = join(homedir(), ".local", "state")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
 }
 await setup()
@@ -36,6 +39,18 @@ const real = globalThis.fetch
 beforeEach(async () => {
   _internal.routes.clear()
   _internal.blocked.clear()
+  _internal.sidelined.clear()
+  _internal.edge.until = 0
+  _internal.busyHold.until = 0
+  _internal.busyHold.hits.length = 0
+  _internal.busyHold.now = () => Date.now()
+  // a reply a test leaves unread keeps its Start Plan slot (startGate)
+  _internal.startGate.lanes.clear()
+  _internal.startGate.narrow.clear()
+  _internal.startGate.now = () => Date.now()
+  _internal.suspension.map.clear()
+  _internal.suspension.loaded = true
+  rmSync(_internal.suspendFile(), { force: true })
   sent.length = 0
   for (const k of Object.keys(answers)) delete answers[k]
   globalThis.fetch = async (input, init = {}) => {
@@ -47,14 +62,21 @@ beforeEach(async () => {
     return a instanceof Response ? a.clone() : typeof a === "function" ? await a(c) : a.clone()
   }
 })
-afterEach(() => (globalThis.fetch = real))
+afterEach(() => {
+  globalThis.fetch = real
+  // a suspension a test armed holds no other file's accounts
+  _internal.suspension.map.clear()
+  rmSync(_internal.suspendFile(), { force: true })
+})
 const ok = (data) => new Response(JSON.stringify({ code: 0, data }))
 
 function planAndBalance() {
   answers["/api/biz/subscription/list"] = ok([{ productName: "GLM Coding Pro", status: "VALID" }])
   answers["/api/v1/zcode-plan/billing/balance"] = ok(balance)
 }
-const hooks = async () => (await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })).auth
+// these tests are about the plan and the -Trial picks, so freeFirst (on by
+// default) is off here; the freeFirst tests below build their own
+const hooks = async () => (await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } }, { freeFirst: false })).auth
 const loader = async () => (await hooks()).loader(async () => coding, { id: "zcode" })
 async function sendTo(url, body) {
   const opts = await loader()
@@ -80,7 +102,7 @@ test("free first spends the gift on the plain model while it has quota", async (
   expect(m.path).toBe("/api/v1/zcode-plan/anthropic/v1/messages")
   expect(m.headers.authorization).toBe("Bearer " + jwt)
   expect(m.headers["x-api-key"]).toBeUndefined()
-  expect(JSON.parse(m.body).model).toBe("glm-5.3-flash")
+  expect(JSON.parse(m.body).model).toBe("GLM-5.3-Flash")
 })
 
 test("free first falls back to the coding plan once the gift is spent", async () => {
@@ -106,7 +128,7 @@ test("free first follows the provider's options, and a blocked model waits on th
   const first = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
   expect(first.status).toBe(200)
   expect(sent.at(-1).origin).toBe("https://zcode.z.ai")
-  expect(JSON.parse(sent.at(-1).body).model).toBe("glm-5.3-flash")
+  expect(JSON.parse(sent.at(-1).body).model).toBe("GLM-5.3-Flash")
   // a refusal the gift gave a moment ago (the blocked map) sends the plain
   // model to the plan until the minute is out
   _internal.blocked.set(KEY + "\0" + jwt + "\0glm-5.3-flash", Date.now() + 60_000)
@@ -131,6 +153,28 @@ test("without freeFirst the plain model goes to the coding plan as before", asyn
   planAndBalance()
   answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
   const opts = await freePlugin({ freeFirst: false }).then((h) => h.loader(async () => coding, { id: "zcode", options: {} }))
+  const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(res.status).toBe(200)
+  expect(sent.at(-1).origin).toBe("https://api.z.ai")
+  expect(JSON.parse(sent.at(-1).body).model).toBe("GLM-5.3-Flash")
+})
+
+// freeFirst is on by default: a plugin and provider that say nothing spend
+// the gift first; false on either keeps the plain model on the plan.
+test("free first is on when nothing sets it", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin().then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(res.status).toBe(200)
+  expect(sent.at(-1).origin).toBe("https://zcode.z.ai")
+  expect(JSON.parse(sent.at(-1).body).model).toBe("GLM-5.3-Flash")
+})
+
+test("freeFirst false on the provider keeps the plan, over a plugin that says nothing", async () => {
+  planAndBalance()
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin().then((h) => h.loader(async () => coding, { id: "zcode", options: { freeFirst: false } }))
   const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
   expect(res.status).toBe(200)
   expect(sent.at(-1).origin).toBe("https://api.z.ai")
@@ -184,7 +228,7 @@ test("a gift that answers spent is answered from the plan in the same request", 
   expect(res.status).toBe(200)
   const giftTries = sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))
   expect(giftTries).toHaveLength(1)
-  expect(JSON.parse(giftTries[0].body).model).toBe("glm-5.3-flash")
+  expect(JSON.parse(giftTries[0].body).model).toBe("GLM-5.3-Flash")
   const planTries = sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))
   expect(planTries).toHaveLength(1)
   expect(JSON.parse(planTries[0].body).model).toBe("GLM-5.3-Flash")
@@ -201,6 +245,19 @@ test("a gift 200 that says the quota is spent is answered from the plan too", as
   const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
   expect(res.status).toBe(200)
   expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+})
+
+// the plan free first falls back on, itself spent inside a 200, says 429
+// as a plain request's plan does (plugins#817)
+test("free first's plan answer that says it is spent inside a 200 says 429", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response(JSON.stringify({ code: 1005, msg: "exceed quota limit" }), { headers: { "content-type": "application/json" } })
+  answers["/api/anthropic/v1/messages"] = new Response(JSON.stringify({ code: 1113, msg: "Insufficient balance or no resource package. Please recharge." }), { headers: { "content-type": "application/json" } })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(res.status).toBe(429)
+  expect((await res.json()).code).toBe(1113)
   expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
 })
 
@@ -311,8 +368,212 @@ test("a Start Plan block page is answered from the plan too", async () => {
   const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
   expect(res.status).toBe(200)
   expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
-  // the block rests the model a minute, as a spent answer does
-  expect(_internal.blocked.get(KEY + "\0" + jwt + "\0glm-5.3-flash")).toBeGreaterThan(Date.now())
+  // the block keeps free first off the gift a minute, but it is no quota
+  // answer, so a -Trial entry is not held by it (sidelined, not blocked)
+  expect(_internal.sidelined.get(KEY + "\0" + jwt + "\0glm-5.3-flash")).toBeGreaterThan(Date.now())
+  expect(_internal.blocked.get(KEY + "\0" + jwt + "\0glm-5.3-flash")).toBeUndefined()
+  const again = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(again.status).toBe(200)
+  expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(2)
+})
+
+// a suspension (Fallen Snow, Discord, 12-19) reached through free first's
+// gift: the request is answered from the plan, as any gift refusal is, and
+// the account and this computer's others are held off zcode.z.ai — free
+// first leaves the gift alone, a -Trial pick is answered here
+test("a suspension through free first's gift is answered from the plan, and holds the gift off", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response(JSON.stringify({ code: 3012, msg: "你的start plan 因违规使用（例如将其代理到非zcode客户端）" }), { status: 405, headers: { "content-type": "application/json" } })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const ask = (model) => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body(model) })
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  const gift = () => sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages")).length
+  expect(gift()).toBe(1)
+  expect(_internal.suspension.map.size).toBe(1)
+  // the gift would serve now; it is not asked
+  _internal.sidelined.clear()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  expect(gift()).toBe(1)
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(2)
+  const trial = await ask("GLM-5.3-Flash-Trial")
+  expect(trial.status).toBe(405)
+  expect(JSON.parse(await trial.text()).error.message).toContain("ZCode suspended this account's Start Plan")
+  expect(gift()).toBe(1)
+})
+
+test("another account's suspension keeps free first and the -Trial picks off the gift", async () => {
+  planAndBalance()
+  _internal.suspension.map.set("someone-else", { jwt: "x", until: Date.now() + 3_600_000, said: "你的start plan 因违规使用（例如将其代理到非zcode客户端） (405, code 3012)" })
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const ask = (model) => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body(model) })
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  const trial = await ask("GLM-5.3-Flash-Trial")
+  expect(trial.status).toBe(429)
+  expect(trial.headers.get("x-magpie-busy-hold")).toBe("1")
+  expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(0)
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  // the hold's 429 armed no quota rest on the model
+  expect(_internal.blocked.size).toBe(0)
+})
+
+// Can4ry_ on X: free first's GLM-5.3-Flash was turned away (405/3012) and
+// rested, and the GLM-5.3-Flash-Trial test then answered a local "quota
+// exhausted" 429 without asking ZCode, while ZCode's own app was served
+test("a free-first refusal leaves the -Trial entry asking ZCode", async () => {
+  planAndBalance()
+  let gift = 0
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = () => {
+    gift++
+    return gift === 1
+      ? new Response(JSON.stringify({ error: { message: "request has been blocked due to unusual activity", code: 3012 } }), { status: 405, headers: { "content-type": "application/json" } })
+      : new Response(JSON.stringify({ type: "message", content: [] }), { headers: { "content-type": "application/json" } })
+  }
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const ask = (model) => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body(model) })
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  const res = await ask("GLM-5.3-Flash-Trial")
+  expect(res.status).toBe(200)
+  expect(gift).toBe(2)
+  expect(JSON.parse(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages")).at(-1).body).model).toBe("GLM-5.3-Flash")
+})
+
+// magpie's gateway knows the plugin's spent words only at the end of the
+// message (zcode_trial.go's zcodeSpentWords), so a rested entry's local 429
+// keeps them last, or the whole account would rest
+test("a rested -Trial entry's local 429 ends with the words magpie reads", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response(JSON.stringify({ code: "1113", msg: "余额不足" }), { headers: { "content-type": "application/json" } })
+  expect((await sendTo(MSG, body("GLM-5.3-Flash-Trial"))).status).toBe(429)
+  const before = sent.length
+  const res = await sendTo(MSG, body("GLM-5.3-Flash-Trial"))
+  expect(res.status).toBe(429)
+  expect(sent.slice(before).some((c) => c.path.endsWith("/messages"))).toBe(false)
+  const said = JSON.parse(await res.text()).error.message
+  const m = said.match(/(?:^|: )ZCode's limited quota for (\S+) is exhausted or temporarily unavailable$/)
+  expect(m?.[1].toLowerCase()).toBe("glm-5.3-flash")
+  expect(said).toContain("not asked again for a minute")
+})
+
+// 11-08: a busy hold armed while a -Trial request was in flight answers it
+// with the hold's own 429 (askBusy's in-flight stop), and that answer has
+// no 3008 in it. spentUp counts every 429 that busy() does not claim as a
+// spent bucket, so the hold's answer armed the blocked map — the model then
+// answered "over its quota" for a minute with half its free quota left.
+// The hold's answer must pass through the -Trial path untouched and arm
+// nothing.
+test("a busy hold's answer through a -Trial entry is passed on and arms no quota rest", async () => {
+  planAndBalance()
+  const waits = _internal.BUSY_WAITS.splice(0)
+  _internal.BUSY_WAITS.push(1)
+  try {
+    let caps = 0
+    answers["/api/v1/zcode-plan/anthropic/v1/messages"] = () => {
+      caps++
+      return new Response(JSON.stringify({ code: "3008", msg: "user concurrency limit exceeded" }), { status: 429, headers: { "content-type": "application/json" } })
+    }
+    // one at a time, as an account ZCode serves one request at a time is
+    // narrowed to (plugins#438): each refused again alone is one count
+    _internal.startGate.inflight = 1
+    const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+    const ask = (model) => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body(model) })
+    // five asks, queued behind each other: the first ask of each caps once
+    // (one signal per request), the re-ask of each caps again — the fifth's
+    // arms the hold while it is in flight, and it comes home the hold's 429
+    const all = await Promise.all([1, 2, 3, 4, 5].map(() => ask("GLM-5.3-Flash-Trial")))
+    expect(all.map((r) => r.status)).toEqual([429, 429, 429, 429, 429])
+    expect(_internal.busyHold.until).toBeGreaterThan(Date.now())
+    for (const r of all) {
+      const said = JSON.parse(await r.text())
+      const text = said.error?.message ?? said.msg ?? ""
+      // every answer is the hold's own, or the vendor's cap as it came —
+      // never a quota exhaustion the gift never said
+      expect(text.includes("turned away 5 requests") || said.code === "3008").toBe(true)
+      expect(text).not.toContain("over its quota")
+      expect(text).not.toContain("exhausted or temporarily unavailable")
+    }
+    // the hold's answer is no spent answer: the gift stays usable
+    expect(_internal.blocked.get(KEY + "\0" + jwt + "\0glm-5.3-flash")).toBeUndefined()
+    // and the next -Trial ask really goes to the gift once the hold is off
+    _internal.busyHold.until = 0
+    answers["/api/v1/zcode-plan/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+    sent.length = 0
+    expect((await ask("GLM-5.3-Flash-Trial")).status).toBe(200)
+    expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  } finally {
+    _internal.BUSY_WAITS.length = 0
+    _internal.BUSY_WAITS.push(...waits)
+    _internal.startGate.inflight = 3
+  }
+})
+
+test("magpie's free-first switch is declared on, and off keeps the plain model on the plan", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const plugin = async (value) => (await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } }, magpie: { options: (p) => (p === "zcode" ? { free_first: value } : {}) } }, {})).auth
+  const on = await plugin(true)
+  expect(on.options.find((o) => o.key === "free_first")).toMatchObject({ default: true, labels: { zh: "优先用免费额度" } })
+  const ask = async (h) => (await h.loader(async () => coding, { id: "zcode" })).fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect((await ask(on)).status).toBe(200)
+  expect(sent.at(-1).origin).toBe("https://zcode.z.ai")
+  expect((await ask(await plugin(false))).status).toBe(200)
+  expect(sent.at(-1).origin).toBe("https://api.z.ai")
+  // the switch on never undoes a freeFirst: false the user wrote
+  const opts = await on.loader(async () => coding, { id: "zcode", options: { freeFirst: false } })
+  await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(sent.at(-1).origin).toBe("https://api.z.ai")
+})
+
+test("a gift's block page holds free first on the plan and a trial entry here (plugins#649)", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response("<html>Sorry, your request has been blocked due to unusual activity. errors.aliyun.com</html>", { status: 405, headers: { "content-type": "text/html" } })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const ask = (model) => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body(model) })
+  const gift = () => sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages")).length
+  const plan = () => sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages")).length
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  expect([gift(), plan()]).toEqual([1, 1])
+  expect(_internal.edge.until).toBeGreaterThan(Date.now())
+  // the model's minute of rest is not what holds it: a model the gift
+  // serves, unrested, stays on the plan too while the address is held
+  _internal.blocked.clear()
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  expect([gift(), plan()]).toEqual([1, 2])
+  // the user's pick of the gift is answered here, the network's 405
+  const res = await ask("GLM-5.3-Flash-Trial")
+  expect(res.status).toBe(405)
+  expect(JSON.parse(await res.text()).error.message).toContain("the provider's network firewall blocked requests from this IP")
+  expect([gift(), plan()]).toEqual([1, 2])
+})
+
+// A busy hold keeps the gift off exactly as a block page does: free first
+// must leave the dual account's plain model on its coding plan, which is
+// never held — not move it onto a route the hold answers without asking.
+test("a busy hold holds free first on the plan too, and a trial entry at the local 429", async () => {
+  planAndBalance()
+  _internal.busyHold.until = Date.now() + _internal.BUSY_HOLD
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const ask = (model) => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body(model) })
+  const gift = () => sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages")).length
+  const plan = () => sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages")).length
+  // the plain model stays on the coding plan, answered 200, gift untouched
+  expect((await ask("GLM-5.3-Flash")).status).toBe(200)
+  expect([gift(), plan()]).toEqual([0, 1])
+  // the user's pick of the gift is answered at the hold's own 429
+  const res = await ask("GLM-5.3-Flash-Trial")
+  expect(res.status).toBe(429)
+  expect(res.headers.get("retry-after")).toMatch(/^\d+$/)
+  expect(JSON.parse(await res.text()).error.message).toContain("ZCode turned away 5 requests in the last minute")
+  expect([gift(), plan()]).toEqual([0, 1])
 })
 
 const giftUnreachable = (when = () => true) => {
@@ -366,7 +627,9 @@ test("an aborted gift request stays aborted", async () => {
   const tries = await giftThrowing(() => new DOMException("This operation was aborted", "AbortError"))
   const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
   await expect(opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash"), signal: ctl.signal })).rejects.toThrow()
-  expect(tries.gift).toBe(1)
+  // the Start Plan's slot (startGate) is not taken for an agent already
+  // gone: the gift is never asked, and the plan isn't either
+  expect(tries.gift).toBe(0)
   expect(tries.plan).toBe(0)
 })
 
@@ -554,11 +817,11 @@ test("a trial entry goes to the Start Plan, dressed", async () => {
   const m = sent.at(-1)
   expect(m.origin).toBe("https://zcode.z.ai")
   expect(m.path).toBe("/api/v1/zcode-plan/anthropic/v1/messages")
-  expect(m.headers["x-title"]).toBe("Z Code@cli")
+  expect(m.headers["x-title"]).toBe("Z Code@electron")
   expect(m.headers.authorization).toBe("Bearer " + jwt)
   expect(m.headers["x-api-key"]).toBeUndefined()
   expect(JSON.parse(m.body).system.length).toBeGreaterThan(1) // dressed
-  expect(JSON.parse(m.body).model).toBe("glm-5.3-flash") // the entry's own model
+  expect(JSON.parse(m.body).model).toBe("GLM-5.3-Flash") // the entry's own model
 })
 
 test("a model the gift does not serve goes to the coding plan as sent", async () => {
@@ -767,4 +1030,86 @@ test("a card read reads the route again", async () => {
   const u = await (await hooks()).usage(async () => coding, { id: "zcode" })
   expect(u.windows[0].used).toBe(10)
   expect(_internal.routes.get(id)).toMatchObject({ start: false, gift: { models: ["glm-5.3-flash"] } })
+})
+
+// The gift answers under the plain model's name, as the coding plan does, so
+// the Usage page, the sessions and the request log named the plan's model
+// whichever route served the turn. The gift's answer says the -Trial entry
+// the picker lists; the plan's stays as it came (WJaunita45604 on X).
+const msg = (model) => ({ id: "msg_1", type: "message", role: "assistant", model, content: [], usage: { input_tokens: 1, output_tokens: 1 } })
+const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } })
+const sse = (model) =>
+  new Response(
+    `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: msg(model) })}\n\n` +
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "a \"model\" word" } })}\n\n`,
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  )
+
+test("free first's answer from the gift names the -Trial entry, in a whole reply and in a stream", async () => {
+  planAndBalance()
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const ask = () => opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = json(msg("glm-5.3-flash"))
+  const whole = await ask()
+  expect(sent.at(-1).origin).toBe("https://zcode.z.ai")
+  expect((await whole.json()).model).toBe("GLM-5.3-Flash-Trial")
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = sse("GLM-5.3-Flash")
+  const text = await (await ask()).text()
+  expect(text).toContain('"model":"GLM-5.3-Flash-Trial"')
+  // the model's own words are not touched
+  expect(text).toContain('a \\"model\\" word')
+})
+
+test("a -Trial pick's answer names the -Trial entry too", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = json(msg("glm-5.3-flash"))
+  const res = await sendTo(MSG, body("GLM-5.3-Flash-Trial"))
+  expect((await res.json()).model).toBe("GLM-5.3-Flash-Trial")
+})
+
+test("free first's answer from the coding plan keeps the plan's model name", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response(JSON.stringify({ error: { message: "nope" } }), { status: 500, headers: { "content-type": "application/json" } })
+  answers["/api/anthropic/v1/messages"] = json(msg("glm-5.3-flash"))
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(sent.at(-1).origin).toBe("https://api.z.ai")
+  expect((await res.json()).model).toBe("glm-5.3-flash")
+})
+
+const EMPTY_ENVELOPE = '{"code":0,"msg":"","logid":"20261212043251a91fb48ef8cf0bdfc704"}'
+
+test("a -Trial pick's empty 200 envelope becomes 400 versionRefused without blocking the model", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response(EMPTY_ENVELOPE, { status: 200, headers: { "content-type": "application/json" } })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const res = await sendTo(MSG, body("GLM-5.3-Flash-Trial"))
+  expect(res.status).toBe(400)
+  expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  const out = await res.json()
+  expect(out.error.type).toBe("invalid_request_error")
+  expect(out.error.message).toContain(`(${_internal.APP_VERSION})`)
+  expect(out.error.message).toContain("ZCODE_APP_VERSION")
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(0)
+  expect(_internal.blocked.size).toBe(0)
+})
+
+test("free first's empty 200 envelope sidelines the model and replays on the coding plan", async () => {
+  planAndBalance()
+  answers["/api/v1/zcode-plan/anthropic/v1/messages"] = new Response(EMPTY_ENVELOPE, { status: 200, headers: { "content-type": "application/json" } })
+  answers["/api/anthropic/v1/messages"] = ok({ type: "message", content: [] })
+  const opts = await freePlugin({ freeFirst: true }).then((h) => h.loader(async () => coding, { id: "zcode" }))
+  const res = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(res.status).toBe(200)
+  expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  expect(_internal.sidelined.get(KEY + "\0" + jwt + "\0glm-5.3-flash")).toBeGreaterThan(Date.now())
+  expect(_internal.blocked.get(KEY + "\0" + jwt + "\0glm-5.3-flash")).toBeUndefined()
+  const again = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash") })
+  expect(again.status).toBe(200)
+  expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(1)
+  expect(sent.filter((c) => c.origin === "https://api.z.ai" && c.path.endsWith("/messages"))).toHaveLength(2)
+  const trial = await opts.fetch(MSG, { method: "POST", headers: { "content-type": "application/json" }, body: body("GLM-5.3-Flash-Trial") })
+  expect(trial.status).toBe(400)
+  expect(sent.filter((c) => c.origin === "https://zcode.z.ai" && c.path.endsWith("/messages"))).toHaveLength(2)
 })

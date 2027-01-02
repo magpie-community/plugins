@@ -22,6 +22,16 @@ const callingAgent = (ctx) => {
   return typeof a === "string" && a.trim() ? a.trim().slice(0, 40) : ""
 }
 
+// ---- the page's live channel: the host's own service ---------------------
+// The service starts once per plugin instance, at load, store or no store:
+// the installed page jumps its frame to it (or through magpie.page.service's
+// forward), and a WebKit frame whose jump is refused keeps showing
+// "Connecting…" for good. With no store on disk it serves the page's empty
+// state and builds no NativeBackend, so nothing is written under LAYERFS_ROOT
+// until a tool call creates the first project. Failed binds retry with
+// bounded backoff across host handovers without keeping an otherwise finished
+// host alive.
+
 export const LayerfsTools = async (ctx = {}, options = {}) => {
   let backendPromise
   const backend = () => (
@@ -46,22 +56,58 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
   }
 
   let service = null
-  const ensureService = async () => {
-    if (service) return
-    if (!storeHasProjectsOnDisk(process.env, options)) return
-    let data
-    try { data = await (await backend()).trajectory() } catch { return }
-    if (!data.projects.length) return
-    service = startPageService({ backend: await backend(), port: resolvePagePort(options) })
+  let starting = null
+  let retryTimer = null
+  let retryDelay = 1000
+  const retry = () => {
+    if (retryTimer || service?.server.listening) return
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      ensureService().catch(() => { /* the page never blocks a tool */ })
+    }, retryDelay)
+    retryTimer.unref?.()
+    retryDelay = Math.min(retryDelay * 2, 30000)
+  }
+
+  const empty = () => ({ projects: [], events: [], generatedAt: new Date().toISOString() })
+  const pageBackend = {
+    trajectory: async () => {
+      if (!storeHasProjectsOnDisk(process.env, options)) return empty()
+      return (await backend()).trajectory()
+    },
+  }
+
+  const ensureService = () => {
+    if (service?.server.listening) return Promise.resolve()
+    if (starting) return starting
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    starting = (async () => {
+      const candidate = startPageService({ backend: pageBackend, port: resolvePagePort(options) })
+      const stopped = () => {
+        if (service !== candidate || candidate.server.listening) return
+        service = null
+        retry()
+      }
+      candidate.server.once("close", stopped)
+      candidate.server.on("error", stopped)
+      if (!await candidate.listening || !candidate.server.listening) {
+        retry()
+        return
+      }
+      service = candidate
+      retryDelay = 1000
+    })().catch(() => {
+      retry()
+    }).finally(() => {
+      starting = null
+    })
+    return starting
   }
   ensureService().catch(() => { /* no service: tools are untouched */ })
-
-  const mutate = async (fn) => {
-    const b = await backend()
-    const out = await fn(b)
-    ensureService().catch(() => { /* never on the tool call's path */ })
-    return enforceOutputBudget(out, budgetOpts())
-  }
+  const mutate = call
 
   return {
     tool: {
@@ -81,7 +127,7 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
             project: { type: "string", description: "LayerFS project name, e.g. website" },
             branch: { type: "string", description: "branch to work on (default main)" },
             source: { type: "string", description: "the directory the user chose for this project; imported when the project is first created, ignored afterwards" },
-            mode: { type: "string", enum: ["mounted", "headless"], description: "workspace mode: mounted filesystem path (default) or headless Store branch" },
+            mode: { type: "string", enum: ["mounted", "headless"], description: "workspace mode: mounted filesystem path (default when OS mounts are available, falling back cleanly to headless inside unprivileged containers) or headless Store branch" },
           },
           required: ["project", "source"],
         },
@@ -92,7 +138,8 @@ export const LayerfsTools = async (ctx = {}, options = {}) => {
             "source is required: the directory to import when the project is first created — pass the directory the user chose for this project")
           const source = checkSourceDir(str(args.source, "source"), { configDir: ctx.directory })
           const mode = args.mode === "headless" ? "headless" : "mounted"
-          return mutate((b) => b.provision(project, branch, source, callingAgent(callCtx), { configDir: ctx.directory, mode }))
+          const modeExplicit = args.mode === "mounted" || args.mode === "headless"
+          return mutate((b) => b.provision(project, branch, source, callingAgent(callCtx), { configDir: ctx.directory, mode, modeExplicit }))
         },
       },
       checkpoint: {

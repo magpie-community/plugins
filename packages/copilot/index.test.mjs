@@ -36,13 +36,34 @@ function assertClientHeaders(input) {
   assert.equal(headers.get("copilot-integration-id"), "vscode-chat");
 }
 
-test("one provider id, OAuth login and magpie's usage hook", async () => {
-  const hooks = await CopilotAuthPlugin({ client: {} });
-  assert.deepEqual(Object.keys(hooks), ["auth"]);
+test("one provider id, OAuth login, magpie's usage hook and the decision models", async () => {
+  const hooks = await CopilotAuthPlugin({ client: {}, magpie: {} });
+  assert.deepEqual(Object.keys(hooks), ["config", "auth"]);
   assert.equal(hooks.auth.provider, "github-copilot");
   assert.equal(typeof hooks.auth.usage, "function");
   assert.equal(typeof hooks.auth.loader, "function");
   assert.equal(hooks.auth.methods[0].type, "oauth");
+
+  const cfg = {};
+  await hooks.config(cfg);
+  const provider = cfg.provider["github-copilot"];
+  assert.equal(provider.decide, true);
+  assert.equal(provider.npm, "@ai-sdk/openai-compatible");
+  assert.equal(provider.api, "https://api.githubcopilot.com");
+  assert.deepEqual(Object.keys(provider.models).sort(), ["gpt-6-luna-decisions", "microsoft-decision-1-1"]);
+  for (const model of Object.values(provider.models)) {
+    assert.equal(model.decides, true);
+  }
+  // the user's own entry is kept, and the catalog's chat models are not named here
+  const own = { provider: { "github-copilot": { name: "mine", models: { mine: {} } } } };
+  await hooks.config(own);
+  assert.equal(own.provider["github-copilot"].name, "mine");
+  assert.ok(own.provider["github-copilot"].models.mine);
+  assert.ok(own.provider["github-copilot"].models["microsoft-decision-1-1"]);
+  // OpenCode has no decision API: it would list the two as chat models
+  const plain = { provider: {} };
+  await (await CopilotAuthPlugin({ client: {} })).config(plain);
+  assert.deepEqual(plain, { provider: {} });
 });
 
 test("host parsing accepts GHE domains or HTTPS origins, not credential-bearing URLs", () => {
@@ -258,5 +279,25 @@ test("device flow keeps Enterprise metadata without redirecting auth to another 
     for (const { headers } of seen) {
       assert.equal(headers.get("user-agent"), "GitHubCopilotChat/0.68.0");
     }
+  }
+});
+
+// plugins#618: only GitHub turning the OAuth token away at the token
+// exchange marks the account; another failure leaves it for the next try.
+test("a refused token exchange says the sign-in expired, another failure doesn't", async () => {
+  for (const [status, signIn] of [[401, "expired"], [403, undefined], [500, undefined]]) {
+    const seen = [];
+    globalThis.fetch = async (url) => {
+      seen.push(url);
+      return new Response("{}", { status });
+    };
+    const hooks = await CopilotAuthPlugin({ client: { auth: { set: async () => assert.fail("saved a refused exchange") } } });
+    const loader = await hooks.auth.loader(async () => signedIn({ access: "", expires: 0 }), { models: {} });
+    const err = await loader.fetch(`${loader.baseURL}/responses`, { body: "{}", headers: {} }).then(() => undefined, (e) => e);
+    assert.ok(err, `HTTP ${status} went through`);
+    assert.equal(err.signIn, signIn);
+    assert.match(err.message, new RegExp(String(status)));
+    assert.ok(!err.message.includes("mock-github-oauth"));
+    assert.equal(seen.length, 1);
   }
 });

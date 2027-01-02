@@ -56,8 +56,8 @@ async function listed({ sub, credits = CREDITS, list = LIST, metadata } = {}) {
   const reply = (r) => (typeof r === "number" ? new Response("", { status: r }) : new Response(r, { status: 200 }))
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return reply(sub)
-    if (path === "/alpha/billing/credits") return reply(credits)
+    if (path === "/v1/billing/subscriptions") return reply(sub)
+    if (path === "/v1/billing/credits") return reply(credits)
     if (path === "/provider/v1/models") return reply(list)
     return new Response("", { status: 404 })
   }
@@ -137,7 +137,7 @@ test("a model the plan refuses reaches the agent as Command Code's refusal", asy
     const body = data(f)
     globalThis.fetch = async (url) => {
       const p = new URL(String(url)).pathname
-      if (p === "/alpha/billing/subscriptions") return new Response(data("subscriptions-goat.json"))
+      if (p === "/v1/billing/subscriptions") return new Response(data("subscriptions-goat.json"))
       if (p === path) return new Response(body, { status: 403, headers: { "Content-Type": "application/json" } })
       return new Response("", { status: 404 })
     }

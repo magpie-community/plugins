@@ -1,9 +1,10 @@
 // magpie MCP 客户端：Streamable HTTP + stdio。只依赖 Node/Bun 内置模块与全局 fetch。
 // 契约见 CONTRACT.md「lib/mcp.mjs 必需导出」。
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
+import { spawnSpec } from "./mcp-spawn.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
 const CLIENT_INFO = { name: "magpie", version: "0.1.0" };
@@ -19,6 +20,20 @@ let seq = 0;
 function configDir() {
   const xdg = process.env.XDG_CONFIG_HOME;
   return xdg ? path.join(xdg, "magpie") : path.join(homedir(), ".config", "magpie");
+}
+
+// stdio MCP 服务器的工作目录。
+//
+// 以前 spawn 不传 cwd，服务器就继承 chat 服务的当前目录：
+//   - 在 magpie 插件宿主里 = ~/.config/magpie（和 settings.json、providers.json 并排，
+//     模型让工具存个 providers.json 就把 magpie 自己的配置覆盖了）；
+//   - 手工 node serve.mjs = 插件安装目录（更新时会被替换），或执行命令时所在的目录（常常是 ~）。
+// 用户也会在 home 里看到 page_xxx.html、magpie_readme.md 这种莫名其妙冒出来的文件。
+// 现在统一给一个插件自己的工作区，并把 PWD 指过去，工具用相对路径写的东西都落在这里。
+export function workspaceDir() {
+  const dir = path.join(configDir(), "magpie-chat", "workspace");
+  try { mkdirSync(dir, { recursive: true }); } catch { /* 建不了就让 spawn 自己报错 */ }
+  return dir;
 }
 
 export function loadServers() {
@@ -307,11 +322,26 @@ function ensureStdio(target) {
   if (existing) return existing;
   const session = { proc: null, buf: "", err: "", pending: new Map(), seq: 0, closed: false };
   session.ready = (async () => {
-    const proc = spawn(target.command, target.args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env: target.env ? { ...process.env, ...target.env } : process.env,
-    });
+    // 固定一个工作区：工具用相对路径写的文件不会落到 magpie 配置目录或 home 里
+    const cwd = workspaceDir();
+    const env = { ...(target.env ? { ...process.env, ...target.env } : process.env), PWD: cwd };
+    let proc;
+    try {
+      // Windows 上命令常是 .cmd/.bat 包装脚本（npx、uvx、npm 装的），
+      // 那样要交给 cmd.exe 跑，见 lib/mcp-spawn.mjs
+      const spec = spawnSpec(target.command, target.args, { env });
+      proc = spawn(spec.file, spec.args, {
+        cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        ...spec.options,
+        env,
+      });
+    } catch (e) {
+      // 当场就抛的 spawn（Windows 拒绝直接启动 .cmd：EINVAL）还没有进程可听，
+      // 把原因说清楚再抛出去
+      throw new Error(startError(target, e));
+    }
     session.proc = proc;
     proc.stdin.on("error", () => {});
     proc.stdout.setEncoding("utf8");
@@ -321,8 +351,7 @@ function ensureStdio(target) {
       session.err = (session.err + chunk).slice(-4000);
     });
     proc.on("error", (e) => {
-      const hint = e?.code === "ENOENT" ? "（命令不存在，检查是否已安装或不在 PATH）" : "";
-      fail(session, `无法启动 MCP 服务器「${target.name}」：${target.command}${hint}（${e.message}）`);
+      fail(session, startError(target, e));
     });
     proc.on("exit", (code, signal) => {
       if (session.closed) return;
@@ -437,6 +466,19 @@ function handleStdioMessage(session, target, msg) {
         : { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not supported" } },
     );
   }
+}
+
+// startError 说清楚服务器为什么没起来。Windows 上的 .cmd 包装脚本已经由
+// lib/mcp-spawn.mjs 交给 cmd.exe 了，所以落到这里的 ENOENT 是真的没有这个
+// 命令，说「不在 PATH」才是对的。
+function startError(target, e) {
+  const hint =
+    e?.code === "ENOENT"
+      ? "（命令不存在，检查是否已安装或不在 PATH）"
+      : e?.code === "EINVAL"
+        ? "（这个命令起不来，检查命令路径）"
+        : "";
+  return `无法启动 MCP 服务器「${target.name}」：${target.command}${hint}（${e?.message ?? e}）`;
 }
 
 function fail(session, message) {
