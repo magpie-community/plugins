@@ -39,6 +39,7 @@ afterEach(() => {
   topDir = null
   _internal.topBalance.clear()
   _internal.claimWaiting.clear()
+  _internal.deniedCooldowns.clear()
   _internal.renewed.clear()
   _internal.renewing.clear()
   _internal.unsaved.clear()
@@ -330,6 +331,89 @@ test("usage does not invent 300/9000 floors when bills do not cover balance", as
   expect(u.windows).toEqual([])
 })
 
+test("usage exposes dailyClaim from claimWaiting without an extra request", async () => {
+  const today = _internal.beijingTodayKey()
+  const account = "Raccoon-daily-claim"
+  _internal.claimWaiting.set(account, today)
+  const calls = []
+  startServer({
+    "GET /api/web/points/v1/balance": () => {
+      calls.push("balance")
+      return Response.json({ code: 0, data: { available_points: 500, daily_points: 0 } })
+    },
+    "GET /api/web/auth/v1/entitlement_info": () => {
+      calls.push("entitlement")
+      return Response.json({ code: 0, data: {} })
+    },
+    "GET /api/web/points/v2/bills": () => {
+      calls.push("bills")
+      return Response.json({ code: 0, data: { items: [] } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 }),
+    accountId: account,
+    expires: Date.now() + 3_600_000,
+  }))
+  expect(u.dailyClaim).toMatchObject({
+    status: "claimable",
+    date: today,
+    deadline: `${today}T15:59:59.999Z`,
+    url: "https://www.xiaohuanxiong.com/work",
+    source: "claimWaiting",
+  })
+  expect(Number.isFinite(Date.parse(u.dailyClaim.checkedAt))).toBe(true)
+  expect(calls.sort()).toEqual(["balance", "bills", "entitlement"])
+})
+
+test("usage dailyClaim reads today's grant from bills and keeps accounts isolated", async () => {
+  const today = _internal.beijingTodayKey()
+  const accountA = "Raccoon-claim-a"
+  const accountB = "Raccoon-claim-b"
+  _internal.claimWaiting.set(accountA, today)
+  _internal.claimWaiting.set(accountB, today)
+  const tokenA = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const tokenB = fakeJwt({ iss: "74350c", exp: Math.floor(Date.now() / 1000) + 3600 })
+  startServer({
+    "GET /api/web/points/v1/balance": () => Response.json({ code: 0, data: { available_points: 500, daily_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v2/bills": (req) => Response.json({
+      code: 0,
+      data: {
+        items: req.headers.get("authorization") === `Bearer ${tokenA}`
+          ? [{ bill_id: "today", biz_type: "daily_grant", points: 300, created_at: `${today}T08:00:00+08:00` }]
+          : [],
+      },
+    }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const authFor = (access, accountId) => async () => ({ type: "oauth", access, accountId, expires: Date.now() + 3_600_000 })
+  const a = await hooks.auth.usage(authFor(tokenA, accountA))
+  const b = await hooks.auth.usage(authFor(tokenB, accountB))
+  expect(a.dailyClaim).toMatchObject({ status: "claimed", date: today, source: "bills" })
+  expect(b.dailyClaim).toMatchObject({ status: "claimable", date: today, source: "claimWaiting" })
+  expect(_internal.claimWaiting.get(accountA)).toBe("")
+  expect(_internal.claimWaiting.get(accountB)).toBe(today)
+})
+
+test("usage dailyClaim is unknown when neither bills nor a prior check-in knows", async () => {
+  startServer({
+    "GET /api/web/points/v1/balance": () => Response.json({ code: 0, data: { available_points: 500, daily_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v2/bills": () => Response.json({ code: 0, data: { items: [] } }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 }),
+    accountId: "Raccoon-unknown-claim",
+    expires: Date.now() + 3_600_000,
+  }))
+  expect(u.dailyClaim).toMatchObject({ status: "unknown", source: "unknown" })
+})
+
 test("the name usage puts on the card is the phone, not the JWT's name (review #486)", async () => {
   const validTok = fakeJwt({ iss: "74350b", name: "RaccoonBenjamin", exp: Math.floor(Date.now() / 1000) + 3600 })
   startServer({
@@ -579,6 +663,32 @@ test("usage reads the balance from setting_info when balance answers 403 (plugin
   expect(u.balance).toBe("9599 credits")
   // entitlement_info was not read, so the plan is not known to be Free
   expect(u.plan).toBeUndefined()
+})
+
+test("usage reuses a setting_info fallback for dailyClaim without another request", async () => {
+  const today = _internal.beijingTodayKey()
+  let settingCalls = 0
+  startServer({
+    "GET /api/web/points/v1/balance": forbidden,
+    "GET /api/web/auth/v1/entitlement_info": forbidden,
+    "GET /api/web/office/v3/setting_info": () => {
+      settingCalls += 1
+      return Response.json({
+        code: 0,
+        data: { available_points: 500, daily_point_claim: { enabled: true, status: "claimable" } },
+      })
+    },
+    "GET /api/web/points/v2/bills": () => Response.json({ code: 0, data: { items: [] } }),
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({
+    type: "oauth",
+    access: fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 }),
+    accountId: "Raccoon-setting-claim",
+    expires: Date.now() + 3_600_000,
+  }))
+  expect(u.dailyClaim).toMatchObject({ status: "claimable", date: today, source: "setting_info" })
+  expect(settingCalls).toBe(1)
 })
 
 test("setting_info's balance fills the Credits window the bills account for (plugins #520)", async () => {
@@ -934,6 +1044,41 @@ test("checkin returns failed instead of throwing when upstream errors", async ()
     onboardingSettled: true,
   }))
   expect(r.outcome).toBe("failed")
+  expect(r.reason).toBe("auth_expired")
+})
+
+test("check-in classifies empty 403 and 200114 without claiming or retrying", async () => {
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const auth = {
+    type: "oauth",
+    access: fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 }),
+    expires: Date.now() + 3_600_000,
+    onboardingSettled: true,
+  }
+  for (const [body, reason] of [
+    ["", "upstream_edge_403"],
+    [JSON.stringify({ error: { code: 200114, message: "当前请求无权访问模型服务" } }), "upstream_model_service_denied"],
+  ]) {
+    let claimCalls = 0
+    startServer({
+      "GET /api/web/points/v2/bills": () => Response.json({ code: 0, data: { items: [] } }),
+      "GET /api/web/office/v3/setting_info": () => new Response(body, { status: 403 }),
+      "POST /api/web/points/v2/daily-claim/prepare": () => {
+        claimCalls += 1
+        return Response.json({ code: 0, data: {} })
+      },
+      "POST /api/web/points/v2/daily-claim": () => {
+        claimCalls += 1
+        return Response.json({ code: 0, data: {} })
+      },
+    })
+    const r = await hooks.auth.checkin(async () => auth)
+    expect(r.outcome).toBe("failed")
+    expect(r.reason).toBe(reason)
+    expect(claimCalls).toBe(0)
+    server.stop(true)
+    server = null
+  }
 })
 
 // a failed check-in says the status and what the reply's body said
@@ -1281,6 +1426,214 @@ async function chatAnswered(answer) {
     body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
   })
 }
+
+function startChatVendor(answer) {
+  const calls = { chat: 0, catalog: 0, refresh: 0 }
+  startServer({
+    "GET /api/web/llm/v2/model_catalog": () => {
+      calls.catalog += 1
+      return Response.json({ code: 0, data: { categories: [{ type: "chat", models: [{ name: "sn-kimi-k3" }] }] } })
+    },
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      calls.chat += 1
+      return answer(req, calls)
+    },
+    "POST /api/web/auth/v1/refresh": () => {
+      calls.refresh += 1
+      return Response.json({ code: 0, data: { access_token: "synthetic-renewed", refresh_token: "synthetic-refresh" } })
+    },
+  })
+  return calls
+}
+
+const deniedAuth = (accountId = "Raccoon-denied") => ({
+  type: "oauth",
+  access: fakeJwt({ iss: "74350b", name: accountId, exp: Math.floor(Date.now() / 1000) + 3600 }),
+  accountId,
+  expires: Date.now() + 3_600_000,
+})
+
+const askChat = (loaded, model = "sn-kimi-k3") => loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+  method: "POST",
+  body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], stream: true }),
+})
+
+test("an empty 403 is upstream_edge_denied, stays 403, and never refreshes or retries", async () => {
+  const calls = startChatVendor(() => new Response("", {
+    status: 403,
+    headers: { "x-request-id": "req-12345678" },
+  }))
+  const auth = deniedAuth()
+  const loaded = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => auth)
+  const res = await askChat(loaded)
+  expect(res.status).toBe(403)
+  expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  expect(res.headers.get("retry-after")).toBeNull()
+  const body = await res.json()
+  expect(body.error).toMatchObject({
+    category: "upstream_edge_denied",
+    type: "upstream_edge_denied",
+    code: "upstream_edge_denied",
+    request_id: "req-12345678",
+  })
+  expect(body.error.message).toContain("空响应")
+  expect(body.error.message.length).toBeLessThan(300)
+  expect(body.error.message).not.toContain(auth.access)
+  expect(calls).toMatchObject({ chat: 1, catalog: 1, refresh: 0 })
+
+  const cooled = await askChat(loaded)
+  expect(cooled.status).toBe(403)
+  expect(cooled.headers.get("retry-after")).toBeNull()
+  const cooledBody = await cooled.json()
+  expect(cooledBody.error.category).toBe("upstream_edge_denied")
+  expect(cooledBody.error.cooldown_remaining_ms).toBeGreaterThan(0)
+  expect(calls).toMatchObject({ chat: 1, catalog: 1, refresh: 0 })
+})
+
+test("a 200114 keeps its wording and rests only that account for five minutes", async () => {
+  const calls = startChatVendor(() => Response.json({
+    error: { code: "200114", message: "当前请求无权访问模型服务", type: "invalid_request_error" },
+  }, { status: 403 }))
+  const auth = deniedAuth("Raccoon-model-denied")
+  const loaded = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => auth)
+  const res = await askChat(loaded)
+  expect(res.status).toBe(403)
+  expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  expect(res.headers.get("retry-after")).toBeNull()
+  const body = await res.json()
+  expect(body.error).toMatchObject({
+    category: "upstream_model_service_denied",
+    code: 200114,
+    upstream_code: 200114,
+  })
+  expect(body.error.message).toBe("HTTP 403 [200114] 上游拒绝模型服务：当前请求无权访问模型服务（账号冷却中，约 300 秒后可探测）")
+  const kept = _internal.deniedCooldowns.get(_internal.accountKeyOf(auth))
+  expect(kept.cooldownMs).toBe(5 * 60_000)
+  expect(calls).toMatchObject({ chat: 1, catalog: 1, refresh: 0 })
+})
+
+test("classified 403 messages strip HTML, mask credentials, stay bounded and reject unsafe request ids", async () => {
+  const secret = "synthetic-access-token-123456"
+  const otherJwt = fakeJwt({ iss: "other", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const inner = `${secret} ${otherJwt} ${"长".repeat(400)}`
+  for (const said of [`<html><body>${inner}</body></html>`, `&lt;html&gt;&lt;body&gt;${inner}&lt;/body&gt;&lt;/html&gt;`]) {
+    const denied = await _internal.classify403(Response.json({
+      error: { code: 200114, message: said },
+    }, { status: 403, headers: { "x-request-id": "req-abcdef12" } }), secret)
+    expect(denied.category).toBe("upstream_model_service_denied")
+    expect(denied.requestId).toBe("req-abcdef12")
+    expect(denied.message).not.toContain(secret)
+    expect(denied.message).not.toContain(otherJwt)
+    expect(denied.message).not.toMatch(/<[a-z/]/i)
+    expect(denied.message.length).toBeLessThanOrEqual(300)
+  }
+
+  const unsafe = await _internal.classify403(new Response("", {
+    status: 403,
+    headers: { "x-request-id": otherJwt },
+  }), secret)
+  expect(unsafe.requestId).toBeUndefined()
+})
+
+test("a 403 whose body cannot be read has its own classification", async () => {
+  const broken = {
+    status: 403,
+    headers: new Headers(),
+    clone() { throw new Error("synthetic read failure") },
+  }
+  const denied = await _internal.classify403(broken, "synthetic-secret")
+  expect(denied.category).toBe("upstream_body_unreadable")
+  expect(denied.message).toContain("无法读取上游响应正文")
+  expect(denied.message).not.toContain("synthetic read failure")
+})
+
+test("the loader returns the unreadable-body 403 classification without retrying", async () => {
+  const realFetch = globalThis.fetch
+  let chatCalls = 0
+  globalThis.fetch = async (input) => {
+    if (String(input).endsWith("/model_catalog")) {
+      return Response.json({ code: 0, data: { categories: [{ type: "chat", models: [{ name: "sn-kimi-k3" }] }] } })
+    }
+    chatCalls += 1
+    return {
+      status: 403,
+      ok: false,
+      headers: new Headers(),
+      body: null,
+      clone() { throw new Error("synthetic read failure") },
+    }
+  }
+  try {
+    const loaded = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => deniedAuth("Raccoon-unreadable"))
+    const res = await askChat(loaded)
+    expect(res.status).toBe(403)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+    expect(res.headers.get("retry-after")).toBeNull()
+    expect((await res.json()).error.category).toBe("upstream_body_unreadable")
+    expect(chatCalls).toBe(1)
+    expect(_internal.deniedCooldowns.size).toBe(0)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test("cooldown expires into one probe, success clears it, and SSE stays intact", async () => {
+  const sse = 'data: {"id":"1","model":"internal-m","choices":[{"delta":{"content":"ok"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'
+  const calls = startChatVendor((req, seen) => {
+    if (seen.chat === 1) return new Response("", { status: 403 })
+    if (seen.chat === 2) {
+      const enc = new TextEncoder()
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(enc.encode(sse.slice(0, 31)))
+          controller.enqueue(enc.encode(sse.slice(31)))
+          controller.close()
+        },
+      })
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+    }
+    return Response.json({ id: "3", choices: [] })
+  })
+  const auth = deniedAuth("Raccoon-probe")
+  const loaded = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => auth)
+  expect((await askChat(loaded)).status).toBe(403)
+  const key = _internal.accountKeyOf(auth)
+  _internal.deniedCooldowns.get(key).until = Date.now() - 1
+
+  const streamed = await askChat(loaded)
+  expect(streamed.status).toBe(200)
+  expect(streamed.headers.get("x-magpie-sign-in")).toBe("kept")
+  const text = await streamed.text()
+  expect(text).toContain('"model":"sn-kimi-k3"')
+  expect(text).toContain("data: [DONE]")
+  expect(_internal.deniedCooldowns.has(key)).toBe(false)
+  expect((await askChat(loaded)).status).toBe(200)
+  expect(calls).toMatchObject({ chat: 3, catalog: 1, refresh: 0 })
+})
+
+test("a denial cooldown is isolated per account", async () => {
+  const authA = deniedAuth("Raccoon-denied-a")
+  const authB = deniedAuth("Raccoon-denied-b")
+  const seen = []
+  const calls = startChatVendor((req) => {
+    const authorization = req.headers.get("authorization")
+    seen.push(authorization)
+    return authorization === `Bearer ${authA.access}`
+      ? new Response("", { status: 403 })
+      : Response.json({ id: "ok", choices: [] })
+  })
+  let current = authA
+  const loaded = await (await RaccoonAuthPlugin({ client: {} })).auth.loader(async () => current)
+  expect((await askChat(loaded)).status).toBe(403)
+  current = authB
+  expect((await askChat(loaded)).status).toBe(200)
+  current = authA
+  expect((await askChat(loaded)).status).toBe(403)
+  expect(seen).toEqual([`Bearer ${authA.access}`, `Bearer ${authB.access}`])
+  expect(calls.chat).toBe(2)
+  expect(_internal.deniedCooldowns.has(_internal.accountKeyOf(authA))).toBe(true)
+  expect(_internal.deniedCooldowns.has(_internal.accountKeyOf(authB))).toBe(false)
+})
 
 test("a 200109 restriction says it is back in three hours, in Raccoon's words (plugins#1839)", async () => {
   for (const [name, answer] of [
@@ -2384,9 +2737,12 @@ test("a model list the vendor refused is marked fallen back", async () => {
 // read as the plugin failing, and every listing asked again; the line now names
 // the code and Raccoon's own words, once.
 test("a 200114 refusal names the vendor code and its words, once", async () => {
+  let calls = 0
   startServer({
-    "/api/web/llm/v2/model_catalog": () =>
-      Response.json({ error: { code: 200114, message: "当前请求无权访问模型服务", type: "invalid_request_error" } }, { status: 403 }),
+    "/api/web/llm/v2/model_catalog": () => {
+      calls += 1
+      return Response.json({ error: { code: 200114, message: "当前请求无权访问模型服务", type: "invalid_request_error" } }, { status: 403 })
+    },
   })
   const said = []
   const warn = console.warn
@@ -2399,12 +2755,14 @@ test("a 200114 refusal names the vendor code and its words, once", async () => {
     const got = await hooks.provider.models({ models: given }, { auth })
     expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
     await hooks.provider.models({ models: given }, { auth })
+    expect(_internal.deniedCooldowns.get(_internal.accountKeyOf(auth)).cooldownMs).toBe(5 * 60_000)
   } finally {
     console.warn = warn
   }
   expect(said.length).toBe(1)
   expect(said[0]).toContain("200114")
   expect(said[0]).toContain("当前请求无权访问模型服务")
+  expect(calls).toBe(1)
 })
 
 test("a model list the vendor gave is the account's own", async () => {
@@ -3046,6 +3404,7 @@ test("credits waiting to be claimed read captcha, with where to claim them, and 
   const r = await hooks.auth.checkin(async () => raccoonAuth1809())
   expect(calls.settingInfo).toBe(1)
   expect(r.outcome).toBe("captcha")
+  expect(r.reason).toBe("captcha_required")
   expect(r.message).toContain("待领取")
   expect(r.message).toContain("24:00")
   expect(r.message).toContain("资源用量 › 积分明细")
@@ -3059,12 +3418,12 @@ test("credits claimed in Raccoon read done (plugins #2211)", async () => {
   const hooks = await RaccoonAuthPlugin({ client: {} })
   // claimed, and the grant is in the bills
   let calls = raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [dailyGrant("d-t", today)] })
-  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done" })
+  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", reason: "daily_claim_done" })
   expect(calls.claimAsked).toEqual([])
   server.stop(true)
   // claimed, the bills not showing it yet: Raccoon's word decides
   calls = raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [] })
-  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", message: "今日每日积分已领取" })
+  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", reason: "daily_claim_done", message: "今日每日积分已领取" })
   expect(calls.claimAsked).toEqual([])
 })
 
@@ -3073,6 +3432,7 @@ test("claimable decides the day when the bills can't be read (plugins #2211)", a
   const hooks = await RaccoonAuthPlugin({ client: {} })
   const r = await hooks.auth.checkin(async () => raccoonAuth1809())
   expect(r.outcome).toBe("captcha")
+  expect(r.reason).toBe("captcha_required")
   expect(r.message).toContain("待领取")
   expect(calls.claimAsked).toEqual([])
 })
@@ -3082,7 +3442,7 @@ test("the onboarding grant on a day whose credits wait still says where to claim
   const hooks = await RaccoonAuthPlugin({ client: {} })
   const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
   // captcha, not claimed: a claimed row keeps the message in its tooltip (plugins #2226)
-  expect(r).toMatchObject({ outcome: "captcha", credit: 3000 })
+  expect(r).toMatchObject({ outcome: "captcha", reason: "captcha_required", credit: 3000 })
   expect(r.message).toContain("待领取")
   expect(calls.claimAsked).toEqual([])
 })
@@ -3125,10 +3485,11 @@ test("an account whose credits aren't claimed by hand reads the bills as before 
     raccoon2211Server({ claim, bills: () => [dailyGrant("d-y", yesterday)] })
     const r = await hooks.auth.checkin(async () => raccoonAuth1809())
     expect(r.outcome).toBe("inactive")
+    expect(r.reason).toBe("daily_grant_missing")
     expect(r.message).toContain("未入账")
     server.stop(true)
     raccoon2211Server({ claim, bills: () => [dailyGrant("d-t", today)] })
-    expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", message: "今日已签到" })
+    expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", reason: "daily_grant_present", message: "今日已签到" })
     server.stop(true)
   }
 })
@@ -3141,6 +3502,21 @@ test("dailyClaimOf reads only enabled claims it knows (plugins #2211)", () => {
   expect(_internal.dailyClaimOf({ daily_point_claim: null })).toBe("")
   expect(_internal.dailyClaimOf({})).toBe("")
   expect(_internal.dailyClaimOf(null)).toBe("")
+})
+
+test("accountKeyOf keeps a JWT-named account stable across token renewal", () => {
+  const before = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 60 })
+  const after = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+  expect(_internal.accountKeyOf({ access: before })).toBe("7615755")
+  expect(_internal.accountKeyOf({ access: after })).toBe("7615755")
+})
+
+test("accountHintOf masks phones and account labels", () => {
+  expect(_internal.accountHintOf({ phone: "13812345678" })).toMatch(/^\d{3}\*{4}\d{4}$/)
+  expect(_internal.accountHintOf({ cardName: "138****8000" })).toBe("138****8000")
+  expect(_internal.accountHintOf({ accountId: "Raccoon-2290" })).toBe("Raccoon-…2290")
+  expect(_internal.accountHintOf({ name: "Mason" })).toBe("M…n")
+  expect(_internal.accountHintOf({})).toBe("当前账号")
 })
 
 // plugins #2290 (ospfx): the captcha is the user's to answer, in Raccoon's
@@ -3164,9 +3540,14 @@ test("credits waiting to be claimed put a button on the card that opens Raccoon'
 
   // the click: Raccoon's own page, opened in the browser, and no request
   const sent = calls.all.length
-  const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
+  const r = await hooks.auth.action(async () => ({ ...raccoonAuth2290(), phone: "13812345678" }), {}, { id: "daily-claim" })
   expect(r.url).toBe("https://www.xiaohuanxiong.com/work")
+  expect(r.account).toMatch(/^\d{3}\*{4}\d{4}$/)
+  expect(r.accountHint).toBe(r.account)
+  expect(r.message).toContain(r.account)
+  expect(r.message).not.toContain("13812345678")
   expect(r.messages.zh).toContain("领取积分")
+  expect(r.messages.zh).toContain(r.account)
   expect(r.message).toContain("browser")
   expect(calls.all.length).toBe(sent)
   expect(calls.claimAsked).toEqual([])
