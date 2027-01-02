@@ -97,6 +97,15 @@ one with `Accept: text/event-stream`, whatever the caller asked (each answers 40
 When a reply has been read, or the caller stops reading it, the plugin leaves the model's queue
 (`exitSessionQueue`), as DevEco Code does. Queue and rate errors come back as Huawei sends them.
 
+An upstream over-limit refusal is normalized by kind. A bare HTTP 413 (including an nginx/OpenResty
+HTML error page, plain text or an empty body) is a byte cap, not the model's token window: it is
+answered with HTTP 413 and OpenAI's `request_too_large` error so Magpie can learn the provider's
+byte cap and drop the oldest images (and OpenCode/Pi compact on it). A 400/422 body naming
+`OverLimitRequestBody` or a prompt too long, a 200 JSON error body, or an overflow error frame in a
+stream is rewritten to HTTP 400 with `context_length_exceeded`, so the agent compacts the
+conversation. The message keeps a short, sanitized detail from the upstream (status, code or
+heading); HTML `<style>`/`<script>` content is not copied into it.
+
 A refusal that says the account is suspended is answered 403 with Huawei's words and the time it
 gives (Beijing time; a day when it gives none). Until then no chat request is sent for that
 sign-in, and its usage says why; signing in again asks Huawei at once. The hold is kept in
@@ -135,3 +144,5 @@ magpie plugin login deveco
 模型列表来自账号自己的 `codeGenie/modelConfig`；用量显示积分，未开通积分的账号显示小时、周、月额度。
 华为提示账号被停用时，返回 403，写明华为的原话和恢复时间（北京时间；没写时间则为一天）；在那之前不再用这次登录发对话请求，
 用量里也写明原因。重新登录会马上再问一次。
+
+上游超限时会按类型归一化：只有 HTTP 413、没有上下文或提示词过长字样的响应（含 nginx/OpenResty 的 HTML 错误页、纯文本或空 body）属于请求体字节上限，返回 HTTP 413 的 `request_too_large`（OpenAI/Magpie 标准错误码），让 Magpie 学习该供应商的字节上限并丢弃最旧的图片，OpenCode/Pi 也会据此压缩；400/422 中包含 `OverLimitRequestBody` 或提示词过长、HTTP 200 的 JSON 错误体、以及流式响应里的超限错误帧，则改写为 HTTP 400 的 `context_length_exceeded`，让客户端压缩对话。错误信息只保留简短、清理过的上游状态/错误码/标题摘要，不会把 HTML 的 `<style>`/`<script>` 内容带进去。
