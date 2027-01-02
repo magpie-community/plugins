@@ -16,6 +16,10 @@ const MAX_BODY = 131072;
 const UI = ["workbench.html", "style.css", "workbench.js"];
 const PERIODS = new Set([24, 168, 720]);
 
+// Magpie embeds plugin pages in its Wails WebView. Keep this an exact-origin
+// exception. Loopback and token checks remain in force for all other access.
+const EMBEDDED_ORIGINS = new Set(["http://wails.localhost", "https://wails.localhost"]);
+
 async function readBody(req) {
   const contentLength = Number(req.headers.get("content-length"));
   if (contentLength > MAX_BODY) return undefined;
@@ -138,11 +142,12 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     if (req.method === "GET" && ["/", "/workbench", "/test"].includes(path)) return page();
     if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/models", "/api/banks", "/api/memories", "/api/simulate", "/test"].includes(path)) return new Response("Not found", { status: 404 });
     const origin = req.headers.get("origin");
-    if (origin !== null && origin !== "null" && !hosts.some(host => origin === "http://" + host))
+    const embedded = EMBEDDED_ORIGINS.has(origin);
+    if (origin !== null && origin !== "null" && !embedded && !hosts.some(host => origin === "http://" + host))
       return new Response("Forbidden", { status: 403 });
     const headers = { "Cache-Control": "no-store" };
-    if (origin === "null") {
-      headers["Access-Control-Allow-Origin"] = "null";
+    if (origin === "null" || embedded) {
+      headers["Access-Control-Allow-Origin"] = origin;
       headers["Access-Control-Allow-Headers"] = TOKEN_HEADER + ", content-type";
       headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
       headers.Vary = "Origin";
