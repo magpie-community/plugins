@@ -9,6 +9,9 @@
 // WorkBuddy/<version> is refused (error 10085). Each build's headers are
 // those of its current desktop app (see SITES' app, cli and appName).
 
+import { checkinDay } from "./checkin-day.mjs"
+import { buddyClient } from "./travel.mjs"
+import { daily, dailyOption, boxesOption } from "./daily.mjs"
 import { createHash, randomBytes } from "node:crypto"
 import { closeSync, createReadStream, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo } from "node:os"
@@ -8282,6 +8285,15 @@ function makePlugin(site) {
     if (ours.has(res)) return res
     return heardAnswer(res, asked.format)
   }
+  // shared by usage and check-in: personal accounts on the China endpoint
+  // only, never an enterprise account
+  const startDaily = (a) => {
+    if (site.id !== "workbuddy" || a.source === "key" || a.enterpriseId || endpointOf(site, a) !== site.endpoint) return
+    void daily(STATE_FILE, a.uid, () => magpie?.option?.(site.id, dailyOption.key) === true,
+      () => buddyClient(a, domainOf(site, a), "WorkBuddy/" + appOf(site)),
+      () => magpie?.option?.(site.id, boxesOption.key) === true
+    ).catch(() => console.warn("[workbuddy] daily activities incomplete; will recheck"))
+  }
   return {
     config: async (config) => {
       config.provider ??= {}
@@ -8385,7 +8397,10 @@ function makePlugin(site) {
           if (e?.signIn === "expired") return { outcome: "ineligible", message: refusedText(site, auth, e?.why ?? e?.message ?? String(e)) }
           throw e
         }
-        const got = await checkinOf(site, a, { waits: [2000, 4000] })
+        startDaily(a)
+        const claim = () => checkinOf(site, a, { waits: [2000, 4000] })
+        const got = site.id === "workbuddy" && endpointOf(site, a) === site.endpoint
+          ? await checkinDay(STATE_FILE, a.uid, claim) : await claim()
         if (got.outcome === "claimed" || got.outcome === "done") {
           answered(site, a, "a check-in")
           relist(a) // its credits are a package of their own
@@ -8393,6 +8408,7 @@ function makePlugin(site) {
         return got
       },
       options: [
+        ...(site.id === "workbuddy" ? [dailyOption, boxesOption] : []),
         {
           key: FREE_ONLY,
           label: "Free models only",
@@ -8844,6 +8860,7 @@ function makePlugin(site) {
             } catch {}
             if (ent) return await enterpriseCard(ent)
           }
+          startDaily(a)
           // when the plan's credits start again (cycleOf), and when the credits
           // left run out, for routing to spend them first (runsOutOf);
           // a list that can't be read leaves it unknown, the card stands
