@@ -873,7 +873,11 @@ host v5 was asked on.
 The tools a request offers are the ones it declares, only the named one when
 `tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
 a name that isn't declared goes back to the agent under that name, never as
-a tool with a similar one. `max_tokens` isn't sent on v5.
+a tool with a similar one. When a model writes a schema type fragment into
+`toolName` (`bash" type="number"`), the exact leading identifier still
+resolves to a declared tool, while a non-declared one is never loosely
+matched (0.2.130); the prompt's tool rule also asks for exact `toolName`
+values and complete object items in arrays. `max_tokens` isn't sent on v5.
 
 A `tool_call_delta` piece can also be its own JSON object whose arrays are
 index-aligned diffs (`{}` placeholders for items already sent before the one

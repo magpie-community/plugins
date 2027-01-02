@@ -170,6 +170,8 @@ function toolRule(tools) {
     '2. DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}})',
     `Example: for the tool named ${name}, call ToolSearch({"tool_names":["${name}"]}) and then DeferExecuteTool({"toolName":"${name}","params":${params}}).`,
     "Every tool call goes through ToolSearch first and then DeferExecuteTool, even when the conversation above shows earlier tool calls in another form. Never write a tool call as plain text, and never end your turn with only a description of what you intend to do. If the task needs a tool, finish this turn with the DeferExecuteTool call.",
+    'toolName must be only the exact declared tool name (for example "bash"): never append schema or type words such as type=string or type=number.',
+    "When a tool parameter is an array of objects, every item must be a complete object matching the schema; never use {} placeholders.",
   ].join("\n")
 }
 
@@ -591,6 +593,19 @@ function resolveDeclared(tools, raw, { loose = false } = {}) {
   return null
 }
 
+// resolveDeferToolName also recovers a schema fragment a model wrote into
+// toolName (e.g. `bash" type="number"`), matching only an exact leading
+// identifier that is a declared tool — never loosely (`kill` must not run
+// `kill_bash`). A tool literally named like the fragment still wins above.
+function resolveDeferToolName(tools, raw) {
+  const exact = resolveDeclared(tools, raw)
+  if (exact) return exact
+  const text = String(raw ?? "").trim()
+  const lead = text.match(/^[A-Za-z_][A-Za-z0-9_-]*/)?.[0] ?? ""
+  if (!lead || lead === text) return null
+  return resolveDeclared(tools, lead)
+}
+
 function toolSearchText(names, tools) {
   const all = [...tools.values()]
   const items = []
@@ -628,7 +643,7 @@ function deferred(args, tools) {
   let params = args.params ?? args.arguments ?? args.input ?? args.args ?? {}
   if (typeof params === "string") { try { params = JSON.parse(params) } catch { params = { input: params } } }
   if (!params || typeof params !== "object" || Array.isArray(params)) params = {}
-  return { name: resolveDeclared(tools, tn)?.name ?? tn, args: params }
+  return { name: resolveDeferToolName(tools, tn)?.name ?? tn, args: params }
 }
 
 // PROMPTED is a call written in the form the prompt shows (toolRule), on a

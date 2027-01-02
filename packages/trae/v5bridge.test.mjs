@@ -415,6 +415,33 @@ test("a call to a tool that isn't declared is never run as one with a similar na
   expect(call?.function.name).toBe("Bash")
 })
 
+test("a DeferExecuteTool toolName with a leaked schema type fragment resolves only its exact leading tool", async () => {
+  const tools = [
+    { type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } },
+    { type: "function", function: { name: "kill_bash", parameters: { type: "object", properties: {} } } },
+  ]
+  const one = async (toolName) => {
+    const ev = await collect(sse([
+      ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify({ toolName, params: { command: "ls" } }) }],
+      ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+    ]), ask({ tools }), { req: { tools }, tools })
+    return ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls?.[0]
+  }
+  const hit = await one('bash" type="number"')
+  expect(hit?.function.name).toBe("bash")
+  expect(JSON.parse(hit.function.arguments)).toEqual({ command: "ls" })
+  // a non-declared leading word never loose-matches kill_bash
+  const miss = await one('kill" type="number"')
+  expect(miss?.function.name).toBe('kill" type="number"')
+})
+
+test("the tool rule asks for exact toolName values and complete object array items", () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const prompt = textOf(ask({ tools }))
+  expect(prompt).toContain("toolName must be only the exact declared tool name")
+  expect(prompt).toContain("never use {} placeholders")
+})
+
 // the plugin itself, over a host that has v5
 const V5 = "POST /api/agent/v5/generate"
 const HI = [{ role: "user", content: "hi" }]
