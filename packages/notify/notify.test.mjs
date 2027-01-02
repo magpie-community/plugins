@@ -863,6 +863,58 @@ test("only local requests count unless allOrigins; agents off the list are left 
   expect(calls).toHaveLength(2)
 })
 
+// A local agent can use magpie's sharing key. Test all 16 selections and
+// what reaches the channel, not just which requests acquire a turn.
+const origins = ["local", "magpie-key", "gateway-key", "remote"]
+async function pushedOrigins(opts) {
+  const pushed = []
+  for (const origin of [...origins, "future", "", null, undefined]) {
+    const before = calls.length
+    const c = await exchange("anthropic", aUser, aFinal, {
+      origin, options: { minMinutes: 0, cooldownSeconds: 0, ...opts },
+    })
+    if (c.state.notify) pushed.push(origin)
+    expect(calls.length - before).toBe(c.state.notify ? 1 : 0)
+  }
+  return pushed
+}
+
+test("origins selects exactly the checked sources, even over a saved allOrigins", async () => {
+  for (let mask = 0; mask < 16; mask++) {
+    const selected = origins.filter((_, i) => mask & (1 << i))
+    for (const allOrigins of [false, true]) {
+      expect(await pushedOrigins({ origins: selected, allOrigins })).toEqual(selected)
+    }
+  }
+})
+
+test("an invalid origins list never falls back to all or admits unknown sources", async () => {
+  for (const invalid of [null, "remote", {}, [false, "future", null, ""]]) {
+    expect(await pushedOrigins({ origins: invalid, allOrigins: true })).toEqual([])
+  }
+  expect(await pushedOrigins({ origins: ["future", "magpie-key", "magpie-key"] })).toEqual(["magpie-key"])
+})
+
+test("guard: without origins, old hosts without an origin and legacy allOrigins still work", async () => {
+  expect(await pushedOrigins({})).toEqual(["local", null, undefined])
+  expect(await pushedOrigins({ allOrigins: true })).toEqual([...origins, "future", "", null, undefined])
+})
+
+test("origins filters turns, not sign-in alerts; agent and duration filters still apply", async () => {
+  const keyed = { origin: "magpie-key", agent: "zcode", options: { origins: ["magpie-key"], agents: ["zcode"] } }
+  await exchange("anthropic", aUser, aToolUse, keyed)
+  minutes(3)
+  await exchange("anthropic", aResult, aFinal, { ...keyed, origin: "gateway-key" })
+  await exchange("anthropic", aResult, aFinal, { ...keyed, agent: "codex" })
+  expect(calls).toHaveLength(0)
+  await exchange("anthropic", aResult, aFinal, keyed)
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0].body).message).toContain("took 3 min")
+  onSignIn(signedOut, signInCtx({ origins: [] }))
+  await settled()
+  expect(calls).toHaveLength(2)
+})
+
 test("no channel, no work", async () => {
   const c = ctx("anthropic", { options: { channels: [] } })
   onRequest(aUser, c)
