@@ -325,10 +325,15 @@ test("the Settings chevron and Language, Scene and Quality pickers are SVG app m
 
 // ---- the host part --------------------------------------------------------
 
+// The hooks module reads MAGPIE_AGENT_OFFICE_PAGE once, when it loads, and
+// bun runs every test file in one process, in no fixed order: an instance
+// another file loaded first writes somewhere else. These tests load their own.
+const HOOKS = "./office.hooks.mjs?agent-office-test"
+
 test("the host part writes what it reads, and changes no request", async () => {
   const out = tmp()
   process.env.MAGPIE_AGENT_OFFICE_PAGE = out
-  const hook = await import("./office.hooks.mjs")
+  const hook = await import(HOOKS)
   const h = tmp()
   const cl = join(h, "projects", "-Users-me-app")
   mkdirSync(cl, { recursive: true })
@@ -372,7 +377,7 @@ test("the gateway part still reads replies in each API", () => {
 test("a gateway install counts dropped non-local requests until remote is enabled", async () => {
   const out = tmp()
   process.env.MAGPIE_AGENT_OFFICE_PAGE = out
-  const hook = await import("./office.hooks.mjs")
+  const hook = await import(HOOKS)
   const body = { model: "m", tools: [{ name: "x" }], messages: [{ role: "user", content: "hi" }] }
   await hook.onRequest(body, { origin: "gateway-key", protocol: "anthropic", agent: "cursor", session: "r1", cwd: "/srv", model: "m", query: "hi", options: { remote: false, text: true }, state: {}, report() {} })
   expect(hook.snapshot().dropped).toBeGreaterThanOrEqual(1)

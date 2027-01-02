@@ -210,7 +210,17 @@ test("an update reads on from the checkpoints while the readers are the same", a
 }, 60_000)
 
 test("the checkpoints 0.3.27 left are read on from: its readers are these", async () => {
-  const { checkpointVersions } = await import("./office.hooks.mjs")
+  // an instance of its own, loaded with a page folder set as a test's is, so
+  // loading it starts no host here and takes no other file's instance
+  const was = process.env.MAGPIE_AGENT_OFFICE_PAGE
+  process.env.MAGPIE_AGENT_OFFICE_PAGE = tmp()
+  let checkpointVersions
+  try {
+    ({ checkpointVersions } = await import("./office.hooks.mjs?sliced-scan-test"))
+  } finally {
+    if (was === undefined) delete process.env.MAGPIE_AGENT_OFFICE_PAGE
+    else process.env.MAGPIE_AGENT_OFFICE_PAGE = was
+  }
   const mine = checkpointVersions()
   expect(mine[0]).toMatch(/^[0-9a-f]{40}$/)
   expect(mine.slice(1)).toEqual(mine[0] === "27e9307e884a3749d61f77317272c957e2d3a231" ? ["0.3.27"] : [])
