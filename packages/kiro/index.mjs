@@ -1488,6 +1488,16 @@ const toolName = (name) => {
   return n.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64 - 1 - hash.length) + "_" + hash
 }
 
+// callable is the caller's tools the model may call: none under tool_choice
+// none, the one named when one is. Kiro takes no tool_choice, and would call
+// any other tool it was given.
+function callable(req) {
+  const choice = req.tool_choice
+  if (choice?.type === "none") return []
+  const one = choice?.type === "tool" ? choice.name : ""
+  return (req.tools ?? []).filter((t) => !one || t?.name === one)
+}
+
 // toolNames is the name the caller knows for each tool a request names
 // that Kiro is sent under another name.
 function toolNames(req) {
@@ -2060,7 +2070,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
   const offered = new Set()
   const EMPTY = { type: "object", properties: {} }
   const hosted = hostedSearch(req)
-  for (const t of req.tools ?? []) {
+  for (const t of callable(req)) {
     if (hosted && t === hosted.tool) {
       // Kiro's own web search, run here when the model calls it (searching)
       offered.add(SEARCH_NAME)
@@ -3190,20 +3200,24 @@ function hostedSearch(req) {
   // as this provider searches (config: searches), passes it here rather
   // than searching for it: one this can't search with is refused, not
   // dropped, so a search asked for isn't silently gone
-  const searches = (req.tools ?? []).filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
+  const searches = callable(req).filter((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
   const odd = searches.find((t) => t.type !== SEARCH_TYPE || t.name !== SEARCH_NAME)
   if (odd) return { error: `the hosted web search on Kiro is {type: "${SEARCH_TYPE}", name: "${SEARCH_NAME}"}, not {type: ${JSON.stringify(odd.type)}, name: ${JSON.stringify(odd.name ?? null)}}; ` +
     "set provider.kiro.searches to false to have magpie search for it" }
   if (searches.length > 1) return { error: "web_search is offered more than once" }
   const tool = searches[0]
   if (!tool) return null
-  if ((req.tools ?? []).some((t) => t !== tool && toolName(t?.name ?? "") === SEARCH_NAME))
+  if (callable(req).some((t) => t !== tool && toolName(t?.name ?? "") === SEARCH_NAME))
     return { error: "two tools are named web_search: the hosted web search and another" }
   // Kiro's search has no place for where the user is
   if (tool.user_location) return { error: "web_search's user_location isn't supported on Kiro" }
-  const list = (v) => (Array.isArray(v) ? v.filter((d) => typeof d === "string" && d.trim()).map((d) => d.trim()) : [])
+  // a list that can't be read isn't taken for no list: the search would be
+  // held to nothing
+  const list = (v) => (v == null ? [] : (Array.isArray(v) ? v : [null]).map((d) => (typeof d === "string" ? d.trim() : null)).filter((d) => d !== ""))
   const allowed = list(tool.allowed_domains)
   const blocked = list(tool.blocked_domains)
+  if ([...allowed, ...blocked].some((d) => d === null || !readSite(d)))
+    return { error: "web_search's allowed_domains and blocked_domains must be lists of domains, such as \"example.com\" or \"example.com/docs\"" }
   if (allowed.length && blocked.length) return { error: "web_search takes allowed_domains or blocked_domains, not both" }
   // a max_uses given is a whole number of at least 1, as Anthropic's API
   // takes it; none given is SEARCH_USES, and none is more
@@ -3212,15 +3226,69 @@ function hostedSearch(req) {
   return { tool, uses: Math.min(tool.max_uses ?? SEARCH_USES, SEARCH_USES), allowed, blocked }
 }
 
-// a domain as Anthropic's allowed_domains and blocked_domains name one:
-// the host and its subdomains, and under a path when it gives one (a
-// host's case doesn't matter, a path's does)
-function inDomain(url, domain) {
-  const slash = domain.indexOf("/")
-  const host = (slash < 0 ? domain : domain.slice(0, slash)).replace(/^\*\./, "").toLowerCase()
-  const path = slash < 0 ? "" : domain.slice(slash)
-  const h = url.hostname.toLowerCase()
-  return (h === host || h.endsWith("." + host)) && (!path || url.pathname.startsWith(path))
+// a host as it is compared: lower case, punycode, no dot at its end; "" for
+// what is no host's name
+function plainHost(host) {
+  try {
+    const h = new URL("http://" + host).hostname.replace(/\.$/, "")
+    return /^([a-z0-9_.-]+|\[[0-9a-f:.]+\])$/.test(h) ? h : ""
+  } catch {
+    return ""
+  }
+}
+
+// a URL's path as it is compared: its ASCII decoded, and no empty, "." or
+// ".." part left in it; "" is the whole site's
+function plainPath(path) {
+  const kept = []
+  const decoded = new URL("http://x/" + path.replace(/^\/+/, "")).pathname
+    .replace(/%([0-9a-f]{2})/gi, (raw, hex) => (parseInt(hex, 16) < 0x80 ? String.fromCharCode(parseInt(hex, 16)) : raw.toUpperCase()))
+  for (const part of decoded.split("/")) {
+    if (part === "..") kept.pop()
+    else if (part && part !== ".") kept.push(part)
+  }
+  return kept.length ? "/" + kept.join("/") : ""
+}
+
+// a domain as Anthropic's allowed_domains and blocked_domains name one: its
+// host, and the path under it; null for what names none
+function readSite(said) {
+  const s = said.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[?#].*$/s, "")
+  const slash = s.indexOf("/")
+  const host = plainHost((slash < 0 ? s : s.slice(0, slash)).replace(/^\*\./, ""))
+  return host ? { host, path: slash < 0 ? "" : plainPath(s.slice(slash)) } : null
+}
+
+// whether text is pattern, where "*" stands for anything; when open, only
+// begins with it
+function starMatch(text, pattern, open) {
+  const parts = pattern.split("*")
+  if (!text.startsWith(parts[0])) return false
+  if (parts.length === 1) return open || text === pattern
+  const last = open ? "" : parts.pop()
+  let at = parts[0].length
+  for (const part of parts.slice(1)) {
+    const i = text.indexOf(part, at)
+    if (i < 0) return false
+    at = i + part.length
+  }
+  return text.length - at >= last.length && text.endsWith(last)
+}
+
+// whether a page is in such a domain: the host, "www." or not, and its
+// subdomains, and under the path when it gives one (a host's case doesn't
+// matter, a path's does). A domain shut out is read wide: whatever its path
+// goes on with, and a page whose host can't be read is in it
+function inDomain(url, domain, shut = false) {
+  const site = readSite(domain)
+  const h = plainHost(url.hostname)
+  if (!site || !h) return shut
+  if (h !== site.host && !h.endsWith("." + site.host) && "www." + h !== site.host) return false
+  if (!site.path) return true
+  const path = plainPath(url.pathname)
+  if (shut) return starMatch(path, site.path, true)
+  const parts = path.split("/")
+  return site.path.split("/").every((part, i) => i < parts.length && starMatch(parts[i], part, false))
 }
 
 // searched is what each search found, by its server_tool_use id, as the
@@ -3350,7 +3418,7 @@ function searchAnswer(text, hosted) {
     // Kiro's search has no domain filter: what it found outside the domains
     // asked for is left out
     if (hosted.allowed.length && !hosted.allowed.some((d) => inDomain(url, d))) continue
-    if (hosted.blocked.some((d) => inDomain(url, d))) continue
+    if (hosted.blocked.some((d) => inDomain(url, d, true))) continue
     const title = typeof h.title === "string" && h.title.trim() ? h.title.trim() : url.href
     const age = typeof h.publishedDate === "string" && h.publishedDate ? h.publishedDate.slice(0, 64) : null
     // encrypted_content is the searcher's sealed copy of the page: Kiro

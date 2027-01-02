@@ -241,6 +241,18 @@ without the lock, and could spend a refresh token another magpie process
 had just spent and saved, so WorkBuddy revoked the sign-in (12153; five
 accounts at once in plugins#2156).
 
+Since 0.2.105 a conversation isn't handed from account to account as
+WorkBuddy ends their sign-ins one after another (plugins#2156). The first
+account that is ended hands the conversation to the next one, as before. When
+that one's sign-in is ended too within ten minutes, the conversation goes to no
+further WorkBuddy account for ten minutes: the plugin answers 451
+(`conversation_held`) itself, sends nothing and renews nothing, and the
+account stays as it is. Other conversations go on, and another provider in
+the group can still answer this one. Why WorkBuddy ends the sign-ins isn't
+known, so this keeps the remaining accounts out of such a chain; it doesn't
+stop the first two from being ended. A refusal known before doesn't count, a
+request that names no conversation is never held, and a restart forgets it.
+
 ## Requests
 
 Chats are chat completions (`@ai-sdk/openai-compatible`) at `<API>/chat/completions`.

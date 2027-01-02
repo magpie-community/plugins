@@ -1,13 +1,14 @@
 import { strict as assert } from 'node:assert'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { test } from 'node:test'
-import { browserArgs, browserCandidates, browserName, connectCDP, edgeCompatArgs, lockProfile, openBrowser, openIsolatedTab, windowsBrowserPath } from './browser.mjs'
+import { pathToFileURL } from 'node:url'
+import { browserArgs, browserCandidates, browserName, connectCDP, edgeCompatArgs, guardWithParent, linuxBrowserPath, lockProfile, macBrowserPath, openBrowser, openIsolatedTab, sweepProfiles, throwawayProfile, windowsBrowserPath } from './browser.mjs'
 
 const browser = process.env.BROWSER_TEST && process.env.BROWSER_TEST !== '1'
   ? process.env.BROWSER_TEST : browserCandidates()[0]
@@ -23,7 +24,7 @@ function recordingSpawn(calls) {
   const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
   return (executable, args, options) => {
     const input = stream(), output = stream()
-    input.write = text => output.emit('data', JSON.stringify({ id: JSON.parse(text).id, result: {} }) + '\0')
+    input.write = text => output.emit('data', JSON.stringify({ id: JSON.parse(text.replace(/\0$/, '')).id, result: {} }) + '\0')
     calls.push({ executable, args, options })
     const child = Object.assign(new EventEmitter(), {
       pid: 4242, exitCode: 0, signalCode: null,
@@ -91,13 +92,225 @@ test('the compatibility switch reaches the actual spawn call for pipe, port and 
     writeFileSync(edge, '')
     const calls = []
     const profile = join(dir, 'profile')
-    const handle = await openBrowser({ browser: edge, profile, transport, spawnProcess: recordingSpawn(calls) }).catch(() => undefined)
+    const handle = await openBrowser({ browser: edge, profile, transport, spawnProcess: recordingSpawn(calls), guardProcess: null }).catch(() => undefined)
     await handle?.close().catch(() => {})
     assert.equal(calls.length, 1, transport)
     assert.equal(calls[0].executable, edge, transport)
     assert.ok(calls[0].args.includes('--edge-skip-compat-layer-relaunch'), transport)
     assert.ok(calls[0].args.includes(`--user-data-dir=${join(dir, 'profile')}`), transport)
   }
+})
+
+test('the guard is a detached watcher whose pipe only the host holds', () => {
+  const calls = []
+  const fakeSpawn = (executable, args, options) => {
+    const stdin = Object.assign(new EventEmitter(), { written: '', end(text) { this.written += text; this.ended = true }, unref() {} })
+    calls.push({ executable, args, options, stdin })
+    return Object.assign(new EventEmitter(), { stdin, unref() {}, kill() { this.killed = true } })
+  }
+  const guard = guardWithParent(4242, { platform: 'linux', spawnProcess: fakeSpawn })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].executable, '/bin/sh')
+  assert.deepEqual(calls[0].options, { stdio: ['pipe', 'ignore', 'ignore'], detached: true })
+  assert.deepEqual(calls[0].args.slice(-2), ['4242', ''])
+  guard.stop()
+  guard.stop()
+  assert.equal(calls[0].stdin.written, 'stop\n')
+  assert.ok(calls[0].stdin.ended)
+  guardWithParent(4242, { platform: 'linux', profile: '/tmp/one off', spawnProcess: fakeSpawn })
+  assert.deepEqual(calls[1].args.slice(-2), ['4242', '/tmp/one off'])
+  // Nothing to watch: a fake/absent spawn must not throw.
+  assert.equal(typeof guardWithParent(4242, { spawnProcess: null }).stop, 'function')
+})
+
+test('on Windows the job the host runs in ends the browser, so no guard is started', () => {
+  const calls = []
+  guardWithParent(4242, { platform: 'win32', spawnProcess: (...args) => calls.push(args) }).stop()
+  assert.deepEqual(calls, [])
+})
+
+test('only a throwaway profile is handed to the guard to be removed', { skip: process.platform === 'win32' }, async (t) => {
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const guards = []
+  const open = (options) => openBrowser({
+    browser: process.execPath, profile, transport: 'pipe', spawnProcess: recordingSpawn([]),
+    guardProcess: (executable, args) => {
+      guards.push(args.at(-1))
+      return Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { end() {} }), unref() {} })
+    },
+    ...options,
+  })
+  await (await open({ throwaway: true })).close()
+  await (await open()).close()
+  assert.deepEqual(guards, [profile, ''])
+})
+
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true } catch { return false }
+}
+const until = async (check, timeout = 10000) => {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (check()) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return false
+}
+// The host runs in a process of its own so the test can kill it the way an
+// upgrade or a crash does: SIGKILL runs no handler, no finally and no close.
+async function hostWithBrowser(t, mode, { script = 'setInterval(() => {}, 1000)', profile } = {}) {
+  const folder = mkdtempSync(join(tmpdir(), 'browser-guard-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const host = join(folder, 'host.mjs')
+  writeFileSync(host, `
+    import { spawn } from 'node:child_process'
+    import { guardWithParent } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'browser.mjs')).href)}
+    const browserProcess = spawn(process.execPath, ['-e', ${JSON.stringify(script)}], { detached: true, stdio: 'ignore' })
+    browserProcess.unref()
+    const guard = guardWithParent(browserProcess.pid, { profile: ${JSON.stringify(profile)} })
+    if (${JSON.stringify(mode)} === 'stop') guard.stop()
+    process.stdout.write(browserProcess.pid + '\\n')
+    setInterval(() => {}, 1000)
+  `)
+  const hostProcess = spawn(process.execPath, [host], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => hostProcess.kill('SIGKILL'))
+  let out = ''
+  hostProcess.stdout.on('data', (chunk) => { out += chunk })
+  assert.ok(await until(() => out.includes('\n')), 'the host did not report its browser')
+  const pid = Number(out.split('\n')[0])
+  assert.ok(Number.isSafeInteger(pid) && pid > 0)
+  assert.ok(alive(pid))
+  t.after(() => { try { process.kill(-pid, 'SIGKILL') } catch {} })
+  return { hostProcess, pid }
+}
+
+test('a browser outlives its host only until the host is killed', { skip: process.platform === 'win32' }, async (t) => {
+  const { hostProcess, pid } = await hostWithBrowser(t, 'kill')
+  hostProcess.kill('SIGKILL')
+  assert.ok(await until(() => !alive(pid)), 'the browser was still running after the host was killed')
+})
+
+test('a browser the host closed from itself is not killed later', { skip: process.platform === 'win32' }, async (t) => {
+  const { hostProcess, pid } = await hostWithBrowser(t, 'stop')
+  hostProcess.kill('SIGKILL')
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.ok(alive(pid), 'stopping the guard must not kill a browser that was already closed')
+})
+
+// What a browser does with SIGINT: it writes its cookies, then leaves.
+const writesOnInt = (file) => `process.on('SIGINT', () => { require('node:fs').writeFileSync(${JSON.stringify(file)}, 'kept'); process.exit(0) }); setInterval(() => {}, 1000)`
+const started = (file) => `require('node:fs').writeFileSync(${JSON.stringify(file)}, '');`
+
+test('a browser whose host is killed is asked to leave first, and a kept profile stays', { skip: process.platform === 'win32' }, async (t) => {
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const { hostProcess, pid } = await hostWithBrowser(t, 'kill', { script: writesOnInt(join(profile, 'Cookies')) + ';' + started(join(profile, 'up')) })
+  assert.ok(await until(() => existsSync(join(profile, 'up'))))
+  hostProcess.kill('SIGKILL')
+  assert.ok(await until(() => !alive(pid)), 'the browser was still running')
+  assert.equal(readFileSync(join(profile, 'Cookies'), 'utf8'), 'kept')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.ok(existsSync(profile), 'a profile that is kept was removed')
+})
+
+// The guard gives a browser five seconds after SIGINT before it kills it, so
+// this one takes over five every time: its own waits are what bound it, not
+// bun test's default of five.
+test('a browser that will not leave is killed, and its throwaway profile goes with it', { skip: process.platform === 'win32', timeout: 60000 }, async (t) => {
+  const profile = mkdtempSync(join(tmpdir(), "browser's one off "))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const { hostProcess, pid } = await hostWithBrowser(t, 'kill', { profile, script: `process.on('SIGINT', () => {}); setInterval(() => {}, 1000);` + started(join(profile, 'up')) })
+  assert.ok(await until(() => existsSync(join(profile, 'up'))))
+  hostProcess.kill('SIGKILL')
+  assert.ok(await until(() => !alive(pid), 20000), 'the browser was still running')
+  assert.ok(await until(() => !existsSync(profile)), 'the throwaway profile was left behind')
+})
+
+test('stopping the guard leaves the throwaway profile to its owner', { skip: process.platform === 'win32' }, async (t) => {
+  const profile = profileDir()
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const { hostProcess } = await hostWithBrowser(t, 'stop', { profile })
+  hostProcess.kill('SIGKILL')
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.ok(existsSync(profile))
+})
+
+test('a sign-in clears what earlier ones left, with the browser still on it', { skip: process.platform === 'win32' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'browser-sweep-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const prefix = 'magpie-sweep-login-', later = Date.now() + 2 * 60 * 60 * 1000
+  const make = (name) => { const dir = join(root, name); mkdirSync(dir); writeFileSync(join(dir, 'Local State'), '{}'); return dir }
+  const run = (...args) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { detached: true, stdio: 'ignore' })
+    t.after(() => child.kill('SIGKILL'))
+    return child
+  }
+  const left = make(`${prefix}aaaaaa`), held = make(`${prefix}bbbbbb`), reused = make(`${prefix}cccccc`)
+  const orphan = run(`--user-data-dir=${held}`, '--no-first-run')
+  symlinkSync(`some-host-${orphan.pid}`, join(held, 'SingletonLock'))
+  // the pid in a dead browser's lock may be another program's by now
+  const stranger = run(`--user-data-dir=${held}-other`)
+  symlinkSync(`some-host-${stranger.pid}`, join(reused, 'SingletonLock'))
+  const others = [`${prefix}notours`, `${prefix}dddddd-x`, 'magpie-other-login-eeeeee', 'sweep-login-ffffff'].map(make)
+  writeFileSync(join(root, `${prefix}gggggg`), 'a file')
+  symlinkSync(others[2], join(root, `${prefix}hhhhhh`))
+
+  assert.deepEqual(await sweepProfiles(prefix, { root }), [], 'a sign-in of the last hour may still be open')
+  assert.ok(alive(orphan.pid))
+  assert.deepEqual((await sweepProfiles(prefix, { root, now: later })).sort(), [left, held, reused])
+  for (const dir of [left, held, reused]) assert.ok(!existsSync(dir), dir)
+  assert.ok(await until(() => !alive(orphan.pid)), 'the browser left behind still runs')
+  assert.ok(alive(stranger.pid), 'a program that is not the browser was ended')
+  for (const dir of others) assert.ok(existsSync(join(dir, 'Local State')), dir)
+  assert.ok(existsSync(join(root, `${prefix}gggggg`)))
+  await assert.rejects(sweepProfiles('', { root }), TypeError)
+  await assert.rejects(sweepProfiles('../x-login-', { root }), TypeError)
+})
+
+test('a throwaway profile is new each time', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'browser-throwaway-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const one = await throwawayProfile('magpie-once-login-', { root }), two = await throwawayProfile('magpie-once-login-', { root })
+  assert.notEqual(one, two)
+  for (const dir of [one, two]) assert.ok(existsSync(dir))
+})
+
+test('the Mac default browser is taken only when it is a Chromium browser itself', () => {
+  const has = (...files) => (path) => files.includes(path)
+  const app = (name, exe = name) => `/Applications/${name}.app/Contents/MacOS/${exe}`
+  const engine = (name, framework = name) => `/Applications/${name}.app/Contents/Frameworks/${framework} Framework.framework`
+  assert.equal(macBrowserPath(`${app('Google Chrome')}\n`, has(engine('Google Chrome'))), app('Google Chrome'))
+  assert.equal(macBrowserPath(app('Vivaldi'), has(engine('Vivaldi'))), app('Vivaldi'))
+  assert.equal(macBrowserPath(app('Safari'), has()), undefined)
+  assert.equal(macBrowserPath(app('Firefox', 'firefox'), has()), undefined)
+  // an Electron app, and a shell of its own round the engine
+  assert.equal(macBrowserPath(app('Notes'), has(engine('Notes', 'Electron'))), undefined)
+  assert.equal(macBrowserPath(app('Shell'), has('/Applications/Shell.app/Contents/Frameworks/Core.framework')), undefined)
+  for (const bad of ['', undefined, 'Google Chrome', '/Applications/Google Chrome.app', '/Applications/X.app/Contents/MacOS/a/b']) assert.equal(macBrowserPath(bad, () => true), undefined)
+})
+
+test('a Linux default browser is read from its desktop entry', () => {
+  const env = { PATH: '/usr/local/bin:/usr/bin' }, exists = (path) => path === '/usr/bin/vivaldi-stable'
+  const entry = (exec) => `[Desktop Entry]\nName=Browser\nTryExec=nothing\nExec=${exec}\n\n[Desktop Action new-window]\nExec=/opt/other/chrome\n`
+  assert.equal(linuxBrowserPath(entry('/usr/bin/google-chrome-stable %U'), { env, exists }), '/usr/bin/google-chrome-stable')
+  assert.equal(linuxBrowserPath(entry('"/opt/my browser/brave-browser" %U'), { env, exists }), '/opt/my browser/brave-browser')
+  assert.equal(linuxBrowserPath(entry('vivaldi-stable %U'), { env, exists }), '/usr/bin/vivaldi-stable')
+  assert.equal(linuxBrowserPath(entry('chromium %U'), { env, exists }), undefined)
+  for (const other of ['firefox %u', '/usr/bin/flatpak run --command=/app/bin/chrome com.google.Chrome', 'env X=1 google-chrome', 'bin/chrome']) assert.equal(linuxBrowserPath(entry(other), { env, exists }), undefined, other)
+  assert.equal(linuxBrowserPath(undefined), undefined)
+})
+
+test('the system default goes first only for a caller that asks, and never over the user\'s choice', () => {
+  const mine = '/Applications/Mine.app/Contents/MacOS/Mine', chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  const exists = (path) => path === mine || path === chrome
+  const list = (o) => browserCandidates({ platform: 'darwin', env: {}, exists, defaultBrowser: mine, ...o })
+  assert.deepEqual(list({ askSystem: true }), [mine, chrome])
+  assert.deepEqual(list({ askSystem: true, defaultBrowser: chrome }), [chrome])
+  assert.deepEqual(list({ askSystem: true, defaultBrowser: null }), [chrome])
+  assert.deepEqual(list({}), [chrome], 'a kept profile belongs to the browser that made it')
+  assert.deepEqual(list({ askSystem: true, explicit: chrome }), [chrome])
+  assert.deepEqual(list({ askSystem: true, preferred: chrome }), [chrome, mine])
 })
 
 test('a Windows default-browser command is read only when it is Chromium', () => {

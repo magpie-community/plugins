@@ -437,6 +437,40 @@ test("allowed_domains and blocked_domains keep only the pages they allow; user_l
   }
 })
 
+test("a domain is the same however its name or a page's URL is written, and a list that names none is a 400", async () => {
+  const found = async (lists, ...urls) => {
+    kiro({ turns: [[use("a", "web_search", { query: "x" })], [say("ok")]], mcp: () => mcpOK(urls.map((url, i) => hit(i + 1, { url }))) })
+    const m = await (await ask({ tools: [{ ...SEARCH, ...lists }] })).json()
+    return m.content.find((b) => b.type === "web_search_tool_result").content.length
+  }
+  for (const [url, domain] of [
+    ["https://bad.test./x", "bad.test"],
+    ["https://sub.bad.test./x", "Bad.Test."],
+    ["https://xn--bcher-kva.test/", "bücher.test"],
+    ["https://bad.test:8443/x", "bad.test:443"],
+    ["https://bad.test/x", "https://bad.test/"],
+    ["https://bad.test/%73ecret/a", "bad.test/secret"],
+    ["https://bad.test//secret", "bad.test/secret"],
+    ["https://bad.test/a/secret/b", "bad.test/*/secret"],
+    ["https://bad.test/x", "www.bad.test"],
+  ]) expect([url, domain, await found({ blocked_domains: [domain] }, url, "https://other.test/")]).toEqual([url, domain, 1])
+  for (const [url, domain, n] of [
+    ["https://good.test./x", "good.test", 1],
+    ["https://good.test/docs/a", "https://good.test/docs/", 1],
+    ["https://good.test/en/docs/a", "good.test/*/docs", 1],
+    ["https://good.test/docs-old/a", "good.test/docs", 0],
+    ["https://good.test/docs/..%2fprivate", "good.test/docs", 0],
+    ["https://notgood.test/", "good.test", 0],
+  ]) expect([url, domain, await found({ allowed_domains: [domain] }, url)]).toEqual([url, domain, n])
+  expect(await found({ allowed_domains: null, blocked_domains: [" "] }, "https://any.test/")).toBe(1)
+  for (const lists of [{ allowed_domains: "good.test" }, { allowed_domains: [7] }, { blocked_domains: { a: 1 } }, { blocked_domains: ["http://"] }]) {
+    const s = kiro({ turns: [] })
+    const res = await ask({ tools: [{ ...SEARCH, ...lists }] })
+    expect([JSON.stringify(lists), res.status]).toEqual([JSON.stringify(lists), 400])
+    expect(s.kiro.length).toBe(0)
+  }
+})
+
 test("a page that isn't http(s) is dropped; none found is an empty result, not a made-up one", async () => {
   kiro({ turns: [[use("a", "web_search", { query: "x" })], [say("nothing")]], mcp: () => mcpOK([hit(1, { url: "javascript:alert(1)" }), hit(2, { url: "not a url" })]) })
   const m = await (await ask({ tools: [SEARCH] })).json()

@@ -551,6 +551,12 @@ html[data-no-frost] .cw-zoom-bg {
 .cw-card, .cw-bird { margin-left: 8px; color: var(--ink2); font-size: 11.5px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .cw-card::before, .cw-bird::before { content: "·"; margin-right: 8px; color: var(--ink3); }
 .cw-card:hover, .cw-bird:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+/* A row's card link is shown while the row is pointed at or holds the keyboard's
+   focus, and goes with the pointer (chen). Opacity, so Tab still reaches it. */
+@media (hover: hover) and (pointer: fine) {
+  .cw-via + .cw-card { opacity: 0; }
+  .cw tr:is(:hover, :has(:focus-visible)) .cw-via + .cw-card { opacity: 1; }
+}
 .cw-alone { margin-left: 0; }
 .cw-alone::before { content: none; }
 .cw-bird { padding: 0; border: 0; background: none; font: inherit; font-size: 11.5px; font-weight: 500; line-height: inherit; cursor: pointer; }

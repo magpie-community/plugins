@@ -158,13 +158,18 @@ export function guardSlash(text) {
 
 // safeToolName is a tool's name as Vibe can call it from a program: Vibe
 // turns every character other than a letter, digit, _ or $ into _, so the
-// bridge names each tool that way itself and keeps the client's name.
+// bridge names each tool that way itself and keeps the client's name. Vibe
+// takes no tool_choice: under none it is given no tool, and under one that
+// names a tool only that tool.
 export function toolsOf(body) {
+  const choice = body.tool_choice
+  const one = choice?.type === "tool" ? choice.name : ""
   const list = []
   const toSafe = new Map()
   const fromSafe = new Map()
   for (const t of Array.isArray(body.tools) ? body.tools : []) {
     if (!t || typeof t.name !== "string" || !t.name) continue
+    if (choice?.type === "none" || (one && t.name !== one)) continue
     if (t.type && t.type !== "custom" && !t.input_schema) continue // a server tool
     let safe = t.name.replace(/[^A-Za-z0-9_$]/g, "_")
     if (/^[0-9]/.test(safe)) safe = "_" + safe

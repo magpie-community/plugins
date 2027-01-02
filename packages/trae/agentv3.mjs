@@ -679,10 +679,16 @@ export function turnUsage(calls) {
 // ToolSearch the {query} Claude Code's takes, and new_context takes nothing.
 const CLIENT_TOO = new Set(["Agent", "SendMessage"])
 
+// LAST_TOO are those two. What tells them apart is what comes after: Trae
+// answers its own call and goes on, so one the turn ends on, with no result
+// and nothing said since, is waiting for the client (plugins#3233).
+const LAST_TOO = new Set(["ToolSearch", "new_context"])
+
 // clientsOwn says whether a call to one of those by its bare name, not its
-// client_ label, has the declared tool's arguments
-const clientsOwn = (name, args, offered) =>
-  CLIENT_TOO.has(name) && Object.keys(args).length > 0 && offered.some((fn) => fn.name === name && fits(args, shapeOf(fn)))
+// client_ label, has the declared tool's arguments. last says the turn ended
+// on it.
+const clientsOwn = (name, args, offered, last) =>
+  (CLIENT_TOO.has(name) ? Object.keys(args).length > 0 : last && LAST_TOO.has(name)) && offered.some((fn) => fn.name === name && fits(args, shapeOf(fn)))
 
 // writable are the tools a call written as text may name: the request's,
 // the labels the task shows for them, and run_mcp, which calls them
@@ -745,6 +751,8 @@ async function* visible(events, hasTools) {
       if (step.role === "assistant" && step.names.length && step.names.every((n) => n === "ToolSearch")) pending = []
       else if (step.role === "assistant" && step.names.includes("DeferExecuteTool")) pending = pending.filter((p) => p.data?.thought).map((p) => ({ event: "thought", data: { thought: p.data.thought } }))
       yield* flush()
+      // a call was answered inside the task
+      if (step.role === "tool") yield { event: "answered" }
       hold = step.role === "user" || step.role === "tool"
       chars = 0
       shown = 0
@@ -782,6 +790,7 @@ async function* visible(events, hasTools) {
 export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, offered = offeredOf({ tools }) }) {
   const declared = new Set((Array.isArray(tools) ? tools : []).map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean))
   const calls = new Map()
+  const last = new Set() // the calls nothing has followed yet
   const counts = []
   let finish = ""
   let done = false
@@ -805,10 +814,15 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
       yield { error: String(d.message ?? d.msg ?? e.message ?? (typeof data === "string" ? data : "") ?? "") || "Trae's agent task returned an error", code: d.code ?? e.code ?? null }
       return
     }
+    if (event === "answered") {
+      last.clear()
+      continue
+    }
     if (event === "thought" || event === "output" || event === "message") {
       const r = d.reasoning_content
-      if (typeof r === "string" && r) yield { reasoning: r }
       const t = event === "thought" ? d.thought : d.response ?? d.content
+      if ((typeof r === "string" && r) || (typeof t === "string" && t)) last.clear()
+      if (typeof r === "string" && r) yield { reasoning: r }
       if (typeof t === "string" && t) {
         const got = reader ? reader.push(t) : { text: t, calls: [] }
         yield* read(got)
@@ -819,13 +833,17 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
     if (event === "tool_call") {
       // a call Trae's cloud runs itself (its own search, todo, sub-agent
       // steps) is not one the client's tools can answer
-      if (d.require_local_execution === false) continue
+      if (d.require_local_execution === false) {
+        last.clear()
+        continue
+      }
       const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim()
       const name = String(d.tool_name ?? d.name ?? "").trim()
       if (!id && !name) continue
       const key = id || "name:" + name
       const c = calls.get(key) ?? { id: id || callId(), name, pieces: [] }
       calls.set(key, c)
+      last.add(c)
       if (name) c.name = name
       const args = d.arguments ?? d.args
       if (args != null && args !== "") c.pieces.push(args)
@@ -869,7 +887,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
     // not the client's: the client's tool of such a name is labelled
     // client_<name>, and run_mcp's wrapper is unwrapped
     if (!TRAE_OWN.has(c.name)) push(c.id, c.name, args)
-    else if (clientsOwn(c.name, args, offered)) push(c.id, c.name, args, bare)
+    else if (clientsOwn(c.name, args, offered, last.has(c))) push(c.id, c.name, args, bare)
   }
   for (const c of written) {
     let args = null

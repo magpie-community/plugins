@@ -157,6 +157,16 @@ export async function seal(value, { log } = {}) {
 }
 
 /**
+ * 密封用户选择保存的密码。界面上说了 Windows 会加密保存，所以 Windows 上
+ * 密封不了就抛错，绝不像 seal 那样回退明文；非 Windows 返回明文，界面上
+ * 也是这么写的。
+ */
+export async function sealPassword(value) {
+  const api = await crypt32();
+  return api ? PREFIX + api.protect(value).toString("base64") : value;
+}
+
+/**
  * 解开一个密封值。明文（无前缀）原样返回，方便手改过的 auth 文件继续可用。
  */
 export async function unseal(value) {

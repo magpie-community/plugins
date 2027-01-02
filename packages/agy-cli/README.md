@@ -166,8 +166,8 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   工作区钩子才放行 `search_web`。客户端收到的是 Anthropic API 回答这个工具的样子：`server_tool_use` 和
   `web_search_tool_result`（结果从 agy 保存的搜索步骤里读出，链接是 Google 的跳转地址），`usage.server_tool_use`
   里计数。需要 Magpie 告诉插件它不会自己挑 agy-cli 替别的模型搜索（`magpie.askedOnlySearches`）；更早的 Magpie
-  仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。`allowed_domains` / `blocked_domains`
-  和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉。
+  仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。带了 `allowed_domains` 或 `blocked_domains`
+  的搜索不交给 `search_web`：它只能搜整个网络，没有限定网站的设置（0.1.304 起）。`max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉。
 - **原生搜索附带网页抓取（可选，默认关闭）**：`agy` 没有读网页的工具。在 Magpie 的
   **Providers › Antigravity (local agy CLI)** 里开启 **「原生搜索附带网页抓取」**（或运行
   `magpie plugin options agy-cli '{"native_web_fetch":true}'`，或设 `AGY_BRIDGE_NATIVE_WEB_FETCH=1`）后，
@@ -182,7 +182,8 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   字节，并给出续读用的精确 `offset`，除非它自己有读文件或命令行工具（Claude Code、Codex、OpenCode）。抓取调用
   Magpie 本机回环地址的 `/mcp/magpie/web-search`：回环调用无需也不发送网关密钥，不读取 `caller-keys.json`；
   非本机地址必须用 `AGY_BRIDGE_SEARCH_URL` 显式指定，且只发送显式设置的 `AGY_BRIDGE_SEARCH_KEY`。
-  `allowed_domains` / `blocked_domains` 只检查请求的网址，不检查跳转后的地址；`web_fetch` 可以读模型写出的任何
+  `allowed_domains` / `blocked_domains` 既检查请求的网址，也检查实际读到的网址：跳转到名单不允许的网站时，
+  内容不会交给模型，但 Magpie 已经向那个网站发过请求。没有这两个名单时，`web_fetch` 可以读模型写出的任何
   公网网址（Magpie 的抓取会拒绝私网和回环地址）。
 - **批量联网搜索已移除（0.1.213）**：「批量联网搜索」开关（`hosted_search`、`AGY_BRIDGE_HOSTED_SEARCH`）原本让
   Magpie 自己的搜索服务一次回答多条查询；模型现在用 `agy` 自己的 `search_web` 搜索，这个开关不再需要。之前开着

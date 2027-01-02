@@ -608,6 +608,51 @@ function refusedOnce(site, a, e) {
   if (refusedRefresh.size > 64) refusedRefresh.delete(refusedRefresh.keys().next().value)
 }
 
+// endedIn is, by site and magpie's session, the accounts whose sign-in
+// WorkBuddy ended while that conversation was on them. One is handed over
+// to the next account as before. When the next one's is ended too within
+// ENDED_HOLD, the conversation goes to no further account for as long
+// (heldConversation): people with several accounts lost one after another
+// in minutes, each as the same conversation came to it (plugins#2156). Why
+// WorkBuddy ends them isn't known, so this only keeps the accounts after
+// the second out of it; every other conversation goes on as it did. Only a
+// refusal WorkBuddy has just given counts, never one known before, and a
+// request that names no session is never held.
+const ENDED_HOLD = 10 * 60_000
+const endedIn = new Map()
+const endedKey = (site, session) => site.id + "\n" + session
+function endedNow(site, session, who) {
+  if (!session) return
+  const k = endedKey(site, session)
+  const now = Date.now()
+  const was = endedIn.get(k)
+  const ended = was && now - was.at < ENDED_HOLD ? was : { who: new Set() }
+  ended.who.add(who)
+  ended.at = now
+  endedIn.delete(k)
+  endedIn.set(k, ended)
+  if (endedIn.size > 256) endedIn.delete(endedIn.keys().next().value)
+}
+
+// heldConversation is the answer to a chat of a conversation that two
+// accounts' sign-ins ended in (endedIn), given unsent and before any
+// renewal; undefined for every other. A 451 rests nobody in magpie and lets
+// another provider of the group answer; the account is kept as it is.
+function heldConversation(site, session) {
+  const ended = session ? endedIn.get(endedKey(site, session)) : undefined
+  if (!ended || ended.who.size < 2) return undefined
+  const left = ended.at + ENDED_HOLD - Date.now()
+  if (left <= 0) {
+    endedIn.delete(endedKey(site, session))
+    return undefined
+  }
+  const message = `${site.name} ended the sign-in of ${ended.who.size} accounts in this conversation within minutes, so it isn't sent to another account for ${Math.ceil(left / 60_000)} more min. This account is still signed in, and other conversations go on. Start a new conversation, or go on with another provider's model.`
+  return new Response(JSON.stringify({ error: { message, type: "invalid_request_error", code: "conversation_held" } }), {
+    status: 451,
+    headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
+  })
+}
+
 // unsure is each refresh token WorkBuddy refused without saying that the
 // sign-in is gone (signInUnsure), by site and the token: how many times in
 // a row (n), how many of them in the same words (same), and until when it
@@ -1106,7 +1151,7 @@ async function fresh(site, client, a, getAuth) {
       // WorkBuddy: neither app.log nor the answer says it as one
       if (e?.known || e?.shared) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at) })
       await goneSaid(site, client, e, early, a)
-      throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: refusedWhy(e) })
+      throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, ended: true, why: refusedWhy(e) })
     }
     // one told what is known (nothing was asked) is no new failure
     const told = e?.held || e?.known || e?.shared
@@ -8447,21 +8492,24 @@ function makePlugin(site) {
             const seen = keyed ? stored : withUnsaved(site, client, stored)
             const known = keyed ? undefined : refusedSignIn(site, seen)
             if (known) return signedOut(site, seen, known, true)
+            const req = input instanceof Request ? input : null
+            const headers = new Headers(init?.headers ?? req?.headers)
+            const session = sessionOf(headers)
+            const held = keyed ? undefined : heldConversation(site, session)
+            if (held) return held
             let a
             try {
               a = keyed ?? (await current(site, client, stored, getAuth))
             } catch (e) {
               if (e?.signIn !== "expired") throw e
+              if (e.ended) endedNow(site, session, scopeOf(stored))
               return signedOut(site, stored, e?.why ?? (e?.said ? `it refused the refresh token too (${e.said})` : (e?.message ?? String(e))), stored?.source !== "desktop")
             }
-            const req = input instanceof Request ? input : null
             const route = speechRoute(req ? req.url : input)
             if (route) return spoken(route, a, stored, getAuth, req, init)
-            const headers = new Headers(init?.headers ?? req?.headers)
             headers.delete("authorization")
             headers.delete("x-api-key")
             headers.delete("content-length")
-            const session = sessionOf(headers)
             sign(site, a, headers)
             let body = init?.body
             if (body === undefined && req) body = await req.clone().text()
@@ -8555,6 +8603,9 @@ function makePlugin(site) {
             let renewed = false
             const ours = new WeakSet() // the answers signedOut gave, passed on as they are
             const out = (why, expired, res) => {
+              // res is WorkBuddy's own 401 to this chat; a refusal known
+              // before is answered without one
+              if (expired && res) endedNow(site, session, scopeOf(a))
               const r = signedOut(site, a, why, expired && a.source !== "desktop", edgeNotes.get(res))
               ours.add(r)
               return r
@@ -9214,4 +9265,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, AI_ESTIMATE, aiWindows, aiEstimateOption, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { endedIn, wavPcm, heardLive, heardText, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, AI_ESTIMATE, aiWindows, aiEstimateOption, routedWindowOf, idleWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

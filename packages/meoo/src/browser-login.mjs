@@ -1,11 +1,10 @@
 // Adapted from WPS Lingxi 0.4.11 (MIT, see THIRD_PARTY_NOTICES.md).
 import { execFileSync } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join, posix, win32 } from "node:path"
+import { rm } from "node:fs/promises"
+import { posix, win32 } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { browserCandidates as runtimeCandidates, browserName, connectCDP, openBrowser, openIsolatedTab } from "../browser-runtime.mjs"
+import { browserCandidatePaths, browserCandidates as runtimeCandidates, browserName, connectCDP, openBrowser, openIsolatedTab, throwawayProfile } from "../browser-runtime.mjs"
 
 const WIN_EXES = [
   "chrome.exe",
@@ -46,9 +45,11 @@ export function registryAppPath(exe) {
 
 export function browserCandidates({ platform = process.platform, env = process.env, lookup = env === process.env ? registryAppPath : undefined, defaultBrowser } = {}) {
   // findBrowser checks existence after merging App Paths and nonstandard locations.
-  const shared = runtimeCandidates({ platform, env, defaultBrowser, exists: () => true })
+  const shared = runtimeCandidates({ platform, env, defaultBrowser, askSystem: true, exists: () => true })
     .map(path => ({ name: browserName(path), path }))
   const list = []
+  // Elsewhere too the system's default browser goes first, whichever it is.
+  if (platform !== "win32" && shared[0].path !== browserCandidatePaths({ platform, env })[0]) list.push(shared.shift())
   if (platform === "win32") {
     for (const exe of WIN_EXES) {
       const path = lookup?.(exe)
@@ -181,11 +182,11 @@ export async function chromiumLogin({ browser, url, cookieNames = [], timeoutMs 
     })
   }
   if (!browser?.path) throw new Error("没有可用的 Chromium 浏览器")
-  const profile = await mkdtemp(join(tmpdir(), "magpie-login-"))
+  const profile = await throwawayProfile("magpie-login-")
   let handle
   try {
     handle = await openBrowser({
-      browser: browser.path, profile, url, headless, transport: "port",
+      browser: browser.path, profile, throwaway: true, url, headless, transport: "port",
       args: ["--disable-extensions", "--disable-background-networking"],
       timeout: Math.min(timeoutMs, 30_000),
     })

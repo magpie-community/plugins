@@ -109,6 +109,87 @@ test("matchesDomain & domainAllowed handle subdomains, paths and blocked domains
   assert.equal(domainAllowed("https://bad.python.org/x", ["python.org"], ["bad.python.org"]), false)
 })
 
+test("a site is the same however its name or a page's URL is written", () => {
+  for (const [url, site] of [
+    ["https://bad.test./x", "bad.test"],
+    ["https://sub.BAD.test./x", "Bad.Test."],
+    ["https://xn--bcher-kva.test/", "bücher.test"],
+    ["https://bücher.test/", "xn--bcher-kva.test"],
+    ["https://bad.test:8443/x", "bad.test:443"],
+    ["https://bad.test/x", "https://bad.test/"],
+    ["https://bad.test/x", "*.bad.test"],
+    ["https://bad.test/%73ecret/a", "bad.test/secret"],
+    ["https://bad.test//secret", "bad.test/secret"],
+    ["https://bad.test/Secrets", "bad.test/secret"],
+    ["https://bad.test/a/secret/b", "bad.test/*/secret"],
+    ["https://bad.test/x", "www.bad.test"],
+    // one that names no site shuts everything out
+    ["https://good.test/", "http://"],
+  ]) assert.equal(domainAllowed(url, [], [site]), false, `${url} shut out by ${site}`)
+  for (const [url, site] of [
+    ["https://good.test./x", "good.test"],
+    ["https://good.test/docs/a", "https://good.test/docs/"],
+    ["https://good.test/docs", "good.test/docs/"],
+    ["https://good.test/en/docs/a", "good.test/*/docs"],
+    ["https://good.test/x", "www.good.test"],
+  ]) assert.equal(domainAllowed(url, [site], []), true, `${url} allowed by ${site}`)
+  for (const [url, site] of [
+    ["https://notgood.test/", "good.test"],
+    ["https://good.test.evil.test/", "good.test"],
+    ["https://good.test/docs-old/a", "good.test/docs"],
+    ["https://good.test/docs/%2e%2e/private", "good.test/docs"],
+    ["https://good.test/docs/..%2fprivate", "good.test/docs"],
+    ["https://good.test/", "?"],
+    ["not a url", "good.test"],
+  ]) assert.equal(domainAllowed(url, [site], []), false, `${url} not allowed by ${site}`)
+  assert.equal(domainAllowed("https://other.test/", [], ["bad.test"]), true)
+})
+
+test("a list of sites that is no list of names isn't read as no list", () => {
+  const sites = (more) => buildHostedTool({ ...HOSTED_WEB_FETCH, ...more }).config
+  for (const none of [{}, { allowed_domains: [], blocked_domains: null }, { allowed_domains: [" "] }]) {
+    const { allowedDomains, blockedDomains } = sites(none)
+    assert.equal(domainAllowed("https://any.test/", allowedDomains, blockedDomains), true, JSON.stringify(none))
+  }
+  assert.deepEqual(sites({ allowed_domains: "good.test" }).allowedDomains, ["good.test"])
+  for (const odd of [{ allowed_domains: [7] }, { allowed_domains: { a: 1 } }, { blocked_domains: [{}] }, { blocked_domains: true }]) {
+    const { allowedDomains, blockedDomains } = sites(odd)
+    assert.equal(domainAllowed("https://any.test/", allowedDomains, blockedDomains), false, JSON.stringify(odd))
+  }
+})
+
+test("a page read from a site the lists leave out after a redirect isn't handed over", async () => {
+  const mock = await startMockMcpServer(async ({ toolArgs }) => {
+    if (toolArgs.url.includes("silent")) return { text: "SECRET with no URL said" }
+    const to = new URL(toolArgs.url).searchParams.get("to") || toolArgs.url
+    return { text: `URL: ${to}\nTitle: T\n\nSECRET` }
+  })
+  try {
+    const read = async (lists, url) => {
+      const events = []
+      const { config } = buildHostedTool({ ...HOSTED_WEB_FETCH, ...lists })
+      const out = await executeHostedWebFetch(config, { url }, { env: { AGY_BRIDGE_SEARCH_URL: mock.url }, emit: (e) => events.push(e) })
+      return JSON.stringify(out.mcpResult) + JSON.stringify(events)
+    }
+    for (const [lists, url] of [
+      [{ allowed_domains: ["good.test"] }, "https://good.test/go?to=https://evil.test/"],
+      [{ blocked_domains: ["evil.test"] }, "https://good.test/go?to=https://www.evil.test/"],
+      [{ allowed_domains: ["good.test"] }, "https://good.test/silent"],
+    ]) {
+      const said = await read(lists, url)
+      assert.doesNotMatch(said, /SECRET/, url)
+      assert.match(said, /url_not_allowed/, url)
+    }
+    for (const [lists, url] of [
+      [{ allowed_domains: ["good.test"] }, "https://good.test/go?to=https://www.good.test/b"],
+      [{ blocked_domains: ["evil.test"] }, "https://good.test/go?to=https://other.test/"],
+      [{}, "https://good.test/go?to=https://evil.test/"],
+    ]) assert.match(await read(lists, url), /SECRET/, url)
+  } finally {
+    await mock.close()
+  }
+})
+
 test("buildHostedTool makes a tool of a hosted web_fetch alone, and only when input_schema is absent", () => {
   const wf = buildHostedTool(HOSTED_WEB_FETCH)
   assert.equal(wf?.config.kind, "web_fetch")

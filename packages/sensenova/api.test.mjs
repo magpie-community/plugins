@@ -519,11 +519,11 @@ test("the renewal lead is where the host reads it", async () => {
 test("the sign-in asks for the account, its password and an optional key", async () => {
   const p = await plugin()
   const m = p.auth.methods[1] // the password method; [0] is the browser one
-  expect(m.prompts.map((x) => x.key)).toEqual(["username", "password", "apiKey"])
+  expect(m.prompts.map((x) => x.key)).toEqual(["username", "password", "savePassword", "apiKey"])
   // the key is optional: an empty one passes, a non-sk- one doesn't
-  expect(m.prompts[2].validate("")).toBeUndefined()
-  expect(m.prompts[2].validate("sk-abc")).toBeUndefined()
-  expect(m.prompts[2].validate("nope")).toContain("sk-")
+  expect(m.prompts[3].validate("")).toBeUndefined()
+  expect(m.prompts[3].validate("sk-abc")).toBeUndefined()
+  expect(m.prompts[3].validate("nope")).toContain("sk-")
   // the sign-in runs in the background: a url would open the console for nothing
   expect(m.authorize({ username: "u", password: "p", apiKey: "" }).url).toBe("")
 })

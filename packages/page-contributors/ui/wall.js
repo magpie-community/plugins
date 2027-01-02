@@ -85,7 +85,11 @@
       a.href = "https://usemagpie.ai/c/" + encodeURIComponent(tr.id);
       a.dataset.cardId = tr.id;
       a.textContent = CARD;
+      const was = tr.isConnected ? tr.offsetHeight : 0;
       via.after(a);
+      // In a narrow window the link takes a line of its own; the list keeps
+      // each row's height, and would cut off as much of its last row.
+      if (was && tr.offsetHeight !== was && onRowHeightChange) onRowHeightChange(tr);
     }
   }
   const bird = () => window.magpieBird;

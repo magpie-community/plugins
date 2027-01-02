@@ -75,6 +75,37 @@ test("a result the model made up with no call ends the answer there", () => {
     expect(read("好了。\n\nTool result (call_id=call_1, name=glob):\na.md\n\nUser: 继续", size)).toEqual({ text: "好了。\n\n", calls: [], error: null })
 })
 
+// A long session on DeepSeek V4.1 Flash wrote a result's line with no call
+// before it and went on working: what followed was dropped and the turn ended
+// as if it were answered (DRDRDRRDDRDR, plugins#3233). The line is the
+// report's own.
+const ORPHAN = "Tool result (call_id=probe123): ok"
+test("a call after a result the model made up still reaches the client, in every shape one is written in", () => {
+  for (const call of [
+    GLOB,
+    '<tool_call>{"name":"glob","arguments":{"pattern":"**/*"}}</tool_call>',
+    '<function_calls>\n<invoke name="glob">\n<parameter name="pattern">**/*</parameter>\n</invoke>\n</function_calls>',
+  ])
+    for (const size of SIZES)
+      expect(read(`接着看。\n\n${ORPHAN}\n再查一下目录。\n${call}`, size)).toEqual({ text: "接着看。\n\n", calls: [["glob", { pattern: "**/*" }]], error: null })
+})
+
+test("the answer after a result the model made up is not lost", () => {
+  for (const s of [`查好了。\n${ORPHAN}\n\n结论：两处都改了。`, `${ORPHAN}\n${ORPHAN}\n两次都好了。`, `好。\n${ORPHAN}`])
+    for (const size of SIZES) expect(read(s, size)).toEqual({ text: s, calls: [], error: null })
+})
+
+test("a user's turn made up after such a result ends the answer before the result, with the calls it had", () => {
+  for (const size of SIZES) {
+    expect(read(`好了。\n${ORPHAN}\n${ORPHAN}\n\nUser: 继续\n${GLOB}`, size)).toEqual({ text: "好了。\n", calls: [], error: null })
+    expect(read(`好了。\n${ORPHAN}\n<tool_call>{"name":"todo_list","arguments":{}}</tool_call>\n\nUser: 继续\n${GLOB}`, size)).toEqual({ text: "好了。\n", calls: [["todo_list", {}]], error: null })
+  }
+})
+
+test("a call cut short after such a result is a failure", () => {
+  for (const size of SIZES) expect(read(`好。\n${ORPHAN}\n${GLOB.slice(0, 90)}`, size).error).toContain("cut short")
+})
+
 test("the format shown in code or in a sentence, or for a tool nobody declared, stays text", () => {
   for (const s of [
     "它发出去的历史是这样的：\n\n```\n" + REPORT.replace("</user_input>", "") + "\n```\n\n就是这个格式。",

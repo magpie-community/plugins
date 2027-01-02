@@ -37,6 +37,25 @@ describe("agy-tui native search_web passthrough", () => {
     expect(chatRequestsSearch({ web_search_options: {}, tool_choice: { type: "function", function: { name: "foo" } } })).toBe(false)
   })
 
+  // plugins#3224: search_web searches the whole web
+  test("a web search held to some sites is left out, never agy's search_web", () => {
+    const fn = { type: "function", function: { name: "read_code", parameters: { type: "object", properties: {} } } }
+    for (const held of [
+      { type: "web_search", filters: { allowed_domains: ["docs.example.com"] } },
+      { type: "web_search_20250305", name: "web_search", allowed_domains: ["docs.example.com"] },
+      { type: "web_search_20250305", name: "web_search", blocked_domains: ["example.com"] },
+      { type: "web_search", filters: { excluded_domains: "example.com" } },
+    ]) {
+      expect(chatRequestsSearch({ tools: [held, fn] })).toBe(false)
+      expect(chatRequestsSearch({ tools: [{ type: "web_search" }, held], web_search_options: {} })).toBe(false)
+      expect(mcpToolsOf({ tools: [held, fn] }).map((t) => t.name)).toEqual(["read_code"])
+      expect(mcpToolsOf({ tools: [held, fn], tool_choice: { type: held.type } })).toEqual([])
+    }
+    expect(chatRequestsSearch({ web_search_options: { filters: { allowed_domains: ["docs.example.com"] } } })).toBe(false)
+    for (const open of [{ type: "web_search", filters: {} }, { type: "web_search", filters: { allowed_domains: [] } }, { type: "web_search", allowed_domains: null, blocked_domains: [""] }])
+      expect(chatRequestsSearch({ tools: [open] })).toBe(true)
+  })
+
   test("mcpToolsOf and offeredOf handle hosted web_search* tools and tool_choice cleanly", () => {
     const fn = { type: "function", function: { name: "read_code", parameters: { type: "object", properties: {} } } }
     expect(() => mcpToolsOf({ tools: [{ type: "web_search_preview" }] })).toThrow(/function tools only/)
@@ -324,6 +343,8 @@ describe.skipIf(process.platform === "win32")("agy-tui native search end to end"
     // the next request asks for none: a new agy, with search_web shut again
     const m2 = [...m1, one.message, { role: "user", content: "Thanks. Sum it up." }]
     expect((await ask(m2)).hooks).not.toContain("search_web")
+    // one held to some sites (plugins#3224)
+    expect((await ask([{ role: "user", content: "Only the docs." }], { tools: [{ type: "web_search", filters: { allowed_domains: ["docs.example.com"] } }] })).hooks).not.toContain("search_web")
     // a magpie that doesn't pass searches on, and the switch
     expect((await ask([{ role: "user", content: "Other chat." }], { web_search_options: {} }, {})).hooks).not.toContain("search_web")
     process.env.AGY_TUI_NATIVE_SEARCH = "0"

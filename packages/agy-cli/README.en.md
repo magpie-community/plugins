@@ -301,9 +301,10 @@ MCP server. The control port listens on loopback only, with a token per process.
   key and never read `caller-keys.json`, and a non-loopback URL has to be set
   with `AGY_BRIDGE_SEARCH_URL` and is sent only an explicit
   `AGY_BRIDGE_SEARCH_KEY`. `allowed_domains` and `blocked_domains` check the
-  URL asked for, not where a redirect leads, and `web_fetch` reads any public
-  URL the model writes (Magpie's fetch refuses private and loopback
-  addresses).
+  URL asked for and the one the page was read from: a page a redirect took
+  from a site they leave out isn't given to the model, though Magpie has
+  asked that site for it. Without them `web_fetch` reads any public URL the
+  model writes (Magpie's fetch refuses private and loopback addresses).
 - **Batched web search is gone (0.1.213)**: the "Batched web search" switch
   (`hosted_search`, `AGY_BRIDGE_HOSTED_SEARCH`), which had Magpie's own search
   service answer several queries a call, is removed now that the model

@@ -180,6 +180,43 @@ test("Trae's own loop calls stay Trae's", async () => {
   expect((await parts([raw("a", "Agent", GO), raw("b", "Bash", { command: "ls" })], tools)).calls).toEqual([["Bash", { command: "ls" }]])
 })
 
+// plugins#3233: the flattened history names the client's ToolSearch by its bare
+// name, and the model calls it so
+test("a ToolSearch or new_context the turn ends on is the client's", async () => {
+  const FRESH = fn("new_context", {}, [])
+  const tools = [SEARCH, FRESH, BASH]
+  const say = ["thought", { thought: "Let me look for tools." }]
+  const local = { require_local_execution: true }
+  const turn = (...evs) => parts([say, ...evs], tools)
+  expect(await turn(raw("id1", "ToolSearch", { query: "x" }, local))).toEqual({ text: "Let me look for tools.", calls: [["ToolSearch", { query: "x" }]], error: null, finish: "tool_calls" })
+  expect((await turn(raw("id1", "new_context", {}, local))).calls).toEqual([["new_context", {}]])
+  expect((await turn(raw("a", "ToolSearch", { query: "x" }), raw("b", "ToolSearch", { query: "y" }))).calls).toEqual([["ToolSearch", { query: "x" }], ["ToolSearch", { query: "y" }]])
+  // counts are no step of the turn
+  expect((await turn(raw("a", "ToolSearch", { query: "x" }), ["token_usage", { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }])).calls).toEqual([["ToolSearch", { query: "x" }]])
+})
+
+test("a ToolSearch the task went on from, answered or can't be the client's stays Trae's", async () => {
+  const tools = [SEARCH, BASH]
+  const say = ["thought", { thought: "Let me look." }]
+  const search = raw("q", "ToolSearch", { query: "x" })
+  const answered = ["history", { history_data: JSON.stringify({ messages: JSON.stringify({ raw_messages: [{ role: "tool", tool_call_id: "q" }] }) }) }]
+  for (const after of [
+    [search, ["thought", { thought: "done" }]],
+    [search, ["thought", { reasoning_content: "hm" }]],
+    [search, answered],
+    [search, raw("c", "web_search", { q: "x" }, { require_local_execution: false })],
+    [raw("q", "ToolSearch", { query: "x" }, { require_local_execution: false })],
+    [raw("q", "ToolSearch", { tool_names: ["Bash"] })], // Trae's arguments
+    [raw("q", "DeferExecuteTool", { query: "x" })],
+  ]) {
+    expect((await parts([say, ...after], tools)).calls).toEqual([])
+  }
+  // not declared by the client
+  expect((await parts([say, search], [BASH])).calls).toEqual([])
+  // beside a call of the client's, that one alone
+  expect((await parts([say, search, raw("b", "Bash", { command: "ls" })], tools)).calls).toEqual([["Bash", { command: "ls" }]])
+})
+
 // the plugin, its account on the task
 async function plugin() {
   const hooks = await TraeCNAuthPlugin({ client: {} })

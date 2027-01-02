@@ -3510,6 +3510,10 @@ for (const path of ["native", "stateless"]) {
       ["null web_search_options", initial({ web_search_options: null })],
       ["function web_search", initial({ tools: standIn("web_search") })],
       ["function magpie_web_search", initial({ tools: standIn("magpie_web_search") })],
+      // plugins#3224: Cursor's search has no setting for the sites
+      ["web_search held to sites", initial({ tools: [...tools, { type: "web_search", filters: { allowed_domains: ["docs.example.com"] } }] })],
+      ["web_search kept off sites", initial({ tools: [{ type: "web_search_20250305", name: "web_search", blocked_domains: ["example.com"] }] })],
+      ["web_search_options held to sites", initial({ web_search_options: { filters: { allowed_domains: ["docs.example.com"] } } })],
     ]) {
       const a = await agent(searchFixture(label))
       const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-refuse-"))

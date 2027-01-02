@@ -1,15 +1,14 @@
 // OIDC must stop at the redirect: the console SPA would otherwise consume the code before PKCE exchange.
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
 import {
   browserCandidates as installed,
   cleanBrowserEnv,
   connectCDP,
   openBrowser,
   openIsolatedTab,
+  throwawayProfile,
 } from "../browser-runtime.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -48,7 +47,7 @@ export function cdpConfig(address) {
 }
 
 export function browserCandidates(explicit, { platform = process.platform, env = process.env, exists } = {}) {
-  const found = installed({ explicit, preferred: env.MAGPIE_SENSENOVA_BROWSER, edgeFirst: true, platform, env, exists });
+  const found = installed({ explicit, preferred: env.MAGPIE_SENSENOVA_BROWSER, edgeFirst: true, askSystem: true, platform, env, exists });
   if (explicit && !found.length) throw new Error(`指定的浏览器不存在: ${explicit}`);
   if (!found.length) {
     throw new Error(
@@ -317,11 +316,11 @@ export async function startLoginCapture({
 
   let handle, page, profileDir;
   for (const [idx, browser] of exes.entries()) {
-    profileDir = mkdtempSync(join(tmpdir(), "magpie-sensenova-login-"));
+    profileDir = await throwawayProfile("magpie-sensenova-login-");
     log(headless ? `启动无头登录浏览器: ${browser}` : `打开登录窗口（${browser}）`);
     try {
       handle = await openBrowser({
-        browser, profile: profileDir, transport: "port", headless, env: cleanBrowserEnv(process.env),
+        browser, profile: profileDir, throwaway: true, transport: "port", headless, env: cleanBrowserEnv(process.env),
         args: [
           "--disable-background-networking", "--disable-component-update", "--no-service-autorun",
           "--disable-breakpad", "--no-pings", "--window-size=480,800",

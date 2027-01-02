@@ -376,9 +376,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     sometimes goes on writing it: a line
     `[Assistant called tool name (call_id=…) with arguments: {…}]`, then a
     tool result and a user's turn it made up (#3176). Such a line, for a tool
-    the request has, is read as the call; what follows it, or a made-up
-    `Tool result (call_id=…):`, is dropped. In code it stays text, and one
-    cut short is an error as above.
+    the request has, is read as the call; what follows it is dropped. After
+    a made-up `Tool result (call_id=…):` with no call before it, the reply is
+    read on (#3233): a call that follows goes to the client and the made-up
+    text is dropped; a reply that goes on to a `User:` line ends before the
+    result; with neither, the text is sent at the end of the turn. In code
+    such lines stay text, and a call cut short is an error as above.
   - Kimi and MiMo sometimes write a call in the tags they were trained on:
     Qwen's `<function=name><parameter=k>v</parameter></function>` (bare or
     inside `<tool_call>`), or Anthropic's `<function_calls>` around one or
@@ -730,6 +733,9 @@ declared tool. Before, every tool was labelled `client_<name>`, a different
 name from the one the prompt and history gave (plugins#2956, #2966). A bare
 `Agent` or `SendMessage` is the client's too when the request declares that
 tool, the call has arguments it takes and the turn makes no other call.
+Since 0.2.126 so is a bare `ToolSearch` or `new_context` the turn ends on
+(plugins#3233): Trae answers its own and goes on, so one with no result and
+nothing after it is waiting for the client.
 
 A model may also write its call as the answer's text (plugins#2962). It is
 read as the chat path reads one, as the text streams: a call in DeepSeek's,
